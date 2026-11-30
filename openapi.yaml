@@ -2349,6 +2349,11 @@ paths:
       parameters:
         - $ref: '#/components/parameters/InstanceName'
         - $ref: '#/components/parameters/ProjectPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SecurityStartRequest'}
       responses:
         '202':
           description: The scan is queued.
@@ -2429,6 +2434,10 @@ paths:
           in: query
           description: Only findings of this rule, the skill's attack class (such as `injection`). At most 200 characters.
           schema: {type: string, maxLength: 200}
+        - name: category
+          in: query
+          description: Only findings of this category, a category key or `other` (a rule that matches no category). Another value is 400.
+          schema: {type: string, enum: [injection, access-control, resource-file, crypto-secrets, business-logic, feature-abuse, chained, obvious, web-auth, client-side, cloud-deployment, supply-chain, ai-llm, data-isolation, protocols-rpc, resource-exhaustion, memory-safety, desktop-mobile, other]}
         - name: q
           in: query
           description: Text in the file or the title, ignoring case. At most 200 characters.
@@ -2576,9 +2585,16 @@ paths:
         out), the repository is not switched on, a scan is queued or running
         (`scan` is that scan), a quota or a limit stops every model of the
         chain, a team's own limit stops an admin, or the platform did not give
-        the branch or its commit. The body is not read. Only an accepted start
-        is audited: `security_scan_started` (`scan=<n> model=<entry name>`,
-        the entry its chain gives now, `(none)` when none can be used).
+        the branch or its commit. The body is optional (an empty body is
+        `{}`, a full Fresh scan); 400 for an unknown field, an unknown or
+        repeated category, `other`, a mode that is not `fresh` or `continue`,
+        `continueFrom` with mode `fresh`, or mode `continue` with no scan id.
+        Also 409 when Continue has no scan to continue from, when a newer scan
+        keeps its state now (open Start scan again), and when the scan image
+        is too old for categories and Continue. Only an accepted start is
+        audited: `security_scan_started` (`scan=<n> model=<entry name>
+        mode=<fresh|continue> categories=<keys joined by "," or full>`, the
+        entry its chain gives now, `(none)` when none can be used).
       x-pergent-access: session
       x-pergent-pattern: POST /api/repositories/{instance}/{rest...}
       security:
@@ -2595,6 +2611,7 @@ paths:
               schema: {$ref: '#/components/schemas/SecurityScanBody'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
           description: The scan can't start; `error` says why, and `scan` is the active scan when one is queued or running.
@@ -7022,6 +7039,25 @@ components:
       required: [scan]
       properties:
         scan: {$ref: '#/components/schemas/SecurityScanView'}
+    SecurityStartRequest:
+      description: The body of Start scan. An empty body is `{}`.
+      type: object
+      additionalProperties: false
+      properties:
+        categories:
+          type: array
+          description: The categories to scan, in any order; none is a full scan. Each key once.
+          items:
+            type: string
+            enum: [injection, access-control, resource-file, crypto-secrets, business-logic, feature-abuse, chained, obvious, web-auth, client-side, cloud-deployment, supply-chain, ai-llm, data-isolation, protocols-rpc, resource-exhaustion, memory-safety, desktop-mobile]
+        mode:
+          type: string
+          enum: [fresh, continue]
+          description: '`fresh` (the default), or `continue` from an earlier scan.'
+        continueFrom:
+          type: string
+          format: uuid
+          description: The scan to continue from (the Start box's `continueFrom`). Required for `continue`, and only then.
     SecurityDismissRequest:
       type: object
       required: [reason]
@@ -8927,7 +8963,7 @@ components:
       description: What Start scan's confirm box shows.
       type: object
       required: [model, maxSteps, subagentMaxSteps, stepsFromSkill, maxStepsFromSkill, subagentMaxStepsFromSkill,
-        timeoutSeconds, lastTokens, lastSeconds]
+        timeoutSeconds, lastTokens, lastSeconds, scopeOff, continueFrom, defaultMode]
       properties:
         model:
           type: string
@@ -8952,12 +8988,31 @@ components:
           type: [integer, 'null']
           format: int64
           description: How long the newest complete scan ran; null with none.
+        scopeOff:
+          type: string
+          description: Why categories and Continue are off (the scan image is too old); "" when they are on.
+        continueFrom:
+          oneOf:
+          - $ref: '#/components/schemas/SecurityScanRefView'
+          - type: 'null'
+          description: The scan a Continue would start from; null when there is none, or when scopeOff is set.
+        defaultMode:
+          type: string
+          enum: [fresh, continue]
+          description: '`continue` only when continueFrom is the newest ended scan and it is partial.'
+    SecurityScanRefView:
+      description: A scan, by its id and its number in the repository.
+      type: object
+      required: [id, number]
+      properties:
+        id: {type: string, format: uuid}
+        number: {type: integer, format: int64}
     SecurityScanView:
       description: One security scan. Its texts are the model's or the platform's, text only.
       type: object
       required: [id, number, state, reason, startedBy, queuedAt, startedAt, finishedAt, durationSeconds, branch, commit,
         model, skillName, skillCommit, skillUpdated, coverage, tokens, usageSource, newCount, fixedCount, hasSarif,
-        cancelRequested]
+        cancelRequested, categories, mode, continuedFrom, continueNote]
       properties:
         id: {type: string, format: uuid}
         number:
@@ -9011,6 +9066,23 @@ components:
         cancelRequested:
           type: boolean
           description: A person cancelled the scan.
+        categories:
+          type: array
+          description: The category keys the scan covers, in order; empty for a full scan.
+          items:
+            type: string
+            enum: [injection, access-control, resource-file, crypto-secrets, business-logic, feature-abuse, chained, obvious, web-auth, client-side, cloud-deployment, supply-chain, ai-llm, data-isolation, protocols-rpc, resource-exhaustion, memory-safety, desktop-mobile]
+        mode:
+          type: string
+          enum: [fresh, continue]
+        continuedFrom:
+          oneOf:
+          - $ref: '#/components/schemas/SecurityScanRefView'
+          - type: 'null'
+          description: The scan a Continue started from; null for Fresh, or when that scan is gone.
+        continueNote:
+          type: string
+          description: What a Continue did when it did not go as asked, as plain text; "" for none.
     SecurityCoverageView:
       description: How many of the planned parts the scan covered.
       type: object
@@ -9049,7 +9121,7 @@ components:
     SecurityFindingRowView:
       description: One finding in a list. Its texts are the model's, text only.
       type: object
-      required: [id, state, severity, ruleId, cwe, title, file, startLine, needsValidation, firstSeenAt, firstScan]
+      required: [id, state, severity, ruleId, cwe, title, file, startLine, needsValidation, firstSeenAt, firstScan, category]
       properties:
         id: {type: integer, format: int64}
         state:
@@ -9078,6 +9150,10 @@ components:
           type: integer
           format: int64
           description: The number of the scan that found it first.
+        category:
+          type: string
+          enum: [injection, access-control, resource-file, crypto-secrets, business-logic, feature-abuse, chained, obvious, web-auth, client-side, cloud-deployment, supply-chain, ai-llm, data-isolation, protocols-rpc, resource-exhaustion, memory-safety, desktop-mobile, other]
+          description: The finding's category, from its rule; `other` when the rule matches none.
     SecurityFindingsView:
       description: The findings that match, at most 1000.
       type: object
@@ -9205,6 +9281,13 @@ components:
         sarif:
           type: object
           description: A SARIF 2.1.0 log, at most 8 MiB.
+        categories:
+          type: [array, 'null']
+          description: The category keys the image says it scanned; absent when it does not say, `[]` for a full scan.
+          items: {type: string}
+        continue_ignored:
+          type: string
+          description: Why the image ran a Continue as a Fresh scan; "" when it did not.
     security.Skill:
       type: object
       properties:

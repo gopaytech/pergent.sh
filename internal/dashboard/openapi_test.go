@@ -36,6 +36,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/result"
 	"github.com/gopaytech/pergent.sh/internal/reviewapi"
 	"github.com/gopaytech/pergent.sh/internal/security"
+	"github.com/gopaytech/pergent.sh/internal/security/category"
 	"github.com/gopaytech/pergent.sh/internal/skillfetch"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -900,6 +901,8 @@ var openAPISchemas = map[string]schemaType{
 	"SecurityView":            outputSchema(SecurityView{}),
 	"SecurityCountsView":      outputSchema(SecurityCountsView{}),
 	"SecurityStartView":       outputSchema(SecurityStartView{}),
+	"SecurityStartRequest":    inputSchema(SecurityStartRequest{}),
+	"SecurityScanRefView":     outputSchema(SecurityScanRefView{}),
 	"SecurityScanView":        outputSchema(SecurityScanView{}),
 	"SecurityCoverageView":    outputSchema(SecurityCoverageView{}),
 	"SecurityScansView":       outputSchema(SecurityScansView{}),
@@ -1496,6 +1499,7 @@ func TestOpenAPIEnumsMatchCode(t *testing.T) {
 	securityStates := []string{store.SecurityQueued, store.SecurityRunning, store.SecurityComplete, store.SecurityPartial,
 		store.SecurityFailed}
 	severities := []string{store.SeverityCritical, store.SeverityHigh, store.SeverityMedium, store.SeverityLow}
+	scanModes := []string{store.SecurityModeFresh, store.SecurityModeContinue}
 	findingStates := []string{store.FindingOpen, store.FindingDismissed, store.FindingFixed}
 	findingEvents := []string{store.FindingEventFound, store.FindingEventReopened, store.FindingEventFixed,
 		store.FindingEventDismissed, store.FindingEventRestored}
@@ -1504,6 +1508,10 @@ func TestOpenAPIEnumsMatchCode(t *testing.T) {
 		want         []string
 	}{
 		{"SecurityScanView", "state", securityStates},
+		{"SecurityScanView", "mode", scanModes},
+		{"SecurityStartView", "defaultMode", scanModes},
+		{"SecurityStartRequest", "mode", scanModes},
+		{"SecurityFindingRowView", "category", append(slices.Clone(category.Keys), category.Other)},
 		{"SecurityFindingRowView", "severity", severities},
 		{"SecurityFindingRowView", "state", findingStates},
 		{"SecurityEventView", "kind", findingEvents},

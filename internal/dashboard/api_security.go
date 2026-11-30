@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -17,6 +18,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/chain"
 	"github.com/gopaytech/pergent.sh/internal/instances"
 	"github.com/gopaytech/pergent.sh/internal/security"
+	"github.com/gopaytech/pergent.sh/internal/security/category"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -42,6 +44,8 @@ const (
 	msgBadSecurityState    = "state must be open, dismissed or fixed"
 	msgBadSecuritySeverity = "severity must be critical, high, medium or low"
 	msgSecurityFilterLong  = "rule and q must be at most 200 characters"
+	msgBadSecurityCategory = "category must be a category key or other"
+	msgBadSecurityStart    = `the body must be {"categories": [...], "mode": "fresh" or "continue", "continueFrom": "<scan id>"}`
 	msgBadSecurityDismiss  = `the body must be {"reason": ..., "comment": ...}`
 	msgBadSecurityReason   = "reason must be false_positive, wont_fix, used_in_tests, mitigated or acceptable_risk"
 	msgSecurityCommentLong = "the comment is over 1000 characters"
@@ -231,7 +235,14 @@ func securityScanView(sc store.SecurityScan, usage map[string]store.TokenSum) Se
 		QueuedAt: sc.QueuedAt.UTC(), StartedAt: utcPtr(sc.StartedAt), FinishedAt: utcPtr(sc.FinishedAt),
 		Branch: sc.Branch, Commit: sc.Commit, Model: sc.EntryName, SkillName: sc.SkillName, SkillCommit: sc.SkillCommit,
 		SkillUpdated: sc.SkillUpdated, UsageSource: sc.UsageSource, NewCount: sc.NewCount, FixedCount: sc.FixedCount,
-		HasSARIF: sc.HasSARIF, CancelRequested: sc.CancelRequestedAt != nil}
+		HasSARIF: sc.HasSARIF, CancelRequested: sc.CancelRequestedAt != nil,
+		Categories: nonNil(slices.Clone(sc.Categories)), Mode: sc.Mode, ContinueNote: sc.ContinueNote}
+	if v.Mode == "" {
+		v.Mode = store.SecurityModeFresh
+	}
+	if sc.ContinuedFrom != "" {
+		v.ContinuedFrom = &SecurityScanRefView{ID: sc.ContinuedFrom, Number: sc.ContinuedFromNumber}
+	}
 	if sc.StartedAt != nil && sc.FinishedAt != nil {
 		s := int64(sc.FinishedAt.Sub(*sc.StartedAt) / time.Second)
 		v.DurationSeconds = &s
@@ -260,7 +271,7 @@ func (d *Dashboard) scanUsage(ctx context.Context, scans ...*store.SecurityScan)
 func securityFindingRow(f store.SecurityFinding) SecurityFindingRowView {
 	return SecurityFindingRowView{ID: f.ID, State: f.State, Severity: f.Severity, RuleID: f.RuleID, CWE: f.CWE,
 		Title: f.Title, File: f.File, StartLine: f.StartLine, NeedsValidation: f.NeedsValidation,
-		FirstSeenAt: f.FirstSeenAt.UTC(), FirstScan: f.FirstScanNumber}
+		FirstSeenAt: f.FirstSeenAt.UTC(), FirstScan: f.FirstScanNumber, Category: f.Category}
 }
 
 func securityFindingRows(list []store.SecurityFinding) []SecurityFindingRowView {
@@ -333,6 +344,14 @@ func (d *Dashboard) securityTab(w http.ResponseWriter, r *http.Request, se Sessi
 		d.failed(w, r, "reading the scan chain", err)
 		return
 	}
+	scopeOff := d.securityScans.ScopeOff()
+	var base *store.SecurityScan
+	if scopeOff == "" {
+		if base, err = d.Store.ContinueBase(ctx, repo.Instance, repo.Project); err != nil {
+			d.failed(w, r, "reading the scan to continue from", err)
+			return
+		}
+	}
 	off := d.securityScans.StartOff()
 	if off == "" && repo.Paused {
 		off = msgPaused
@@ -346,7 +365,14 @@ func (d *Dashboard) securityTab(w http.ResponseWriter, r *http.Request, se Sessi
 			SubagentMaxSteps:  orDefault(set.SubagentMaxSteps, security.DefaultSubagentMaxSteps),
 			StepsFromSkill:    set.MaxSteps == nil && set.SubagentMaxSteps == nil,
 			MaxStepsFromSkill: set.MaxSteps == nil, SubagentMaxStepsFromSkill: set.SubagentMaxSteps == nil,
-			TimeoutSeconds: orDefault(set.TimeoutSeconds, int(security.DefaultTimeout/time.Second))},
+			TimeoutSeconds: orDefault(set.TimeoutSeconds, int(security.DefaultTimeout/time.Second)),
+			ScopeOff:       scopeOff, DefaultMode: store.SecurityModeFresh},
+	}
+	if base != nil {
+		view.Start.ContinueFrom = &SecurityScanRefView{ID: base.ID, Number: base.Number}
+		if last != nil && last.ID == base.ID && base.State == store.SecurityPartial {
+			view.Start.DefaultMode = store.SecurityModeContinue
+		}
 	}
 	if running != nil {
 		v := securityScanView(*running, usage)
@@ -376,11 +402,12 @@ func orDefault(v *int, def int) int {
 // --- GET .../security/findings ---
 
 // securityFindings lists the repository's findings that match the filters
-// state, severity, rule (an attack class) and q (in the file or the title).
+// state, severity, rule (an attack class), category (a category key or
+// other) and q (in the file or the title).
 func (d *Dashboard) securityFindings(w http.ResponseWriter, r *http.Request, repo settings.Effective) {
 	q := r.URL.Query()
 	f := store.SecurityFindingFilter{State: q.Get("state"), Severity: q.Get("severity"), Rule: q.Get("rule"),
-		Query: q.Get("q")}
+		Category: q.Get("category"), Query: q.Get("q")}
 	switch {
 	case f.State != "" && !slices.Contains([]string{store.FindingOpen, store.FindingDismissed, store.FindingFixed}, f.State):
 		writeError(w, http.StatusBadRequest, msgBadSecurityState)
@@ -388,6 +415,9 @@ func (d *Dashboard) securityFindings(w http.ResponseWriter, r *http.Request, rep
 	case f.Severity != "" && !slices.Contains([]string{store.SeverityCritical, store.SeverityHigh, store.SeverityMedium,
 		store.SeverityLow}, f.Severity):
 		writeError(w, http.StatusBadRequest, msgBadSecuritySeverity)
+		return
+	case f.Category != "" && f.Category != category.Other && !slices.Contains(category.Keys, f.Category):
+		writeError(w, http.StatusBadRequest, msgBadSecurityCategory)
 		return
 	case utf8.RuneCountInString(f.Rule) > maxSecurityFilter || utf8.RuneCountInString(f.Query) > maxSecurityFilter:
 		writeError(w, http.StatusBadRequest, msgSecurityFilterLong)
@@ -684,20 +714,40 @@ type securityConflict struct {
 	Scan  *SecurityScanView `json:"scan,omitempty"`
 }
 
-// securityStart queues a scan for a maintainer or an admin; an admin's goes
+// scopeLabel is the audit text of a scan's categories: the keys joined by a
+// comma, or full for none.
+func scopeLabel(categories []string) string {
+	if len(categories) == 0 {
+		return "full"
+	}
+	return strings.Join(categories, ",")
+}
+
+// securityStart queues a scan (a SecurityStartRequest) for a maintainer or an admin; an admin's goes
 // past the quotas and the admin limits. Only an accepted start is audited.
 func (d *Dashboard) securityStart(w http.ResponseWriter, r *http.Request, se Session, repo settings.Effective) {
 	if !securityWriter(w, se, repo) || refusePaused(w, repo) {
 		return
 	}
 	ctx := r.Context()
+	var body SecurityStartRequest
+	if err := decodeStrict(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, msgBadSecurityStart)
+		return
+	}
+	categories, mode, err := security.CheckScope(body.Categories, body.Mode, body.ContinueFrom)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	model, err := d.scanModel(ctx, repo)
 	if err != nil {
 		d.failed(w, r, "reading the scan chain", err)
 		return
 	}
 	sc, err := d.securityScans.RequestSecurityScan(ctx, security.Start{Instance: repo.Instance, Project: repo.Project,
-		Actor: actorLabel(se.Kind, se.Username), Admin: se.Admin})
+		Actor: actorLabel(se.Kind, se.Username), Admin: se.Admin, Categories: categories, Mode: mode,
+		ContinueFrom: body.ContinueFrom})
 	var team *security.TeamLimitError
 	var refused *security.RefusedError
 	switch {
@@ -709,7 +759,7 @@ func (d *Dashboard) securityStart(w http.ResponseWriter, r *http.Request, se Ses
 	case errors.As(err, &refused):
 		writeError(w, http.StatusConflict, refused.Error())
 	case errors.Is(err, security.ErrOff), errors.Is(err, security.ErrPaused), errors.Is(err, security.ErrNotOn),
-		errors.Is(err, security.ErrQuota):
+		errors.Is(err, security.ErrQuota), errors.Is(err, security.ErrNoContinue), errors.Is(err, security.ErrContinueGone):
 		writeError(w, http.StatusConflict, err.Error())
 	case err != nil:
 		d.failed(w, r, "queueing a security scan", err)
@@ -720,7 +770,7 @@ func (d *Dashboard) securityStart(w http.ResponseWriter, r *http.Request, se Ses
 		d.Log.Info("dashboard: security scan started", "instance", repo.Instance, "project", repo.Project, "scan", sc.ID,
 			"by", se.Username)
 		d.audit(ctx, se, "security_scan_started", repo.Instance, repo.Project,
-			fmt.Sprintf("scan=%d model=%s", sc.Number, model))
+			fmt.Sprintf("scan=%d model=%s mode=%s categories=%s", sc.Number, model, mode, scopeLabel(categories)))
 		v := securityScanView(sc, nil)
 		writeJSON(w, http.StatusAccepted, struct {
 			Scan SecurityScanView `json:"scan"`
