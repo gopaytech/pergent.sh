@@ -8,6 +8,7 @@ import { inAdminArea, useMe } from "./layout/me";
 import AdminHome from "./pages/AdminHome";
 import AdminSettings from "./pages/AdminSettings";
 import AdminSignIn from "./pages/AdminSignIn";
+import AllSecurityScans from "./pages/AllSecurityScans";
 import ApiClient from "./pages/ApiClient";
 import ApiClients from "./pages/ApiClients";
 import ApiReview from "./pages/ApiReview";
@@ -35,11 +36,12 @@ import Users from "./pages/Users";
 import { NotFound } from "./ui";
 
 // App routes the pages. There are two areas: the user pages (Overview,
-// Repositories, Reviews, Skills, Teams) with their sign-in at /sign-in, and the admin
-// pages under /admin with theirs at /admin/sign-in. A 401 from any call drops
-// what was loaded and sends the browser to the sign-in page of the area it was
-// in; a 403 that says the account waits for a team or must change its password
-// reads /api/me again, so the layout shows the page for that state.
+// Repositories, Reviews, Security scans, Skills, Teams) with their sign-in at
+// /sign-in, and the admin pages under /admin with theirs at /admin/sign-in. A
+// 401 from any call drops what was loaded and sends the browser to the sign-in
+// page of the area it was in; a 403 that says the account waits for a team or
+// must change its password reads /api/me again, so the layout shows the page
+// for that state.
 //
 // The server holds the admin area's data back from a user. What this file does
 // for them is the page: an admin page shows a user the not-found page.
@@ -78,6 +80,7 @@ export default function App() {
         <Route path="reviews" element={<Reviews />} />
         {/* The project path has slashes: the rest is "{project}/{number}". */}
         <Route path="reviews/:instance/*" element={<ReviewDetail />} />
+        <Route path="security-scans" element={<AllSecurityScans />} />
         <Route path="repos" element={<Repositories />} />
         <Route path="repos/:instance/*" element={<RepositoryDetail />} />
         <Route

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeApi } from "../test/fakeApi";
-import { ssoAdmin, viewer, overview } from "../test/fixtures";
+import { ssoAdmin, viewer, overview, securityScanListScoped } from "../test/fixtures";
 import { renderApp } from "../test/render";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -32,6 +32,33 @@ describe("Overview", () => {
 
     expect(screen.queryByRole("region", { name: "Needs attention" })).not.toBeInTheDocument();
     expect(screen.queryByText(/needs attention/i)).not.toBeInTheDocument();
+  });
+
+  it("shows Recent security scans under Recent reviews with See all", async () => {
+    fakeApi({
+      "GET /api/me": { body: viewer },
+      "GET /api/overview?days=7": { body: { ...overview, recentScans: [securityScanListScoped] } },
+    });
+    renderApp("/");
+    const scans = await screen.findByRole("region", { name: "Recent security scans" });
+    const reviews = screen.getByRole("region", { name: "Recent reviews" });
+    // The scans card comes right after the reviews card.
+    expect(reviews.nextElementSibling).toBe(scans);
+    expect(within(scans).getByRole("heading", { name: "Recent security scans" })).toBeInTheDocument();
+    expect(within(scans).getByRole("link", { name: "See all" })).toHaveAttribute("href", "/security-scans");
+    expect(within(scans).getByRole("link", { name: "acme/payments #5" })).toHaveAttribute(
+      "href",
+      `/repos/main/acme/payments?tab=security&scan=${securityScanListScoped.scan.id}`,
+    );
+    expect(within(scans).getByText("Injection, Web and auth")).toBeInTheDocument();
+  });
+
+  it("says No security scans yet. with no scans", async () => {
+    fakeApi({ "GET /api/me": { body: viewer }, "GET /api/overview?days=7": { body: overview } });
+    renderApp("/");
+    const scans = await screen.findByRole("region", { name: "Recent security scans" });
+    expect(within(scans).getByText("No security scans yet.")).toBeInTheDocument();
+    expect(within(scans).getByRole("link", { name: "See all" })).toHaveAttribute("href", "/security-scans");
   });
 
   it("asks for another period", async () => {

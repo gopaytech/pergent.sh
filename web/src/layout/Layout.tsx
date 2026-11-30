@@ -14,6 +14,7 @@ import {
   Ruler,
   ScrollText,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Undo2,
   User,
@@ -38,6 +39,7 @@ const userItems: NavItem[] = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
   { to: "/repos", label: "Repositories", icon: FolderGit2 },
   { to: "/reviews", label: "Reviews", icon: GitPullRequest },
+  { to: "/security-scans", label: "Security scans", icon: ShieldCheck },
   { to: "/skills", label: "Skills", icon: Puzzle },
   { to: "/rules", label: "Rules", icon: Ruler },
   // Every account past the waiting page is on a team (an admin sees them all).
