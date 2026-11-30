@@ -415,33 +415,50 @@ func TestSecurityFixedRuleScoped(t *testing.T) {
 
 // The skill baseline is the last complete full scan with a skill. A scoped
 // scan with another skill is SkillUpdated and fixes nothing, and it is not a
-// baseline: the next full scan with the new skill is SkillUpdated too.
+// baseline: the next full scan with the new skill is SkillUpdated too. With
+// no complete full scan, the baseline is the last complete scan with a skill
+// of any scope.
 func TestSecuritySkillBaselineFull(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
-	r := newSecRepo(s, "acme/api")
-	r.run(t, scopeResult(SecurityComplete, "aaa", "A"))
 
-	for _, c := range []struct {
-		name    string
-		q       SecurityScanRequest
-		updated bool
-		fixed   int
-		state   string
-	}{
-		{"scoped with a new skill", r.scoped("injection"), true, 0, FindingOpen},
-		{"full with the new skill", scanRequest(r.instance, r.project), true, 0, FindingOpen},
-		{"full with the same skill again", scanRequest(r.instance, r.project), false, 1, FindingFixed},
-	} {
-		sc := r.runWith(t, c.q, scopeResult(SecurityComplete, "bbb"))
-		if sc.SkillUpdated != c.updated || sc.FixedCount != c.fixed {
-			t.Errorf("%s: scan %d = skill updated %v, fixed %d; want %v, %d", c.name, sc.Number, sc.SkillUpdated,
-				sc.FixedCount, c.updated, c.fixed)
+	t.Run("full baseline", func(t *testing.T) {
+		r := newSecRepo(s, "acme/api")
+		r.run(t, scopeResult(SecurityComplete, "aaa", "A"))
+		for _, c := range []struct {
+			name    string
+			q       SecurityScanRequest
+			updated bool
+			fixed   int
+			state   string
+		}{
+			{"scoped with a new skill", r.scoped("injection"), true, 0, FindingOpen},
+			{"full with the new skill", scanRequest(r.instance, r.project), true, 0, FindingOpen},
+			{"full with the same skill again", scanRequest(r.instance, r.project), false, 1, FindingFixed},
+		} {
+			sc := r.runWith(t, c.q, scopeResult(SecurityComplete, "bbb"))
+			if sc.SkillUpdated != c.updated || sc.FixedCount != c.fixed {
+				t.Errorf("%s: scan %d = skill updated %v, fixed %d; want %v, %d", c.name, sc.Number, sc.SkillUpdated,
+					sc.FixedCount, c.updated, c.fixed)
+			}
+			if got := r.states(t, "A"); got[0] != c.state {
+				t.Errorf("%s: A = %s; want %s", c.name, got[0], c.state)
+			}
 		}
-		if got := r.states(t, "A"); got[0] != c.state {
-			t.Errorf("%s: A = %s; want %s", c.name, got[0], c.state)
+	})
+
+	t.Run("no full scan", func(t *testing.T) {
+		r := newSecRepo(s, "acme/scoped-only")
+		r.runWith(t, r.scoped("injection"), scopeResult(SecurityComplete, "aaa", "A"))
+		sc := r.run(t, scopeResult(SecurityComplete, "bbb"))
+		if !sc.SkillUpdated || sc.FixedCount != 0 {
+			t.Errorf("full scan with a new skill = skill updated %v, fixed %d; want true, 0", sc.SkillUpdated,
+				sc.FixedCount)
 		}
-	}
+		if got := r.states(t, "A"); got[0] != FindingOpen {
+			t.Errorf("A = %s; want open", got[0])
+		}
+	})
 }
 
 // A result with no note keeps the note set at launch; a result with a note

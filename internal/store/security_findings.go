@@ -298,12 +298,14 @@ func jsonParam(v map[string]string) (*string, error) {
 //  2. Each finding is recorded by its fingerprint (see upsertFindingSQL); a
 //     fingerprint sent twice counts once, as first sent. NewCount counts the
 //     new and the reopened ones.
-//  3. A complete scan, full or scoped, is SkillUpdated when the
-//     repository's last complete full scan with a skill (the baseline)
-//     named another skill name or commit. A scoped scan is never a
-//     baseline: it did not look at every category. A scan with no skill
-//     (name and commit both empty) is no change, and later scans do not
-//     compare with it.
+//  3. A complete scan, full or scoped, is SkillUpdated when its baseline
+//     named another skill name or commit. The baseline is the repository's
+//     last complete full scan with a skill: a scoped scan did not look at
+//     every category. When the repository has no such full scan, the
+//     baseline is its last complete scan with a skill of any scope, so a
+//     skill change after scoped scans only is not missed, and a skill whose
+//     fingerprints may not match fixes nothing. A scan with no skill (name and commit
+//     both empty) is no change, and later scans do not compare with it.
 //  4. Only a complete scan that names its skill and is not SkillUpdated
 //     fixes; FixedCount counts what it fixes. A full scan fixes the open
 //     findings it did not find, other included. A scoped scan fixes only
@@ -376,8 +378,8 @@ func (s *Store) FinishSecurityScan(ctx context.Context, id string, hash []byte, 
 		var lastName, lastCommit string
 		err := tx.QueryRow(ctx, `SELECT skill_name, skill_commit FROM security_scans
 			WHERE `+findingRepo+` AND state = 'complete' AND id <> $3::uuid AND (skill_name <> '' OR skill_commit <> '')
-				AND cardinality(categories) = 0
-			ORDER BY number DESC LIMIT 1`, instance, project, id).Scan(&lastName, &lastCommit)
+			ORDER BY cardinality(categories) = 0 DESC, number DESC LIMIT 1`,
+			instance, project, id).Scan(&lastName, &lastCommit)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 		case err != nil:
