@@ -15,11 +15,14 @@ import {
   repoPayments,
   repoToolsPaused,
   repoWidgets,
+  ruleSets,
+  skillWritten,
   teamEmpty,
   teamPayments,
   viewer,
 } from "../test/fixtures";
 import { renderApp } from "../test/render";
+import { setupText } from "./ReviewSetup";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -115,8 +118,9 @@ describe("Add repository", () => {
     expect(rowOf(picker, "acme/payments")).toHaveTextContent("Switched on · defaults · Open");
     expect(within(picker).queryByRole("button", { name: "Switch on acme/payments" })).not.toBeInTheDocument();
     expect(location()).toHaveTextContent(/^\/repos\/add$/);
-    // The next one can be switched on too.
-    expect(within(picker).getByRole("button", { name: "Switch on acme/tools" })).toBeEnabled();
+    // The next one can be switched on too, once the first is settled.
+    const next = within(picker).getByRole("button", { name: "Switch on acme/tools" });
+    await vi.waitFor(() => expect(next).toBeEnabled());
   });
 
   describe("the owner team select", () => {
@@ -448,7 +452,9 @@ describe("Add repository", () => {
       await userEvent.click(await within(picker).findByRole("button", { name: "Claim acme/payments" }));
       expect(await within(picker).findByRole("link", { name: "Open acme/payments" })).toHaveAttribute("href", "/repos/main/acme/payments");
       expect(rowOf(picker, "acme/payments")).toHaveTextContent("Claimed · Open");
-      await userEvent.click(within(picker).getByRole("button", { name: "Resume acme/tools" }));
+      const resume = within(picker).getByRole("button", { name: "Resume acme/tools" });
+      await vi.waitFor(() => expect(resume).toBeEnabled());
+      await userEvent.click(resume);
       expect(await within(picker).findByRole("link", { name: "Open acme/tools" })).toHaveAttribute("href", "/repos/main/acme/tools");
       expect(rowOf(picker, "acme/tools")).toHaveTextContent("Resumed · Open");
       expect(location()).toHaveTextContent(/^\/repos\/add$/);
@@ -559,5 +565,199 @@ describe("Add repository", () => {
     await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
     expect(await within(picker).findByText("owned by Payments")).toBeInTheDocument();
     expect(await within(picker).findByLabelText("Owner team")).toHaveValue(String(teamEmpty.id));
+  });
+});
+
+describe("setupText", () => {
+  it("says defaults when nothing differs, and counts the parts sent", () => {
+    expect(setupText({ skills: null, ruleSets: null, builtInRules: [] })).toBe("defaults");
+    expect(setupText({ skills: ["a", "b"], ruleSets: ["x"], builtInRules: [] })).toBe("2 skills, 1 rule set");
+    expect(setupText({ skills: null, ruleSets: null, builtInRules: ["r1"] })).toBe("1 built-in rule");
+  });
+});
+
+describe("Add repository: the review setup", () => {
+  const skill = (name: string, inDefaults = false) => ({ ...skillWritten, name, inDefaults });
+  const ruleSet = (name: string, inDefaults = false) => ({ ...ruleSets[0], name, inDefaults });
+  const builtIn = (name: string) => ({ name, paths: [`${name}/**`], rule: `Check ${name}.` });
+  const offRow = (project: string) => ({ instance: "main", project, platform: "gitlab", state: "off", ownerTeam: "" });
+  // routes are an admin's, with skills a, b and c, rule sets x and y and
+  // built-in rules r1 and r2, none on a default list unless a test says so.
+  const routes = ({
+    skills = [skill("a"), skill("b"), skill("c")],
+    sets = [ruleSet("x"), ruleSet("y")],
+    items = [offRow("acme/payments")],
+    off = "",
+  } = {}) => ({
+    "GET /api/me": { body: operator },
+    "GET /api/admin/instances": { body: [instanceGitLab] },
+    "GET /api/teams": { body: [teamPayments, teamEmpty] },
+    "GET /api/skills": { body: skills },
+    "GET /api/rule-sets": { body: sets },
+    "GET /api/built-in-rules": { body: [builtIn("r1"), builtIn("r2")] },
+    "GET /api/admin/instances/main/repositories?search=": {
+      body: { items, page: 1, hasMore: false, truncated: false, instanceOwner: "", builtInRulesOff: off },
+    },
+    // The answer names the repository the request named.
+    "POST /api/repositories": (call: { body: unknown }) => ({
+      status: 201,
+      body: repoDetail({ ...repoPayments, project: (call.body as { project: string }).project }),
+    }),
+  });
+  // open shows the page with instance main chosen and its list read.
+  const open = async () => {
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    await within(picker).findByRole("button", { name: /^Switch on / });
+    return picker;
+  };
+  // setupOf is the Review setup section, once its lists are read. It may be
+  // folded: what is inside is in the page, only hidden.
+  const setupOf = async (picker: HTMLElement) => {
+    const setup = within(picker).getByText("Review setup (optional)").closest("details") as HTMLElement;
+    await within(setup).findByRole("group", { name: "Rule sets", hidden: true });
+    await within(setup).findByRole("checkbox", { name: "Built-in rule r1", hidden: true });
+    return setup;
+  };
+  const group = (setup: HTMLElement, name: string) => within(setup).getByRole("group", { name });
+
+  it("sends no setup fields when nothing is chosen", async () => {
+    const fake = fakeApi(routes());
+    const picker = await open();
+    await setupOf(picker);
+    await userEvent.selectOptions(await within(picker).findByLabelText("Owner team"), "Payments");
+    await userEvent.click(within(picker).getByRole("button", { name: "Switch on acme/payments" }));
+    const [post] = fake.find("POST", "/api/repositories");
+    expect(post.body).toEqual({ project: "acme/payments", instance: "main", ownerTeam: teamPayments.id });
+    await within(picker).findByRole("link", { name: "Open acme/payments" });
+    expect(rowOf(picker, "acme/payments")).toHaveTextContent("Switched on · defaults · Open");
+  });
+
+  it("sends the chosen skills, rule sets and built-in rules", async () => {
+    const fake = fakeApi(routes());
+    const picker = await open();
+    const setup = await setupOf(picker);
+    await userEvent.click(within(group(setup, "Skills")).getByRole("radio", { name: "Choose" }));
+    await userEvent.click(within(group(setup, "Skills")).getByRole("checkbox", { name: "Skill a" }));
+    await userEvent.click(within(group(setup, "Rule sets")).getByRole("radio", { name: "Choose" }));
+    await userEvent.click(within(group(setup, "Rule sets")).getByRole("checkbox", { name: "Rule set x" }));
+    await userEvent.click(within(setup).getByRole("checkbox", { name: "Built-in rule r1" }));
+    await userEvent.click(within(picker).getByRole("button", { name: "Switch on acme/payments" }));
+    const [post] = fake.find("POST", "/api/repositories");
+    expect(post.body).toEqual({ project: "acme/payments", instance: "main", skills: ["a"], ruleSets: ["x"], builtInRules: ["r1"] });
+    await within(picker).findByRole("link", { name: "Open acme/payments" });
+    expect(rowOf(picker, "acme/payments")).toHaveTextContent("Switched on · 1 skill, 1 rule set, 1 built-in rule · Open");
+  });
+
+  it("rule sets keep the library's order", async () => {
+    const fake = fakeApi(routes());
+    const picker = await open();
+    const setup = await setupOf(picker);
+    const sets = group(setup, "Rule sets");
+    await userEvent.click(within(sets).getByRole("radio", { name: "Choose" }));
+    await userEvent.click(within(sets).getByRole("checkbox", { name: "Rule set y" }));
+    await userEvent.click(within(sets).getByRole("checkbox", { name: "Rule set x" }));
+    await userEvent.click(within(picker).getByRole("button", { name: "Switch on acme/payments" }));
+    const [post] = fake.find("POST", "/api/repositories");
+    expect(post.body).toEqual({ project: "acme/payments", instance: "main", ruleSets: ["x", "y"] });
+  });
+
+  it("one setup applies to every Switch on from the page", async () => {
+    const fake = fakeApi(routes({ items: [offRow("acme/payments"), offRow("acme/tools")] }));
+    const picker = await open();
+    const setup = await setupOf(picker);
+    await userEvent.click(within(group(setup, "Skills")).getByRole("radio", { name: "Choose" }));
+    await userEvent.click(within(group(setup, "Skills")).getByRole("checkbox", { name: "Skill b" }));
+    await userEvent.click(within(picker).getByRole("button", { name: "Switch on acme/payments" }));
+    await within(picker).findByRole("link", { name: "Open acme/payments" });
+    const next = within(picker).getByRole("button", { name: "Switch on acme/tools" });
+    await vi.waitFor(() => expect(next).toBeEnabled());
+    await userEvent.click(next);
+    await within(picker).findByRole("link", { name: "Open acme/tools" });
+    expect(fake.find("POST", "/api/repositories").map((c) => c.body)).toEqual([
+      { project: "acme/payments", instance: "main", skills: ["b"] },
+      { project: "acme/tools", instance: "main", skills: ["b"] },
+    ]);
+    expect(rowOf(picker, "acme/payments")).toHaveTextContent("Switched on · 1 skill · Open");
+    expect(rowOf(picker, "acme/tools")).toHaveTextContent("Switched on · 1 skill · Open");
+  });
+
+  it("is open with the warning when no default skills are set, until skills are chosen", async () => {
+    fakeApi(routes());
+    const picker = await open();
+    const setup = await setupOf(picker);
+    expect(setup).toHaveAttribute("open");
+    expect(within(picker).getByRole("note")).toHaveTextContent("No default skills are set");
+    const skills = group(setup, "Skills");
+    expect(within(skills).getByRole("radio", { name: "Default list (none)" })).toBeChecked();
+    await userEvent.click(within(skills).getByRole("radio", { name: "Choose" }));
+    expect(within(picker).queryByRole("note")).not.toBeInTheDocument();
+    await userEvent.click(within(skills).getByRole("radio", { name: "Default list (none)" }));
+    expect(within(picker).getByRole("note")).toHaveTextContent("No default skills are set");
+  });
+
+  it("is folded with a summary when defaults exist", async () => {
+    fakeApi(routes({ skills: [skill("a", true), skill("b", true), skill("c", true)], sets: [ruleSet("x", true), ruleSet("y")] }));
+    const picker = await open();
+    const setup = await setupOf(picker);
+    expect(setup).not.toHaveAttribute("open");
+    expect(within(setup).getByText("Default: 3 skills, 1 rule set")).toBeInTheDocument();
+    expect(within(picker).queryByRole("note")).not.toBeInTheDocument();
+    // The choices are hidden until the section is opened.
+    const choose = within(setup).getAllByRole("radio", { name: "Choose", hidden: true })[0];
+    expect(choose).not.toBeVisible();
+    await userEvent.click(within(setup).getByText("Review setup (optional)"));
+    expect(setup).toHaveAttribute("open");
+    expect(choose).toBeVisible();
+    expect(within(group(setup, "Skills")).getByRole("radio", { name: "Default list (a, b, c)" })).toBeChecked();
+    expect(within(group(setup, "Rule sets")).getByRole("radio", { name: "Default list (x)" })).toBeChecked();
+  });
+
+  it("shows the built-in rules off line", async () => {
+    const off = "The jobs image can't load only the chosen built-in rules.";
+    fakeApi(routes({ off }));
+    const picker = await open();
+    const setup = await setupOf(picker);
+    expect(await within(setup).findByText(off)).toBeInTheDocument();
+  });
+
+  it("Claim sends no setup", async () => {
+    const fake = fakeApi({
+      ...routes(),
+      "GET /api/me": { body: maintainer },
+      "GET /api/me/teams": { body: myTeams },
+      "GET /api/repositories/available?instance=main&search=": {
+        body: { items: [{ ...offRow("acme/payments"), state: "on" }], page: 1, hasMore: false, truncated: false, instanceOwner: "", builtInRulesOff: "" },
+      },
+      "POST /api/repositories/main/acme/payments/claim": { body: repoDetail(repoPayments, "maintainer") },
+    });
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    const claim = await within(picker).findByRole("button", { name: "Claim acme/payments" });
+    const setup = await setupOf(picker);
+    await userEvent.click(within(group(setup, "Skills")).getByRole("radio", { name: "Choose" }));
+    await userEvent.click(within(group(setup, "Skills")).getByRole("checkbox", { name: "Skill a" }));
+    await userEvent.click(within(setup).getByRole("checkbox", { name: "Built-in rule r1" }));
+    await userEvent.click(claim);
+    const [post] = fake.find("POST", "/api/repositories/main/acme/payments/claim");
+    expect(post.body).toEqual({ team: myTeams[0].id });
+    expect(fake.find("POST", "/api/repositories")).toHaveLength(0);
+    await within(picker).findByRole("link", { name: "Open acme/payments" });
+    expect(rowOf(picker, "acme/payments")).toHaveTextContent("Claimed · Open");
+  });
+
+  it("a refused setup shows the error and keeps the row's button", async () => {
+    const message = 'skills: "a" is not in the library';
+    fakeApi({ ...routes(), "POST /api/repositories": { status: 400, body: { error: message } } });
+    const picker = await open();
+    const setup = await setupOf(picker);
+    await userEvent.click(within(group(setup, "Skills")).getByRole("radio", { name: "Choose" }));
+    await userEvent.click(within(group(setup, "Skills")).getByRole("checkbox", { name: "Skill a" }));
+    await userEvent.click(within(picker).getByRole("button", { name: "Switch on acme/payments" }));
+    expect(await within(picker).findByText(message)).toBeInTheDocument();
+    expect(within(picker).getByRole("button", { name: "Switch on acme/payments" })).toBeInTheDocument();
+    expect(within(picker).queryByRole("link", { name: "Open acme/payments" })).not.toBeInTheDocument();
   });
 });

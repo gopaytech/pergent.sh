@@ -21,11 +21,13 @@ import {
   type Me,
   type MyTeamView,
   type RepositoryDetailView,
+  type SwitchOnBody,
   type TeamView,
 } from "../api";
 import { useMe } from "../layout/me";
 import { useWrite } from "../layout/write";
 import { ErrorBox, Loading, NotFound, PageHeader } from "../ui";
+import { ReviewSetup, noSetup, setupFields, setupText, type Setup } from "./ReviewSetup";
 
 // canAddRepository says whether the session may use the Add repository page:
 // an admin, or a maintainer on an instance that lets teams onboard.
@@ -93,8 +95,8 @@ function InstanceChoice({ instance, onChange }: { instance: string; onChange: (n
 type ActKind = "onboard" | "claim" | "resume";
 
 // Done is what happened to a row on this page: the kind, the setup a Switch
-// on sent ("defaults" for none), and the repository page, with the path as
-// the server spells it.
+// on sent (setupText: "defaults" for none, "" for Claim and Resume), and the
+// repository page, with the path as the server spells it.
 type Done = { kind: ActKind; setup: string; open: string };
 
 // Picker lists the repositories the review bot or App of an instance can
@@ -102,7 +104,8 @@ type Done = { kind: ActKind; setup: string; open: string };
 // switches repositories on; a maintainer onboards, claims or resumes the ones
 // of a team they maintain (the buttons follow the row's state and owner). A
 // row that was switched on, claimed or resumed here says so, with a link to
-// the repository, in place of its button.
+// the repository, in place of its button. The review setup, like the owner
+// team, applies to every Switch on from the page.
 function Picker() {
   const me = useMe();
   const [instance, setInstance] = useState("");
@@ -132,10 +135,13 @@ function Picker() {
   const myTeams = useQuery({ queryKey: ["my-teams"], queryFn: () => api.get<MyTeamView[]>("/api/me/teams"), enabled: !me.admin });
   const maintained = (myTeams.data ?? []).filter((t) => t.role === "maintainer");
   const today = chosen ? teams.data?.find((t) => t.repos.some((r) => r.instance === instance && r.project === "" && r.owner)) : undefined;
-  // A repository switched on here gets the default skills: with none set, it
-  // has no skills and isn't reviewed. A library that can't be read says nothing.
+  // A repository switched on here gets the default skills unless the review
+  // setup chooses some: with none set, it has no skills and isn't reviewed.
+  // A library that can't be read says nothing.
   const library = useQuery({ queryKey: ["skills"], queryFn: () => api.get<LibrarySkill[]>("/api/skills") });
   const noDefaults = library.isSuccess && !library.data.some((s) => s.inDefaults);
+  // The review setup every Switch on sends; the defaults send nothing.
+  const [setup, setSetup] = useState<Setup>(noSetup);
   const base = me.admin
     ? `/api/admin/instances/${encodeURIComponent(instance)}/repositories`
     : `/api/repositories/available?instance=${encodeURIComponent(instance)}`;
@@ -182,25 +188,29 @@ function Picker() {
           ? ownerTeam
           : "";
   const act = useMutation({
-    mutationFn: ({ kind, project }: { kind: ActKind; project: string }) => {
+    // sent is the review setup on the page when the button was pressed.
+    // Claim and Resume send none: they keep the repository's own.
+    mutationFn: ({ kind, project, setup: sent }: { kind: ActKind; project: string; setup: Setup }) => {
       if (kind === "claim") return write<RepositoryDetailView>("POST", paths.apiRepoClaim(instance, project), { team: Number(team) });
       if (kind === "resume") return write<RepositoryDetailView>("PUT", paths.apiAdminRepo(instance, project), { enabled: true });
-      return write<RepositoryDetailView>("POST", "/api/repositories", {
+      const body: SwitchOnBody = {
         project,
         instance,
         ...(team !== "" && { ownerTeam: Number(team) }),
-      });
+        ...setupFields(sent),
+      };
+      return write<RepositoryDetailView>("POST", "/api/repositories", body);
     },
     // The page stays: the row says what happened and links to the
     // repository, under the path the server returned.
-    onSuccess: (detail, { kind, project }) => {
+    onSuccess: (detail, { kind, project, setup: sent }) => {
       client.invalidateQueries({ queryKey: ["repositories"] });
       client.invalidateQueries({ queryKey: ["available"] });
       client.invalidateQueries({ queryKey: ["my-teams"] });
       client.invalidateQueries({ queryKey: ["teams"] });
       if (team !== "") client.invalidateQueries({ queryKey: ["team", Number(team)] });
       const open = paths.repo(detail.repo.instance, detail.repo.project);
-      setDone((old) => new Map(old).set(project, { kind, setup: "defaults", open }));
+      setDone((old) => new Map(old).set(project, { kind, setup: kind === "onboard" ? setupText(sent) : "", open }));
     },
   });
   // The button of a row, or the text that says who owns it; null for none.
@@ -224,7 +234,7 @@ function Picker() {
         size="sm"
         aria-label={`${label} ${r.project}`}
         disabled={act.isPending || (needsTeam && team === "")}
-        onClick={() => act.mutate({ kind, project: r.project })}
+        onClick={() => act.mutate({ kind, project: r.project, setup })}
       >
         {label}
       </Button>
@@ -250,7 +260,8 @@ function Picker() {
   };
   return (
     <Card role="region" aria-label="Add repository" className="mb-4 gap-0 overflow-hidden py-0">
-      {noDefaults && (
+      {/* Chosen skills replace the default list, so the warning is gone. */}
+      {noDefaults && setup.skills === null && (
         <Alert variant="warn" className="flex gap-2.5 rounded-none border-x-0 border-t-0" role="note">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span className="prose">
@@ -296,6 +307,9 @@ function Picker() {
           </NativeSelect>
           {today && <div className="text-muted-foreground text-sm">Owner today: {today.name} (all repositories of {instance})</div>}
         </div>
+      )}
+      {chosen && (
+        <ReviewSetup value={setup} onChange={setSetup} builtInRulesOff={available.data?.pages[0]?.builtInRulesOff ?? ""} />
       )}
       {chosen && (
         <form className="flex items-center gap-2 border-b px-4 py-3" onSubmit={submit}>

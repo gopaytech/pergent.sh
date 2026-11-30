@@ -1824,7 +1824,7 @@ export type SwitchOnBody = {
   ownerTeam?: number;
   skills?: string[] | null;
   ruleSets?: string[] | null;
-  builtInRules?: string[];
+  builtInRules?: string[] | null;
 };
 
 // ApiError is a non-2xx answer; message is the API's {"error"} text, for
