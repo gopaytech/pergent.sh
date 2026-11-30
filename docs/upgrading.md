@@ -1,6 +1,6 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.28.0
 
 **Scan categories and Continue.** See [Categories](concepts/security-scan.md#categories) and [Fresh and Continue](concepts/security-scan.md#fresh-and-continue).
 
