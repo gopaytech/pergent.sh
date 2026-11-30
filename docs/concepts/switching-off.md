@@ -16,7 +16,7 @@ The reconcile of that one repository starts within seconds of the switch. The ho
 - Whoever could see it before still sees it, and its reviews. Its settings stay editable by the same roles, and its page says `Paused` at the top.
 - Nothing starts a Job or acts on the platform for it. **Scan now** and **Start review** are hidden, and the API answers them and the review buttons (re-run, dismiss, restore) `409` with `the repository is paused`. A webhook for it is ignored and a comment command is dropped, as for a repository that is not switched on. Runs still queued for it are dropped when they come up for dispatch; a review that was already running is still posted, but never approved, as with approval turned off.
 - The bot's approvals on open merge requests and pull requests stay as they are. Nothing is posted on them.
-- **+ Add repository** doesn't list it. Adding it anyway (`POST /api/repositories`) resumes it, with its settings, except the skills, rule sets or built-in rules the call sends, which replace the old ones.
+- The **Add repository** page lists it as `paused`, with **Resume**. Switching it on with `POST /api/repositories` also resumes it, with its settings, except the skills, rule sets or built-in rules the call sends, which replace the old ones.
 - Resume is refused while its instance is being removed.
 - A library skill or a model it names can't be deleted, as for a repository that is on.
 
