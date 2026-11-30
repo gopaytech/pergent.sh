@@ -5,7 +5,7 @@ A repository is on when it is listed in the config or switched on in the [dashbo
 | Action | Who | Where | Asks first | What happens |
 |---|---|---|---|---|
 | Pause | admin, maintainer of the owner team | an admin: the switch on **Repositories**. A maintainer: **Pause** on the repository page | no | The repository stays in the list with every setting. On the next reconcile pergent.sh deletes its webhook and revokes its deploy token. Its readiness scans and setup problems are deleted. Its dismissals, comment commands, inline threads, finding fates, [code graph](code-graph.md) and review history stay. |
-| Resume | admin, maintainer of the owner team | an admin: the same switch. A maintainer: **Resume** on the **Paused** banner of the repository page, or in the picker | no | pergent.sh creates a new webhook and deploy token and queues a readiness scan. The settings, dismissals and review history are the ones from before the pause. |
+| Resume | admin, maintainer of the owner team | an admin: the same switch. A maintainer: **Resume** on the **Paused** banner of the repository page, or on the Add repository page | no | pergent.sh creates a new webhook and deploy token and queues a readiness scan. The settings, dismissals and review history are the ones from before the pause. |
 | Remove | admin, maintainer of the owner team | **Remove repository** on the Settings tab of the repository page | yes | The repository, its settings and its team links are deleted. Its webhook and deploy token are removed, and so are its dismissals, comment commands, inline threads, finding fates and [code graph](code-graph.md). It can be added again with **+ Add repository**, with every setting at its default. |
 
 The reconcile of that one repository starts within seconds of the switch. The hourly reconcile also covers every repository.
@@ -16,7 +16,7 @@ The reconcile of that one repository starts within seconds of the switch. The ho
 - Whoever could see it before still sees it, and its reviews. Its settings stay editable by the same roles, and its page says `Paused` at the top.
 - Nothing starts a Job or acts on the platform for it. **Scan now** and **Start review** are hidden, and the API answers them and the review buttons (re-run, dismiss, restore) `409` with `the repository is paused`. A webhook for it is ignored and a comment command is dropped, as for a repository that is not switched on. Runs still queued for it are dropped when they come up for dispatch; a review that was already running is still posted, but never approved, as with approval turned off.
 - The bot's approvals on open merge requests and pull requests stay as they are. Nothing is posted on them.
-- **+ Add repository** doesn't list it. Adding it anyway (`POST /api/repositories`) resumes it, with its settings.
+- **+ Add repository** doesn't list it. Adding it anyway (`POST /api/repositories`) resumes it, with its settings, except the skills, rule sets or built-in rules the call sends, which replace the old ones.
 - Resume is refused while its instance is being removed.
 - A library skill or a model it names can't be deleted, as for a repository that is on.
 

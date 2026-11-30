@@ -88,7 +88,8 @@ function ListChoice({
       {value !== null && (
         <div className="flex flex-wrap gap-x-4 gap-y-1.5 px-4 pb-2.5 text-sm">
           {names.length === 0 && <span className="text-muted-foreground">The library has none.</span>}
-          {/* The server refuses an empty choice: none is not a list. */}
+          {/* The server refuses an empty choice: none is not a list. Switch on
+              is off until one is ticked. */}
           {names.length > 0 && value.length === 0 && <span className="text-muted-foreground">Tick at least one.</span>}
           {names.map((n) => (
             <label key={n} className="flex items-center gap-2">

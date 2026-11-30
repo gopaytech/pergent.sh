@@ -58,7 +58,8 @@ export default function StartScan({ instance, project, paused }: { instance: str
       // The Security scans page and the Overview's Recent security scans
       // change too.
       for (const k of ["security-scan-list", "overview"]) void client.invalidateQueries({ queryKey: [k] });
-      navigate(scanHref(instance, project, rest, data.scan.id));
+      // Replace: Back from the new scan goes to the tab, not to this page.
+      navigate(scanHref(instance, project, rest, data.scan.id), { replace: true });
     },
     onError: refresh,
   });
@@ -236,15 +237,30 @@ function StartScope({
   const group = (title: string, domain: boolean) => {
     const cats = securityCategories.filter((c) => c.domain === domain);
     const keys = cats.map((c) => c.key);
-    // The group's name is its title alone, not its buttons' text too.
+    // The group's name is its title alone, not its buttons' text too. Each
+    // button's name says its group, as both groups have the same 2 buttons.
     return (
       <fieldset aria-label={title} className="min-w-0">
         <legend className="mb-1 flex w-full flex-wrap items-center gap-3">
           <span className="font-medium">{title}</span>
-          <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => pickAll(keys, true)}>
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="h-auto p-0"
+            aria-label={`Select all ${title}`}
+            onClick={() => pickAll(keys, true)}
+          >
             Select all
           </Button>
-          <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => pickAll(keys, false)}>
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="h-auto p-0"
+            aria-label={`Clear ${title}`}
+            onClick={() => pickAll(keys, false)}
+          >
             Clear
           </Button>
         </legend>

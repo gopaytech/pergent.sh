@@ -217,6 +217,21 @@ describe("Security", () => {
     expect(screen.queryByRole("heading", { name: "Start a security scan" })).not.toBeInTheDocument();
   });
 
+  it("Back after a start goes to the summary, not the start page", async () => {
+    const user = userEvent.setup();
+    fakeApi({ ...routes(securityView), [`POST ${sec}/scans`]: { status: 202, body: { scan: { ...securityScanRunning, id: "s9" } } } });
+    const { back } = renderApp(open);
+    await user.click(await screen.findByRole("link", { name: "Start scan" }));
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    await waitFor(() => expect(location()).toHaveTextContent("scan=s9"));
+    // The start replaced the start page in the history.
+    await act(async () => back());
+    await waitFor(() => expect(location()).not.toHaveTextContent("scan=s9"));
+    expect(location()).not.toHaveTextContent("start=1");
+    expect(location()).toHaveTextContent("tab=security");
+    expect(await screen.findByRole("region", { name: "Last scan" })).toBeInTheDocument();
+  });
+
   it("the start page lists 8 core classes and 10 domains, none ticked", async () => {
     fakeApi(routes(securityView));
     renderApp(startPage);
@@ -249,14 +264,14 @@ describe("Security", () => {
     renderApp(startPage);
     const core = await screen.findByRole("group", { name: "Core classes" });
     const domains = screen.getByRole("group", { name: "Domains" });
-    await user.click(within(core).getByRole("button", { name: "Select all" }));
+    await user.click(within(core).getByRole("button", { name: "Select all Core classes" }));
     for (const c of within(core).getAllByRole("checkbox")) expect(c).toBeChecked();
     for (const c of within(domains).getAllByRole("checkbox")) expect(c).not.toBeChecked();
-    await user.click(within(core).getByRole("button", { name: "Clear" }));
+    await user.click(within(core).getByRole("button", { name: "Clear Core classes" }));
     for (const c of within(core).getAllByRole("checkbox")) expect(c).not.toBeChecked();
     // Select all sends the group's keys in contract order: a scoped scan, not
     // a full one. Start opens the new scan, so it comes last.
-    await user.click(within(core).getByRole("button", { name: "Select all" }));
+    await user.click(within(core).getByRole("button", { name: "Select all Core classes" }));
     await user.click(startButton());
     expect(JSON.stringify(fake.find("POST", `${sec}/scans`)[0].body)).toBe(
       '{"categories":["injection","access-control","resource-file","crypto-secrets","business-logic","feature-abuse","chained","obvious"],"mode":"fresh"}',
@@ -269,9 +284,9 @@ describe("Security", () => {
     renderApp(startPage);
     const core = await screen.findByRole("group", { name: "Core classes" });
     const domains = screen.getByRole("group", { name: "Domains" });
-    await user.click(within(domains).getByRole("button", { name: "Select all" }));
+    await user.click(within(domains).getByRole("button", { name: "Select all Domains" }));
     await user.click(within(core).getByRole("checkbox", { name: "Injection" }));
-    await user.click(within(domains).getByRole("button", { name: "Clear" }));
+    await user.click(within(domains).getByRole("button", { name: "Clear Domains" }));
     for (const c of within(domains).getAllByRole("checkbox")) expect(c).not.toBeChecked();
     expect(within(core).getByRole("checkbox", { name: "Injection" })).toBeChecked();
   });

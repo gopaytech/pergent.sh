@@ -109,11 +109,14 @@ type Done = { kind: ActKind; setup: string; open: string };
 function Picker() {
   const me = useMe();
   const [instance, setInstance] = useState("");
-  // The rows done on this page, by project. They belong to one instance.
+  // The rows done on this page, by instance/project, so a result that comes
+  // back after the instance changed is never shown under the new one.
   const [done, setDone] = useState(() => new Map<string, Done>());
+  // A new instance also drops the last button's error.
   const pick = (name: string) => {
     setInstance(name);
     setDone(new Map());
+    act.reset();
   };
   const choice = me.admin ? (
     <InstanceChoice instance={instance} onChange={pick} />
@@ -126,8 +129,8 @@ function Picker() {
   const [search, setSearch] = useState("");
   // ?team=<id> (from a team's + Add repository) pre-selects the owner team.
   const [params] = useSearchParams();
-  const [ownerTeam, setOwnerTeam] = useState(/^\d+$/.test(params.get("team") ?? "") ? (params.get("team") ?? "") : "");
   // Only a team id starts the owner; the list filter value "none" does not.
+  const [ownerTeam, setOwnerTeam] = useState(/^\d+$/.test(params.get("team") ?? "") ? (params.get("team") ?? "") : "");
   const chosen = instance !== "";
   // The owner team is optional. A list that can't be read leaves the select out.
   const teams = useQuery({ queryKey: ["teams"], queryFn: () => api.get<TeamView[]>("/api/teams"), enabled: me.admin });
@@ -142,6 +145,9 @@ function Picker() {
   const noDefaults = library.isSuccess && !library.data.some((s) => s.inDefaults);
   // The review setup every Switch on sends; the defaults send nothing.
   const [setup, setSetup] = useState<Setup>(noSetup);
+  // Choose with nothing ticked is a list the server refuses: Switch on waits
+  // for a tick.
+  const emptyChoice = setup.skills?.length === 0 || setup.ruleSets?.length === 0;
   const base = me.admin
     ? `/api/admin/instances/${encodeURIComponent(instance)}/repositories`
     : `/api/repositories/available?instance=${encodeURIComponent(instance)}`;
@@ -188,14 +194,15 @@ function Picker() {
           ? ownerTeam
           : "";
   const act = useMutation({
-    // sent is the review setup on the page when the button was pressed.
-    // Claim and Resume send none: they keep the repository's own.
-    mutationFn: ({ kind, project, setup: sent }: { kind: ActKind; project: string; setup: Setup }) => {
-      if (kind === "claim") return write<RepositoryDetailView>("POST", paths.apiRepoClaim(instance, project), { team: Number(team) });
-      if (kind === "resume") return write<RepositoryDetailView>("PUT", paths.apiAdminRepo(instance, project), { enabled: true });
+    // inst and sent are the instance and the review setup on the page when
+    // the button was pressed. Claim and Resume send no setup: they keep the
+    // repository's own.
+    mutationFn: ({ kind, instance: inst, project, setup: sent }: { kind: ActKind; instance: string; project: string; setup: Setup }) => {
+      if (kind === "claim") return write<RepositoryDetailView>("POST", paths.apiRepoClaim(inst, project), { team: Number(team) });
+      if (kind === "resume") return write<RepositoryDetailView>("PUT", paths.apiAdminRepo(inst, project), { enabled: true });
       const body: SwitchOnBody = {
         project,
-        instance,
+        instance: inst,
         ...(team !== "" && { ownerTeam: Number(team) }),
         ...setupFields(sent),
       };
@@ -203,19 +210,19 @@ function Picker() {
     },
     // The page stays: the row says what happened and links to the
     // repository, under the path the server returned.
-    onSuccess: (detail, { kind, project, setup: sent }) => {
+    onSuccess: (detail, { kind, instance: inst, project, setup: sent }) => {
       client.invalidateQueries({ queryKey: ["repositories"] });
       client.invalidateQueries({ queryKey: ["available"] });
       client.invalidateQueries({ queryKey: ["my-teams"] });
       client.invalidateQueries({ queryKey: ["teams"] });
       if (team !== "") client.invalidateQueries({ queryKey: ["team", Number(team)] });
       const open = paths.repo(detail.repo.instance, detail.repo.project);
-      setDone((old) => new Map(old).set(project, { kind, setup: kind === "onboard" ? setupText(sent) : "", open }));
+      setDone((old) => new Map(old).set(`${inst}/${project}`, { kind, setup: kind === "onboard" ? setupText(sent) : "", open }));
     },
   });
   // The button of a row, or the text that says who owns it; null for none.
   const rowAction = (r: AvailableView["items"][number]) => {
-    const d = done.get(r.project);
+    const d = done.get(`${instance}/${r.project}`);
     if (d) {
       const what = d.kind === "onboard" ? `Switched on · ${d.setup}` : d.kind === "claim" ? "Claimed" : "Resumed";
       return (
@@ -233,8 +240,8 @@ function Picker() {
         variant="outline"
         size="sm"
         aria-label={`${label} ${r.project}`}
-        disabled={act.isPending || (needsTeam && team === "")}
-        onClick={() => act.mutate({ kind, project: r.project, setup })}
+        disabled={act.isPending || (needsTeam && team === "") || (kind === "onboard" && emptyChoice)}
+        onClick={() => act.mutate({ kind, instance, project: r.project, setup })}
       >
         {label}
       </Button>
@@ -260,8 +267,8 @@ function Picker() {
   };
   return (
     <Card role="region" aria-label="Add repository" className="mb-4 gap-0 overflow-hidden py-0">
-      {/* Chosen skills replace the default list, so the warning is gone. */}
-      {noDefaults && setup.skills === null && (
+      {/* Ticked skills replace the default list, so the warning goes away. */}
+      {noDefaults && !setup.skills?.length && (
         <Alert variant="warn" className="flex gap-2.5 rounded-none border-x-0 border-t-0" role="note">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span className="prose">

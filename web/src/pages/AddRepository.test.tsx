@@ -692,6 +692,9 @@ describe("Add repository: the review setup", () => {
     const skills = group(setup, "Skills");
     expect(within(skills).getByRole("radio", { name: "Default list (none)" })).toBeChecked();
     await userEvent.click(within(skills).getByRole("radio", { name: "Choose" }));
+    // Choose with nothing ticked gives no skills: the warning stays.
+    expect(within(picker).getByRole("note")).toHaveTextContent("No default skills are set");
+    await userEvent.click(within(skills).getByRole("checkbox", { name: "Skill a" }));
     expect(within(picker).queryByRole("note")).not.toBeInTheDocument();
     await userEvent.click(within(skills).getByRole("radio", { name: "Default list (none)" }));
     expect(within(picker).getByRole("note")).toHaveTextContent("No default skills are set");
@@ -720,6 +723,69 @@ describe("Add repository: the review setup", () => {
     const picker = await open();
     const setup = await setupOf(picker);
     expect(await within(setup).findByText(off)).toBeInTheDocument();
+  });
+
+  it("Choose with nothing ticked shows Tick at least one. and disables Switch on", async () => {
+    const fake = fakeApi(routes());
+    const picker = await open();
+    const setup = await setupOf(picker);
+    const button = within(picker).getByRole("button", { name: "Switch on acme/payments" });
+    expect(button).toBeEnabled();
+    const skills = group(setup, "Skills");
+    await userEvent.click(within(skills).getByRole("radio", { name: "Choose" }));
+    expect(within(skills).getByText("Tick at least one.")).toBeInTheDocument();
+    expect(button).toBeDisabled();
+    await userEvent.click(within(skills).getByRole("checkbox", { name: "Skill a" }));
+    expect(within(skills).queryByText("Tick at least one.")).not.toBeInTheDocument();
+    expect(button).toBeEnabled();
+    // The same for the rule sets.
+    const sets = group(setup, "Rule sets");
+    await userEvent.click(within(sets).getByRole("radio", { name: "Choose" }));
+    expect(within(sets).getByText("Tick at least one.")).toBeInTheDocument();
+    expect(button).toBeDisabled();
+    await userEvent.click(within(sets).getByRole("checkbox", { name: "Rule set x" }));
+    expect(button).toBeEnabled();
+    expect(fake.find("POST", "/api/repositories")).toHaveLength(0);
+  });
+
+  it("the built-in rules off line turns text-bad when a rule is chosen", async () => {
+    const off = "The jobs image can't load only the chosen built-in rules.";
+    fakeApi(routes({ off }));
+    const picker = await open();
+    const setup = await setupOf(picker);
+    expect(await within(setup).findByText(off)).not.toHaveClass("text-bad");
+    await userEvent.click(within(setup).getByRole("checkbox", { name: "Built-in rule r1" }));
+    expect(within(setup).getByText(off)).toHaveClass("text-bad");
+  });
+
+  it("a new instance drops the last error and the rows done", async () => {
+    const extra = (project: string) => ({ ...offRow(project), instance: "extra" });
+    fakeApi({
+      ...routes({ items: [offRow("acme/payments"), offRow("acme/tools")] }),
+      "GET /api/admin/instances": { body: [instanceGitLab, instanceDashboardGitLab] },
+      "GET /api/admin/instances/extra/repositories?search=": {
+        body: { items: [extra("acme/payments")], page: 1, hasMore: false, truncated: false, instanceOwner: "", builtInRulesOff: "" },
+      },
+      // acme/payments comes on; acme/tools can't be reached.
+      "POST /api/repositories": (call: { body: unknown }) => {
+        const { project } = call.body as { project: string };
+        if (project === "acme/tools") return { status: 404, body: { error: "not found" } };
+        return { status: 201, body: repoDetail({ ...repoPayments, project }) };
+      },
+    });
+    const picker = await open();
+    await userEvent.click(within(picker).getByRole("button", { name: "Switch on acme/payments" }));
+    await within(picker).findByRole("link", { name: "Open acme/payments" });
+    const tools = within(picker).getByRole("button", { name: "Switch on acme/tools" });
+    await vi.waitFor(() => expect(tools).toBeEnabled());
+    await userEvent.click(tools);
+    expect(await within(picker).findByText(/can't reach this repository now/)).toBeInTheDocument();
+    // The other instance has its own acme/payments: not switched on here.
+    await userEvent.selectOptions(within(picker).getByLabelText("Instance"), "extra");
+    expect(await within(picker).findByRole("button", { name: "Switch on acme/payments" })).toBeInTheDocument();
+    expect(within(picker).queryByText("acme/tools")).not.toBeInTheDocument();
+    expect(within(picker).queryByRole("link", { name: "Open acme/payments" })).not.toBeInTheDocument();
+    expect(within(picker).queryByText(/can't reach this repository now/)).not.toBeInTheDocument();
   });
 
   it("Claim sends no setup", async () => {
