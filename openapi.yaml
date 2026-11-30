@@ -7142,7 +7142,7 @@ components:
         continueFrom:
           type: string
           format: uuid
-          description: The scan to continue from (the Start box's `continueFrom`). Required for `continue`, and only then.
+          description: The scan to continue from (the Start scan page's `continueFrom`). Required for `continue`, and only then.
     SecurityDismissRequest:
       type: object
       required: [reason]
