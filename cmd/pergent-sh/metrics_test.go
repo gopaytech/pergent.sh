@@ -559,10 +559,11 @@ func TestSnapshotSecurity(t *testing.T) {
 	on := []settings.Effective{metricsEff("main", "acme/widgets", nil, nil)}
 	totals := store.MetricsTotals{
 		SecurityScans: []store.SecurityScanTotal{
-			{Instance: "main", Project: "acme/widgets", Status: "complete", Count: 2},
-			{Instance: "main", Project: "acme/widgets", Status: "failed", Count: 1},
-			{Instance: "main", Project: "acme/gone", Status: "partial", Count: 4},
-			{Instance: "main", Project: "acme/widgets", Status: "queued", Count: 5},
+			{Instance: "main", Project: "acme/widgets", Status: "complete", Scope: "full", Count: 2},
+			{Instance: "main", Project: "acme/widgets", Status: "complete", Scope: "scoped", Count: 3},
+			{Instance: "main", Project: "acme/widgets", Status: "failed", Scope: "full", Count: 1},
+			{Instance: "main", Project: "acme/gone", Status: "partial", Scope: "full", Count: 4},
+			{Instance: "main", Project: "acme/widgets", Status: "queued", Scope: "odd", Count: 5},
 		},
 		SecurityOpen: []store.SecurityOpenTotal{
 			{Instance: "main", Project: "acme/widgets", Severity: "high", Count: 3},
@@ -572,10 +573,11 @@ func TestSnapshotSecurity(t *testing.T) {
 	}
 	out := metricsText(t, snapshotOf(totals, on, nil))
 	for _, want := range []string{
-		`pergent_security_scans_total{platform_instance="main",repository="acme/widgets",status="complete"} 2`,
-		`pergent_security_scans_total{platform_instance="main",repository="acme/widgets",status="failed"} 1`,
-		`pergent_security_scans_total{platform_instance="main",repository="(switched off)",status="partial"} 4`,
-		`pergent_security_scans_total{platform_instance="main",repository="acme/widgets",status="(other)"} 5`,
+		`pergent_security_scans_total{platform_instance="main",repository="acme/widgets",status="complete",scope="full"} 2`,
+		`pergent_security_scans_total{platform_instance="main",repository="acme/widgets",status="complete",scope="scoped"} 3`,
+		`pergent_security_scans_total{platform_instance="main",repository="acme/widgets",status="failed",scope="full"} 1`,
+		`pergent_security_scans_total{platform_instance="main",repository="(switched off)",status="partial",scope="full"} 4`,
+		`pergent_security_scans_total{platform_instance="main",repository="acme/widgets",status="(other)",scope="(other)"} 5`,
 		`pergent_security_findings_open{platform_instance="main",repository="acme/widgets",severity="high"} 3`,
 		`pergent_security_findings_open{platform_instance="main",repository="(switched off)",severity="low"} 1`,
 		`pergent_security_findings_open{platform_instance="main",repository="acme/widgets",severity="(other)"} 2`,
