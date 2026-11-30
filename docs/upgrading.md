@@ -1,5 +1,16 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+**Scan categories and Continue.** See [Categories](concepts/security-scan.md#categories) and [Fresh and Continue](concepts/security-scan.md#fresh-and-continue).
+
+- **The default images are pergent v0.15.0**: `jobs.image` `ghcr.io/gopaytech/pergent:v0.15.0` and `jobs.security_image` `ghcr.io/gopaytech/pergent-security:v0.15.0` (was v0.14.0). pergent v0.15.0 is the first release that reads categories and a Continue prior.
+- **Migration `0057_security_scan_scope.sql`** runs at startup. Back up Postgres first, as for any migration. It only adds: 4 columns to `security_scans` (`categories`, `mode`, `continued_from`, `continue_note`), a `category` column on `security_findings`, 2 indexes and the SQL function `security_category`. It fills `category` of every finding from its `rule_id`. It drops nothing.
+- **With an older scan image, categories and Continue are off.** When `jobs.security_image` is older than v0.15.0, a start with categories or Continue is refused, and a scan that is queued when the image changes fails with the reason. Full, Fresh scans run as before.
+- **A finding is fixed only by a scan that looked at its category.** A full scan fixes every open finding it did not find. A scoped scan fixes only the open findings of its own categories. A skill change is now checked against the last full scan and the last scan of any scope.
+- **The metric `pergent_security_scans_total` has a new label `scope`** (`full` or `scoped`). Update a query that matches all its labels. A query by `status` is not affected.
+- **Rolling back:** the previous release ignores the new columns and starts only full scans. Its skill-update check compares with the last complete scan, scoped or not, and not with the last full scan. After a skill update, its first full scan may fix findings in categories that the new skill never scanned, because a scoped scan was the last complete scan.
+
 ## Upgrading to 0.27.0
 
 **A context window and a max output on every model entry.** See [Context window and max output](concepts/models.md#context-window-and-max-output).
