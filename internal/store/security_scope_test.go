@@ -295,10 +295,11 @@ func TestSecurityFindingCategory(t *testing.T) {
 	}
 }
 
-// scopeRules gives each test fingerprint a rule: A is injection, B is
-// other, C and D are client-side.
+// scopeRules gives each test fingerprint a rule: A and X are injection, B
+// is other, C and D are client-side.
 var scopeRules = map[string]string{
 	"A": "ATTACK-CLASSES.md#Injection",
+	"X": "ATTACK-CLASSES.md#Injection",
 	"B": "security-audit",
 	"C": "CLIENT-SIDE.md#XSS",
 	"D": "CLIENT-SIDE.md#Open redirect",
@@ -415,9 +416,10 @@ func TestSecurityFixedRuleScoped(t *testing.T) {
 
 // The skill baseline is the last complete full scan with a skill. A scoped
 // scan with another skill is SkillUpdated and fixes nothing, and it is not a
-// baseline: the next full scan with the new skill is SkillUpdated too. With
-// no complete full scan, the baseline is the last complete scan with a skill
-// of any scope.
+// baseline: the next full scan with the new skill is SkillUpdated too. The
+// last complete scan with a skill of any scope counts too: with no complete
+// full scan, and when a scan returns to the full scan's skill after a scoped
+// scan with another one.
 func TestSecuritySkillBaselineFull(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
@@ -457,6 +459,20 @@ func TestSecuritySkillBaselineFull(t *testing.T) {
 		}
 		if got := r.states(t, "A"); got[0] != FindingOpen {
 			t.Errorf("A = %s; want open", got[0])
+		}
+	})
+
+	t.Run("back to the full scan's skill", func(t *testing.T) {
+		r := newSecRepo(s, "acme/rollback")
+		r.run(t, scopeResult(SecurityComplete, "aaa", "A"))
+		r.runWith(t, r.scoped("injection"), scopeResult(SecurityComplete, "bbb", "X"))
+		sc := r.runWith(t, r.scoped("injection"), scopeResult(SecurityComplete, "aaa", "A"))
+		if !sc.SkillUpdated || sc.FixedCount != 0 {
+			t.Errorf("scoped scan back on skill aaa = skill updated %v, fixed %d; want true, 0", sc.SkillUpdated,
+				sc.FixedCount)
+		}
+		if got := r.states(t, "A", "X"); !slices.Equal(got, []string{FindingOpen, FindingOpen}) {
+			t.Errorf("states of A, X = %v; want open, open", got)
 		}
 	})
 }

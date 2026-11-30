@@ -219,7 +219,9 @@ const fixFindingsSQL = fixFindingsHead + fixFindingsTail
 
 // fixScopedFindingsSQL is fixFindingsSQL for a complete scoped scan: it fixes
 // only the open findings whose category is one of the scan's categories $5.
-const fixScopedFindingsSQL = fixFindingsHead + ` AND category = ANY($5::text[])` + fixFindingsTail
+// A scope never holds other; the test keeps other findings open if one did.
+const fixScopedFindingsSQL = fixFindingsHead + ` AND category = ANY($5::text[]) AND category <> 'other'` +
+	fixFindingsTail
 
 // fixFindingsHead and fixFindingsTail are the 2 fix SQLs before and after
 // the scoped scan's category test.
@@ -231,6 +233,20 @@ const fixFindingsTail = `
 		RETURNING id
 	)
 	INSERT INTO security_finding_events (finding_id, scan_id, kind, at) SELECT id, $3::uuid, 'fixed', $4 FROM fixed`
+
+// skillUpdatedSQL is whether the skill $4@$5 of the complete scan $3 differs
+// from the repository's last complete full scan with a skill, or from its
+// last complete scan with a skill of any scope. With no such scan it is
+// false.
+const skillUpdatedSQL = `WITH skilled AS (
+		SELECT number, skill_name, skill_commit, cardinality(categories) = 0 AS is_full FROM security_scans
+		WHERE ` + findingRepo + ` AND state = 'complete' AND id <> $3::uuid AND (skill_name <> '' OR skill_commit <> '')
+	), baselines AS (
+		(SELECT skill_name, skill_commit FROM skilled WHERE is_full ORDER BY number DESC LIMIT 1)
+		UNION ALL
+		(SELECT skill_name, skill_commit FROM skilled ORDER BY number DESC LIMIT 1)
+	)
+	SELECT EXISTS (SELECT 1 FROM baselines WHERE skill_name <> $4::text OR skill_commit <> $5::text)`
 
 // pruneSecuritySQL drops the SARIF and state of the repository's finished
 // scans, except the newest few and the last complete one, which the next
@@ -298,14 +314,15 @@ func jsonParam(v map[string]string) (*string, error) {
 //  2. Each finding is recorded by its fingerprint (see upsertFindingSQL); a
 //     fingerprint sent twice counts once, as first sent. NewCount counts the
 //     new and the reopened ones.
-//  3. A complete scan, full or scoped, is SkillUpdated when its baseline
-//     named another skill name or commit. The baseline is the repository's
-//     last complete full scan with a skill: a scoped scan did not look at
-//     every category. When the repository has no such full scan, the
-//     baseline is its last complete scan with a skill of any scope, so a
-//     skill change after scoped scans only is not missed, and a skill whose
-//     fingerprints may not match fixes nothing. A scan with no skill (name and commit
-//     both empty) is no change, and later scans do not compare with it.
+//  3. A complete scan, full or scoped, is SkillUpdated when its skill name
+//     or commit differs from one of 2 earlier complete scans with a skill:
+//     the repository's last full one (a scoped scan did not look at every
+//     category), and its last one of any scope. The second one catches a
+//     skill change after scoped scans only, and a return to the full scan's
+//     skill after a scoped scan with another skill. Either way the
+//     fingerprints may not match, so the scan fixes nothing. A scan with no
+//     skill (name and commit both empty) is no change, and later scans do
+//     not compare with it.
 //  4. Only a complete scan that names its skill and is not SkillUpdated
 //     fixes; FixedCount counts what it fixes. A full scan fixes the open
 //     findings it did not find, other included. A scoped scan fixes only
@@ -375,17 +392,9 @@ func (s *Store) FinishSecurityScan(ctx context.Context, id string, hash []byte, 
 	hasSkill := skillName != "" || skillCommit != ""
 	skillUpdated := false
 	if res.Status == SecurityComplete && hasSkill {
-		var lastName, lastCommit string
-		err := tx.QueryRow(ctx, `SELECT skill_name, skill_commit FROM security_scans
-			WHERE `+findingRepo+` AND state = 'complete' AND id <> $3::uuid AND (skill_name <> '' OR skill_commit <> '')
-			ORDER BY cardinality(categories) = 0 DESC, number DESC LIMIT 1`,
-			instance, project, id).Scan(&lastName, &lastCommit)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-		case err != nil:
+		if err := tx.QueryRow(ctx, skillUpdatedSQL, instance, project, id, skillName, skillCommit).
+			Scan(&skillUpdated); err != nil {
 			return false, err
-		default:
-			skillUpdated = lastName != skillName || lastCommit != skillCommit
 		}
 	}
 
