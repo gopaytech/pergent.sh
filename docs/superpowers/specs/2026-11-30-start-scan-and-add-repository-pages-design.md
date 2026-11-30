@@ -63,6 +63,10 @@ The user chose A.
 - After a start (202, body `{scan}`), go to `?tab=security&scan=<scan.id>`. A 409 shows the error on the page
   with a link to the running scan.
 - Cancel goes back to `?tab=security`.
+- "Select all" ticks the group's keys and sends them: all 18 ticked is a scoped scan of 18 keys. A full scan is
+  still none ticked.
+- The page shows the reason and a link back, with no form, when the person may not start (not a maintainer or
+  admin, a scan queued or running, the repository paused, `startOff`, not `canStart`).
 
 ### 2. Add repository page
 
@@ -71,8 +75,10 @@ The user chose A.
 - `/repos` keeps the list, the no-owner warning and **+ Add repository**, now a link.
 - The page: back link to Repositories, header "Add repository", then the Picker as it is today (default-skills
   warning, Instance, Owner team, search, rows, Load more), plus section 3.
-- **Switch on** stays on the page. The row changes to `Switched on · Open` (link to the repository). Claim and
-  Resume do the same. The person can switch on several repositories in a row.
+- **Switch on** stays on the page. The row changes to `Switched on · <setup> · Open` (link to the repository),
+  where `<setup>` is `defaults` or what was sent, for example `2 skills, 1 rule set`. Claim and Resume stay on the
+  page too, with `Claimed · Open` and `Resumed · Open`. The person can switch on several repositories in a row.
+- No sidebar item: the way in is **+ Add repository** on Repositories and on a team page.
 
 ### 3. Review setup (optional)
 
@@ -88,7 +94,11 @@ Built-in rules  [ ] r1  [ ] r2 ...
 
 - Data: `GET /api/skills`, `GET /api/rule-sets` and `GET /api/built-in-rules`, the same reads the Settings tab uses.
 - When nothing differs from the defaults, Switch on sends no setup fields: the request is the same as today.
-- When no default skills are set, the warning stays and says: choose skills below, or set the default skills.
+- Rule sets keep the library's order. The order is changed later on the Settings tab.
+- Built-in rules show the `builtInRulesOff` line when the server gives one, the same as the Settings tab.
+- With no default skills set, the section is open, and the "No default skills are set" warning shows until skills
+  are chosen. It comes back when skills go back to "Default list". With default skills set, the section is folded
+  with one line, for example `Default: 3 skills, 1 rule set`.
 
 ### 4. Server: `POST /api/repositories`
 
@@ -99,8 +109,16 @@ Built-in rules  [ ] r1  [ ] r2 ...
 - The values are saved in the same transaction as the new or resumed row. If the save fails, the repository is not
   switched on.
 - A maintainer may send all 3 (the Settings tab allows a maintainer all 3).
+- `skills` also runs the Settings tab's `checkSkillBudget`: a list too big for a review refuses the Switch on
+  with the same message.
+- On an admin's Switch on that resumes a paused repository, the fields sent replace its old values. Fields not
+  sent keep them.
 - The `repository_on` and `repository_resumed` audit entries name the setup when one was sent.
 - `openapi.yaml` and the onboarding docs describe the 3 fields.
+
+## Delivery
+
+One pergent.sh PR. pergent does not change. No release until the user asks (it would be 0.29.0).
 
 ## Left to the builder
 
