@@ -1,6 +1,6 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.29.0
 
 **Start scan and Add repository are pages.** See [The Start scan page](concepts/security-scan.md#the-start-scan-page).
 
