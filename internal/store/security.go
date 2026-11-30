@@ -117,14 +117,19 @@ const securityColumns = `id::text, run_id::text, number, instance, project, proj
 	mode, COALESCE(continued_from::text, ''), continue_note,
 	COALESCE((SELECT c.number FROM security_scans c WHERE c.id = security_scans.continued_from), 0)`
 
-func scanSecurity(row pgx.Row) (SecurityScan, error) {
-	var sc SecurityScan
-	err := row.Scan(&sc.ID, &sc.RunID, &sc.Number, &sc.Instance, &sc.Project, &sc.ProjectID, &sc.Branch, &sc.Commit,
+// securityDest are the fields of sc that securityColumns scan into, in order.
+func securityDest(sc *SecurityScan) []any {
+	return []any{&sc.ID, &sc.RunID, &sc.Number, &sc.Instance, &sc.Project, &sc.ProjectID, &sc.Branch, &sc.Commit,
 		&sc.State, &sc.Reason, &sc.StartedBy, &sc.PastQuota, &sc.QueuedAt, &sc.StartedAt, &sc.FinishedAt, &sc.Deadline,
 		&sc.CancelRequestedAt, &sc.JobName, &sc.Provider, &sc.Model, &sc.EntryName, &sc.MaxSteps, &sc.SubagentMaxSteps,
 		&sc.TimeoutSeconds, &sc.TokenBudget, &sc.SkillName, &sc.SkillCommit, &sc.SkillUpdated, &sc.CoverageDone,
 		&sc.CoveragePlanned, &sc.UsageSource, &sc.NewCount, &sc.FixedCount, &sc.HasSARIF, &sc.Categories, &sc.Mode,
-		&sc.ContinuedFrom, &sc.ContinueNote, &sc.ContinuedFromNumber)
+		&sc.ContinuedFrom, &sc.ContinueNote, &sc.ContinuedFromNumber}
+}
+
+func scanSecurity(row pgx.Row) (SecurityScan, error) {
+	var sc SecurityScan
+	err := row.Scan(securityDest(&sc)...)
 	return sc, err
 }
 
@@ -397,6 +402,77 @@ func (s *Store) SecurityScans(ctx context.Context, instance, project string, lim
 	}
 	return s.querySecurityScans(ctx, `SELECT `+securityColumns+` FROM security_scans
 		WHERE instance = $1 AND lower(project) = lower($2) ORDER BY number DESC LIMIT $3`, instance, project, limit)
+}
+
+// SecurityScanFilter selects the scans SecurityScanList lists, of the
+// projects Visible lets be read.
+type SecurityScanFilter struct {
+	Visible Visibility
+	// State, when not "", keeps only the scans in that state.
+	State string
+	// Since, when not zero, leaves out the scans queued before it.
+	Since time.Time
+	// After, when not nil, starts the page after that scan; After.At is its
+	// queued_at.
+	After *ReviewCursor
+	Limit int
+}
+
+// SecurityScanListRow is one scan of SecurityScanList, with the open
+// findings whose last scan it is.
+type SecurityScanListRow struct {
+	Scan SecurityScan
+	Open SecurityCounts
+}
+
+// securityScanListSQL lists the scans of every repository, newest first,
+// through security_scans_queued_idx: those queued since $1, before the
+// cursor $2/$3, in the state $4 ("" for any), at most $5 of them. visible is
+// from visibleCondOn with n = 6, on the scan's own columns: the hidden run of
+// a scan has no repository, so it never decides what is visible. The open
+// findings are counted through security_findings_last_scan_idx.
+func securityScanListSQL(visible string) string {
+	return `SELECT ` + securityColumns + `, o.critical, o.high, o.medium, o.low, o.needs_validation
+	FROM security_scans CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
+			count(*) FILTER (WHERE f.severity = 'high') AS high, count(*) FILTER (WHERE f.severity = 'medium') AS medium,
+			count(*) FILTER (WHERE f.severity = 'low') AS low, count(*) FILTER (WHERE f.needs_validation) AS needs_validation
+		FROM security_findings f WHERE f.last_scan_id = security_scans.id AND f.state = 'open') o
+	WHERE security_scans.queued_at >= $1::timestamptz
+	  AND ($2::timestamptz IS NULL OR (security_scans.queued_at, security_scans.id) < ($2::timestamptz, $3::uuid))
+	  AND ($4::text = '' OR security_scans.state = $4::text)` + visible + `
+	ORDER BY security_scans.queued_at DESC, security_scans.id DESC
+	LIMIT $5`
+}
+
+// SecurityScanList returns the scans of the projects f.Visible lets be read,
+// newest first (by queued_at, ties by ID, descending), at most f.Limit of
+// them. A scan is read only when its own instance, path and project ID are
+// those of one visible project together, as a review is.
+func (s *Store) SecurityScanList(ctx context.Context, f SecurityScanFilter) ([]SecurityScanListRow, error) {
+	if f.Visible.none() || f.Limit <= 0 {
+		return nil, nil
+	}
+	var afterAt *time.Time
+	afterID := zeroUUID
+	if f.After != nil {
+		if !validUUID(f.After.ID) {
+			return nil, errors.New("store: malformed security scan cursor")
+		}
+		afterAt, afterID = &f.After.At, f.After.ID
+	}
+	cond, args := visibleCondOn(f.Visible, 6, "security_scans.instance", "security_scans.project",
+		"security_scans.project_id")
+	rows, err := s.pool.Query(ctx, securityScanListSQL(cond),
+		append([]any{f.Since, afterAt, afterID, f.State, f.Limit}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SecurityScanListRow, error) {
+		var r SecurityScanListRow
+		err := row.Scan(append(securityDest(&r.Scan),
+			&r.Open.Critical, &r.Open.High, &r.Open.Medium, &r.Open.Low, &r.Open.NeedsValidation)...)
+		return r, err
+	})
 }
 
 // RequestSecurityCancel asks a scan to stop at now. A running scan records

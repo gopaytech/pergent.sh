@@ -88,6 +88,12 @@ const zeroUUID = "00000000-0000-0000-0000-000000000000"
 // before it, each matched apart, show nothing more; they let the
 // per-project indexes serve the query.
 func visibleCond(v Visibility, n int) (string, []any) {
+	return visibleCondOn(v, n, "r.instance", "r.project_path", "r.project_id")
+}
+
+// visibleCondOn is visibleCond for rows whose instance, path and project ID
+// are the columns instanceCol, pathCol and idCol.
+func visibleCondOn(v Visibility, n int, instanceCol, pathCol, idCol string) (string, []any) {
 	if v.All {
 		return "", nil
 	}
@@ -100,10 +106,10 @@ func visibleCond(v Visibility, n int) (string, []any) {
 		instances, paths, ids = append(instances, p.Instance), append(paths, path), append(ids, p.ID)
 		keys = append(keys, p.Instance+"\n"+path+"\n"+strconv.FormatInt(p.ID, 10))
 	}
-	return fmt.Sprintf(` AND r.instance = ANY($%d::text[]) AND lower(r.project_path) = ANY($%d::text[])
-	  AND r.project_id = ANY($%d::bigint[])
-	  AND (r.instance || E'\n' || lower(r.project_path) || E'\n' || r.project_id::text) = ANY($%d::text[])`,
-		n, n+1, n+2, n+3), []any{instances, paths, ids, keys}
+	return fmt.Sprintf(` AND %[5]s = ANY($%[1]d::text[]) AND lower(%[6]s) = ANY($%[2]d::text[])
+	  AND %[7]s = ANY($%[3]d::bigint[])
+	  AND (%[5]s || E'\n' || lower(%[6]s) || E'\n' || %[7]s::text) = ANY($%[4]d::text[])`,
+		n, n+1, n+2, n+3, instanceCol, pathCol, idCol), []any{instances, paths, ids, keys}
 }
 
 // outcomeSQL is run r's outcome: the recorded decision's once it is

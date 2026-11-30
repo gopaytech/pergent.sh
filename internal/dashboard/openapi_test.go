@@ -906,6 +906,8 @@ var openAPISchemas = map[string]schemaType{
 	"SecurityScanView":        outputSchema(SecurityScanView{}),
 	"SecurityCoverageView":    outputSchema(SecurityCoverageView{}),
 	"SecurityScansView":       outputSchema(SecurityScansView{}),
+	"SecurityScanListItem":    outputSchema(SecurityScanListItem{}),
+	"SecurityScanListView":    outputSchema(SecurityScanListView{}),
 	"SecurityScanDetailView":  outputSchema(SecurityScanDetailView{}),
 	"SecurityFindingRowView":  outputSchema(SecurityFindingRowView{}),
 	"SecurityFindingsView":    outputSchema(SecurityFindingsView{}),

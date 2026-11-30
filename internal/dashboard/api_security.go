@@ -55,7 +55,12 @@ const (
 	msgBadSecurityTimeout  = "the scan timeout must be from 600 to 21600 seconds (10 minutes to 6 hours)"
 	msgEmptyScanChain      = "a scan chain needs an entry: reset it to use the repository's model chain"
 	msgNeedsRoleSecurity   = msgNeedsRoleReview
+	msgBadScanListState    = "state must be queued, running, complete, partial or failed"
 )
+
+// securityScanStates are the states the list across repositories filters by.
+var securityScanStates = map[string]bool{store.SecurityQueued: true, store.SecurityRunning: true,
+	store.SecurityComplete: true, store.SecurityPartial: true, store.SecurityFailed: true}
 
 // securityPath is one route under .../security: Kind is "" (the tab),
 // "findings", "scans", "settings" or "chain"; ID is a finding's number or a
@@ -268,6 +273,11 @@ func (d *Dashboard) scanUsage(ctx context.Context, scans ...*store.SecurityScan)
 	return d.Store.RunUsages(ctx, ids)
 }
 
+func securityCountsView(c store.SecurityCounts) SecurityCountsView {
+	return SecurityCountsView{Critical: c.Critical, High: c.High, Medium: c.Medium, Low: c.Low,
+		NeedsValidation: c.NeedsValidation}
+}
+
 func securityFindingRow(f store.SecurityFinding) SecurityFindingRowView {
 	return SecurityFindingRowView{ID: f.ID, State: f.State, Severity: f.Severity, RuleID: f.RuleID, CWE: f.CWE,
 		Title: f.Title, File: f.File, StartLine: f.StartLine, NeedsValidation: f.NeedsValidation,
@@ -359,8 +369,7 @@ func (d *Dashboard) securityTab(w http.ResponseWriter, r *http.Request, se Sessi
 	manage := se.Role(repo.Instance, repo.Project) >= RoleMaintainer
 	view := SecurityView{
 		CanStart: manage && !repo.Paused && running == nil && off == "", StartOff: off, CanManage: manage,
-		Counts: SecurityCountsView{Critical: counts.Critical, High: counts.High, Medium: counts.Medium, Low: counts.Low,
-			NeedsValidation: counts.NeedsValidation},
+		Counts: securityCountsView(counts),
 		Start: SecurityStartView{Model: model, MaxSteps: orDefault(set.MaxSteps, security.DefaultMaxSteps),
 			SubagentMaxSteps:  orDefault(set.SubagentMaxSteps, security.DefaultSubagentMaxSteps),
 			StepsFromSkill:    set.MaxSteps == nil && set.SubagentMaxSteps == nil,
@@ -621,6 +630,81 @@ func (d *Dashboard) securityScanList(w http.ResponseWriter, r *http.Request, rep
 		view.Scans = append(view.Scans, securityScanView(sc, usage))
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// --- GET /api/security-scans ---
+
+// securityScansAcross lists the scans of every repository the session sees,
+// by the Reviews list's rule (listVisibility), newest first, a page at a
+// time.
+func (d *Dashboard) securityScansAcross(w http.ResponseWriter, r *http.Request) {
+	ctx, se := r.Context(), session(r)
+	q := r.URL.Query()
+	state := q.Get("state")
+	if state != "" && !securityScanStates[state] {
+		writeError(w, http.StatusBadRequest, msgBadScanListState)
+		return
+	}
+	days, ok := parseDays(r, defaultReviewDays, maxReviewDays)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "days must be a number from 1 to 365")
+		return
+	}
+	vis, bad, err := d.listVisibility(ctx, se, q)
+	if err != nil {
+		d.failed(w, r, "narrowing the security scans", err)
+		return
+	}
+	if bad != "" {
+		writeError(w, http.StatusBadRequest, bad)
+		return
+	}
+	// One more than a page tells whether there is a next one.
+	filter := store.SecurityScanFilter{Visible: vis, State: state, Since: d.now().Add(-time.Duration(days) * day),
+		Limit: reviewPageSize + 1}
+	if c := q.Get("cursor"); c != "" {
+		cur, ok := decodeCursor(c)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "malformed cursor")
+			return
+		}
+		filter.After = cur
+	}
+	rows, err := d.Store.SecurityScanList(ctx, filter)
+	if err != nil {
+		d.failed(w, r, "listing security scans", err)
+		return
+	}
+	var view SecurityScanListView
+	if len(rows) > reviewPageSize {
+		rows = rows[:reviewPageSize]
+		last := rows[len(rows)-1].Scan
+		view.NextCursor = encodeCursorAt(last.QueuedAt, last.ID)
+	}
+	if view.Items, err = d.scanListItems(ctx, rows); err != nil {
+		d.failed(w, r, "reading the security scans' usage", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// scanListItems are rows as the list across repositories shows them, with
+// their tokens; [] for none.
+func (d *Dashboard) scanListItems(ctx context.Context, rows []store.SecurityScanListRow) ([]SecurityScanListItem, error) {
+	ptrs := make([]*store.SecurityScan, len(rows))
+	for i := range rows {
+		ptrs[i] = &rows[i].Scan
+	}
+	usage, err := d.scanUsage(ctx, ptrs...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SecurityScanListItem, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, SecurityScanListItem{Instance: row.Scan.Instance, Project: row.Scan.Project,
+			Scan: securityScanView(row.Scan, usage), Open: securityCountsView(row.Open)})
+	}
+	return out, nil
 }
 
 // repoScan is the scan id of repo; ok is false when it answered: 404 for a

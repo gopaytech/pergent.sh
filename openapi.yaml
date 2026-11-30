@@ -1018,11 +1018,12 @@ paths:
       tags: [Overview and reviews]
       summary: Numbers and recent reviews
       description: |
-        Numbers over the runs started in the last `days` and the 10 most
-        recently updated reviews of the last 90 days. A repository's setup
-        problems are in its own `attention`. `setup` is the setup checklist for
-        admins only, and null once all four items are done (and for everyone
-        else).
+        Numbers over the runs started in the last `days`, the 10 most
+        recently updated reviews of the last 90 days, and the 5 newest
+        security scans the session can see, of any age. The numbers count
+        reviews only. A repository's setup problems are in its own
+        `attention`. `setup` is the setup checklist for admins only, and null
+        once all four items are done (and for everyone else).
       x-pergent-access: session
       security:
         - sessionCookie: []
@@ -1093,6 +1094,65 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReviewListView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/security-scans:
+    get:
+      operationId: listSecurityScansAcross
+      tags: [Overview and reviews]
+      summary: List the security scans of every repository
+      description: |
+        The security scans of every repository the session can see, by the
+        rule of the reviews list (a scan's own instance, path and project ID),
+        newest first, 50 at most. `project`, `instance` and `team` narrow it as
+        they narrow the reviews list. `nextCursor`, when not empty, is passed
+        as `cursor` for the next page.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: state
+          in: query
+          description: |
+            Keep the scans in this state. 400 (`state must be queued, running,
+            complete, partial or failed`) for any other value.
+          schema:
+            type: string
+            enum: [queued, running, complete, partial, failed]
+        - name: project
+          in: query
+          description: Keep one repository (a path, on `instance` when that is given, else on any).
+          schema: {type: string}
+        - name: instance
+          in: query
+          schema: {type: string}
+        - name: team
+          in: query
+          description: |
+            Keep the repositories a team owns (its id), or `none` for those
+            with no owner. It only narrows what the session can already see.
+            400 when it is neither, or the team does not exist.
+          schema: {type: string, pattern: '^([0-9]+|none)$'}
+        - name: days
+          in: query
+          description: Leave out scans queued longer ago.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 365
+            default: 90
+        - name: cursor
+          in: query
+          description: A `nextCursor` of an earlier answer.
+          schema: {type: string}
+      responses:
+        '200':
+          description: One page of scans.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SecurityScanListView'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -8297,12 +8357,17 @@ components:
     OverviewView:
       description: Body of GET /api/overview.
       type: object
-      required: [stats, recent, setup]
+      required: [stats, recent, recentScans, setup]
       properties:
         stats: {$ref: '#/components/schemas/StatsView'}
         recent:
           type: array
           items: {$ref: '#/components/schemas/ReviewSummary'}
+        recentScans:
+          type: array
+          maxItems: 5
+          description: The 5 newest security scans the session can see, of any age, newest first.
+          items: {$ref: '#/components/schemas/SecurityScanListItem'}
         setup:
           oneOf:
           - $ref: '#/components/schemas/SetupView'
@@ -9099,6 +9164,32 @@ components:
           type: array
           maxItems: 100
           items: {$ref: '#/components/schemas/SecurityScanView'}
+    SecurityScanListItem:
+      description: One scan of the list across repositories.
+      type: object
+      required: [instance, project, scan, open]
+      properties:
+        instance: {type: string}
+        project:
+          type: string
+          description: The repository's path, as the scan was queued with it.
+        scan: {$ref: '#/components/schemas/SecurityScanView'}
+        open:
+          allOf:
+            - $ref: '#/components/schemas/SecurityCountsView'
+          description: The open findings whose last scan is this one.
+    SecurityScanListView:
+      description: One page of scans across repositories.
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/SecurityScanListItem'}
+        nextCursor:
+          type: string
+          description: 'Not "" when there is a next page: pass it as cursor.'
     SecurityScanDetailView:
       description: A scan's page.
       type: object

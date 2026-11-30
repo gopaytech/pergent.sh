@@ -67,13 +67,14 @@ const (
 
 // OverviewView is GET /api/overview?days=7 (days 1 to 90, default 7):
 // numbers over the runs started in the last days, the 10 most recently
-// updated reviews of the last 90 days. Setup is the setup checklist, for
-// admins only, and null once all four items are done (and for everyone
-// else).
+// updated reviews of the last 90 days, and the 5 newest security scans of
+// any age. Setup is the setup checklist, for admins only, and null once all
+// four items are done (and for everyone else).
 type OverviewView struct {
-	Stats  StatsView       `json:"stats"`
-	Recent []ReviewSummary `json:"recent"`
-	Setup  *SetupView      `json:"setup"`
+	Stats       StatsView              `json:"stats"`
+	Recent      []ReviewSummary        `json:"recent"`
+	RecentScans []SecurityScanListItem `json:"recentScans"`
+	Setup       *SetupView             `json:"setup"`
 }
 
 // SetupView is what an admin still has to set up, one item each: an LLM
@@ -2309,6 +2310,27 @@ type SecurityCoverageView struct {
 // first.
 type SecurityScansView struct {
 	Scans []SecurityScanView `json:"scans"`
+}
+
+// SecurityScanListItem is one scan of the list across repositories: its
+// repository, the scan, and the open findings whose last scan it is.
+type SecurityScanListItem struct {
+	Instance string             `json:"instance"`
+	Project  string             `json:"project"`
+	Scan     SecurityScanView   `json:"scan"`
+	Open     SecurityCountsView `json:"open"`
+}
+
+// SecurityScanListView is GET
+// /api/security-scans?state=&instance=&project=&days=&team=&cursor=: 50
+// scans at most, of every repository the session sees, newest first. state,
+// project (a path, on instance when that is given, else on any) and team
+// filter as on the Reviews list; days (1 to 365, default 90) leaves out
+// scans queued longer ago. nextCursor, when not "", is passed as cursor for
+// the next page.
+type SecurityScanListView struct {
+	Items      []SecurityScanListItem `json:"items"`
+	NextCursor string                 `json:"nextCursor"`
 }
 
 // SecurityScanDetailView is GET .../security/scans/{id}: the scan, the

@@ -506,3 +506,103 @@ func TestSecurityFinishContinueNote(t *testing.T) {
 		})
 	}
 }
+
+// The list of every repository's scans is newest first, and holds only the
+// scans of the visible projects, by instance, path and ID together. State,
+// Since and After narrow it. Open counts, by severity, the open findings
+// whose last scan is the row.
+func TestSecurityScanList(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	api, web := newSecRepo(s, "acme/api"), newSecRepo(s, "acme/web")
+	webReq := scanRequest("main", "acme/web")
+	webReq.ProjectID = 8
+
+	mixed := secResult(SecurityComplete, "aaa", "f1", "f2", "f3", "f4")
+	mixed.Findings[0].Severity = "critical"
+	mixed.Findings[2].Severity, mixed.Findings[2].NeedsValidation = "medium", true
+	mixed.Findings[3].Severity = "low"
+	first := api.run(t, mixed)
+	// f1 is found again: its last scan is now the second one.
+	second := api.run(t, secResult(SecurityPartial, "aaa", "f1"))
+	other := web.runWith(t, webReq, secResult(SecurityComplete, "aaa", "w1"))
+	// A dismissed finding is not open.
+	api.dismiss(t, api.findings(t)["f4"].ID)
+	for i, sc := range []SecurityScan{first, second, other} {
+		if _, err := s.pool.Exec(ctx, `UPDATE security_scans SET queued_at = $2 WHERE id = $1::uuid`, sc.ID,
+			t0.Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ids := func(rows []SecurityScanListRow) []string {
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.Scan.ID)
+		}
+		return out
+	}
+	apiOnly := Visibility{Projects: []VisibleProject{{Instance: "main", Path: "acme/api", ID: 7}}}
+	all := Visibility{All: true}
+	for _, c := range []struct {
+		name string
+		f    SecurityScanFilter
+		want []string
+	}{
+		{"all", SecurityScanFilter{Visible: all, Limit: 10}, []string{other.ID, second.ID, first.ID}},
+		{"one repository", SecurityScanFilter{Visible: apiOnly, Limit: 10}, []string{second.ID, first.ID}},
+		{"the path in another case", SecurityScanFilter{Visible: Visibility{Projects: []VisibleProject{
+			{Instance: "main", Path: "ACME/Api", ID: 7}}}, Limit: 10}, []string{second.ID, first.ID}},
+		{"the other repository", SecurityScanFilter{Visible: Visibility{Projects: []VisibleProject{
+			{Instance: "main", Path: "acme/web", ID: 8}}}, Limit: 10}, []string{other.ID}},
+		{"the same path, another ID", SecurityScanFilter{Visible: Visibility{Projects: []VisibleProject{
+			{Instance: "main", Path: "acme/api", ID: 99}}}, Limit: 10}, nil},
+		{"the same path and ID, another instance", SecurityScanFilter{Visible: Visibility{Projects: []VisibleProject{
+			{Instance: "gh", Path: "acme/api", ID: 7}}}, Limit: 10}, nil},
+		{"the ID of one, the path of the other", SecurityScanFilter{Visible: Visibility{Projects: []VisibleProject{
+			{Instance: "main", Path: "acme/api", ID: 8}}}, Limit: 10}, nil},
+		{"nothing visible", SecurityScanFilter{Limit: 10}, nil},
+		{"partial", SecurityScanFilter{Visible: all, State: SecurityPartial, Limit: 10}, []string{second.ID}},
+		{"complete, one repository", SecurityScanFilter{Visible: apiOnly, State: SecurityComplete, Limit: 10},
+			[]string{first.ID}},
+		{"since", SecurityScanFilter{Visible: all, Since: t0.Add(30 * time.Minute), Limit: 10},
+			[]string{other.ID, second.ID}},
+		{"after", SecurityScanFilter{Visible: all, After: &ReviewCursor{At: t0.Add(time.Hour), ID: second.ID}, Limit: 10},
+			[]string{first.ID}},
+		{"limit", SecurityScanFilter{Visible: all, Limit: 1}, []string{other.ID}},
+		{"no limit", SecurityScanFilter{Visible: all}, nil},
+	} {
+		rows, err := s.SecurityScanList(ctx, c.f)
+		if err != nil {
+			t.Fatalf("%s: SecurityScanList: %v", c.name, err)
+		}
+		if got := ids(rows); !slices.Equal(got, c.want) {
+			t.Errorf("%s: scans = %v; want %v", c.name, got, c.want)
+		}
+	}
+	if _, err := s.SecurityScanList(ctx, SecurityScanFilter{Visible: all, After: &ReviewCursor{At: t0, ID: "x"},
+		Limit: 10}); err == nil {
+		t.Error("a malformed cursor is not an error")
+	}
+
+	rows, err := s.SecurityScanList(ctx, SecurityScanFilter{Visible: all, Limit: 10})
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("SecurityScanList = %d rows, %v; want 3", len(rows), err)
+	}
+	for _, c := range []struct {
+		row  SecurityScanListRow
+		want SecurityCounts
+	}{
+		{rows[0], SecurityCounts{High: 1}},
+		{rows[1], SecurityCounts{Critical: 1}},
+		{rows[2], SecurityCounts{High: 1, Medium: 1, NeedsValidation: 1}},
+	} {
+		if c.row.Open != c.want {
+			t.Errorf("scan %s %d: open = %+v; want %+v", c.row.Scan.Project, c.row.Scan.Number, c.row.Open, c.want)
+		}
+	}
+	if r := rows[2].Scan; r.ID != first.ID || r.Instance != "main" || r.Project != "acme/api" || r.ProjectID != 7 ||
+		r.State != SecurityComplete || !r.QueuedAt.Equal(t0) {
+		t.Errorf("first scan = %+v", r)
+	}
+}

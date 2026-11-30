@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -36,6 +37,8 @@ const (
 	// recentDays days.
 	recentReviews = 10
 	recentDays    = 90
+	// recentScans is how many security scans the overview lists, of any age.
+	recentScans = 5
 
 	defaultDays       = 7
 	maxOverviewDays   = 90
@@ -68,6 +71,7 @@ func (d *Dashboard) readRoutes(mux *http.ServeMux) {
 	get("/api/overview", d.overview)
 	get("/api/reviews", d.reviews)
 	get("/api/reviews/{instance}/{rest...}", d.review)
+	get("/api/security-scans", d.securityScansAcross)
 	get("/api/runs/{id}", d.run)
 	get("/api/runs/{id}/log", d.runLog)
 	get("/api/runs/{id}/diagnostics", d.runDiagnostics)
@@ -285,6 +289,15 @@ func (d *Dashboard) overview(w http.ResponseWriter, r *http.Request) {
 	for _, run := range recent {
 		view.Recent = append(view.Recent, d.summary(run, judge(run)))
 	}
+	scans, err := d.Store.SecurityScanList(ctx, store.SecurityScanFilter{Visible: vis, Limit: recentScans})
+	if err != nil {
+		d.failed(w, r, "listing recent security scans", err)
+		return
+	}
+	if view.RecentScans, err = d.scanListItems(ctx, scans); err != nil {
+		d.failed(w, r, "reading the security scans' usage", err)
+		return
+	}
 	if se.Admin {
 		if view.Setup, err = d.setup(ctx); err != nil {
 			d.failed(w, r, "reading the setup checklist", err)
@@ -362,43 +375,18 @@ func (d *Dashboard) reviews(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "days must be a number from 1 to 365")
 		return
 	}
+	vis, bad, err := d.listVisibility(ctx, se, q)
+	if err != nil {
+		d.failed(w, r, "narrowing the reviews", err)
+		return
+	}
+	if bad != "" {
+		writeError(w, http.StatusBadRequest, bad)
+		return
+	}
 	// One more than a page tells whether there is a next one.
-	filter := store.ReviewFilter{Visible: visibility(se), Outcome: outcome,
+	filter := store.ReviewFilter{Visible: vis, Outcome: outcome,
 		Since: d.now().Add(-time.Duration(days) * day), Limit: reviewPageSize + 1}
-	if p := q.Get("project"); p != "" {
-		v, err := d.projectVisibility(ctx, se, q.Get("instance"), p)
-		if err != nil {
-			d.failed(w, r, "listing projects", err)
-			return
-		}
-		filter.Visible = v
-	}
-	if t := q.Get("team"); t != "" {
-		// owner is nil for "none": repositories with no owner team.
-		var owner *int64
-		if t != teamNone {
-			n, err := strconv.ParseUint(t, 10, 63)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, msgTeamFilter)
-				return
-			}
-			id := int64(n)
-			if _, found, err := d.Store.Team(ctx, id); err != nil {
-				d.failed(w, r, "loading a team", err)
-				return
-			} else if !found {
-				writeError(w, http.StatusBadRequest, msgNoTeam)
-				return
-			}
-			owner = &id
-		}
-		v, err := d.narrowToTeam(ctx, filter.Visible, owner)
-		if err != nil {
-			d.failed(w, r, "listing repository owners", err)
-			return
-		}
-		filter.Visible = v
-	}
 	if c := q.Get("cursor"); c != "" {
 		cur, ok := decodeCursor(c)
 		if !ok {
@@ -421,6 +409,44 @@ func (d *Dashboard) reviews(w http.ResponseWriter, r *http.Request) {
 		view.Items = append(view.Items, d.summary(run, judge(run)))
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// listVisibility is what a list across repositories shows the session: what
+// it may read, narrowed by the query's project (on instance, or on any when
+// instance is "") and team (an ID, or "none" for repositories with no owner
+// team). bad, when not "", is the text of a 400 for a malformed or unknown
+// team. The Reviews and Security scans lists both read it, so they show the
+// same repositories.
+func (d *Dashboard) listVisibility(ctx context.Context, se Session, q url.Values) (v store.Visibility, bad string, err error) {
+	v = visibility(se)
+	if p := q.Get("project"); p != "" {
+		if v, err = d.projectVisibility(ctx, se, q.Get("instance"), p); err != nil {
+			return store.Visibility{}, "", fmt.Errorf("listing projects: %w", err)
+		}
+	}
+	t := q.Get("team")
+	if t == "" {
+		return v, "", nil
+	}
+	// owner is nil for "none": repositories with no owner team.
+	var owner *int64
+	if t != teamNone {
+		n, err := strconv.ParseUint(t, 10, 63)
+		if err != nil {
+			return store.Visibility{}, msgTeamFilter, nil
+		}
+		id := int64(n)
+		if _, found, err := d.Store.Team(ctx, id); err != nil {
+			return store.Visibility{}, "", fmt.Errorf("loading a team: %w", err)
+		} else if !found {
+			return store.Visibility{}, msgNoTeam, nil
+		}
+		owner = &id
+	}
+	if v, err = d.narrowToTeam(ctx, v, owner); err != nil {
+		return store.Visibility{}, "", fmt.Errorf("listing repository owners: %w", err)
+	}
+	return v, "", nil
 }
 
 // projectVisibility is what the session may read of the runs of project
