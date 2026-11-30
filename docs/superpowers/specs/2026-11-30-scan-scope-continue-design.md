@@ -71,13 +71,14 @@ A finding's **rule** is already its ledger unit's attack class, written `FILE.md
 
 **The Start scan box** gets:
 - **Categories:** one checkbox per category, none ticked by default. None ticked means a **full** scan.
-- **Mode:** **Continue** or **Fresh**. Continue builds on the **newest partial or complete scan that still has its state** (the last 10 scans keep it). It is the default when that scan is the newest scan and is partial. When no such scan exists, only Fresh is offered.
+- **Mode:** **Continue** or **Fresh**. Continue builds on the **newest partial or complete scan that still has its state** (the last 10 scans keep it). It is the default when that scan is the newest scan and is partial. After a complete scan, Fresh is the default and Continue is still offered, as a cheap re-check after a small change. When no such scan exists, only Fresh is offered. Continue may build on a scan that was itself a Continue, with no limit on the chain: each run's state holds everything before it.
 
 **The scan row** stores `categories` (empty = full), `mode` (`fresh` or `continue`) and `continued_from` (the scan id, or null).
 
 **The prior file** (`security.BuildPrior`, read by pergent `internal/scan/prior.go`):
 - **Fresh:** the same as today: the last complete scan's state and the dismissed findings. The skill hunts every unit again; covered units only set the order. The prior `findings.json` is kept on purpose: the model writes the fingerprints, and the prior findings are what keep a fingerprint the same from one scan to the next. Without them a full scan could give an old finding a new fingerprint, mark the old one fixed and open a copy.
-- **Continue:** the dismissed findings, the `continued_from` scan's state (`findings.json`, `coverage-ledger.json`) and its skill commit, and a new key `changed_files`. Fresh leaves the new keys out completely (an image older than v0.15.0 refuses unknown keys).
+- **Continue:** the dismissed findings, the `continued_from` scan's state (`findings.json`, `coverage-ledger.json`) and its skill commit, and a new key `changed_files`.
+- **Continue merges the findings.** A partial run writes to `findings.json` only the records it finished checking; old confirmed findings it was still re-checking are only fingerprints in its ledger. So the prior `findings.json` is the `continued_from` scan's records plus every record of the last complete scan that it does not list (by fingerprint). Without the merge, a complete Continue could not carry those findings and would mark them fixed. When the merged prior file would go over 800 KiB, the scan runs as Fresh and the scan page says so. Fresh leaves the new keys out completely (an image older than v0.15.0 refuses unknown keys).
 - `changed_files` is the list of paths that differ between the `continued_from` scan's commit and the new commit, from `forge.Inline.ChangedSince` (GitLab and GitHub, both sides of a rename) with the bot the instance already has. Same commit: an empty list. The archive has no `.git`, so this list is the only way the skill can know a file did not change.
 - The list is **unknown** when the compare has any error (failed, partial, not an ancestor), or when the prior file would go over pergent's 800 KiB limit with it. The state is then kept and pergent treats every prior unit as changed: the scan runs, and saves nothing.
 - **A skill change.** pergent compares the prior's skill commit with its own pinned commit. When they differ, it drops the ledger, the list and the skip line, keeps `findings.json` as the fingerprint anchor, and runs as Fresh. The envelope says `continue ignored: the skill changed`, and the scan page shows it. No tokens are lost to a refusal at the end.
@@ -95,13 +96,13 @@ A finding's **rule** is already its ledger unit's attack class, written `FILE.md
 **The Security scans page** is at `/security-scans`, in the sidebar after **Reviews**.
 - It shows one row per scan, across every repository the person can see, with the same visibility rule as the Reviews list.
 - Columns: repository, state, mode, categories (or `Full`), tokens, open findings by severity, who started it, and when. Newest first, paged.
-- Filters: state, a repository search, and a period.
+- Filters: state, a repository search, a period and a team, as on the Reviews list. No category filter; the categories show in each row.
 - A row opens the scan's page on its repository's Security tab (`?tab=security&scan=<id>`).
 - A new API route lists the scans across repositories from the same table. It is added to openapi.yaml.
 
 **Overview** gets a **Recent security scans** card under **Recent reviews**: the last 5 scans and **See all**. The number cards stay review-only.
 
-**Findings:** each finding has a `category` column, filled from its rule each time a scan reports it. The findings list gets a category filter.
+**Findings:** each finding has a `category` column, filled from its rule each time a scan reports it. The findings list gets a category filter. A scoped scan may report a finding outside its categories: it is stored and open like any other, but the scan still marks fixed only findings in its own categories.
 
 **The fixed rule** (only a **complete** scan marks findings fixed, as today):
 
@@ -118,6 +119,15 @@ A finding's **rule** is already its ledger unit's attack class, written `FILE.md
 
 **The audit entry** `security_scan_started` gets the categories and the mode.
 
+**Metrics:** `pergent_security_scans_total` gets one new label, `scope` (`full` or `scoped`). No label per category.
+
+## Release order
+
+1. pergent v0.15.0: the images `pergent` and `pergent-security`.
+2. pergent.sh v0.28.0: default images `v0.15.0`, `SecurityScopeMinVersion = "v0.15.0"`.
+
+Each release only when the owner says so.
+
 ## Errors and edge cases
 
 - Continue from a scan that lost its state between opening the box and pressing Start: refused with a clear reason.
@@ -130,7 +140,7 @@ A finding's **rule** is already its ledger unit's attack class, written `FILE.md
 - pergent: unit tests for the key map, the prompt with categories and with Continue, `changed-files.txt`, the prior file with and without `changed_files`, and the envelope categories.
 - pergent.sh: store tests for the new columns, the cross-repository list and its visibility, the fixed rule (full, scoped, Other, Continue), the compare cases (same commit, failed, partial, not ancestor), the gate, and the refusals. Web tests for the page, the Overview card, the picker, the mode and the filter.
 - Full test runs only on CI.
-- **One paid test scan at the end**, scoped to 1 or 2 categories with Continue, on a public repository, only with the owner's $ limit and OK. It proves that the skill's ledger checker (`validate-coverage-ledger.cjs`) accepts carried covered units with copied evidence. The checker requires an owner, `reviewed_paths` and `local_checks` on a covered unit.
+- **A paid test at the end**, only with the owner's OK at that time: 2 runs on the owner's public test repository, each held to 10M tokens by the repository's monthly quota. Run 1 is Fresh, scoped to Obvious things. Run 2 is Continue on the same commit and must skip every covered unit and cost much less. It proves that the skill's ledger checker (`validate-coverage-ledger.cjs`) accepts carried covered units with copied evidence. The checker requires an owner, `reviewed_paths` and `local_checks` on a covered unit.
 
 ## Left to the builder
 
