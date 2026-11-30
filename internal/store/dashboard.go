@@ -482,7 +482,13 @@ type SwitchOnResult struct {
 // ErrUnknownTeam; another team's owner tick on the repository's own entry is
 // *OwnerTakenError (an owner of the whole instance is not in the way). On
 // any error nothing is written: a paused repository stays paused.
-func (s *Store) SwitchOnOwned(ctx context.Context, r DashboardRepo, teamID int64) (SwitchOnResult, error) {
+//
+// setup, when not nil, is applied to the stored row of a paused repository
+// before it is resumed; only its skills, rule sets and built-in rules are
+// written, each named skill and rule set locked as UpdateDashboardRepo locks
+// them (an unknown one is ErrSkillNotFound or the rule-set error). A new row
+// is stored from r, so the caller applies the setup to r itself.
+func (s *Store) SwitchOnOwned(ctx context.Context, r DashboardRepo, teamID int64, setup func(*DashboardRepo)) (SwitchOnResult, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return SwitchOnResult{}, err
@@ -504,14 +510,13 @@ func (s *Store) SwitchOnOwned(ctx context.Context, r DashboardRepo, teamID int64
 	}
 	project := r.Project
 	if !res.Created {
-		err := tx.QueryRow(ctx, `UPDATE dashboard_repos SET enabled = true, updated_at = now()
-			WHERE instance = $1 AND lower(project) = lower($2) AND NOT enabled RETURNING project`,
-			r.Instance, r.Project).Scan(&project)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return SwitchOnResult{}, nil // on already: nothing written
-		}
+		var resumed bool
+		project, resumed, err = resumeDashboardRepoTx(ctx, tx, r.Instance, r.Project, setup)
 		if err != nil {
 			return SwitchOnResult{}, err
+		}
+		if !resumed {
+			return SwitchOnResult{}, nil // on already: nothing written
 		}
 		res.Resumed = true
 	}
@@ -540,6 +545,65 @@ func (s *Store) SwitchOnOwned(ctx context.Context, r DashboardRepo, teamID int64
 		return SwitchOnResult{}, err
 	}
 	return res, nil
+}
+
+// resumeDashboardRepoTx switches the paused repository project on instance
+// (matched ignoring case) on, inside tx, which the caller commits or rolls
+// back. The stored row is locked, setup (when not nil) is applied to it, and
+// only enabled, skills, rule_sets and built_in_rule_names are written. The
+// named skills and rule sets are locked first. resumed is false, and nothing
+// is written, when there is no such row or it is on already; project is the
+// row's own spelling.
+func resumeDashboardRepoTx(ctx context.Context, tx pgx.Tx, instance, project string, setup func(*DashboardRepo)) (stored string, resumed bool, err error) {
+	r, err := scanDashboardRepo(tx.QueryRow(ctx, `SELECT `+dashboardRepoColumns+` FROM dashboard_repos
+		WHERE instance = $1 AND lower(project) = lower($2) AND NOT enabled FOR UPDATE`, instance, project))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if setup != nil {
+		setup(&r)
+	}
+	skills := nilIfEmpty(r.Skills)
+	if err := lockNamedSkills(ctx, tx, skills); err != nil {
+		return "", false, err
+	}
+	if err := lockNamedRuleSets(ctx, tx, r.RuleSets); err != nil {
+		return "", false, err
+	}
+	err = tx.QueryRow(ctx, `UPDATE dashboard_repos SET enabled = true, skills = $3, rule_sets = $4,
+			built_in_rule_names = $5, updated_at = now()
+		WHERE instance = $1 AND lower(project) = lower($2) RETURNING project`,
+		instance, project, skills, nilIfEmpty(r.RuleSets), nilIfEmpty(r.BuiltInRules)).Scan(&stored)
+	if err != nil {
+		return "", false, err
+	}
+	return stored, true, nil
+}
+
+// ResumeDashboardRepo is SetDashboardRepoEnabled(instance, project, true)
+// plus setup: the paused row is locked, setup (when not nil) is applied to
+// it and its skills, rule sets and built-in rules are written with
+// enabled = true, in one transaction. An unknown skill or rule set is an
+// error and nothing is written. found is false when there is no such row;
+// resumed is false when it is on already, and then nothing is written.
+func (s *Store) ResumeDashboardRepo(ctx context.Context, instance, project string, setup func(*DashboardRepo)) (found, resumed bool, err error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	_, resumed, err = resumeDashboardRepoTx(ctx, tx, instance, project, setup)
+	if err != nil {
+		return false, false, err
+	}
+	if resumed {
+		return true, true, tx.Commit(ctx)
+	}
+	_, found, err = s.AnyDashboardRepo(ctx, instance, project)
+	return found, false, err
 }
 
 // UpdateDashboardRepo changes the settings of the dashboard repository

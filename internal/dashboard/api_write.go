@@ -368,7 +368,7 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 	} else if body.OwnerTeam != nil {
 		// Switched on (or resumed) and owned in one transaction: a refused
 		// owner leaves a paused repository paused.
-		res, err := d.Store.SwitchOnOwned(ctx, row, *body.OwnerTeam)
+		res, err := d.Store.SwitchOnOwned(ctx, row, *body.OwnerTeam, nil)
 		var taken *store.OwnerTakenError
 		switch {
 		case errors.As(err, &taken):
