@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -302,8 +303,11 @@ func TestSecurityScanMigrationPreviousRelease(t *testing.T) {
 			t.Errorf("%s was taken; want a check violation", q)
 		}
 	}
+	// This release's code needs the later migrations too (0057 adds the
+	// scan's categories).
+	applyUpTo(t, s, math.MaxInt)
 	if _, err := s.QueueSecurityScan(ctx, scanRequest("main", "acme/api"), t0); err != nil {
-		t.Errorf("QueueSecurityScan after 0055: %v", err)
+		t.Errorf("QueueSecurityScan after every migration: %v", err)
 	}
 }
 

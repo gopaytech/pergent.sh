@@ -998,8 +998,10 @@ func TestSecurityFindingsCategory(t *testing.T) {
 	e.dashboardRepo("main", "acme/cats", nil)
 	c := e.signInOn(store.RoleMaintainer)
 	res := securityResult("a1", "b2", "c3")
-	res.Findings[0].RuleID = "client-side"
+	// Real rules: the category comes from the rule's file and class.
+	res.Findings[0].RuleID = "CLIENT-SIDE.md#XSS"
 	res.Findings[1].RuleID = "security-audit"
+	res.Findings[2].RuleID = "ATTACK-CLASSES.md#Injection"
 	e.securityScanDone("acme/cats", res)
 	list := func(query string) *httptest.ResponseRecorder {
 		return e.send(c, "GET", securityURL("acme/cats", "/findings"+query), "")
@@ -1013,13 +1015,13 @@ func TestSecurityFindingsCategory(t *testing.T) {
 		return out
 	}
 
-	if got, want := rules(list("?category=client-side")), []string{"client-side=client-side"}; !slices.Equal(got, want) {
+	if got, want := rules(list("?category=client-side")), []string{"CLIENT-SIDE.md#XSS=client-side"}; !slices.Equal(got, want) {
 		t.Errorf("category=client-side = %q; want %q", got, want)
 	}
 	if got, want := rules(list("?category=other")), []string{"security-audit=other"}; !slices.Equal(got, want) {
 		t.Errorf("category=other = %q; want %q", got, want)
 	}
-	if got, want := rules(list("")), []string{"client-side=client-side", "injection=injection", "security-audit=other"}; !slices.Equal(got, want) {
+	if got, want := rules(list("")), []string{"ATTACK-CLASSES.md#Injection=injection", "CLIENT-SIDE.md#XSS=client-side", "security-audit=other"}; !slices.Equal(got, want) {
 		t.Errorf("no filter = %q; want %q", got, want)
 	}
 	if rec := list("?category=bogus"); rec.Code != http.StatusBadRequest || errorOf(t, rec) != "category must be a category key or other" {
