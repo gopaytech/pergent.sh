@@ -80,12 +80,14 @@ describe("SecurityScans", () => {
       },
     });
     renderApp("/repos/main/acme/payments?tab=security");
+    await user.click(await screen.findByRole("link", { name: "Start scan" }));
     await user.click(await screen.findByRole("button", { name: "Start scan" }));
-    const box = await screen.findByRole("dialog");
-    await user.click(within(box).getByRole("button", { name: "Start scan" }));
-    const card = screen.getByRole("region", { name: "Scans" });
+    // The start opens the scan's page; back on the tab, the list is read again.
+    await user.click(await screen.findByRole("link", { name: "Back to findings" }));
+    const card = await screen.findByRole("region", { name: "Scans" });
     expect(await within(card).findByText("Running")).toBeInTheDocument();
-    expect(fake.find("GET", `${sec}/scans`)).toHaveLength(2);
+    expect(fake.find("POST", `${sec}/scans`)).toHaveLength(1);
+    expect(fake.find("GET", `${sec}/scans`).length).toBeGreaterThanOrEqual(2);
   });
 
   it("refreshes the scans, the findings and the counts when a running scan ends", async () => {

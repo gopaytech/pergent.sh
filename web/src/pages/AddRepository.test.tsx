@@ -609,7 +609,7 @@ describe("Add repository: the review setup", () => {
     renderApp("/repos/add");
     const picker = await screen.findByRole("region", { name: "Add repository" });
     await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
-    await within(picker).findByRole("button", { name: /^Switch on / });
+    await within(picker).findAllByRole("button", { name: /^Switch on / });
     return picker;
   };
   // setupOf is the Review setup section, once its lists are read. It may be
