@@ -11,6 +11,7 @@ import { api, isStatus, paths, type TeamPageView, type TeamTab } from "../api";
 import { useMe } from "../layout/me";
 import { useWrite } from "../layout/write";
 import { ErrorBox, Loading, NotFound, PageHeader, Tabs } from "../ui";
+import { addRepoHref } from "./AddRepository";
 import TeamLimits from "./TeamLimits";
 import TeamMembers from "./TeamMembers";
 import TeamModelsTab from "./TeamModels";
@@ -58,11 +59,11 @@ export default function Team() {
       </div>
       <PageHeader title={v.team.name} description={`Your role: ${v.role}`} className="mb-4" />
       {v.canEdit && <AdminActions v={v} />}
-      {/* A maintainer adds repositories through the picker, for this team. */}
+      {/* A maintainer adds repositories on the Add repository page, for this team. */}
       {v.role === "maintainer" && me.onboardInstances.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <Button asChild size="sm">
-            <Link to={`/repos?add=1&team=${v.team.id}`}>+ Add repository</Link>
+            <Link to={addRepoHref(v.team.id)}>+ Add repository</Link>
           </Button>
         </div>
       )}

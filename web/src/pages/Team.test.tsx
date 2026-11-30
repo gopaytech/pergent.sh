@@ -24,11 +24,11 @@ const routes = (me = maintainer, page: TeamPageView = teamPagePayments) => ({
 const tabNames = async () => (await screen.findAllByRole("tab")).map((t) => t.textContent);
 
 describe("Team page", () => {
-  it("links a maintainer to the picker with the team, when an instance lets teams onboard", async () => {
+  it("links a maintainer to the Add repository page with the team, when an instance lets teams onboard", async () => {
     fakeApi(routes());
     const first = renderApp("/teams/2");
     const add = await screen.findByRole("link", { name: "+ Add repository" });
-    expect(add).toHaveAttribute("href", "/repos?add=1&team=2");
+    expect(add).toHaveAttribute("href", "/repos/add?team=2");
     first.unmount();
     fakeApi(routes({ ...maintainer, onboardInstances: [] }));
     renderApp("/teams/2");

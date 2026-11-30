@@ -94,7 +94,7 @@ describe("Overview", () => {
     expect(within(list).getByRole("link", { name: "Set the model and its key" })).toHaveAttribute("href", "/admin/settings");
     expect(within(list).getByRole("link", { name: "Connect a GitLab or GitHub instance" })).toHaveAttribute("href", "/admin/integrations");
     expect(within(list).getByRole("link", { name: "Add a skill to the library" })).toHaveAttribute("href", "/skills");
-    expect(within(list).getByRole("link", { name: "Switch on a repository" })).toHaveAttribute("href", "/repos?add=1");
+    expect(within(list).getByRole("link", { name: "Switch on a repository" })).toHaveAttribute("href", "/repos/add");
     expect(item("Set the model and its key")).toHaveClass("done");
     expect(within(item("Set the model and its key")).getByLabelText("done")).toBeInTheDocument();
     expect(item("Connect a GitLab or GitHub instance")).toHaveClass("done");
@@ -117,7 +117,7 @@ describe("Overview", () => {
     });
     renderApp("/");
     expect(await screen.findByText("No reviews yet.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "+ Add repository" })).toHaveAttribute("href", "/repos?add=1");
+    expect(screen.getByRole("link", { name: "+ Add repository" })).toHaveAttribute("href", "/repos/add");
   });
 });
 

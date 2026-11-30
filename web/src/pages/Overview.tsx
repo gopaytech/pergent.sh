@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { api, paths, type OverviewView, type SetupView } from "../api";
 import { useMe } from "../layout/me";
 import { ErrorBox, Loading, PageHeader } from "../ui";
+import { addRepoHref } from "./AddRepository";
 import ReviewRows from "./ReviewRows";
 import ScanRows from "./ScanRows";
 import { useUrlParam } from "../urlState";
@@ -42,7 +43,7 @@ export default function Overview() {
             </NativeSelect>
             {me.admin && (
               <Button asChild>
-                <Link to="/repos?add=1">+ Add repository</Link>
+                <Link to={addRepoHref()}>+ Add repository</Link>
               </Button>
             )}
           </>
@@ -107,7 +108,7 @@ const setupSteps: [keyof SetupView, string, string][] = [
   ["llm", "Set the model and its key", "/admin/settings"],
   ["instance", "Connect a GitLab or GitHub instance", "/admin/integrations"],
   ["skill", "Add a skill to the library", "/skills"],
-  ["repository", "Switch on a repository", "/repos?add=1"],
+  ["repository", "Switch on a repository", addRepoHref()],
 ];
 
 // Checklist shows an admin what is left to set up. The overview sends the

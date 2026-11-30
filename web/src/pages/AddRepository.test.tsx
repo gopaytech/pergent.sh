@@ -1,0 +1,563 @@
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { fakeApi } from "../test/fakeApi";
+import {
+  instanceDashboardGitLab,
+  instanceGitLab,
+  librarySkills,
+  maintainer,
+  myTeams,
+  operator,
+  ssoAdmin,
+  repoDetail,
+  repoPayments,
+  repoToolsPaused,
+  repoWidgets,
+  teamEmpty,
+  teamPayments,
+  viewer,
+} from "../test/fixtures";
+import { renderApp } from "../test/render";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const location = () => screen.getByTestId("location");
+
+// rowOf is the picker's row of a repository: its path and its button or text.
+const rowOf = (picker: HTMLElement, project: string) => within(picker).getByText(project).parentElement as HTMLElement;
+
+describe("Add repository", () => {
+  it("has a link back to Repositories and the page title", async () => {
+    fakeApi({ "GET /api/me": { body: operator }, "GET /api/admin/instances": { body: [instanceGitLab] } });
+    renderApp("/repos/add");
+    expect(await screen.findByRole("heading", { name: "Add repository" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "← Repositories" })).toHaveAttribute("href", "/repos");
+  });
+
+  it("shows the not-found page to someone who may not add a repository", async () => {
+    fakeApi({ "GET /api/me": { body: viewer }, "GET /api/repositories": { body: [repoWidgets] } });
+    renderApp("/repos/add");
+    expect(await screen.findByRole("heading", { name: "Not found" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Add repository" })).not.toBeInTheDocument();
+  });
+
+  it("redirects /repos?add=1 to /repos/add, keeping team", async () => {
+    const routes = {
+      "GET /api/me": { body: operator },
+      "GET /api/repositories": { body: [repoWidgets] },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+    };
+    fakeApi(routes);
+    const first = renderApp("/repos?add=1&team=7");
+    await vi.waitFor(() => expect(location()).toHaveTextContent(/^\/repos\/add\?team=7$/));
+    expect(await screen.findByRole("region", { name: "Add repository" })).toBeInTheDocument();
+    first.unmount();
+    // The list's No owner filter and its search are not the page's.
+    fakeApi(routes);
+    renderApp("/repos?q=pay&team=none&add=1");
+    await vi.waitFor(() => expect(location()).toHaveTextContent(/^\/repos\/add$/));
+  });
+
+  it("asks an admin for the instance first, then lists that instance's repositories, and switches one on with the CSRF token", async () => {
+    const fake = fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/admin/instances": { body: [instanceGitLab, { ...instanceDashboardGitLab, removing: true }] },
+      "GET /api/admin/instances/main/repositories?search=": {
+        body: { items: [{ instance: "main", project: "acme/payments", platform: "gitlab", state: "off", ownerTeam: "" }], page: 1, hasMore: false, truncated: false, instanceOwner: "" },
+      },
+      "GET /api/admin/instances/main/repositories?search=pay": {
+        body: { items: [{ instance: "main", project: "acme/payments", platform: "gitlab", state: "off", ownerTeam: "" }], page: 1, hasMore: false, truncated: false, instanceOwner: "" },
+      },
+      "POST /api/repositories": { status: 201, body: repoDetail(repoPayments) },
+    });
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    const choose = await within(picker).findByLabelText("Instance");
+    // Nothing is listed before one is chosen.
+    expect(within(picker).queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(fake.calls.filter((c) => c.url.includes("/repositories?search="))).toHaveLength(0);
+    // An instance being removed isn't offered.
+    expect(within(choose).queryByRole("option", { name: /extra/ })).not.toBeInTheDocument();
+    await userEvent.selectOptions(choose, "main");
+    expect(await within(picker).findByText("acme/payments")).toBeInTheDocument();
+    expect(fake.find("GET", "/api/repositories/available?search=")).toHaveLength(0);
+
+    await userEvent.type(within(picker).getByRole("searchbox", { name: "Search" }), "pay");
+    await userEvent.click(within(picker).getByRole("button", { name: "Search" }));
+    await vi.waitFor(() => expect(fake.find("GET", "/api/admin/instances/main/repositories?search=pay")).toHaveLength(1));
+
+    await userEvent.click(within(picker).getByRole("button", { name: "Switch on acme/payments" }));
+    const [post] = fake.find("POST", "/api/repositories");
+    expect(post.headers.get("X-CSRF-Token")).toBe("csrf-123");
+    expect(post.body).toEqual({ project: "acme/payments", instance: "main" });
+    expect(await within(picker).findByRole("link", { name: "Open acme/payments" })).toBeInTheDocument();
+  });
+
+  it("stays on the page after Switch on and shows the row as switched on", async () => {
+    const row = (project: string) => ({ instance: "main", project, platform: "gitlab", state: "off", ownerTeam: "" });
+    fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/admin/instances/main/repositories?search=": {
+        body: { items: [row("acme/payments"), row("acme/tools")], page: 1, hasMore: false, truncated: false, instanceOwner: "" },
+      },
+      // The server answers with its own spelling of the path.
+      "POST /api/repositories": { status: 201, body: repoDetail({ ...repoPayments, project: "Acme/Payments" }) },
+    });
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    await userEvent.click(await within(picker).findByRole("button", { name: "Switch on acme/payments" }));
+    const open = await within(picker).findByRole("link", { name: "Open acme/payments" });
+    expect(open).toHaveAttribute("href", "/repos/main/Acme/Payments");
+    expect(rowOf(picker, "acme/payments")).toHaveTextContent("Switched on · defaults · Open");
+    expect(within(picker).queryByRole("button", { name: "Switch on acme/payments" })).not.toBeInTheDocument();
+    expect(location()).toHaveTextContent(/^\/repos\/add$/);
+    // The next one can be switched on too.
+    expect(within(picker).getByRole("button", { name: "Switch on acme/tools" })).toBeEnabled();
+  });
+
+  describe("the owner team select", () => {
+    const routes = (teams = [teamPayments, teamEmpty]) => ({
+      "GET /api/me": { body: operator },
+      "GET /api/repositories": { body: [repoWidgets] },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/teams": { body: teams },
+      "GET /api/admin/instances/main/repositories?search=": {
+        body: { items: [{ instance: "main", project: "acme/payments", platform: "gitlab", state: "off", ownerTeam: "" }], page: 1, hasMore: false, truncated: false, instanceOwner: "" },
+      },
+      "POST /api/repositories": { status: 201, body: repoDetail(repoPayments) },
+    });
+
+    it("lists None first, then every team, and sends the chosen team with the switch-on", async () => {
+      const fake = fakeApi(routes());
+      renderApp("/repos/add");
+      const picker = await screen.findByRole("region", { name: "Add repository" });
+      await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+      const select = await within(picker).findByLabelText("Owner team");
+      expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["None", "Payments", "Platform"]);
+      await userEvent.selectOptions(select, "Payments");
+      await userEvent.click(await within(picker).findByRole("button", { name: "Switch on acme/payments" }));
+      const [post] = fake.find("POST", "/api/repositories");
+      expect(post.body).toEqual({ project: "acme/payments", instance: "main", ownerTeam: teamPayments.id });
+    });
+
+    it("reads the team lists and the owner team again after a switch-on with an owner team", async () => {
+      fakeApi(routes());
+      const { client } = renderApp("/repos/add");
+      const spy = vi.spyOn(client, "invalidateQueries");
+      const picker = await screen.findByRole("region", { name: "Add repository" });
+      await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+      await userEvent.selectOptions(await within(picker).findByLabelText("Owner team"), "Payments");
+      await userEvent.click(await within(picker).findByRole("button", { name: "Switch on acme/payments" }));
+      const keys = () => spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown[] }).queryKey));
+      await vi.waitFor(() => expect(keys()).toContain('["repositories"]'));
+      for (const k of ["[\"teams\"]", "[\"my-teams\"]", `["team",${teamPayments.id}]`]) {
+        expect(keys()).toContain(k);
+      }
+    });
+
+    it("sends no ownerTeam with None", async () => {
+      const fake = fakeApi(routes());
+      renderApp("/repos/add");
+      const picker = await screen.findByRole("region", { name: "Add repository" });
+      await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+      await within(picker).findByLabelText("Owner team");
+      await userEvent.click(await within(picker).findByRole("button", { name: "Switch on acme/payments" }));
+      const [post] = fake.find("POST", "/api/repositories");
+      expect(post.body).toEqual({ project: "acme/payments", instance: "main" });
+    });
+
+    it("does not take the No owner filter as the owner team", async () => {
+      const fake = fakeApi(routes());
+      renderApp("/repos/add?team=none");
+      const picker = await screen.findByRole("region", { name: "Add repository" });
+      await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+      expect(await within(picker).findByLabelText("Owner team")).toHaveDisplayValue("None");
+      await userEvent.click(await within(picker).findByRole("button", { name: "Switch on acme/payments" }));
+      const [post] = fake.find("POST", "/api/repositories");
+      expect(post.body).toEqual({ project: "acme/payments", instance: "main" });
+    });
+
+    it("starts the owner team from a numeric ?team=", async () => {
+      fakeApi(routes());
+      renderApp(`/repos/add?team=${teamPayments.id}`);
+      const picker = await screen.findByRole("region", { name: "Add repository" });
+      await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+      expect(await within(picker).findByLabelText("Owner team")).toHaveValue(String(teamPayments.id));
+    });
+
+    it("says which team owns the whole instance today", async () => {
+      const widgets = { ...teamEmpty, id: 4, name: "Widgets", repos: [{ instance: "main", project: "", owner: true }] };
+      fakeApi(routes([teamPayments, widgets]));
+      renderApp("/repos/add");
+      const picker = await screen.findByRole("region", { name: "Add repository" });
+      await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+      expect(await within(picker).findByText("Owner today: Widgets (all repositories of main)")).toBeInTheDocument();
+    });
+  });
+
+  it("says what to do when the repository can't be reached any more", async () => {
+    fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/admin/instances/main/repositories?search=": {
+        body: { items: [{ instance: "main", project: "acme/payments", platform: "gitlab", state: "off", ownerTeam: "" }], page: 1, hasMore: false, truncated: false, instanceOwner: "" },
+      },
+      "POST /api/repositories": { status: 404, body: { error: "not found" } },
+    });
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    await userEvent.click(await within(picker).findByRole("button", { name: "Switch on acme/payments" }));
+    expect(await screen.findByText(/can't reach this repository now/)).toBeInTheDocument();
+    expect(screen.queryByText("not found")).not.toBeInTheDocument();
+    // The row keeps its button.
+    expect(within(picker).getByRole("button", { name: "Switch on acme/payments" })).toBeInTheDocument();
+  });
+
+  const gitlabPage = (from: number, count: number, page: number, hasMore: boolean, truncated = false) => ({
+    items: Array.from({ length: count }, (_, i) => ({
+      instance: "main",
+      project: `acme/repo-${String(from + i).padStart(3, "0")}`,
+      platform: "gitlab",
+      state: "off",
+      ownerTeam: "",
+    })),
+    page,
+    hasMore,
+    truncated,
+    instanceOwner: "",
+  });
+
+  const openPicker = async () => {
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    return picker;
+  };
+
+  it("lists 50 at a time: Load more appends the next page and goes away on the last", async () => {
+    const fake = fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/admin/instances/main/repositories?search=": { body: gitlabPage(0, 50, 1, true) },
+      "GET /api/admin/instances/main/repositories?search=&page=2": { body: gitlabPage(50, 49, 2, true) },
+      "GET /api/admin/instances/main/repositories?search=&page=3": { body: gitlabPage(99, 5, 3, false) },
+    });
+    const picker = await openPicker();
+    expect(await within(picker).findByText("acme/repo-000")).toBeInTheDocument();
+    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(50);
+
+    await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
+    expect(await within(picker).findByText("acme/repo-050")).toBeInTheDocument();
+    // The first page stays, and the next is under it.
+    expect(within(picker).getByText("acme/repo-000")).toBeInTheDocument();
+    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(99);
+    expect(fake.find("GET", "/api/admin/instances/main/repositories?search=&page=2")).toHaveLength(1);
+
+    await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
+    expect(await within(picker).findByText("acme/repo-103")).toBeInTheDocument();
+    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(104);
+    expect(within(picker).queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    expect(within(picker).queryByText("No repository to switch on.")).not.toBeInTheDocument();
+    // Nothing was read ahead.
+    expect(fake.calls.filter((c) => c.url.includes("/repositories?"))).toHaveLength(3);
+  });
+
+  it("starts again at page 1 for a new search", async () => {
+    const fake = fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/admin/instances/main/repositories?search=": { body: gitlabPage(0, 50, 1, true) },
+      "GET /api/admin/instances/main/repositories?search=&page=2": { body: gitlabPage(50, 10, 2, false) },
+      "GET /api/admin/instances/main/repositories?search=pay": {
+        body: { items: [{ instance: "main", project: "acme/payments", platform: "gitlab", state: "off", ownerTeam: "" }], page: 1, hasMore: true, truncated: false, instanceOwner: "" },
+      },
+    });
+    const picker = await openPicker();
+    await within(picker).findByText("acme/repo-000");
+    await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
+    await within(picker).findByText("acme/repo-050");
+
+    await userEvent.type(within(picker).getByRole("searchbox", { name: "Search" }), "pay");
+    await userEvent.click(within(picker).getByRole("button", { name: "Search" }));
+    expect(await within(picker).findByText("acme/payments")).toBeInTheDocument();
+    // Only the search's first page: the old list is gone, and Load more is the search's.
+    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(1);
+    expect(within(picker).queryByText("acme/repo-000")).not.toBeInTheDocument();
+    expect(within(picker).getByRole("button", { name: "Load more" })).toBeEnabled();
+    expect(fake.find("GET", "/api/admin/instances/main/repositories?search=pay")).toHaveLength(1);
+    expect(fake.calls.some((c) => c.url.includes("search=pay&page="))).toBe(false);
+  });
+
+  it("keeps the list and offers Load more again when the next page fails", async () => {
+    let fail = true;
+    fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/admin/instances/main/repositories?search=": { body: gitlabPage(0, 50, 1, true) },
+      "GET /api/admin/instances/main/repositories?search=&page=2": () =>
+        fail ? { status: 502, body: { error: "could not ask GitLab" } } : { body: gitlabPage(50, 1, 2, false) },
+    });
+    const picker = await openPicker();
+    await within(picker).findByText("acme/repo-000");
+    await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
+    expect(await within(picker).findByText("could not ask GitLab")).toBeInTheDocument();
+    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(50);
+
+    fail = false;
+    await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
+    expect(await within(picker).findByText("acme/repo-050")).toBeInTheDocument();
+    expect(within(picker).queryByText("could not ask GitLab")).not.toBeInTheDocument();
+  });
+
+  it("says when the list is cut short, and offers Load more after an empty page", async () => {
+    fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/admin/instances/main/repositories?search=": { body: { items: [], page: 1, hasMore: true, truncated: true, instanceOwner: "" } },
+    });
+    const picker = await openPicker();
+    expect(await within(picker).findByText(/too long to read whole/)).toBeInTheDocument();
+    // A page can be empty and not the last: no "nothing" yet, but Load more.
+    expect(within(picker).queryByText("No repository to switch on.")).not.toBeInTheDocument();
+    expect(within(picker).getByText("Everything on this page is already switched on.")).toBeInTheDocument();
+    expect(within(picker).getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
+  it("says so when a later page is empty because everything on it is switched on", async () => {
+    fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/admin/instances/main/repositories?search=": { body: gitlabPage(0, 3, 1, true) },
+      "GET /api/admin/instances/main/repositories?search=&page=2": { body: gitlabPage(3, 0, 2, true) },
+    });
+    const picker = await openPicker();
+    await within(picker).findByText("acme/repo-000");
+    expect(within(picker).queryByText("Everything on this page is already switched on.")).not.toBeInTheDocument();
+    await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
+    expect(await within(picker).findByText("Everything on this page is already switched on.")).toBeInTheDocument();
+    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(3);
+  });
+
+  it("warns on Add repository when the default skill list is empty", async () => {
+    fakeApi({
+      "GET /api/me": { body: ssoAdmin },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/skills": { body: librarySkills.map((s) => ({ ...s, inDefaults: false })) },
+    });
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    const warning = await within(picker).findByRole("note");
+    expect(warning).toHaveTextContent("No default skills are set");
+    expect(warning).toHaveTextContent("gets no skills and is not reviewed");
+    expect(within(warning).getByRole("link", { name: "Set the default skills" })).toHaveAttribute("href", "/admin/settings");
+  });
+
+  it("doesn't warn on Add repository when there are default skills", async () => {
+    fakeApi({
+      "GET /api/me": { body: ssoAdmin },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/admin/instances/main/repositories?search=": { body: { items: [], page: 1, hasMore: false, truncated: false, instanceOwner: "" } },
+      "GET /api/skills": { body: librarySkills },
+    });
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    await within(picker).findByText("No repository to switch on.");
+    expect(within(picker).queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it("shows the error when the instance's list can't be read", async () => {
+    fakeApi({
+      "GET /api/me": { body: ssoAdmin },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/admin/instances/main/repositories?search=": { status: 502, body: { error: "could not ask GitLab" } },
+    });
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    expect(await within(picker).findByText("could not ask GitLab")).toBeInTheDocument();
+  });
+
+  describe("the picker for maintainers", () => {
+    const row = (project: string, state: "off" | "paused" | "on", ownerTeam = "", config = false) => ({
+      instance: "main",
+      project,
+      platform: "gitlab",
+      state,
+      ownerTeam,
+      config,
+    });
+    const page = (items: unknown[], instanceOwner = "") => ({ items, page: 1, hasMore: false, truncated: false, instanceOwner });
+    const payments = { ...myTeams[0] };
+    const routes = (items: unknown[], instanceOwner = "", teams = myTeams) => ({
+      "GET /api/me": { body: maintainer },
+      "GET /api/repositories": { body: [repoWidgets] },
+      "GET /api/me/teams": { body: teams },
+      "GET /api/repositories/available?instance=main&search=": { body: page(items, instanceOwner) },
+      "POST /api/repositories": { status: 201, body: repoDetail(repoPayments, "maintainer") },
+      "POST /api/repositories/main/acme/payments/claim": { body: repoDetail(repoPayments, "maintainer") },
+      "PUT /api/admin/repositories/main/acme/payments": { body: repoDetail(repoPayments, "maintainer") },
+      "PUT /api/admin/repositories/main/acme/tools": { body: repoDetail({ ...repoToolsPaused, on: true, paused: false, health: "ok" }, "maintainer") },
+    });
+    const open = async (path = "/repos/add") => {
+      renderApp(path);
+      const picker = await screen.findByRole("region", { name: "Add repository" });
+      const choose = await within(picker).findByLabelText("Instance");
+      // Only the instances the session may onboard on, with no admin read.
+      expect(within(choose).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose an instance", "main"]);
+      await userEvent.selectOptions(choose, "main");
+      return picker;
+    };
+
+    it("Onboard: an off row sends the maintainer's only team, and the team select is hidden", async () => {
+      const fake = fakeApi(routes([row("acme/payments", "off")]));
+      const picker = await open();
+      await userEvent.click(await within(picker).findByRole("button", { name: "Onboard acme/payments" }));
+      expect(within(picker).queryByLabelText("Owner team")).not.toBeInTheDocument();
+      const [post] = fake.find("POST", "/api/repositories");
+      expect(post.headers.get("X-CSRF-Token")).toBe("csrf-maint");
+      expect(post.body).toEqual({ project: "acme/payments", instance: "main", ownerTeam: payments.id });
+      expect(fake.find("GET", "/api/admin/instances")).toHaveLength(0);
+      await within(picker).findByRole("link", { name: "Open acme/payments" });
+      expect(rowOf(picker, "acme/payments")).toHaveTextContent("Switched on · defaults · Open");
+      expect(location()).toHaveTextContent(/^\/repos\/add$/);
+    });
+
+    it("Claim: an on row with no owner posts the chosen team and reads the lists again", async () => {
+      const fake = fakeApi(routes([row("acme/payments", "on")]));
+      const { client } = renderApp("/repos/add");
+      const spy = vi.spyOn(client, "invalidateQueries");
+      const picker = await screen.findByRole("region", { name: "Add repository" });
+      await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+      await userEvent.click(await within(picker).findByRole("button", { name: "Claim acme/payments" }));
+      const [post] = fake.find("POST", "/api/repositories/main/acme/payments/claim");
+      expect(post.body).toEqual({ team: payments.id });
+      const keys = () => spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown[] }).queryKey));
+      await vi.waitFor(() => expect(keys()).toContain('["repositories"]'));
+      for (const k of ['["available"]', '["my-teams"]', '["teams"]']) expect(keys()).toContain(k);
+    });
+
+    it("Claim and Resume stay on the page", async () => {
+      fakeApi(routes([row("acme/payments", "on"), row("acme/tools", "paused", "Payments")]));
+      const picker = await open();
+      await userEvent.click(await within(picker).findByRole("button", { name: "Claim acme/payments" }));
+      expect(await within(picker).findByRole("link", { name: "Open acme/payments" })).toHaveAttribute("href", "/repos/main/acme/payments");
+      expect(rowOf(picker, "acme/payments")).toHaveTextContent("Claimed · Open");
+      await userEvent.click(within(picker).getByRole("button", { name: "Resume acme/tools" }));
+      expect(await within(picker).findByRole("link", { name: "Open acme/tools" })).toHaveAttribute("href", "/repos/main/acme/tools");
+      expect(rowOf(picker, "acme/tools")).toHaveTextContent("Resumed · Open");
+      expect(location()).toHaveTextContent(/^\/repos\/add$/);
+    });
+
+    it("Claim: a paused row with no owner is also Claim", async () => {
+      fakeApi(routes([row("acme/payments", "paused")]));
+      const picker = await open();
+      expect(await within(picker).findByRole("button", { name: "Claim acme/payments" })).toBeInTheDocument();
+    });
+
+    it("says managed by the config file, with no Claim, for a config row without an owner", async () => {
+      fakeApi(routes([row("acme/payments", "on", "", true)]));
+      const picker = await open();
+      expect(await within(picker).findByText("managed by the config file")).toBeInTheDocument();
+      expect(within(picker).queryByRole("button", { name: "Claim acme/payments" })).not.toBeInTheDocument();
+    });
+
+    it("Resume: a paused row owned by the maintainer's team puts it back with PUT enabled", async () => {
+      const fake = fakeApi(routes([row("acme/payments", "paused", "Payments")]));
+      const picker = await open();
+      await userEvent.click(await within(picker).findByRole("button", { name: "Resume acme/payments" }));
+      const [put] = fake.find("PUT", "/api/admin/repositories/main/acme/payments");
+      expect(put.body).toEqual({ enabled: true });
+      expect(within(picker).queryByRole("button", { name: "Claim acme/payments" })).not.toBeInTheDocument();
+    });
+
+    it("says owned by <team>, with no button, for a row another team owns", async () => {
+      fakeApi(routes([row("acme/payments", "on", "Platform"), row("acme/tools", "paused", "Platform")]));
+      const picker = await open();
+      expect(await within(picker).findAllByText("owned by Platform")).toHaveLength(2);
+      expect(within(picker).queryByRole("button", { name: /payments|tools/ })).not.toBeInTheDocument();
+    });
+
+    it("says owned by <team> (your team) for an on row the maintainer's own team owns", async () => {
+      fakeApi(routes([row("acme/payments", "on", "Payments")]));
+      const picker = await open();
+      expect(await within(picker).findByText("owned by Payments (your team)")).toBeInTheDocument();
+      expect(within(picker).queryByRole("button", { name: /payments/ })).not.toBeInTheDocument();
+    });
+
+    it("pre-selects the team named in ?team= for a maintainer of several teams", async () => {
+      const second = { ...myTeams[1], id: 9, name: "Core", role: "maintainer" as const };
+      fakeApi(routes([row("acme/payments", "off")], "", [myTeams[0], second, myTeams[1]]));
+      const picker = await open("/repos/add?team=9");
+      expect(await within(picker).findByLabelText("Owner team")).toHaveValue("9");
+      expect(within(picker).getByRole("button", { name: "Onboard acme/payments" })).toBeEnabled();
+    });
+
+    it("asks for the team when the maintainer has more than one, with no None", async () => {
+      const second = { ...myTeams[1], id: 9, name: "Core", role: "maintainer" as const };
+      const fake = fakeApi(routes([row("acme/payments", "off")], "", [myTeams[0], second, myTeams[1]]));
+      const picker = await open();
+      const select = await within(picker).findByLabelText("Owner team");
+      expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a team", "Payments", "Core"]);
+      expect(within(picker).getByRole("button", { name: "Onboard acme/payments" })).toBeDisabled();
+      await userEvent.selectOptions(select, "Core");
+      await userEvent.click(within(picker).getByRole("button", { name: "Onboard acme/payments" }));
+      expect(fake.find("POST", "/api/repositories")[0].body).toEqual({ project: "acme/payments", instance: "main", ownerTeam: 9 });
+    });
+
+    it("replaces the select with the instance owner's line when the whole instance has an owner", async () => {
+      const fake = fakeApi(routes([row("acme/payments", "off", "Payments")], "Payments"));
+      const picker = await open();
+      expect(await within(picker).findByText("Owner: Payments (all repositories of main)")).toBeInTheDocument();
+      expect(within(picker).queryByLabelText("Owner team")).not.toBeInTheDocument();
+      await userEvent.click(within(picker).getByRole("button", { name: "Onboard acme/payments" }));
+      expect(fake.find("POST", "/api/repositories")[0].body).toEqual({ project: "acme/payments", instance: "main", ownerTeam: payments.id });
+    });
+
+    it("gives an admin Resume on a paused row, and no button on an on row", async () => {
+      const fake = fakeApi({
+        "GET /api/me": { body: ssoAdmin },
+        "GET /api/admin/instances": { body: [instanceGitLab] },
+        "GET /api/admin/instances/main/repositories?search=": {
+          body: page([row("acme/payments", "paused"), row("acme/tools", "on"), row("acme/new", "off")]),
+        },
+        "PUT /api/admin/repositories/main/acme/payments": { body: repoDetail(repoPayments) },
+      });
+      renderApp("/repos/add");
+      const picker = await screen.findByRole("region", { name: "Add repository" });
+      await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+      expect(await within(picker).findByRole("button", { name: "Switch on acme/new" })).toBeInTheDocument();
+      expect(within(picker).queryByRole("button", { name: /acme\/tools/ })).not.toBeInTheDocument();
+      await userEvent.click(within(picker).getByRole("button", { name: "Resume acme/payments" }));
+      expect(fake.find("PUT", "/api/admin/repositories/main/acme/payments")[0].body).toEqual({ enabled: true });
+      expect(await within(picker).findByText(/Resumed ·/)).toBeInTheDocument();
+    });
+  });
+
+  it("shows an admin owned by <team> on an on row that has an owner, and pre-selects ?team=", async () => {
+    fakeApi({
+      "GET /api/me": { body: ssoAdmin },
+      "GET /api/admin/instances": { body: [instanceGitLab] },
+      "GET /api/teams": { body: [teamPayments, teamEmpty] },
+      "GET /api/admin/instances/main/repositories?search=": {
+        body: {
+          items: [{ instance: "main", project: "acme/tools", platform: "gitlab", state: "on", ownerTeam: "Payments" }],
+          page: 1,
+          hasMore: false,
+          truncated: false,
+          instanceOwner: "",
+        },
+      },
+    });
+    renderApp(`/repos/add?team=${teamEmpty.id}`);
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    expect(await within(picker).findByText("owned by Payments")).toBeInTheDocument();
+    expect(await within(picker).findByLabelText("Owner team")).toHaveValue(String(teamEmpty.id));
+  });
+});

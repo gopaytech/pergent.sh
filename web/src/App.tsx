@@ -5,6 +5,7 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router"
 import { onGateChange, onUnauthorized, type Me } from "./api";
 import Layout, { AdminOnly } from "./layout/Layout";
 import { inAdminArea, useMe } from "./layout/me";
+import AddRepository from "./pages/AddRepository";
 import AdminHome from "./pages/AdminHome";
 import AdminSettings from "./pages/AdminSettings";
 import AdminSignIn from "./pages/AdminSignIn";
@@ -82,6 +83,8 @@ export default function App() {
         <Route path="reviews/:instance/*" element={<ReviewDetail />} />
         <Route path="security-scans" element={<AllSecurityScans />} />
         <Route path="repos" element={<Repositories />} />
+        {/* Before the repository route: "add" is not an instance. */}
+        <Route path="repos/add" element={<AddRepository />} />
         <Route path="repos/:instance/*" element={<RepositoryDetail />} />
         <Route
           path="api-clients"
