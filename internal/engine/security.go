@@ -576,14 +576,19 @@ func (e *Engine) securityEntry(ctx context.Context, sc store.SecurityScan, repo 
 var errContinueLost = errors.New("the scan to continue from keeps no state")
 
 // securityPrior is the prior file of a scan and its note ("" for none). A
-// Fresh scan's is the last complete scan's state and the dismissed findings
-// (security.BuildPrior); nil when there are neither. A Continue's is
+// Fresh scan's is the last complete scan's state, with the findings of the
+// last complete full scan added (security.FreshState), and the dismissed
+// findings (security.BuildPrior); nil when there are neither. A Continue's is
 // security.BuildContinuePrior's, from the base scan's state and skill commit,
-// the last complete scan's state, the dismissed findings and the files
-// changed since the base's commit; a base that is gone or keeps no state is
-// errContinueLost.
+// the states of the last complete scan and the last complete full scan, the
+// dismissed findings and the files changed since the base's commit; a base
+// that is gone or keeps no state is errContinueLost.
 func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) (prior []byte, note string, err error) {
 	last, _, err := e.Store.LastCompleteSecurityState(ctx, sc.Instance, sc.Project)
+	if err != nil {
+		return nil, "", err
+	}
+	lastFull, err := e.Store.LastCompleteFullSecurityState(ctx, sc.Instance, sc.Project)
 	if err != nil {
 		return nil, "", err
 	}
@@ -592,10 +597,15 @@ func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) (prio
 		return nil, "", err
 	}
 	if sc.Mode != store.SecurityModeContinue {
-		if len(last) == 0 && len(dismissed) == 0 {
+		state, ok := security.FreshState(last, lastFull)
+		if !ok {
+			e.log().Info("security scan: the earlier findings are not a list: the prior has the last complete scan's state only",
+				"scan", sc.ID, "instance", sc.Instance, "project", sc.Project)
+		}
+		if len(state) == 0 && len(dismissed) == 0 {
 			return nil, "", nil
 		}
-		prior, err = security.BuildPrior(last, dismissed)
+		prior, err = security.BuildPrior(state, dismissed)
 		return prior, "", err
 	}
 	if sc.ContinuedFrom == "" {
@@ -617,7 +627,7 @@ func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) (prio
 		return nil, "", errContinueLost
 	}
 	return security.BuildContinuePrior(security.ContinueInput{
-		Base: state, LastComplete: last, SkillCommit: base.SkillCommit,
+		Base: state, LastComplete: last, LastFull: lastFull, SkillCommit: base.SkillCommit,
 		Changed: e.changedSince(ctx, sc, base.Commit), Dismissed: dismissed,
 	})
 }

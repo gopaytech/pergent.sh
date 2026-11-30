@@ -95,8 +95,8 @@ const (
 )
 
 // BuildPrior makes the prior file pergent reads with --prior: the skill's
-// state of the last complete scan and the findings a person dismissed, newest
-// first. Dismissals that make the list longer than MaxDismissedBytes are
+// state (FreshState for a Fresh scan) and the findings a person dismissed,
+// newest first. Dismissals that make the list longer than MaxDismissedBytes are
 // left out, oldest first. The file is never over MaxPriorBytes: if it still
 // is, more dismissals go, and then the biggest state files.
 func BuildPrior(state map[string]string, dismissed []store.SecurityFinding) ([]byte, error) {
@@ -179,30 +179,53 @@ const (
 	ContinueIgnoredPrefix  = "continue ignored: "
 )
 
+// FreshState is the state of a Fresh prior: the last complete scan's state,
+// with the findings of the last complete full scan added to its
+// findings.json. A scoped scan may list only the findings of its categories,
+// and the next scan needs the fingerprints of the other categories too, or
+// it marks an old finding fixed and opens a copy. ok is false when a
+// findings.json is not a JSON array: the state is then the last complete
+// scan's, as it is. The state is last itself when nothing was added.
+func FreshState(last, lastFull map[string]string) (state map[string]string, ok bool) {
+	merged, present, ok, added := mergeFindings(last, lastFull)
+	if !ok || !present || added == 0 {
+		return last, ok
+	}
+	state = maps.Clone(last)
+	if state == nil {
+		state = map[string]string{}
+	}
+	state["findings.json"] = merged
+	return state, true
+}
+
 // ContinueInput is what BuildContinuePrior needs. LastComplete is nil when
-// there is no complete scan. Changed is nil when the changed files are
-// unknown, and empty for the same commit.
+// there is no complete scan, and LastFull when there is no complete full
+// scan. Changed is nil when the changed files are unknown, and empty for the
+// same commit.
 type ContinueInput struct {
-	Base, LastComplete map[string]string
-	SkillCommit        string
-	Changed            []string
-	Dismissed          []store.SecurityFinding
+	Base, LastComplete, LastFull map[string]string
+	SkillCommit                  string
+	Changed                      []string
+	Dismissed                    []store.SecurityFinding
 }
 
 // BuildContinuePrior makes the prior file of a Continue scan. Its state is the
-// base scan's state, with the findings of the last complete scan added: a
-// partial base scan may not list findings the complete one had, and the scan
-// must not mark those fixed. When the file is too big, or the findings can't
-// be read, it gives the Fresh prior and the note says so.
+// base scan's state, with the findings of the last complete scan and then of
+// the last complete full scan added: a partial or scoped scan may not list
+// findings an earlier scan had, and the scan must not mark those fixed. When
+// the file is too big, or the findings can't be read, it gives the Fresh
+// prior and the note says so.
 func BuildContinuePrior(in ContinueInput) ([]byte, string, error) {
 	fresh := func(note string) ([]byte, string, error) {
-		if len(in.LastComplete) == 0 && len(in.Dismissed) == 0 {
+		state, _ := FreshState(in.LastComplete, in.LastFull)
+		if len(state) == 0 && len(in.Dismissed) == 0 {
 			return nil, note, nil
 		}
-		b, err := BuildPrior(in.LastComplete, in.Dismissed)
+		b, err := BuildPrior(state, in.Dismissed)
 		return b, note, err
 	}
-	merged, present, ok := mergeFindings(in.Base, in.LastComplete)
+	merged, present, ok, _ := mergeFindings(in.Base, in.LastComplete, in.LastFull)
 	if !ok {
 		return fresh(NoteFindingsUnreadable)
 	}
@@ -235,50 +258,59 @@ func BuildContinuePrior(in ContinueInput) ([]byte, string, error) {
 	return fresh(NoteTooBig)
 }
 
-// mergeFindings keeps every record of the base list and adds each record of
-// the last complete list whose fingerprint is not in the base, in order. A
-// record with no fingerprint string is left out of the added ones. Each
-// record keeps its bytes. present is false when neither scan has the file; ok
-// is false when a file is not a JSON array.
-func mergeFindings(base, last map[string]string) (merged string, present, ok bool) {
-	baseText, inBase := base["findings.json"]
-	lastText, inLast := last["findings.json"]
-	if !inBase && !inLast {
-		return "", false, true
-	}
-	read := func(text string, has bool) ([]json.RawMessage, bool) {
+// mergeFindings keeps every record of the primary findings.json and adds
+// each record of every extra findings.json, in order, whose fingerprint is
+// not there yet. A record with no fingerprint string is left out of the
+// added ones. Each record keeps its bytes. present is false when no state
+// has the file; ok is false when a file is not a JSON array; added is the
+// number of records added.
+func mergeFindings(primary map[string]string, extras ...map[string]string) (merged string, present, ok bool, added int) {
+	read := func(state map[string]string) ([]json.RawMessage, bool) {
+		text, has := state["findings.json"]
 		if !has {
 			return []json.RawMessage{}, true
 		}
+		present = true
 		var l []json.RawMessage
 		if err := json.Unmarshal([]byte(text), &l); err != nil || l == nil {
 			return nil, false
 		}
 		return l, true
 	}
-	b, ok1 := read(baseText, inBase)
-	l, ok2 := read(lastText, inLast)
-	if !ok1 || !ok2 {
-		return "", true, false
+	out, ok := read(primary)
+	lists := make([][]json.RawMessage, 0, len(extras))
+	for _, e := range extras {
+		l, okE := read(e)
+		ok = ok && okE
+		lists = append(lists, l)
+	}
+	if !present {
+		return "", false, true, 0
+	}
+	if !ok {
+		return "", true, false, 0
 	}
 	have := map[string]bool{}
-	for _, r := range b {
+	for _, r := range out {
 		if fp, ok := recordFingerprint(r); ok {
 			have[fp] = true
 		}
 	}
-	out := slices.Clone(b)
-	for _, r := range l {
-		fp, ok := recordFingerprint(r)
-		if !ok || have[fp] {
-			continue
+	out = slices.Clone(out)
+	for _, l := range lists {
+		for _, r := range l {
+			fp, ok := recordFingerprint(r)
+			if !ok || have[fp] {
+				continue
+			}
+			have[fp] = true
+			out = append(out, r)
+			added++
 		}
-		have[fp] = true
-		out = append(out, r)
 	}
 	// Join the bytes by hand: encoding would compact each record.
 	text := append(append([]byte{'['}, bytes.Join(rawBytes(out), []byte{','})...), ']')
-	return string(text), true, true
+	return string(text), true, true, added
 }
 
 func rawBytes(l []json.RawMessage) [][]byte {

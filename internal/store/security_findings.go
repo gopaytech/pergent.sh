@@ -249,19 +249,30 @@ const skillUpdatedSQL = `WITH skilled AS (
 	SELECT EXISTS (SELECT 1 FROM baselines WHERE skill_name <> $4::text OR skill_commit <> $5::text)`
 
 // pruneSecuritySQL drops the SARIF and state of the repository's finished
-// scans, except the newest few and the last complete one, which the next
-// scan reads its state from.
+// scans, except the newest few, the last complete one and the last complete
+// full one with a state. The next scan reads its state from the last
+// complete scan, and the findings of the last complete full scan from that
+// one's state.
 const pruneSecuritySQL = `WITH newest AS (
 		SELECT id FROM security_scans WHERE ` + findingRepo + ` AND state IN ('complete', 'partial', 'failed')
 		ORDER BY number DESC LIMIT $3
 	), last_complete AS (
 		SELECT id FROM security_scans WHERE ` + findingRepo + ` AND state = 'complete'
 		ORDER BY number DESC LIMIT 1
+	), last_full AS (
+		` + lastFullSQL + `
 	)
 	UPDATE security_scans SET sarif = NULL, state_files = NULL
 	WHERE ` + findingRepo + ` AND state IN ('complete', 'partial', 'failed')
 		AND (sarif IS NOT NULL OR state_files IS NOT NULL)
-		AND id NOT IN (SELECT id FROM newest) AND id NOT IN (SELECT id FROM last_complete)`
+		AND id NOT IN (SELECT id FROM newest) AND id NOT IN (SELECT id FROM last_complete)
+		AND id NOT IN (SELECT id FROM last_full)`
+
+// lastFullSQL selects the id of a repository's last complete full scan (no
+// categories) that keeps a state.
+const lastFullSQL = `SELECT id FROM security_scans WHERE ` + findingRepo + ` AND state = 'complete'
+		AND cardinality(categories) = 0 AND state_files IS NOT NULL
+		ORDER BY number DESC LIMIT 1`
 
 // CheckSecurityResult refuses a result FinishSecurityScan cannot store: a
 // status that is not an end, or a finding with no fingerprint or an unknown
@@ -594,6 +605,16 @@ func (s *Store) SecurityCountsOf(ctx context.Context, instance, project string) 
 func (s *Store) LastCompleteSecurityState(ctx context.Context, instance, project string) (map[string]string, bool, error) {
 	return readStateFiles(s.pool.QueryRow(ctx, `SELECT state_files::text FROM security_scans
 		WHERE `+findingRepo+` AND state = 'complete' ORDER BY number DESC LIMIT 1`, instance, project))
+}
+
+// LastCompleteFullSecurityState returns the state of a repository's last
+// complete full scan (no categories) that keeps a state; nil when there is
+// none. Its findings are the anchors of the categories a later scoped scan
+// did not cover. The project is matched ignoring case.
+func (s *Store) LastCompleteFullSecurityState(ctx context.Context, instance, project string) (map[string]string, error) {
+	state, _, err := readStateFiles(s.pool.QueryRow(ctx, `SELECT state_files::text FROM security_scans
+		WHERE id = (`+lastFullSQL+`)`, instance, project))
+	return state, err
 }
 
 // readStateFiles reads the state_files::text row of one scan; found is false

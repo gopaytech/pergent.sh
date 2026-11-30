@@ -368,6 +368,15 @@ func TestSecurityContinuePrior(t *testing.T) {
 			changed(t, sc, `null`, security.NoteChangedUnknown)
 		})
 	})
+	t.Run("empty compare", func(t *testing.T) {
+		// Different commits, and a compare that succeeds with no file: the
+		// list is known and empty, not unknown.
+		serveChangedSince(env)
+		defer serveChangedSince(env, "b.go", "d.go")
+		launch(t, store.SecurityModeContinue, complete.ID, func(t *testing.T, sc store.SecurityScan) {
+			changed(t, sc, `[]`, "")
+		})
+	})
 	t.Run("merged findings", func(t *testing.T) {
 		launch(t, store.SecurityModeContinue, partial.ID, func(t *testing.T, sc store.SecurityScan) {
 			if secJob(t, env, sc.ID) == nil {

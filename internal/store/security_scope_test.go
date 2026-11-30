@@ -634,3 +634,45 @@ func TestSecurityScanList(t *testing.T) {
 		t.Errorf("paged by 1 with a tie = %v; want %v (the tie by ID, descending)", paged, want)
 	}
 }
+
+// The last complete full scan keeps its state although it is older than the
+// newest 10 and is not the last complete scan: a later full scan reads its
+// findings. An older full scan loses its state.
+func TestSecurityRetentionKeepsLastFull(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	r := newSecRepo(s, "acme/api")
+	if state, err := s.LastCompleteFullSecurityState(ctx, "main", "acme/api"); err != nil || state != nil {
+		t.Errorf("LastCompleteFullSecurityState with no scan = %v, %v; want nil", state, err)
+	}
+	old := r.run(t, secResult(SecurityComplete, "aaa"))
+	res := secResult(SecurityComplete, "aaa")
+	res.State = map[string]string{"findings.json": `[{"fingerprint":"a"}]`}
+	full := r.run(t, res)
+	scoped := r.runWith(t, r.scoped("injection"), secResult(SecurityComplete, "aaa"))
+	for range 11 {
+		r.run(t, secResult(SecurityPartial, "aaa"))
+	}
+	for _, c := range []struct {
+		name string
+		id   string
+		want bool
+	}{
+		{"the older full", old.ID, false},
+		{"the last full", full.ID, true},
+		{"the last complete", scoped.ID, true},
+	} {
+		var hasState bool
+		if err := s.pool.QueryRow(ctx, `SELECT state_files IS NOT NULL FROM security_scans WHERE id = $1::uuid`,
+			c.id).Scan(&hasState); err != nil || hasState != c.want {
+			t.Errorf("%s: has state = %v, %v; want %v", c.name, hasState, err, c.want)
+		}
+	}
+	state, err := s.LastCompleteFullSecurityState(ctx, "main", "ACME/api")
+	if err != nil || len(state) != 1 || state["findings.json"] != `[{"fingerprint":"a"}]` {
+		t.Errorf("LastCompleteFullSecurityState = %v, %v; want the full scan's state", state, err)
+	}
+	if other, err := s.LastCompleteFullSecurityState(ctx, "main", "acme/other"); err != nil || other != nil {
+		t.Errorf("LastCompleteFullSecurityState of another repository = %v, %v; want nil", other, err)
+	}
+}

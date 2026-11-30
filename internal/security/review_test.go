@@ -343,6 +343,38 @@ func TestBuildContinuePrior(t *testing.T) {
 			t.Fatalf("findings = %s", p.State["findings.json"])
 		}
 	})
+	t.Run("full anchor", func(t *testing.T) {
+		t.Parallel()
+		b, note, err := BuildContinuePrior(ContinueInput{
+			Base:         map[string]string{"findings.json": `[{"fingerprint":"a"}]`},
+			LastComplete: map[string]string{"findings.json": `[{"fingerprint":"b"}]`},
+			LastFull:     map[string]string{"findings.json": `[{"fingerprint":"b"},{"fingerprint":"c","k":2}]`},
+			SkillCommit:  "abc", Changed: []string{},
+		})
+		if err != nil || note != "" {
+			t.Fatalf("err = %v, note = %q", err, note)
+		}
+		p, _ := read(t, b)
+		if got := p.State["findings.json"]; got != `[{"fingerprint":"a"},{"fingerprint":"b"},{"fingerprint":"c","k":2}]` {
+			t.Fatalf("findings = %s", got)
+		}
+	})
+	t.Run("full anchor unreadable", func(t *testing.T) {
+		t.Parallel()
+		b, note, err := BuildContinuePrior(ContinueInput{
+			Base:         map[string]string{"findings.json": `[{"fingerprint":"a"}]`},
+			LastComplete: map[string]string{"findings.json": `[{"fingerprint":"b"}]`},
+			LastFull:     map[string]string{"findings.json": `{}`},
+			SkillCommit:  "abc", Changed: []string{},
+		})
+		if err != nil || note != NoteFindingsUnreadable {
+			t.Fatalf("err = %v, note = %q", err, note)
+		}
+		p, raw := read(t, b)
+		if raw["continue"] != nil || p.State["findings.json"] != `[{"fingerprint":"b"}]` {
+			t.Fatalf("prior = %s", b)
+		}
+	})
 	t.Run("ledger kept", func(t *testing.T) {
 		t.Parallel()
 		b, _, err := BuildContinuePrior(ContinueInput{Base: base, SkillCommit: "abc", Changed: []string{}})
@@ -406,6 +438,52 @@ func TestBuildContinuePrior(t *testing.T) {
 		b, note, err := BuildContinuePrior(ContinueInput{Base: map[string]string{"findings.json": `{}`}, SkillCommit: "abc"})
 		if err != nil || note != NoteFindingsUnreadable || b != nil {
 			t.Fatalf("b = %s, note = %q, err = %v", b, note, err)
+		}
+	})
+}
+
+func TestFreshState(t *testing.T) {
+	t.Parallel()
+	last := map[string]string{"findings.json": `[ {"fingerprint":"a"} ]`, "plan.md": "p"}
+	for _, c := range []struct {
+		name     string
+		last     map[string]string
+		full     map[string]string
+		findings string
+		ok       bool
+	}{
+		{"the full scan's record is added", last,
+			map[string]string{"findings.json": `[{"fingerprint":"a","old":1},{"fingerprint":"c"},{"title":"none"}]`, "plan.md": "q"},
+			`[{"fingerprint":"a"},{"fingerprint":"c"}]`, true},
+		{"the same findings keep their bytes", last, map[string]string{"findings.json": `[{"fingerprint":"a"}]`},
+			`[ {"fingerprint":"a"} ]`, true},
+		{"no full scan", last, nil, `[ {"fingerprint":"a"} ]`, true},
+		{"no last findings", map[string]string{"plan.md": "p"}, map[string]string{"findings.json": `[{"fingerprint":"c"}]`},
+			`[{"fingerprint":"c"}]`, true},
+		{"full not a list", last, map[string]string{"findings.json": `{}`}, `[ {"fingerprint":"a"} ]`, false},
+		{"last not a list", map[string]string{"findings.json": `{}`, "plan.md": "p"},
+			map[string]string{"findings.json": `[{"fingerprint":"c"}]`}, `{}`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			state, ok := FreshState(c.last, c.full)
+			if ok != c.ok || state["findings.json"] != c.findings || state["plan.md"] != "p" {
+				t.Fatalf("FreshState = %v, %v; want findings %s, plan p, ok %v", state, ok, c.findings, c.ok)
+			}
+		})
+	}
+	t.Run("nothing", func(t *testing.T) {
+		t.Parallel()
+		if state, ok := FreshState(nil, nil); state != nil || !ok {
+			t.Fatalf("FreshState(nil, nil) = %v, %v", state, ok)
+		}
+	})
+	t.Run("last is not changed", func(t *testing.T) {
+		t.Parallel()
+		l := map[string]string{"findings.json": `[]`}
+		FreshState(l, map[string]string{"findings.json": `[{"fingerprint":"c"}]`})
+		if l["findings.json"] != `[]` {
+			t.Fatalf("last = %v", l)
 		}
 	})
 }
