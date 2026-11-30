@@ -571,6 +571,7 @@ func TestIsPagePath(t *testing.T) {
 		"/signed-out": false, "/signed-out/": false, "/assets/index-abc.js": false, "/favicon.svg": false, "/index.html": false,
 		"/api": false, "/api/me": false, "/auth/oidc/login": false, "/webhooks/gitlab/x": false, "/runs/1/result": false,
 		"/healthz": false, "/skill-fetches/1/result": false, "/readiness-scans/1/result": false, "/security-scans/1/source": false,
+		"/security-scans": true, "/security-scans/x/result": false,
 		"/a/../signed-out": false, "//signed-out": false, "/./signed-out": false, "/Signed-Out": false,
 		"/SIGNED-OUT/": false, "/admin/sign-in": false, "/admin/sign-in/": false, "/Admin/Sign-In": false,
 		"/admin/../admin/sign-in": false, "/admin/sign-in/x": true, "/admin/users": true,
