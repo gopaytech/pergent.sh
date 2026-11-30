@@ -7,9 +7,10 @@ import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 
 import { api, paths, type SecurityFindingRowView, type SecurityScanDetailView } from "../api";
+import { categoriesText } from "../securityCategories";
 import { ErrorBox, Loading, Pill, duration } from "../ui";
 import { SeverityPill } from "./SecurityFindings";
-import { scanStateTone } from "./SecurityScans";
+import { scanHref, scanStateTone } from "./SecurityScans";
 import { TokenTable } from "./usageParts";
 
 const cardClass = "mb-4 gap-0 overflow-hidden py-0";
@@ -72,6 +73,15 @@ export default function SecurityScan({ instance, project, id }: { instance: stri
             </a>
           )}
         </div>
+        <div className={lineClass}>Categories: {categoriesText(s.categories)}</div>
+        {s.mode === "continue" && s.continuedFrom && (
+          <div className={lineClass}>
+            <Link className="text-foreground hover:underline" to={scanHref(instance, project, params, s.continuedFrom.id)}>
+              Continued from scan #{s.continuedFrom.number}
+            </Link>
+          </div>
+        )}
+        {s.continueNote !== "" && <div className={lineClass}>{s.continueNote}</div>}
         {(s.state === "partial" || s.state === "failed") && s.reason !== "" && <div className={lineClass}>Reason: {s.reason}</div>}
         <div className={lineClass}>{s.coverage ? `Coverage: ${s.coverage.done} of ${s.coverage.planned} planned` : "Coverage not reported"}</div>
         {s.skillUpdated && <div className={lineClass + " text-muted-foreground"}>Skill updated: some findings may show as new</div>}

@@ -6,13 +6,18 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
-import { api, paths, type SecurityScanView, type SecurityStartView, type SecurityView } from "../api";
+import { api, paths, type CategoryKey, type SecurityMode, type SecurityScanView, type SecurityStartView, type SecurityView } from "../api";
 import { useWrite } from "../layout/write";
+import { categoriesText, securityCategories } from "../securityCategories";
 import { ErrorBox, Loading, Pill, count, duration, type Tone } from "../ui";
 import SecurityFinding from "./SecurityFinding";
 import SecurityFindings from "./SecurityFindings";
 import SecurityScan from "./SecurityScan";
 import SecurityScans from "./SecurityScans";
+
+// StartBody is what Start scan posts: the picked categories in contract order
+// (none: a full scan), the mode, and the scan to continue from for Continue.
+type StartBody = { categories: CategoryKey[]; mode: SecurityMode; continueFrom?: string };
 
 // How often the tab asks again while a scan is queued or running.
 export const securityPollMs = 10_000;
@@ -84,7 +89,7 @@ function Summary({ v, instance, project, paused, queryKey }: { v: SecurityView; 
   // active, the refresh then drops the box, and the error must stay readable.
   // The box is closed then too, or it opens by itself when that scan ends.
   const start = useMutation({
-    mutationFn: () => write("POST", paths.apiRepoSecurityScans(instance, project), {}),
+    mutationFn: (body: StartBody) => write("POST", paths.apiRepoSecurityScans(instance, project), body),
     onSuccess: () => setOpen(false),
     onSettled: async (_data, error) => {
       await refresh();
@@ -176,6 +181,7 @@ function LastScan({ scan }: { scan: SecurityScanView }) {
     scan.branch !== "" ? scan.branch : null,
     scan.commit !== "" ? scan.commit.slice(0, 7) : null,
     scan.skillName !== "" ? `skill ${scan.skillName}` : null,
+    `Categories: ${categoriesText(scan.categories)}`,
   ].filter((f): f is string => f !== null);
   return (
     <div className={lineClass}>
@@ -203,16 +209,41 @@ function StartScan({
   setOpen,
 }: {
   v: SecurityView;
-  start: UseMutationResult<unknown, Error, void>;
+  start: UseMutationResult<unknown, Error, StartBody>;
   open: boolean;
   setOpen: (open: boolean) => void;
 }) {
+  const s = v.start;
+  const defaultMode: SecurityMode = s.continueFrom !== null && s.defaultMode === "continue" ? "continue" : "fresh";
+  const [picked, setPicked] = useState<ReadonlySet<CategoryKey>>(new Set());
+  const [mode, setMode] = useState<SecurityMode>(defaultMode);
+  const scoped = s.scopeOff === "";
+  const toggle = (key: CategoryKey) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  const submit = () => {
+    if (!scoped) {
+      start.mutate({ categories: [], mode: "fresh" });
+      return;
+    }
+    const categories = securityCategories.filter((c) => picked.has(c.key)).map((c) => c.key);
+    if (mode === "continue" && s.continueFrom !== null) start.mutate({ categories, mode, continueFrom: s.continueFrom.id });
+    else start.mutate({ categories, mode: "fresh" });
+  };
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => {
         setOpen(o);
-        if (o) start.reset();
+        if (o) {
+          start.reset();
+          // Each opening starts from the defaults.
+          setPicked(new Set());
+          setMode(defaultMode);
+        }
       }}
     >
       <DialogTrigger disabled={!v.canStart} className={buttonVariants({ variant: "outline", size: "sm" })}>
@@ -223,16 +254,73 @@ function StartScan({
           <DialogTitle>Start a security scan</DialogTitle>
           <DialogDescription>The scan reads the default branch and runs as a Job.</DialogDescription>
         </DialogHeader>
-        <StartFacts s={v.start} />
+        <StartFacts s={s} />
+        {scoped ? <StartScope s={s} picked={picked} toggle={toggle} mode={mode} setMode={setMode} /> : <p className="text-sm">{s.scopeOff}</p>}
         {start.isError && <ErrorBox error={start.error} />}
         <DialogFooter>
           <DialogClose className={buttonVariants({ variant: "outline" })}>Close</DialogClose>
-          <Button type="button" disabled={start.isPending} onClick={() => start.mutate()}>
+          <Button type="button" disabled={start.isPending} onClick={submit}>
             Start scan
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const groupClass = "mt-3 text-sm";
+const optionClass = "flex items-center gap-2 py-0.5";
+
+// StartScope is the categories to pick and the mode. None ticked is a full
+// scan. Continue is offered only with a scan to continue from.
+function StartScope({
+  s,
+  picked,
+  toggle,
+  mode,
+  setMode,
+}: {
+  s: SecurityStartView;
+  picked: ReadonlySet<CategoryKey>;
+  toggle: (key: CategoryKey) => void;
+  mode: SecurityMode;
+  setMode: (mode: SecurityMode) => void;
+}) {
+  const group = (title: string, domain: boolean) => (
+    <fieldset className={groupClass}>
+      <legend className="font-medium">{title}</legend>
+      {securityCategories
+        .filter((c) => c.domain === domain)
+        .map((c) => (
+          <label key={c.key} className={optionClass}>
+            <input type="checkbox" checked={picked.has(c.key)} onChange={() => toggle(c.key)} />
+            {c.label}
+          </label>
+        ))}
+    </fieldset>
+  );
+  return (
+    <>
+      <fieldset className={groupClass}>
+        <legend className="font-medium">Categories</legend>
+        <p className="text-muted-foreground">None ticked: a full scan.</p>
+        {group("Core classes", false)}
+        {group("Domains", true)}
+      </fieldset>
+      <fieldset className={groupClass}>
+        <legend className="font-medium">Mode</legend>
+        {s.continueFrom !== null && (
+          <label className={optionClass}>
+            <input type="radio" name="scan-mode" checked={mode === "continue"} onChange={() => setMode("continue")} />
+            {`Continue from scan #${s.continueFrom.number}`}
+          </label>
+        )}
+        <label className={optionClass}>
+          <input type="radio" name="scan-mode" checked={mode === "fresh"} onChange={() => setMode("fresh")} />
+          Fresh
+        </label>
+      </fieldset>
+    </>
   );
 }
 
