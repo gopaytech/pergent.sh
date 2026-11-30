@@ -438,3 +438,33 @@ func TestAvailableStatesAndOwners(t *testing.T) {
 		}
 	})
 }
+
+// The picker says, as the repository page does, when reviews would leave out
+// the built-in rules chosen at Switch on.
+func TestAvailableBuiltInRulesOff(t *testing.T) {
+	e := newPickerEnv(t)
+	e.main.set("acme/gadgets")
+	for _, image := range []string{"", "registry.example.com/pergent:v0.11.0", "registry.example.com/pergent:v99.0.0"} {
+		e.d.cfg.Jobs.Image = image
+		rec := httptest.NewRecorder()
+		e.d.listAvailable(rec, httptest.NewRequest(http.MethodGet, "/api/repositories/available?instance=main", nil), "main")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("image %q: GET = %d %s", image, rec.Code, rec.Body)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := json.Unmarshal(raw["builtInRulesOff"], &got); err != nil {
+			t.Fatalf("image %q: builtInRulesOff in %s: %v", image, rec.Body, err)
+		}
+		if want := builtInRulesOff(image); got != want {
+			t.Errorf("image %q: builtInRulesOff = %q, want %q", image, got, want)
+		}
+		// An image at or above the floor loads them; an older one doesn't.
+		if loads := image == "registry.example.com/pergent:v99.0.0"; (got == "") != loads {
+			t.Errorf("image %q: builtInRulesOff = %q; want it empty only for an image that loads the rules", image, got)
+		}
+	}
+}

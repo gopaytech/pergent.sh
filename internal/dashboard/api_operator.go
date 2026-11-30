@@ -805,7 +805,8 @@ func (d *Dashboard) listAvailable(w http.ResponseWriter, r *http.Request, name s
 		}
 	}
 	platform, _ := d.registry.Platform(name)
-	view := AvailableView{Items: []AvailableRepo{}, Page: page, InstanceOwner: instanceOwner}
+	view := AvailableView{Items: []AvailableRepo{}, Page: page, InstanceOwner: instanceOwner,
+		BuiltInRulesOff: builtInRulesOff(d.cfg.Jobs.Image)}
 	add := func(p string) {
 		state, ok := states[lower(p)]
 		if !ok {
