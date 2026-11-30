@@ -48,8 +48,13 @@ func (r *secRepo) now() time.Time { return t0.Add(time.Duration(r.n) * time.Minu
 // start queues a scan and makes it run with the token "tok-<n>".
 func (r *secRepo) start(t *testing.T) SecurityScan {
 	t.Helper()
+	return r.startWith(t, scanRequest(r.instance, r.project))
+}
+
+// startWith is start for the request q, which names this repository.
+func (r *secRepo) startWith(t *testing.T, q SecurityScanRequest) SecurityScan {
+	t.Helper()
 	r.n++
-	q := scanRequest(r.instance, r.project)
 	sc := queueSecurity(t, r.s, q, r.now())
 	if _, err := r.s.pool.Exec(ctx, `UPDATE security_scans SET state = 'running', started_at = $2, token_hash = $3
 		WHERE id = $1::uuid`, sc.ID, r.now(), r.token()); err != nil {
@@ -63,7 +68,13 @@ func (r *secRepo) token() []byte { return hash(fmt.Sprintf("tok-%d", r.n)) }
 // run starts a scan, finishes it with res and returns it as stored.
 func (r *secRepo) run(t *testing.T, res SecurityResult) SecurityScan {
 	t.Helper()
-	sc := r.start(t)
+	return r.runWith(t, scanRequest(r.instance, r.project), res)
+}
+
+// runWith is run for the request q, which names this repository.
+func (r *secRepo) runWith(t *testing.T, q SecurityScanRequest, res SecurityResult) SecurityScan {
+	t.Helper()
+	sc := r.startWith(t, q)
 	ok, err := r.s.FinishSecurityScan(ctx, sc.ID, r.token(), res, r.now().Add(30*time.Second))
 	if err != nil || !ok {
 		t.Fatalf("FinishSecurityScan(scan %d) = %v, %v; want true", sc.Number, ok, err)
