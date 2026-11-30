@@ -208,3 +208,42 @@ func TestRemoveRepo(t *testing.T) {
 		t.Errorf("DELETE of a config repository = %d %s", rec.Code, rec.Body)
 	}
 }
+
+// An admin's Switch on of a paused repository replaces the setup fields it
+// sends, keeps the rest, and the audit entry names them. A skill the library
+// lacks leaves the repository paused, its setup as it was.
+func TestSwitchOnResumesPausedRepoWithSetup(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.cat["main"].set("acme/gadgets", "acme/tools")
+	e.skill("a", "Skill a.")
+	e.skill("b", "Skill b.")
+	setup := func(r *store.DashboardRepo) {
+		r.Skills, r.BuiltInRules, r.Approve = []string{"a"}, []string{"go"}, ptr(false)
+	}
+	e.pausedRepo("main", "acme/gadgets", setup)
+	e.pausedRepo("main", "acme/tools", setup)
+	c := e.userOnMain(true)
+
+	rec := e.send(c, "POST", "/api/repositories", `{"instance":"main","project":"acme/gadgets","skills":["b"]}`)
+	decode[RepositoryDetailView](t, rec, "POST with skills on a paused repository", http.StatusOK)
+	r, _ := e.storedRepo("main", "acme/gadgets")
+	if !r.Enabled || !slices.Equal(r.Skills, []string{"b"}) || !slices.Equal(r.BuiltInRules, []string{"go"}) ||
+		r.Approve == nil || *r.Approve {
+		t.Errorf("row = %+v; want on, skills [b], built-in [go] and approve off kept", r)
+	}
+	if d, ok := e.auditDetailOf("repository_resumed", "acme/gadgets"); !ok || d != "setup: skills" {
+		t.Errorf("repository_resumed detail = %q, %v; want %q", d, ok, "setup: skills")
+	}
+
+	rec = e.send(c, "POST", "/api/repositories", `{"instance":"main","project":"acme/tools","skills":["gone"]}`)
+	if want := msgSkillMissing("gone"); rec.Code != http.StatusBadRequest || errorOf(t, rec) != want {
+		t.Errorf("POST with a skill the library lacks = %d %s; want 400 %q", rec.Code, rec.Body, want)
+	}
+	if r, _ := e.storedRepo("main", "acme/tools"); r.Enabled || !slices.Equal(r.Skills, []string{"a"}) {
+		t.Errorf("row = %+v; want still paused, skills [a]", r)
+	}
+	if got := e.auditActionsOf("acme/tools"); len(got) != 0 {
+		t.Errorf("audit = %v; want nothing", got)
+	}
+}

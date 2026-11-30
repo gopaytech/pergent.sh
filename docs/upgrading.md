@@ -1,5 +1,15 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+**Start scan and Add repository are pages.** See [The Start scan page](concepts/security-scan.md#the-start-scan-page).
+
+- **New audit detail on Switch on.** `repository_on` and `repository_resumed` now carry the detail `setup: <keys>` when **Switch on** sends a setup. Before, the detail was always empty. Update a script that reads the audit log and expects it empty.
+- **`POST /api/repositories` takes 3 new optional fields:** `skills`, `ruleSets` and `builtInRules`. See [HTTP routes](reference/http-routes.md).
+- **The repository picker answer has a new field** `builtInRulesOff`.
+- **Add repository is its own page**, `/repos/add`. An old `/repos?add=1` link goes there.
+- **Start scan is a page on the Security tab** (`?tab=security&start=1`), not a dialog.
+
 ## Upgrading to 0.28.0
 
 **Scan categories and Continue.** See [Categories](concepts/security-scan.md#categories) and [Fresh and Continue](concepts/security-scan.md#fresh-and-continue).
@@ -11,7 +21,7 @@
 - **The metric `pergent_security_scans_total` has a new label `scope`** (`full` or `scoped`). Update a query that matches all its labels. A query by `status` is not affected.
 - **A Security scans page** at `/security-scans`, in the sidebar right after **Reviews**, for everyone who is signed in. It lists the scans of every repository the person can see, with filters for team, repository, state and time. The **Overview** has a **Recent security scans** card under **Recent reviews**. See [The Security scans page](concepts/security-scan.md#the-security-scans-page).
 - **A new API route** `GET /api/security-scans`, and a `category` filter on `GET .../security/findings`. See [HTTP routes](reference/http-routes.md).
-- **The Start scan body** is now `{"categories", "mode", "continueFrom"}`. An empty body is still a full Fresh scan, so a client that sends no body does not change. A wrong body gets 400, and a Continue with no scan to continue from, or with an old scan image, gets 409. See [The Start box](concepts/security-scan.md#the-start-box).
+- **The Start scan body** is now `{"categories", "mode", "continueFrom"}`. An empty body is still a full Fresh scan, so a client that sends no body does not change. A wrong body gets 400, and a Continue with no scan to continue from, or with an old scan image, gets 409. See [The Start scan page](concepts/security-scan.md#the-start-scan-page).
 - **A new audit detail.** `security_scan_started` now reads `scan=<n> model=<entry> mode=<fresh|continue> categories=<keys joined by ",", or full>`. Update a script that parses the old `scan=<n> model=<entry>`.
 - **Rolling back:** the previous release ignores the new columns and starts only full scans. Its skill-update check compares with the last complete scan, scoped or not, and not with the last full scan. After a skill update, its first full scan may fix findings in categories that the new skill never scanned, because a scoped scan was the last complete scan.
 

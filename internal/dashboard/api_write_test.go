@@ -1827,3 +1827,144 @@ func TestRepositoryOwnerTeamShown(t *testing.T) {
 		})
 	}
 }
+
+// auditDetailOf is the detail of the newest action entry about project, and
+// whether there is one.
+func (e *env) auditDetailOf(action, project string) (string, bool) {
+	e.t.Helper()
+	for _, a := range e.auditOf(action) {
+		if a.Project == project {
+			return a.Detail, true
+		}
+	}
+	return "", false
+}
+
+// The setup a Switch on sends is read as the Settings tab reads it: a field
+// left out is not a key, null is the default, and the keys come back sorted.
+func TestParseSwitchOnSetup(t *testing.T) {
+	t.Parallel()
+	edit, keys, msg := parseSwitchOnSetup(nil, nil, nil)
+	if edit != nil || keys != nil || msg != "" {
+		t.Errorf("nothing sent = %v, %v, %q; want no edit, no keys", edit != nil, keys, msg)
+	}
+	edit, keys, msg = parseSwitchOnSetup(json.RawMessage(`["a","b","a"]`), json.RawMessage(` null `), json.RawMessage(`["yaml","go"]`))
+	if msg != "" || !slices.Equal(keys, []string{"builtInRules", "ruleSets", "skills"}) {
+		t.Fatalf("all 3 = %v, %q; want the 3 keys, sorted", keys, msg)
+	}
+	row := store.DashboardRepo{RuleSets: []string{"old"}}
+	edit(&row)
+	if !slices.Equal(row.Skills, []string{"a", "b"}) || row.RuleSets != nil || len(row.BuiltInRules) != 2 {
+		t.Errorf("row = %+v; want skills a, b, no rule sets, 2 built-in rules", row)
+	}
+	if _, keys, _ := parseSwitchOnSetup(json.RawMessage(`["a"]`), nil, nil); !slices.Equal(keys, []string{"skills"}) {
+		t.Errorf("skills alone = %v", keys)
+	}
+	for name, tc := range map[string]struct {
+		skills, ruleSets, builtIn string
+		want                      string
+	}{
+		"bad skill name":        {skills: `["../x"]`, want: msgSkillMissing("../x")},
+		"empty skills":          {skills: `[]`, want: "skills must be a non-empty list of skills from the library, or null for the default list"},
+		"empty rule sets":       {ruleSets: `[]`, want: "ruleSets must be a non-empty list of rule sets from the library, or null for the default list"},
+		"unknown built-in rule": {builtIn: `["nope"]`, want: `builtInRules: "nope" is not a built-in rule; the Rules page's Built-in tab lists them`},
+		"built-in as a switch":  {builtIn: `true`, want: msgBadBuiltInRules},
+	} {
+		raw := func(s string) json.RawMessage {
+			if s == "" {
+				return nil
+			}
+			return json.RawMessage(s)
+		}
+		edit, keys, msg := parseSwitchOnSetup(raw(tc.skills), raw(tc.ruleSets), raw(tc.builtIn))
+		if edit != nil || keys != nil || msg != tc.want {
+			t.Errorf("%s = %v, %v, %q; want %q", name, edit != nil, keys, msg, tc.want)
+		}
+	}
+}
+
+// Switch on takes the review setup: checked as the Settings tab checks it,
+// before the platform is asked, and saved with the row. A bad name refuses
+// the whole Switch on. One env: alice maintains devs.
+func TestSwitchOnSetup(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, teamsOnboard)
+	e.cat["main"].set("acme/gadgets", "acme/plain", "acme/bad", "acme/big", "acme/gone", "acme/gone-set")
+	devs := e.team("devs", []store.TeamMember{{AccountID: e.alice(), Role: store.RoleMaintainer}})
+	c := e.aliceSession()
+	e.skill("a", "Skill a.")
+	big := strings.Repeat("x", 600*1024)
+	e.skill("big1", big)
+	e.skill("big2", big)
+	if err := e.st.CreateRuleSet(ctx, "x", goRuleSet, e.d.now()); err != nil {
+		t.Fatal(err)
+	}
+	body := func(project, setup string) string {
+		return fmt.Sprintf(`{"instance":"main","project":%q,"ownerTeam":%d%s}`, project, devs, setup)
+	}
+	// refused wants a 400 with msg, the platform asked asked times, and no
+	// row stored.
+	refused := func(t *testing.T, project, setup, msg string, asked int) {
+		t.Helper()
+		before := e.cat["main"].checkCount()
+		rec := e.send(c, "POST", "/api/repositories", body(project, setup))
+		if rec.Code != http.StatusBadRequest || errorOf(t, rec) != msg {
+			t.Errorf("POST = %d %s; want 400 %q", rec.Code, rec.Body, msg)
+		}
+		if n := e.cat["main"].checkCount() - before; n != asked {
+			t.Errorf("the platform was asked %d times; want %d", n, asked)
+		}
+		if _, found := e.storedRepo("main", project); found {
+			t.Errorf("%s was stored", project)
+		}
+		if got := e.auditActionsOf(project); len(got) != 0 {
+			t.Errorf("audit = %v; want nothing", got)
+		}
+	}
+
+	t.Run("new repo, maintainer", func(t *testing.T) {
+		rec := e.send(c, "POST", "/api/repositories", body("acme/gadgets", `,"skills":["a"],"ruleSets":["x"],"builtInRules":["go"]`))
+		decode[RepositoryDetailView](t, rec, "POST with a setup", http.StatusCreated)
+		r, found := e.storedRepo("main", "acme/gadgets")
+		if !found || !r.Enabled || !slices.Equal(r.Skills, []string{"a"}) || !slices.Equal(r.RuleSets, []string{"x"}) ||
+			!slices.Equal(r.BuiltInRules, []string{"go"}) {
+			t.Errorf("row = %+v; want on, skills [a], rule sets [x], built-in [go]", r)
+		}
+		if d, ok := e.auditDetailOf("repository_on", "acme/gadgets"); !ok || d != "setup: builtInRules, ruleSets, skills" {
+			t.Errorf("repository_on detail = %q, %v; want %q", d, ok, "setup: builtInRules, ruleSets, skills")
+		}
+	})
+	t.Run("no setup", func(t *testing.T) {
+		rec := e.send(c, "POST", "/api/repositories", body("acme/plain", ""))
+		decode[RepositoryDetailView](t, rec, "POST with no setup", http.StatusCreated)
+		r, _ := e.storedRepo("main", "acme/plain")
+		if r.Skills != nil || r.RuleSets != nil || r.BuiltInRules != nil {
+			t.Errorf("row = %+v; want the default lists", r)
+		}
+		if d, ok := e.auditDetailOf("repository_on", "acme/plain"); !ok || d != "" {
+			t.Errorf("repository_on detail = %q, %v; want empty", d, ok)
+		}
+	})
+	t.Run("bad skill name", func(t *testing.T) {
+		refused(t, "acme/bad", `,"skills":["../x"]`, msgSkillMissing("../x"), 0)
+	})
+	t.Run("empty skills list", func(t *testing.T) {
+		refused(t, "acme/bad", `,"skills":[]`,
+			"skills must be a non-empty list of skills from the library, or null for the default list", 0)
+	})
+	t.Run("unknown built-in rule", func(t *testing.T) {
+		refused(t, "acme/bad", `,"builtInRules":["nope"]`,
+			`builtInRules: "nope" is not a built-in rule; the Rules page's Built-in tab lists them`, 0)
+	})
+	t.Run("too big", func(t *testing.T) {
+		refused(t, "acme/big", `,"skills":["big1","big2"]`, "the library skills come to 1200 KiB; a review takes at most 900 KiB", 0)
+	})
+	t.Run("skill gone at save", func(t *testing.T) {
+		// A valid name the library lacks counts for nothing in the budget;
+		// the save names it.
+		refused(t, "acme/gone", `,"skills":["a","gone"]`, msgSkillMissing("gone"), 1)
+	})
+	t.Run("rule set gone at save", func(t *testing.T) {
+		refused(t, "acme/gone-set", `,"ruleSets":["gone"]`, msgRuleSetMissing("gone"), 1)
+	})
+}

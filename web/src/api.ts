@@ -1803,13 +1803,28 @@ export type AuditPageView = { entries: AuditView[]; next: number };
 // AvailableView is one page (50 at most) of the repositories the picker
 // shows; hasMore says a later page may hold more. Each item has its state and
 // its owner team's name ("" for none); instanceOwner is the team that owns
-// the whole instance ("" for none).
+// the whole instance ("" for none). builtInRulesOff says why reviews would
+// leave out the built-in rules chosen at Switch on ("" when they are used).
 export type AvailableView = {
   items: { instance: string; project: string; platform: Platform; state: "off" | "paused" | "on"; ownerTeam: string; config: boolean }[];
   instanceOwner: string;
   page: number;
   hasMore: boolean;
   truncated: boolean;
+  builtInRulesOff: string;
+};
+
+// SwitchOnBody is POST /api/repositories. ownerTeam makes that team the
+// owner in the same step. skills, ruleSets and builtInRules are the review
+// setup, checked as on the Settings tab and saved with the row; one left out
+// keeps its value (null is the default list).
+export type SwitchOnBody = {
+  project: string;
+  instance: string;
+  ownerTeam?: number;
+  skills?: string[] | null;
+  ruleSets?: string[] | null;
+  builtInRules?: string[] | null;
 };
 
 // ApiError is a non-2xx answer; message is the API's {"error"} text, for

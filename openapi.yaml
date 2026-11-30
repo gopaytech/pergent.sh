@@ -1545,6 +1545,17 @@ paths:
         it is, the repository is switched on with no owner tick of its own and
         inherits the instance's. Otherwise `ownerTeam` becomes its owner as
         for an admin.
+
+        `skills`, `ruleSets` and `builtInRules` set the review setup in the
+        same step, for an admin or a maintainer. Each is checked as on the
+        Settings tab, before the platform is asked: a bad or unknown name, or
+        skills over the review's budget, is 400 with the Settings tab's
+        message, and the repository is not switched on. A library skill or
+        rule set removed before the save is the same 400. They are saved in
+        the same transaction as the new or resumed row; on a resume they
+        replace the old values, and a field left out keeps its value. The
+        `repository_on` or `repository_resumed` audit entry names the fields
+        sent (`setup: builtInRules, ruleSets, skills`).
       x-pergent-access: session
       security:
         - sessionCookie: []
@@ -6387,6 +6398,19 @@ components:
         ownerTeam:
           type: [integer, 'null']
           description: The ID of the team to make the repository's owner in the same step. Left out or null for none.
+        skills:
+          type: [array, 'null']
+          description: A non-empty list of library skill names, or null for the default list. Checked as on the Settings tab, the review's skill budget included. Left out keeps the setting as it is.
+          minItems: 1
+          items: {type: string}
+        ruleSets:
+          type: [array, 'null']
+          items: {type: string}
+          description: The library rule sets the repository uses, in match order. Null is the default list; an empty list is 400. Left out keeps the setting as it is.
+        builtInRules:
+          type: [array, 'null']
+          items: {type: string}
+          description: The built-in path rules of pergent the repository gets, by name (`GET /api/built-in-rules` lists them). Null or [] is none. A name that is no built-in rule is 400. Left out keeps the setting as it is.
     RerunRequest:
       type: object
       properties:
@@ -7118,7 +7142,7 @@ components:
         continueFrom:
           type: string
           format: uuid
-          description: The scan to continue from (the Start box's `continueFrom`). Required for `continue`, and only then.
+          description: The scan to continue from (the Start scan page's `continueFrom`). Required for `continue`, and only then.
     SecurityDismissRequest:
       type: object
       required: [reason]
@@ -7235,7 +7259,7 @@ components:
     AvailableView:
       description: One page of the repositories the picker shows, 50 at most.
       type: object
-      required: [items, page, hasMore, truncated, instanceOwner]
+      required: [items, page, hasMore, truncated, instanceOwner, builtInRulesOff]
       properties:
         items:
           type: array
@@ -7254,6 +7278,9 @@ components:
         instanceOwner:
           type: string
           description: The name of the team that owns the whole instance; empty for none.
+        builtInRulesOff:
+          type: string
+          description: Why reviews leave out the built-in rules a repository chooses at Switch on, because `jobs.image` can't load only those; empty when it loads them.
     LinkView:
       description: One link of a repository to another, for the impact check.
       type: object

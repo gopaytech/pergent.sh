@@ -1,23 +1,19 @@
-import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { Link, useSearchParams } from "react-router";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
-import { api, paths, type CategoryKey, type SecurityMode, type SecurityScanView, type SecurityStartView, type SecurityView } from "../api";
+import { api, paths, type SecurityScanView, type SecurityView } from "../api";
 import { useWrite } from "../layout/write";
-import { categoriesText, securityCategories } from "../securityCategories";
+import { categoriesText } from "../securityCategories";
 import { ErrorBox, Loading, Pill, count, duration, type Tone } from "../ui";
 import SecurityFinding from "./SecurityFinding";
 import SecurityFindings from "./SecurityFindings";
 import SecurityScan from "./SecurityScan";
 import SecurityScans from "./SecurityScans";
-
-// StartBody is what Start scan posts: the picked categories in contract order
-// (none: a full scan), the mode, and the scan to continue from for Continue.
-type StartBody = { categories: CategoryKey[]; mode: SecurityMode; continueFrom?: string };
+import StartScan from "./StartScan";
 
 // How often the tab asks again while a scan is queued or running.
 export const securityPollMs = 10_000;
@@ -38,8 +34,9 @@ const stateTone: Record<SecurityScanView["state"], [Tone, string]> = {
 // Security is the Security tab of a repository: the last scan, the open
 // findings by severity, Start scan and Cancel. Every text of a scan comes
 // from the model or the platform and is shown as text. paused: no scan can
-// start, and the page says so as a note, not an error. The finding and scan
-// pages are this tab with ?finding= or ?scan= in the address.
+// start, and the page says so as a note, not an error. The finding, scan and
+// Start scan pages are this tab with ?finding=, ?scan= or ?start=1 in the
+// address.
 export default function Security({ instance, project, paused }: { instance: string; project: string; paused: boolean }) {
   const [search] = useSearchParams();
   const finding = Number(search.get("finding"));
@@ -70,6 +67,8 @@ export default function Security({ instance, project, paused }: { instance: stri
   // address is then ignored. Every link drops the other one.
   const scanId = search.get("scan") ?? "";
   if (scanId !== "") return <SecurityScan instance={instance} project={project} id={scanId} />;
+  // The Start scan page comes after both: a finding or a scan wins over it.
+  if (search.get("start") === "1") return <StartScan instance={instance} project={project} paused={paused} />;
   if (security.isPending) return <Loading />;
   if (security.isError) return <ErrorBox error={security.error} onRetry={() => void security.refetch()} />;
   const v = security.data;
@@ -79,31 +78,25 @@ export default function Security({ instance, project, paused }: { instance: stri
 function Summary({ v, instance, project, paused, queryKey }: { v: SecurityView; instance: string; project: string; paused: boolean; queryKey: unknown[] }) {
   const client = useQueryClient();
   const write = useWrite();
-  // A start or a cancel changes the scans list too.
+  const [search] = useSearchParams();
+  // Start scan opens its own page: the tab with start=1, no scan or finding,
+  // and the findings list's filters kept.
+  const startParams = new URLSearchParams(search);
+  startParams.delete("scan");
+  startParams.delete("finding");
+  startParams.set("tab", "security");
+  startParams.set("start", "1");
+  const startHref = `${paths.repo(instance, project)}?${startParams.toString()}`;
+  // A cancel changes the scans list too.
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ["security-scans", instance, project] });
     return client.invalidateQueries({ queryKey });
   };
-  // A start or a cancel that worked also changes the Security scans page and
-  // the Overview's Recent security scans.
+  // A cancel that worked also changes the Security scans page and the
+  // Overview's Recent security scans.
   const refreshAcross = () => {
     for (const k of ["security-scan-list", "overview"]) void client.invalidateQueries({ queryKey: [k] });
   };
-  const [open, setOpen] = useState(false);
-  // The start lives here, not in the box: a 409 usually means a scan is
-  // active, the refresh then drops the box, and the error must stay readable.
-  // The box is closed then too, or it opens by itself when that scan ends.
-  const start = useMutation({
-    mutationFn: (body: StartBody) => write("POST", paths.apiRepoSecurityScans(instance, project), body),
-    onSuccess: () => {
-      setOpen(false);
-      refreshAcross();
-    },
-    onSettled: async (_data, error) => {
-      await refresh();
-      if (error && client.getQueryData<SecurityView>(queryKey)?.running) setOpen(false);
-    },
-  });
   const cancel = useMutation({
     mutationFn: (id: string) => write("POST", paths.apiRepoSecurityScanCancel(instance, project, id), {}),
     onSuccess: refreshAcross,
@@ -131,8 +124,14 @@ function Summary({ v, instance, project, paused, queryKey }: { v: SecurityView; 
                 <Button type="button" variant="outline" size="sm" disabled>
                   Running
                 </Button>
+              ) : v.canStart ? (
+                <Link className={buttonVariants({ variant: "outline", size: "sm" })} to={startHref}>
+                  Start scan
+                </Link>
               ) : (
-                <StartScan v={v} start={start} open={open} setOpen={setOpen} />
+                <Button type="button" variant="outline" size="sm" disabled>
+                  Start scan
+                </Button>
               )}
               {running && (
                 <Button type="button" variant="outline" size="sm" disabled={cancel.isPending || running.cancelRequested} onClick={() => ask(running)}>
@@ -150,24 +149,6 @@ function Summary({ v, instance, project, paused, queryKey }: { v: SecurityView; 
           {!running && v.canManage && v.startOff !== "" && <span className="text-muted-foreground">{v.startOff}</span>}
           {!running && v.canManage && v.startOff === "" && paused && <span className="text-muted-foreground">Scans are off while the repository is paused.</span>}
         </div>
-        {running && start.isError && (
-          <div className="flex flex-wrap items-start gap-3 px-4 pb-3" role="note" aria-label="Start scan refused">
-            <div className="min-w-0 grow">
-              <ErrorBox error={start.error} />
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                start.reset();
-                setOpen(false);
-              }}
-            >
-              Dismiss
-            </Button>
-          </div>
-        )}
         {cancel.isError && (
           <div className="px-4 pb-3">
             <ErrorBox error={cancel.error} />
@@ -202,153 +183,5 @@ function LastScan({ scan }: { scan: SecurityScanView }) {
       {scan.skillUpdated && <div className="text-muted-foreground mt-1.5">Skill updated: some findings may show as new</div>}
       {scan.usageSource === "stream" && <div className="text-muted-foreground mt-1.5">Sub-agent tokens are missing from this count.</div>}
     </div>
-  );
-}
-
-// stepsText is a step limit, or the skill's own.
-const stepsText = (fromSkill: boolean, n: number) => (fromSkill ? `from the skill (${n})` : String(n));
-
-// StartScan is the Start scan button and its confirm box. The trigger is
-// Radix's own button: Button, a plain function component on React 18, does
-// not pass the ref the focus return needs.
-function StartScan({
-  v,
-  start,
-  open,
-  setOpen,
-}: {
-  v: SecurityView;
-  start: UseMutationResult<unknown, Error, StartBody>;
-  open: boolean;
-  setOpen: (open: boolean) => void;
-}) {
-  const s = v.start;
-  const defaultMode: SecurityMode = s.continueFrom !== null && s.defaultMode === "continue" ? "continue" : "fresh";
-  const [picked, setPicked] = useState<ReadonlySet<CategoryKey>>(new Set());
-  const [mode, setMode] = useState<SecurityMode>(defaultMode);
-  const scopeOn = s.scopeOff === "";
-  const toggle = (key: CategoryKey) =>
-    setPicked((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  const submit = () => {
-    if (!scopeOn) {
-      start.mutate({ categories: [], mode: "fresh" });
-      return;
-    }
-    const categories = securityCategories.filter((c) => picked.has(c.key)).map((c) => c.key);
-    if (mode === "continue" && s.continueFrom !== null) start.mutate({ categories, mode, continueFrom: s.continueFrom.id });
-    else start.mutate({ categories, mode: "fresh" });
-  };
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(o) => {
-        setOpen(o);
-        if (o) {
-          start.reset();
-          // Each opening starts from the defaults.
-          setPicked(new Set());
-          setMode(defaultMode);
-        }
-      }}
-    >
-      <DialogTrigger disabled={!v.canStart} className={buttonVariants({ variant: "outline", size: "sm" })}>
-        Start scan
-      </DialogTrigger>
-      <DialogContent showCloseButton={false}>
-        <DialogHeader>
-          <DialogTitle>Start a security scan</DialogTitle>
-          <DialogDescription>The scan reads the default branch and runs as a Job.</DialogDescription>
-        </DialogHeader>
-        <StartFacts s={s} />
-        {scopeOn ? <StartScope s={s} picked={picked} toggle={toggle} mode={mode} setMode={setMode} /> : <p className="text-sm">{s.scopeOff}</p>}
-        {start.isError && <ErrorBox error={start.error} />}
-        <DialogFooter>
-          <DialogClose className={buttonVariants({ variant: "outline" })}>Close</DialogClose>
-          <Button type="button" disabled={start.isPending} onClick={submit}>
-            Start scan
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-const groupClass = "mt-3 text-sm";
-const optionClass = "flex items-center gap-2 py-0.5";
-
-// StartScope is the categories to pick and the mode. None ticked is a full
-// scan. Continue is offered only with a scan to continue from.
-function StartScope({
-  s,
-  picked,
-  toggle,
-  mode,
-  setMode,
-}: {
-  s: SecurityStartView;
-  picked: ReadonlySet<CategoryKey>;
-  toggle: (key: CategoryKey) => void;
-  mode: SecurityMode;
-  setMode: (mode: SecurityMode) => void;
-}) {
-  // With no scan to continue from (it can go away while the box is open),
-  // Fresh is the mode shown and the one Start sends.
-  const shown: SecurityMode = s.continueFrom === null ? "fresh" : mode;
-  const group = (title: string, domain: boolean) => (
-    <fieldset className={groupClass}>
-      <legend className="font-medium">{title}</legend>
-      {securityCategories
-        .filter((c) => c.domain === domain)
-        .map((c) => (
-          <label key={c.key} className={optionClass}>
-            <input type="checkbox" checked={picked.has(c.key)} onChange={() => toggle(c.key)} />
-            {c.label}
-          </label>
-        ))}
-    </fieldset>
-  );
-  return (
-    <>
-      <fieldset className={groupClass}>
-        <legend className="font-medium">Categories</legend>
-        <p className="text-muted-foreground">None ticked: a full scan.</p>
-        {group("Core classes", false)}
-        {group("Domains", true)}
-      </fieldset>
-      <fieldset className={groupClass}>
-        <legend className="font-medium">Mode</legend>
-        {s.continueFrom !== null && (
-          <label className={optionClass}>
-            <input type="radio" name="scan-mode" checked={shown === "continue"} onChange={() => setMode("continue")} />
-            {`Continue from scan #${s.continueFrom.number}`}
-          </label>
-        )}
-        <label className={optionClass}>
-          <input type="radio" name="scan-mode" checked={shown === "fresh"} onChange={() => setMode("fresh")} />
-          Fresh
-        </label>
-      </fieldset>
-    </>
-  );
-}
-
-// StartFacts is what a scan would use and what the last one cost.
-function StartFacts({ s }: { s: SecurityStartView }) {
-  return (
-    <ul className="text-sm">
-      <li>Model: {s.model !== "" ? s.model : "none available"}</li>
-      <li>Steps, main agent: {stepsText(s.maxStepsFromSkill, s.maxSteps)}</li>
-      <li>Steps, sub-agents: {stepsText(s.subagentMaxStepsFromSkill, s.subagentMaxSteps)}</li>
-      <li>Timeout: {duration(s.timeoutSeconds)}</li>
-      <li>
-        {s.lastTokens !== null && s.lastSeconds !== null
-          ? `Last scan: ${count(s.lastTokens)} tokens in ${duration(s.lastSeconds)}`
-          : "No earlier scan to compare."}
-      </li>
-    </ul>
   );
 }

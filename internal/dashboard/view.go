@@ -1187,6 +1187,10 @@ type AvailableView struct {
 	Truncated bool            `json:"truncated"`
 	// InstanceOwner is the team that owns the whole instance, "" for none.
 	InstanceOwner string `json:"instanceOwner"`
+	// BuiltInRulesOff is why reviews would leave out the built-in rules a
+	// repository chooses at Switch on (jobs.image can't load only those);
+	// "" when it loads them.
+	BuiltInRulesOff string `json:"builtInRulesOff"`
 }
 
 // AvailableRepo is one repository the picker shows.

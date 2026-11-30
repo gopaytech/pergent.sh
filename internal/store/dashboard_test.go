@@ -497,7 +497,7 @@ func TestSwitchOnOwned(t *testing.T) {
 	}
 
 	t.Run("new", func(t *testing.T) {
-		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/new", CreatedBy: "alice"}, payments.ID)
+		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/new", CreatedBy: "alice"}, payments.ID, nil)
 		if err != nil || !res.Created || res.Resumed {
 			t.Fatalf("SwitchOnOwned = %+v, %v; want created", res, err)
 		}
@@ -516,7 +516,7 @@ func TestSwitchOnOwned(t *testing.T) {
 		pause(t, "Acme/Paused")
 		addRepos(t, payments.ID, TeamRepo{Instance: "main", Project: "Acme/Paused"})
 		addRepos(t, growth.ID, TeamRepo{Instance: "main", Project: "Acme/Paused"})
-		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/paused"}, payments.ID)
+		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/paused"}, payments.ID, nil)
 		if err != nil || res.Created || !res.Resumed {
 			t.Fatalf("SwitchOnOwned = %+v, %v; want resumed", res, err)
 		}
@@ -533,7 +533,7 @@ func TestSwitchOnOwned(t *testing.T) {
 	t.Run("already owner", func(t *testing.T) {
 		pause(t, "acme/mine")
 		addRepos(t, payments.ID, TeamRepo{Instance: "main", Project: "acme/mine", Owner: true})
-		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "ACME/mine"}, payments.ID)
+		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "ACME/mine"}, payments.ID, nil)
 		if err != nil || !res.Resumed {
 			t.Fatalf("SwitchOnOwned = %+v, %v; want resumed", res, err)
 		}
@@ -542,7 +542,7 @@ func TestSwitchOnOwned(t *testing.T) {
 		}
 	})
 	t.Run("instance owner elsewhere", func(t *testing.T) {
-		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "lab", Project: "acme/lab-repo"}, payments.ID)
+		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "lab", Project: "acme/lab-repo"}, payments.ID, nil)
 		if err != nil || !res.Created {
 			t.Fatalf("SwitchOnOwned = %+v, %v; want created", res, err)
 		}
@@ -557,7 +557,7 @@ func TestSwitchOnOwned(t *testing.T) {
 		pause(t, "acme/theirs")
 		addRepos(t, growth.ID, TeamRepo{Instance: "main", Project: "acme/theirs", Owner: true})
 		before, _, _ := s.Team(ctx, payments.ID)
-		_, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/theirs"}, payments.ID)
+		_, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/theirs"}, payments.ID, nil)
 		var taken *OwnerTakenError
 		if !errors.As(err, &taken) || taken.Team != "Growth" {
 			t.Fatalf("SwitchOnOwned = %v; want *OwnerTakenError of Growth", err)
@@ -574,7 +574,7 @@ func TestSwitchOnOwned(t *testing.T) {
 			t.Fatal(err)
 		}
 		before, _, _ := s.Team(ctx, payments.ID)
-		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/on"}, payments.ID)
+		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/on"}, payments.ID, nil)
 		if err != nil || res.Created || res.Resumed {
 			t.Fatalf("SwitchOnOwned = %+v, %v; want neither created nor resumed", res, err)
 		}
@@ -582,13 +582,163 @@ func TestSwitchOnOwned(t *testing.T) {
 			t.Errorf("Payments changed: %+v -> %+v", before.Repos, after.Repos)
 		}
 	})
+	t.Run("resume with setup", func(t *testing.T) {
+		seedSetupLibrary(t, s)
+		approveOn := true
+		if _, err := s.InsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: "acme/setup", Approve: &approveOn,
+			Skills: []string{"a"}, BuiltInRules: []string{"r1"}, CreatedBy: "carol"}); err != nil {
+			t.Fatal(err)
+		}
+		if found, _, err := s.SetDashboardRepoEnabled(ctx, "main", "acme/setup", false); err != nil || !found {
+			t.Fatalf("pause = %v, %v", found, err)
+		}
+		res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/setup"}, payments.ID, func(r *DashboardRepo) {
+			r.Skills = []string{"b"}
+			r.RuleSets = nil
+		})
+		if err != nil || !res.Resumed {
+			t.Fatalf("SwitchOnOwned = %+v, %v; want resumed", res, err)
+		}
+		r, _ := row(t, "main", "acme/setup")
+		if !r.Enabled || !slices.Equal(r.Skills, []string{"b"}) || r.RuleSets != nil ||
+			!slices.Equal(r.BuiltInRules, []string{"r1"}) || r.Approve == nil || !*r.Approve || r.CreatedBy != "carol" {
+			t.Errorf("row = %+v; want enabled, skills [b], no rule sets, built-in [r1], approve and creator kept", r)
+		}
+	})
+	t.Run("resume with setup, unknown skill", func(t *testing.T) {
+		seedSetupLibrary(t, s)
+		pause(t, "acme/setup-bad")
+		before, _, _ := s.Team(ctx, payments.ID)
+		_, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/setup-bad"}, payments.ID, func(r *DashboardRepo) {
+			r.Skills = []string{"zz"}
+		})
+		if !errors.Is(err, ErrSkillNotFound) {
+			t.Fatalf("SwitchOnOwned = %v; want ErrSkillNotFound", err)
+		}
+		if r, _ := row(t, "main", "acme/setup-bad"); r.Enabled || len(r.Skills) != 0 {
+			t.Errorf("row = %+v; want still paused, skills unchanged", r)
+		}
+		if after, _, _ := s.Team(ctx, payments.ID); !slices.Equal(before.Repos, after.Repos) {
+			t.Errorf("Payments changed: %+v -> %+v", before.Repos, after.Repos)
+		}
+	})
+	t.Run("resume with setup, owner taken", func(t *testing.T) {
+		seedSetupLibrary(t, s)
+		pause(t, "acme/setup-taken")
+		addRepos(t, growth.ID, TeamRepo{Instance: "main", Project: "acme/setup-taken", Owner: true})
+		_, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/setup-taken"}, payments.ID, func(r *DashboardRepo) {
+			r.Skills = []string{"b"}
+		})
+		var taken *OwnerTakenError
+		if !errors.As(err, &taken) {
+			t.Fatalf("SwitchOnOwned = %v; want *OwnerTakenError", err)
+		}
+		if r, _ := row(t, "main", "acme/setup-taken"); r.Enabled || len(r.Skills) != 0 {
+			t.Errorf("row = %+v; want still paused, skills unchanged", r)
+		}
+	})
 	t.Run("no team", func(t *testing.T) {
-		_, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/orphan"}, 999999)
+		_, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/orphan"}, 999999, nil)
 		if !errors.Is(err, ErrUnknownTeam) {
 			t.Fatalf("SwitchOnOwned = %v; want ErrUnknownTeam", err)
 		}
 		if _, found := row(t, "main", "acme/orphan"); found {
 			t.Error("a row was stored for an unknown team")
+		}
+	})
+}
+
+// seedSetupLibrary adds the skills a and b and the rule set rs1 to the
+// library, once per store.
+func seedSetupLibrary(t *testing.T, s *Store) {
+	t.Helper()
+	for _, n := range []string{"a", "b"} {
+		if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: n, Content: n + " text.", At: t0}); err != nil && !errors.Is(err, ErrSkillExists) {
+			t.Fatal(err)
+		}
+	}
+	if err := s.CreateRuleSet(ctx, "rs1", "Rule one.", t0); err != nil && !errors.Is(err, ErrRuleSetExists) {
+		t.Fatal(err)
+	}
+}
+
+// ResumeDashboardRepo switches a paused repository on and writes its review
+// setup in one transaction.
+func TestResumeDashboardRepo(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	seedSetupLibrary(t, s)
+	add := func(t *testing.T, project string, on bool) {
+		t.Helper()
+		if _, err := s.InsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: project, Skills: []string{"a"},
+			BuiltInRules: []string{"r1"}}); err != nil {
+			t.Fatal(err)
+		}
+		if !on {
+			if found, _, err := s.SetDashboardRepoEnabled(ctx, "main", project, false); err != nil || !found {
+				t.Fatalf("pause = %v, %v", found, err)
+			}
+		}
+	}
+	row := func(t *testing.T, project string) DashboardRepo {
+		t.Helper()
+		r, found, err := s.AnyDashboardRepo(ctx, "main", project)
+		if err != nil || !found {
+			t.Fatalf("AnyDashboardRepo = %v, %v", found, err)
+		}
+		return r
+	}
+	setup := func(r *DashboardRepo) {
+		r.Skills = []string{"b"}
+		r.RuleSets = []string{"rs1"}
+		r.BuiltInRules = nil
+	}
+
+	t.Run("paused", func(t *testing.T) {
+		add(t, "acme/paused", false)
+		found, resumed, err := s.ResumeDashboardRepo(ctx, "main", "ACME/paused", setup)
+		if err != nil || !found || !resumed {
+			t.Fatalf("ResumeDashboardRepo = %v, %v, %v; want found, resumed", found, resumed, err)
+		}
+		r := row(t, "acme/paused")
+		if !r.Enabled || !slices.Equal(r.Skills, []string{"b"}) || !slices.Equal(r.RuleSets, []string{"rs1"}) || r.BuiltInRules != nil {
+			t.Errorf("row = %+v; want enabled with the setup written", r)
+		}
+	})
+	t.Run("on already", func(t *testing.T) {
+		add(t, "acme/on", true)
+		found, resumed, err := s.ResumeDashboardRepo(ctx, "main", "acme/on", setup)
+		if err != nil || !found || resumed {
+			t.Fatalf("ResumeDashboardRepo = %v, %v, %v; want found, not resumed", found, resumed, err)
+		}
+		if r := row(t, "acme/on"); !slices.Equal(r.Skills, []string{"a"}) || r.RuleSets != nil || !slices.Equal(r.BuiltInRules, []string{"r1"}) {
+			t.Errorf("row = %+v; want nothing written", r)
+		}
+	})
+	t.Run("no row", func(t *testing.T) {
+		found, resumed, err := s.ResumeDashboardRepo(ctx, "main", "acme/none", setup)
+		if err != nil || found || resumed {
+			t.Fatalf("ResumeDashboardRepo = %v, %v, %v; want not found", found, resumed, err)
+		}
+	})
+	t.Run("unknown rule set", func(t *testing.T) {
+		add(t, "acme/bad", false)
+		_, _, err := s.ResumeDashboardRepo(ctx, "main", "acme/bad", func(r *DashboardRepo) { r.RuleSets = []string{"zz"} })
+		if !errors.Is(err, ErrRuleSetNotFound) {
+			t.Fatalf("ResumeDashboardRepo = %v; want ErrRuleSetNotFound", err)
+		}
+		if r := row(t, "acme/bad"); r.Enabled || r.RuleSets != nil {
+			t.Errorf("row = %+v; want still paused, unchanged", r)
+		}
+	})
+	t.Run("no setup", func(t *testing.T) {
+		add(t, "acme/plain", false)
+		found, resumed, err := s.ResumeDashboardRepo(ctx, "main", "acme/plain", nil)
+		if err != nil || !found || !resumed {
+			t.Fatalf("ResumeDashboardRepo = %v, %v, %v; want found, resumed", found, resumed, err)
+		}
+		if r := row(t, "acme/plain"); !r.Enabled || !slices.Equal(r.Skills, []string{"a"}) || r.RuleSets != nil || !slices.Equal(r.BuiltInRules, []string{"r1"}) {
+			t.Errorf("row = %+v; want only enabled changed", r)
 		}
 	})
 }

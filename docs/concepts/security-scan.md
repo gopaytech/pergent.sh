@@ -162,10 +162,11 @@ The **Security** tab is on the repository's page, right after **Reviews**. Every
 | `?tab=security` | The summary, the findings list and the scans list |
 | `?tab=security&finding=<id>` | One finding |
 | `?tab=security&scan=<id>` | One scan |
+| `?tab=security&start=1` | Start scan |
 
-The filters of the findings list (state, severity, rule and the search text) stay in the address, so **Back to findings** returns to the same list. A finding wins over a scan when the address has both.
+The filters of the findings list (state, severity, rule and the search text) stay in the address, so **Back to findings** returns to the same list. A finding wins over a scan when the address has both, and both win over `start=1`.
 
-**The summary** has the **Last scan** card: its state, how long it took, the tokens, the branch, the short commit and the skill. It shows the open findings by severity and the **Needs validation** count. A maintainer or an admin sees **Start scan**, which opens a box with the model, the step limits, the timeout and the cost of the last scan, then the categories and the mode ([The Start box](#the-start-box)). While a scan is queued or running the button reads **Running** and **Cancel** appears. The tab asks again every 10 seconds then, and not at all when no scan is active.
+**The summary** has the **Last scan** card: its state, how long it took, the tokens, the branch, the short commit and the skill. It shows the open findings by severity and the **Needs validation** count. A maintainer or an admin sees **Start scan**. It opens the Start scan page ([The Start scan page](#the-start-scan-page)). While a scan is queued or running the button reads **Running** and **Cancel** appears. The tab asks again every 10 seconds then, and not at all when no scan is active.
 
 **The findings list** has a state filter (Open, Dismissed, Fixed, All; Open is the default), a severity filter, a rule filter, a **Category** filter (**All categories**, the 18 labels and **Other**) and a search of the file and the title. The table has a **Category** column. The filters stay in the address, `category=<key>` for the category. It shows at most the first 1000, and says so.
 
@@ -188,22 +189,28 @@ The filters of the findings list (state, severity, rule and the search text) sta
 - When `securityJobEgress.cidrs` is empty (and `networkPolicy.enabled` is `true`), **Start scan** is off, and the tab says: `Start scan is off: an admin must set securityJobEgress.cidrs, or networkPolicy.enabled: false, in the Helm values first`.
 - On a paused repository, **Start scan** is off and the tab says `the repository is paused`. A finding's page has no **Dismiss** or **Restore**, and the scan settings can't be changed. This is a note, not an error.
 
-## The Start box
+## The Start scan page
 
-**Start scan** opens a box. After the model, the steps, the timeout and the cost, it has 2 parts.
+**Start scan** opens a page on the Security tab, `?tab=security&start=1`. **← Security** and **Cancel** go back to the summary. The page has 3 parts.
 
-**Categories.** One checkbox for each of the 18 categories, in 2 groups: **Core classes** (the first 8) and **Domains** (the last 10). The box starts with none ticked. **None ticked is a full scan.** The boxes are in contract order, whatever order you tick them.
+**What it uses.** The model, the step limits of the main agent and the sub-agents, the timeout, and the tokens and time of the last scan.
 
-**Mode.** The box offers 2 modes:
+**Categories.** One checkbox for each of the 18 categories, in 2 groups: **Core classes** (the first 8) and **Domains** (the last 10). On a wide screen the 2 groups are side by side. Each group has **Select all** and **Clear**, for that group only. The page starts with none ticked. **None ticked is a full scan.** All 18 ticked is a scan of those 18 categories, not a full scan. The categories are sent in contract order, whatever order you tick them.
+
+**Mode.** The page offers 2 modes:
 
 | Mode | When it is offered |
 | --- | --- |
 | `Continue from scan #N` | Only when there is a scan to continue from: the newest complete or partial scan that still keeps its state ([Fresh and Continue](#fresh-and-continue)). |
 | `Fresh` | Always. |
 
-Continue is the default only when that scan is partial and is also the newest ended scan of the repository. In every other case Fresh is the default. Each time you open the box it starts from the defaults.
+Continue is the default only when that scan is partial and is also the newest ended scan of the repository. In every other case Fresh is the default. Each time you open the page it starts from the defaults.
 
-**An old scan image.** With a `jobs.security_image` older than v0.15.0, the box has no checkboxes and no mode. It shows one line, `Categories and Continue are off: ` and the reason, and **Start scan** runs a full Fresh scan.
+**An old scan image.** With a `jobs.security_image` older than v0.15.0, the page has no checkboxes and no mode. It shows one line, `Categories and Continue are off: ` and the reason, and **Start scan** runs a full Fresh scan.
+
+**After Start.** When the server takes the scan, the new scan's page opens (`?tab=security&scan=<id>`). When it refuses, the page shows why. When the refusal is about a scan that is already queued or running, a link opens that scan.
+
+**When you cannot start.** The page shows the reason and a link back, and no form, when you are not a maintainer of the repository or an admin, a scan is queued or running, the repository is paused, or **Start scan** is off.
 
 **The request.** The route, the body and the answers are in [HTTP routes](../reference/http-routes.md). The audit entry `security_scan_started` has the detail `scan=<n> model=<entry> mode=<fresh|continue> categories=<keys joined by ",", or full>`.
 

@@ -250,6 +250,11 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 		// OwnerTeam, when set, is the team made the repository's owner in
 		// the same transaction.
 		OwnerTeam *int64 `json:"ownerTeam"`
+		// The review setup saved with the row, each as the Settings tab
+		// takes it; one left out is left as it is.
+		Skills       json.RawMessage `json:"skills"`
+		RuleSets     json.RawMessage `json:"ruleSets"`
+		BuiltInRules json.RawMessage `json:"builtInRules"`
 	}
 	if err := decodeStrict(r, &body); err != nil || strings.TrimSpace(body.Project) == "" || len(body.Project) > 1024 {
 		writeError(w, http.StatusBadRequest, msgBadProjectBody)
@@ -298,6 +303,26 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The setup is checked as the Settings tab checks it, before the
+	// platform is asked: a bad name refuses the whole Switch on.
+	edit, setupKeys, msg := parseSwitchOnSetup(body.Skills, body.RuleSets, body.BuiltInRules)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if slices.Contains(setupKeys, "skills") {
+		var probe store.DashboardRepo
+		edit(&probe)
+		msg, err := d.checkSkillBudget(r, probe.Skills)
+		if err != nil {
+			d.failed(w, r, "checking the skill budget", err)
+			return
+		}
+		if msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
 
 	// The client's word isn't taken: the review bot or App must reach the
 	// repository now. This comes before anything about whether it is on, so a
@@ -319,6 +344,22 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row := store.DashboardRepo{Instance: instance, Project: name, CreatedBy: se.Username}
+	if edit != nil {
+		edit(&row)
+	}
+	// A library skill or rule set removed since the checks is the save's
+	// error: the same 400 as the Settings tab's, and nothing is on.
+	setupMissing := func(err error) bool {
+		if msg, ok := skillMissing(err); ok {
+			writeError(w, http.StatusBadRequest, msg)
+			return true
+		}
+		if msg, ok := ruleSetMissing(err); ok {
+			writeError(w, http.StatusBadRequest, msg)
+			return true
+		}
+		return false
+	}
 	var created, resumed bool
 	var owned *store.SwitchOnResult
 	inherit := false
@@ -360,6 +401,9 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 	if inherit {
 		var err error
 		if created, err = d.Store.InsertDashboardRepo(ctx, row); err != nil {
+			if setupMissing(err) {
+				return
+			}
 			d.Log.Error("dashboard: switching a repository on failed", "instance", instance, "project", name,
 				"error", err.Error())
 			writeError(w, http.StatusInternalServerError, msgWriteFailed)
@@ -368,7 +412,10 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 	} else if body.OwnerTeam != nil {
 		// Switched on (or resumed) and owned in one transaction: a refused
 		// owner leaves a paused repository paused.
-		res, err := d.Store.SwitchOnOwned(ctx, row, *body.OwnerTeam)
+		res, err := d.Store.SwitchOnOwned(ctx, row, *body.OwnerTeam, edit)
+		if setupMissing(err) {
+			return
+		}
 		var taken *store.OwnerTakenError
 		switch {
 		case errors.As(err, &taken):
@@ -388,14 +435,21 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var err error
 		if created, err = d.Store.InsertDashboardRepo(ctx, row); err != nil {
+			if setupMissing(err) {
+				return
+			}
 			d.Log.Error("dashboard: switching a repository on failed", "instance", instance, "project", name,
 				"error", err.Error())
 			writeError(w, http.StatusInternalServerError, msgWriteFailed)
 			return
 		}
 		if !created {
-			// A paused repository is resumed, with its settings.
-			if _, resumed, err = d.Store.SetDashboardRepoEnabled(ctx, instance, name, true); err != nil {
+			// A paused repository is resumed, with its settings; the setup
+			// sent replaces its own, in the same transaction.
+			if _, resumed, err = d.Store.ResumeDashboardRepo(ctx, instance, name, edit); err != nil {
+				if setupMissing(err) {
+					return
+				}
 				d.Log.Error("dashboard: resuming a repository failed", "instance", instance, "project", name,
 					"error", err.Error())
 				writeError(w, http.StatusInternalServerError, msgWriteFailed)
@@ -408,13 +462,25 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := http.StatusCreated
+	// The audit entry names the setup sent, by key, as a settings change
+	// does.
+	detail := ""
+	if len(setupKeys) > 0 {
+		detail = "setup: " + strings.Join(setupKeys, ", ")
+	}
 	if resumed {
 		status = http.StatusOK
 		d.Log.Info("dashboard: repository resumed", "instance", instance, "project", name, "by", se.Username)
-		d.audit(ctx, se, "repository_resumed", instance, name, "")
+		d.audit(ctx, se, "repository_resumed", instance, name, detail)
 	} else {
 		d.Log.Info("dashboard: repository switched on", "instance", instance, "project", name, "by", se.Username)
-		d.audit(ctx, se, "repository_on", instance, name, "")
+		d.audit(ctx, se, "repository_on", instance, name, detail)
+	}
+	if len(setupKeys) > 0 {
+		d.inputs.invalidate()
+		if slices.Contains(setupKeys, "skills") {
+			d.recheck(instance, name)
+		}
 	}
 	if owned != nil {
 		// As a change on the team page: the entries, then the owner tick.
@@ -481,6 +547,43 @@ func (d *Dashboard) switchOnAvailable(ctx context.Context, instance, project str
 		return "", false, err
 	}
 	return project, true, nil
+}
+
+// parseSwitchOnSetup reads the review setup a Switch on may send: skills,
+// rule sets and built-in rules, each checked as the Settings tab checks it
+// (null is the default). A field left out (empty raw) is not a key and is
+// left as it is. It returns the edit, nil when nothing was sent, and the
+// keys sent, sorted, or the message of a 400.
+func parseSwitchOnSetup(skills, ruleSets, builtInRules json.RawMessage) (edit func(*store.DashboardRepo), keys []string, msg string) {
+	var edits []func(*store.DashboardRepo)
+	for _, f := range []struct {
+		key   string
+		raw   json.RawMessage
+		parse func(json.RawMessage, bool) (func(*store.DashboardRepo), string)
+	}{
+		{"builtInRules", builtInRules, builtInRulesSetting},
+		{"ruleSets", ruleSets, ruleSetsSetting},
+		{"skills", skills, skillsSetting},
+	} {
+		if len(f.raw) == 0 {
+			continue
+		}
+		e, msg := f.parse(f.raw, string(bytes.TrimSpace(f.raw)) == "null")
+		if msg != "" {
+			return nil, nil, msg
+		}
+		edits = append(edits, e)
+		keys = append(keys, f.key)
+	}
+	if len(edits) == 0 {
+		return nil, nil, ""
+	}
+	sort.Strings(keys)
+	return func(row *store.DashboardRepo) {
+		for _, e := range edits {
+			e(row)
+		}
+	}, keys, ""
 }
 
 // decodeStrict reads one JSON value of at most maxWriteBody bytes into v;

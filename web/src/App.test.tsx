@@ -55,7 +55,7 @@ describe("App shell", () => {
     const first = renderApp("/repos");
     await screen.findByRole("link", { name: "acme/payments" });
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "+ Add repository" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "+ Add repository" })).not.toBeInTheDocument();
     const account = screen.getByRole("region", { name: "Account" });
     expect(within(account).getByText("maint-user")).toHaveAttribute("title", "maint-user");
     expect(within(account).getByText("User")).toHaveClass("role");
