@@ -342,7 +342,7 @@ func encodeCursor(r store.RunDigest) string {
 }
 
 // encodeCursorAt is the cursor that ends a page at the row with this time and
-// run ID.
+// ID: a run's, or a security scan's (its queued_at and scan ID).
 func encodeCursorAt(at time.Time, id string) string {
 	b, _ := json.Marshal(cursorJSON{At: at, ID: id})
 	return base64.RawURLEncoding.EncodeToString(b)

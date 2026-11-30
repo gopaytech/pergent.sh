@@ -524,7 +524,9 @@ func TestSecurityScanList(t *testing.T) {
 	mixed.Findings[3].Severity = "low"
 	first := api.run(t, mixed)
 	// f1 is found again: its last scan is now the second one.
-	second := api.run(t, secResult(SecurityPartial, "aaa", "f1"))
+	again := secResult(SecurityPartial, "aaa", "f1")
+	again.Findings[0].Severity = "critical"
+	second := api.run(t, again)
 	other := web.runWith(t, webReq, secResult(SecurityComplete, "aaa", "w1"))
 	// A dismissed finding is not open.
 	api.dismiss(t, api.findings(t)["f4"].ID)
@@ -604,5 +606,31 @@ func TestSecurityScanList(t *testing.T) {
 	if r := rows[2].Scan; r.ID != first.ID || r.Instance != "main" || r.Project != "acme/api" || r.ProjectID != 7 ||
 		r.State != SecurityComplete || !r.QueuedAt.Equal(t0) {
 		t.Errorf("first scan = %+v", r)
+	}
+
+	// Two scans queued at the same time: pages of 1, each after the last
+	// row, bring every scan exactly once, the tie broken by ID.
+	if _, err := s.pool.Exec(ctx, `UPDATE security_scans SET queued_at = $2 WHERE id = $1::uuid`, other.ID,
+		t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var paged []string
+	f := SecurityScanFilter{Visible: all, Limit: 1}
+	for range 5 {
+		page, err := s.SecurityScanList(ctx, f)
+		if err != nil {
+			t.Fatalf("SecurityScanList after %v: %v", paged, err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		paged = append(paged, page[0].Scan.ID)
+		f.After = &ReviewCursor{At: page[0].Scan.QueuedAt, ID: page[0].Scan.ID}
+	}
+	tied := []string{other.ID, second.ID}
+	slices.Sort(tied)
+	slices.Reverse(tied)
+	if want := append(tied, first.ID); !slices.Equal(paged, want) {
+		t.Errorf("paged by 1 with a tie = %v; want %v (the tie by ID, descending)", paged, want)
 	}
 }
