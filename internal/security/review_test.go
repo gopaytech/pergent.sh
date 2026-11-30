@@ -95,6 +95,9 @@ func TestBuildPrior(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := readPrior(t, b)
+		if strings.Contains(string(b), `"continue"`) {
+			t.Fatalf("a Fresh prior has a continue key: %s", b)
+		}
 		if p.State["findings.json"] != "[]" || len(p.Dismissed) != 3 {
 			t.Fatalf("%s", b)
 		}
@@ -246,4 +249,163 @@ func TestCodeURL(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+func TestBuildContinuePrior(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	type contObj struct {
+		SkillCommit  string   `json:"skill_commit"`
+		ChangedFiles []string `json:"changed_files"`
+	}
+	type prior struct {
+		State     map[string]string          `json:"state"`
+		Dismissed []json.RawMessage          `json:"dismissed"`
+		Continue  *contObj                   `json:"continue"`
+		Raw       map[string]json.RawMessage `json:"-"`
+	}
+	read := func(t *testing.T, b []byte) (prior, map[string]json.RawMessage) {
+		t.Helper()
+		if len(b) > MaxPriorBytes {
+			t.Fatalf("prior is %d bytes", len(b))
+		}
+		var p prior
+		if err := json.Unmarshal(b, &p); err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(b, &raw); err != nil {
+			t.Fatal(err)
+		}
+		return p, raw
+	}
+	base := map[string]string{"findings.json": `[{"fingerprint":"a"}]`, "coverage-ledger.json": `{"x":1}`}
+	dis := []store.SecurityFinding{dismissed("d", "c", t0)}
+
+	t.Run("shape", func(t *testing.T) {
+		t.Parallel()
+		b, note, err := BuildContinuePrior(ContinueInput{Base: base, SkillCommit: "abc", Changed: []string{"a.go"}, Dismissed: dis})
+		if err != nil || note != "" {
+			t.Fatalf("err = %v, note = %q", err, note)
+		}
+		p, raw := read(t, b)
+		for _, k := range []string{"state", "dismissed", "continue"} {
+			if _, ok := raw[k]; !ok {
+				t.Fatalf("no %q in %s", k, b)
+			}
+		}
+		if p.Continue.SkillCommit != "abc" || len(p.Continue.ChangedFiles) != 1 || p.Continue.ChangedFiles[0] != "a.go" || len(p.Dismissed) != 1 {
+			t.Fatalf("prior = %s", b)
+		}
+	})
+	t.Run("same commit", func(t *testing.T) {
+		t.Parallel()
+		b, note, err := BuildContinuePrior(ContinueInput{Base: base, SkillCommit: "abc", Changed: []string{}})
+		if err != nil || note != "" {
+			t.Fatalf("err = %v, note = %q", err, note)
+		}
+		_, raw := read(t, b)
+		var c map[string]json.RawMessage
+		_ = json.Unmarshal(raw["continue"], &c)
+		if string(c["changed_files"]) != "[]" {
+			t.Fatalf("continue = %s", raw["continue"])
+		}
+	})
+	t.Run("unknown", func(t *testing.T) {
+		t.Parallel()
+		b, note, err := BuildContinuePrior(ContinueInput{Base: base, SkillCommit: "abc"})
+		if err != nil || note != NoteChangedUnknown {
+			t.Fatalf("err = %v, note = %q", err, note)
+		}
+		_, raw := read(t, b)
+		var c map[string]json.RawMessage
+		_ = json.Unmarshal(raw["continue"], &c)
+		if string(c["changed_files"]) != "null" {
+			t.Fatalf("continue = %s", raw["continue"])
+		}
+	})
+	t.Run("merge", func(t *testing.T) {
+		t.Parallel()
+		b, _, err := BuildContinuePrior(ContinueInput{
+			Base:         map[string]string{"findings.json": `[ {"fingerprint":"a", "k":1} ]`},
+			LastComplete: map[string]string{"findings.json": `[{"fingerprint":"a"},{"fingerprint":"b"},{"title":"none"}]`},
+			SkillCommit:  "abc", Changed: []string{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := read(t, b)
+		var list []json.RawMessage
+		if err := json.Unmarshal([]byte(p.State["findings.json"]), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 2 || string(list[0]) != `{"fingerprint":"a", "k":1}` || string(list[1]) != `{"fingerprint":"b"}` {
+			t.Fatalf("findings = %s", p.State["findings.json"])
+		}
+	})
+	t.Run("ledger kept", func(t *testing.T) {
+		t.Parallel()
+		b, _, err := BuildContinuePrior(ContinueInput{Base: base, SkillCommit: "abc", Changed: []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, _ := read(t, b); p.State["coverage-ledger.json"] != `{"x":1}` {
+			t.Fatalf("state = %v", p.State)
+		}
+	})
+	t.Run("list too big", func(t *testing.T) {
+		t.Parallel()
+		var changed []string
+		for i := 0; i < 20000; i++ {
+			changed = append(changed, fmt.Sprintf("dir/file-%05d-%s.go", i, strings.Repeat("x", 30)))
+		}
+		if n := len(strings.Join(changed, "")); n < 900<<10 {
+			t.Fatalf("list is only %d bytes", n)
+		}
+		b, note, err := BuildContinuePrior(ContinueInput{Base: base, SkillCommit: "abc", Changed: changed})
+		if err != nil || note != NoteChangedUnknown {
+			t.Fatalf("err = %v, note = %q", err, note)
+		}
+		_, raw := read(t, b)
+		var c map[string]json.RawMessage
+		_ = json.Unmarshal(raw["continue"], &c)
+		if string(c["changed_files"]) != "null" {
+			t.Fatal("changed_files is not null")
+		}
+	})
+	t.Run("too big", func(t *testing.T) {
+		t.Parallel()
+		big := map[string]string{
+			"coverage-ledger.json": `"` + strings.Repeat("l", 700<<10) + `"`,
+			"findings.json":        `[{"fingerprint":"` + strings.Repeat("f", 200<<10) + `"}]`,
+		}
+		b, note, err := BuildContinuePrior(ContinueInput{Base: big, LastComplete: map[string]string{"findings.json": "[]"}, SkillCommit: "abc", Changed: []string{}})
+		if err != nil || note != NoteTooBig {
+			t.Fatalf("err = %v, note = %q", err, note)
+		}
+		if _, raw := read(t, b); raw["continue"] != nil {
+			t.Fatal("a Fresh prior has a continue key")
+		}
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		t.Parallel()
+		b, note, err := BuildContinuePrior(ContinueInput{
+			Base: map[string]string{"findings.json": `{}`}, LastComplete: map[string]string{"findings.json": "[]"},
+			SkillCommit: "abc", Changed: []string{}, Dismissed: dis,
+		})
+		if err != nil || note != NoteFindingsUnreadable {
+			t.Fatalf("err = %v, note = %q", err, note)
+		}
+		p, raw := read(t, b)
+		if raw["continue"] != nil || len(p.Dismissed) != 1 {
+			t.Fatalf("prior = %s", b)
+		}
+	})
+	t.Run("fresh prior of nothing is nil", func(t *testing.T) {
+		t.Parallel()
+		b, note, err := BuildContinuePrior(ContinueInput{Base: map[string]string{"findings.json": `{}`}, SkillCommit: "abc"})
+		if err != nil || note != NoteFindingsUnreadable || b != nil {
+			t.Fatalf("b = %s, note = %q, err = %v", b, note, err)
+		}
+	})
 }

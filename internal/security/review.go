@@ -71,9 +71,19 @@ type priorDismissed struct {
 	Rule        string `json:"rule"`
 }
 
+// priorFile is the prior file. Continue is only on a Continue scan: a Fresh
+// prior has no continue key at all.
 type priorFile struct {
 	State     map[string]string `json:"state"`
 	Dismissed []priorDismissed  `json:"dismissed"`
+	Continue  *priorContinue    `json:"continue,omitempty"`
+}
+
+// priorContinue is the continue object pergent reads. ChangedFiles is null
+// when the list is unknown and [] for the same commit, so it has no omitempty.
+type priorContinue struct {
+	SkillCommit  string   `json:"skill_commit"`
+	ChangedFiles []string `json:"changed_files"`
 }
 
 // priorFingerprintRe is the fingerprint pattern pergent keeps.
@@ -90,35 +100,9 @@ const (
 // left out, oldest first. The file is never over MaxPriorBytes: if it still
 // is, more dismissals go, and then the biggest state files.
 func BuildPrior(state map[string]string, dismissed []store.SecurityFinding) ([]byte, error) {
-	list := slices.Clone(dismissed)
-	sort.SliceStable(list, func(i, j int) bool {
-		a, b := list[i].DismissedAt, list[j].DismissedAt
-		switch {
-		case a == nil || b == nil:
-			return a != nil && b == nil
-		}
-		return a.After(*b)
-	})
-	var entries []priorDismissed
-	var sizes []int
-	size := 0
-	for _, f := range list {
-		if f.DismissReason == "" || !priorFingerprintRe.MatchString(f.Fingerprint) {
-			continue
-		}
-		d := priorDismissed{
-			Fingerprint: f.Fingerprint, Title: cut(f.Title, maxTitleBytes), File: cut(f.File, 1000), Line: f.StartLine,
-			Reason: f.DismissReason, Comment: cut(f.DismissComment, priorCommentBytes), Rule: cut(f.RuleID, priorRuleBytes),
-		}
-		b, err := marshal(d)
-		if err != nil {
-			return nil, err
-		}
-		if size+len(b)+1 > MaxDismissedBytes {
-			break
-		}
-		size += len(b) + 1
-		entries, sizes = append(entries, d), append(sizes, len(b)+1)
+	entries, sizes, size, err := priorEntries(dismissed)
+	if err != nil {
+		return nil, err
 	}
 	kept := maps.Clone(state)
 	if kept == nil {
@@ -147,6 +131,173 @@ func BuildPrior(state map[string]string, dismissed []store.SecurityFinding) ([]b
 		}
 		delete(kept, big)
 	}
+}
+
+// priorEntries makes the dismissed list of the prior file: newest first, cut
+// at MaxDismissedBytes. It returns the entries, the size of each (with its
+// comma) and their sum.
+func priorEntries(dismissed []store.SecurityFinding) ([]priorDismissed, []int, int, error) {
+	list := slices.Clone(dismissed)
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i].DismissedAt, list[j].DismissedAt
+		switch {
+		case a == nil || b == nil:
+			return a != nil && b == nil
+		}
+		return a.After(*b)
+	})
+	var entries []priorDismissed
+	var sizes []int
+	size := 0
+	for _, f := range list {
+		if f.DismissReason == "" || !priorFingerprintRe.MatchString(f.Fingerprint) {
+			continue
+		}
+		d := priorDismissed{
+			Fingerprint: f.Fingerprint, Title: cut(f.Title, maxTitleBytes), File: cut(f.File, 1000), Line: f.StartLine,
+			Reason: f.DismissReason, Comment: cut(f.DismissComment, priorCommentBytes), Rule: cut(f.RuleID, priorRuleBytes),
+		}
+		b, err := marshal(d)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		if size+len(b)+1 > MaxDismissedBytes {
+			break
+		}
+		size += len(b) + 1
+		entries, sizes = append(entries, d), append(sizes, len(b)+1)
+	}
+	return entries, sizes, size, nil
+}
+
+// The notes a Continue prior can give. ContinueIgnoredPrefix starts the note
+// of a Continue the scan image ignored, followed by the envelope's text.
+const (
+	NoteChangedUnknown     = "the changed files are unknown: nothing was skipped"
+	NoteTooBig             = "Continue was too big: the scan ran as Fresh"
+	NoteFindingsUnreadable = "the earlier findings could not be read: the scan ran as Fresh"
+	ContinueIgnoredPrefix  = "continue ignored: "
+)
+
+// ContinueInput is what BuildContinuePrior needs. LastComplete is nil when
+// there is no complete scan. Changed is nil when the changed files are
+// unknown, and empty for the same commit.
+type ContinueInput struct {
+	Base, LastComplete map[string]string
+	SkillCommit        string
+	Changed            []string
+	Dismissed          []store.SecurityFinding
+}
+
+// BuildContinuePrior makes the prior file of a Continue scan. Its state is the
+// base scan's state, with the findings of the last complete scan added: a
+// partial base scan may not list findings the complete one had, and the scan
+// must not mark those fixed. When the file is too big, or the findings can't
+// be read, it gives the Fresh prior and the note says so.
+func BuildContinuePrior(in ContinueInput) ([]byte, string, error) {
+	fresh := func(note string) ([]byte, string, error) {
+		if len(in.LastComplete) == 0 && len(in.Dismissed) == 0 {
+			return nil, note, nil
+		}
+		b, err := BuildPrior(in.LastComplete, in.Dismissed)
+		return b, note, err
+	}
+	merged, present, ok := mergeFindings(in.Base, in.LastComplete)
+	if !ok {
+		return fresh(NoteFindingsUnreadable)
+	}
+	state := maps.Clone(in.Base)
+	if state == nil {
+		state = map[string]string{}
+	}
+	if present {
+		state["findings.json"] = merged
+	}
+	entries, _, _, err := priorEntries(in.Dismissed)
+	if err != nil {
+		return nil, "", err
+	}
+	note := ""
+	if in.Changed == nil {
+		note = NoteChangedUnknown
+	}
+	for _, changed := range [][]string{in.Changed, nil} {
+		b, err := marshal(priorFile{State: state, Dismissed: nonNil(entries),
+			Continue: &priorContinue{SkillCommit: in.SkillCommit, ChangedFiles: changed}})
+		if err != nil {
+			return nil, "", err
+		}
+		if len(b) <= MaxPriorBytes {
+			return b, note, nil
+		}
+		note = NoteChangedUnknown
+	}
+	return fresh(NoteTooBig)
+}
+
+// mergeFindings keeps every record of the base list and adds each record of
+// the last complete list whose fingerprint is not in the base, in order. A
+// record with no fingerprint string is left out of the added ones. Each
+// record keeps its bytes. present is false when neither scan has the file; ok
+// is false when a file is not a JSON array.
+func mergeFindings(base, last map[string]string) (merged string, present, ok bool) {
+	baseText, inBase := base["findings.json"]
+	lastText, inLast := last["findings.json"]
+	if !inBase && !inLast {
+		return "", false, true
+	}
+	read := func(text string, has bool) ([]json.RawMessage, bool) {
+		if !has {
+			return []json.RawMessage{}, true
+		}
+		var l []json.RawMessage
+		if err := json.Unmarshal([]byte(text), &l); err != nil || l == nil {
+			return nil, false
+		}
+		return l, true
+	}
+	b, ok1 := read(baseText, inBase)
+	l, ok2 := read(lastText, inLast)
+	if !ok1 || !ok2 {
+		return "", true, false
+	}
+	have := map[string]bool{}
+	for _, r := range b {
+		if fp, ok := recordFingerprint(r); ok {
+			have[fp] = true
+		}
+	}
+	out := slices.Clone(b)
+	for _, r := range l {
+		fp, ok := recordFingerprint(r)
+		if !ok || have[fp] {
+			continue
+		}
+		have[fp] = true
+		out = append(out, r)
+	}
+	// Join the bytes by hand: encoding would compact each record.
+	text := append(append([]byte{'['}, bytes.Join(rawBytes(out), []byte{','})...), ']')
+	return string(text), true, true
+}
+
+func rawBytes(l []json.RawMessage) [][]byte {
+	out := make([][]byte, len(l))
+	for i, r := range l {
+		out[i] = r
+	}
+	return out
+}
+
+// recordFingerprint reads the string fingerprint of one finding record.
+func recordFingerprint(r json.RawMessage) (string, bool) {
+	var f struct {
+		Fingerprint *string `json:"fingerprint"`
+	}
+	if err := json.Unmarshal(r, &f); err != nil || f.Fingerprint == nil {
+		return "", false
+	}
+	return *f.Fingerprint, true
 }
 
 func nonNil(e []priorDismissed) []priorDismissed {
