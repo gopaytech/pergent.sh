@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, api, isCSRFError, onGateChange, onUnauthorized, paths, safeHref } from "./api";
+import { categoriesText, categoryLabel } from "./securityCategories";
 import { fakeApi } from "./test/fakeApi";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -49,6 +50,13 @@ describe("security paths", () => {
     );
   });
 
+  it("carries the category in the findings filter", () => {
+    expect(paths.apiRepoSecurityFindings("main", "group/sub/app", { state: "open", category: "web-auth" })).toBe(
+      `${base}/findings?state=open&category=web-auth`,
+    );
+    expect(paths.apiRepoSecurityFindings("main", "group/sub/app", { category: "" })).toBe(`${base}/findings`);
+  });
+
   it("builds the Security page path in ?tab=, with a finding or a scan", () => {
     expect(paths.repoSecurity("main", "group/su#b/app")).toBe("/repos/main/group/su%23b/app?tab=security");
     expect(paths.repoSecurity("main", "group/sub/app", {})).toBe("/repos/main/group/sub/app?tab=security");
@@ -56,6 +64,33 @@ describe("security paths", () => {
     expect(paths.repoSecurity("main", "group/sub/app", { scan: "0b9f2c1e-1111-4222-8333-444455556666" })).toBe(
       "/repos/main/group/sub/app?tab=security&scan=0b9f2c1e-1111-4222-8333-444455556666",
     );
+  });
+});
+
+describe("security scan paths", () => {
+  it("builds the page path", () => {
+    expect(paths.securityScans).toBe("/security-scans");
+  });
+
+  it("drops empty keys and keeps the cursor", () => {
+    expect(paths.apiSecurityScans({ days: 90 })).toBe("/api/security-scans?days=90");
+    expect(paths.apiSecurityScans({ state: "", project: undefined, days: 30, team: "" })).toBe("/api/security-scans?days=30");
+    expect(paths.apiSecurityScans({ state: "partial", project: "acme/pay ments", days: 7, team: "2", cursor: "c/1" })).toBe(
+      "/api/security-scans?state=partial&project=acme%2Fpay+ments&days=7&team=2&cursor=c%2F1",
+    );
+  });
+});
+
+describe("security categories", () => {
+  it("says Full for no categories, else the labels", () => {
+    expect(categoriesText([])).toBe("Full");
+    expect(categoriesText(["obvious", "injection"])).toBe("Obvious things, Injection");
+  });
+
+  it("labels other, a key and an unknown key", () => {
+    expect(categoryLabel("other")).toBe("Other");
+    expect(categoryLabel("web-auth")).toBe("Web and auth");
+    expect(categoryLabel("nope")).toBe("nope");
   });
 });
 

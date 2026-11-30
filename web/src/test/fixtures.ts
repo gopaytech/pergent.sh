@@ -19,6 +19,8 @@ import type {
   ModelsAdminView,
   MyTeamView,
   OverviewView,
+  SecurityScanListItem,
+  SecurityScanListView,
   PastDismissalView,
   RepositoryDetailView,
   RepositoryView,
@@ -129,6 +131,7 @@ export const reviewBlocking: ReviewSummary = {
 export const overview: OverviewView = {
   stats: { reviews: 184, approved: 121, blocking: 37, failed: 4 },
   recent: [reviewApproved, reviewBlocking],
+  recentScans: [],
   setup: null,
 };
 
@@ -1281,6 +1284,10 @@ const scanBase: SecurityScanView = {
   fixedCount: 1,
   hasSarif: true,
   cancelRequested: false,
+  categories: [],
+  mode: "fresh",
+  continuedFrom: null,
+  continueNote: "",
 };
 export const securityScanComplete: SecurityScanView = scanBase;
 export const securityScanPartial: SecurityScanView = {
@@ -1293,6 +1300,16 @@ export const securityScanPartial: SecurityScanView = {
   usageSource: "stream",
   newCount: 1,
   fixedCount: 0,
+};
+// A scoped Continue scan: 2 categories, started from scan #2 (the partial one).
+export const securityScanScoped: SecurityScanView = {
+  ...scanBase,
+  id: "0b9f2c1e-1111-4222-8333-444455556665",
+  number: 5,
+  categories: ["injection", "web-auth"],
+  mode: "continue",
+  continuedFrom: { id: "0b9f2c1e-1111-4222-8333-444455556662", number: 2 },
+  continueNote: "the changed files are unknown: nothing was skipped",
 };
 export const securityScanFailed: SecurityScanView = {
   ...scanBase,
@@ -1344,7 +1361,29 @@ export const securityView: SecurityView = {
     timeoutSeconds: 3600,
     lastTokens: 5_000,
     lastSeconds: 1200,
+    scopeOff: "",
+    continueFrom: null,
+    defaultMode: "fresh",
   },
+};
+
+// The Security scans list: a scoped Continue scan of one repository and a full
+// scan of another.
+export const securityScanListScoped: SecurityScanListItem = {
+  instance: "main",
+  project: "acme/payments",
+  scan: securityScanScoped,
+  open: { critical: 0, high: 1, medium: 2, low: 0, needsValidation: 1 },
+};
+export const securityScanListFull: SecurityScanListItem = {
+  instance: "main",
+  project: "acme/widgets",
+  scan: { ...securityScanComplete, id: "0b9f2c1e-1111-4222-8333-444455556671", number: 7 },
+  open: { critical: 1, high: 0, medium: 0, low: 3, needsValidation: 0 },
+};
+export const securityScanList: SecurityScanListView = {
+  items: [securityScanListScoped, securityScanListFull],
+  nextCursor: "",
 };
 
 export const securityFindingOpen: SecurityFindingView = {
@@ -1360,6 +1399,7 @@ export const securityFindingOpen: SecurityFindingView = {
     needsValidation: true,
     firstSeenAt: "2026-11-20T09:20:05Z",
     firstScan: 1,
+    category: "injection",
   },
   description: "The query joins the search text into the SQL.",
   exploit: "A search text with a quote reads other rows.",
