@@ -82,6 +82,37 @@ describe("SecurityFindings", () => {
     await vi.waitFor(() => expect(fake.find("GET", `${sec}/findings?state=dismissed&severity=high&rule=injection`)).toHaveLength(1));
   });
 
+  it("filters by category in the address and the API call", async () => {
+    const user = userEvent.setup();
+    const fake = fakeApi(
+      routes({
+        [`GET ${sec}/findings?state=open`]: list([injection, secrets]),
+        [`GET ${sec}/findings?state=open&category=client-side`]: list([secrets]),
+      }),
+    );
+    renderApp(open);
+    await screen.findByRole("link", { name: /SQL built from/ });
+    const select = screen.getByLabelText("Category");
+    const labels = within(select).getAllByRole("option").map((o) => o.textContent);
+    expect(labels).toHaveLength(20);
+    expect(labels[0]).toBe("All categories");
+    expect(labels[1]).toBe("Injection");
+    expect(labels).toContain("Client-side");
+    expect(labels[19]).toBe("Other");
+    await user.selectOptions(select, "client-side");
+    await vi.waitFor(() => expect(fake.find("GET", `${sec}/findings?state=open&category=client-side`)).toHaveLength(1));
+    expect(screen.getByTestId("location")).toHaveTextContent("category=client-side");
+  });
+
+  it("shows each finding's category", async () => {
+    fakeApi(routes({ [`GET ${sec}/findings?state=open`]: list([injection, { ...secrets, category: "other" }]) }));
+    renderApp(open);
+    const a = (await screen.findByRole("link", { name: /SQL built from/ })).closest("tr")!;
+    expect(screen.getByRole("columnheader", { name: "Category" })).toBeInTheDocument();
+    expect(a).toHaveTextContent("Injection");
+    expect(screen.getByRole("link", { name: secrets.title }).closest("tr")!).toHaveTextContent("Other");
+  });
+
   it("the search sends q after typing stops and stays in the address", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
         const fake = fakeApi(

@@ -12,6 +12,7 @@ import {
   securityFindingOpen,
   securityScanComplete,
   securityScanPartial,
+  securityScanScoped,
   securityView,
   ssoAdmin,
   tok,
@@ -67,6 +68,32 @@ describe("SecurityScan", () => {
     fakeApi(routes(detail({ ...securityScanPartial, reason: "cancelled" })));
     renderApp(page(securityScanPartial.id));
     expect(await screen.findByText("Reason: cancelled")).toBeInTheDocument();
+  });
+
+  it("shows Categories: Full", async () => {
+    fakeApi(routes(detail(securityScanComplete)));
+    renderApp(page(id));
+    expect(await screen.findByText("Categories: Full")).toBeInTheDocument();
+    expect(screen.queryByText(/Continued from scan/)).not.toBeInTheDocument();
+  });
+
+  it("shows the categories and Continued from scan #4 with its link", async () => {
+    const from = { id: "0b9f2c1e-1111-4222-8333-444455556664", number: 4 };
+    fakeApi(routes(detail({ ...securityScanScoped, continuedFrom: from })));
+    renderApp(page(securityScanScoped.id));
+    expect(await screen.findByText("Categories: Injection, Web and auth")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Continued from scan #4" })).toHaveAttribute(
+      "href",
+      `/repos/main/acme/payments?tab=security&scan=${from.id}`,
+    );
+  });
+
+  it("shows the continue note as text", async () => {
+    const note = "continue ignored: <b>x</b>";
+    fakeApi(routes(detail({ ...securityScanScoped, continueNote: note })));
+    const { container } = renderApp(page(securityScanScoped.id));
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(container.querySelector("b")).toBeNull();
   });
 
   it("a stream usage source shows the sub-agent note", async () => {

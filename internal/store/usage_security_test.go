@@ -330,6 +330,7 @@ func TestSecurityMetricsTotals(t *testing.T) {
 	r := newSecRepo(s, "acme/p7")
 	r.run(t, secResult(SecurityComplete, "c1", "a", "b"))
 	r.run(t, secResult(SecurityComplete, "c1", "a", "b"))
+	r.runWith(t, r.scoped("injection"), secResult(SecurityComplete, "c1", "a", "b")) // a scoped scan
 	r.run(t, SecurityResult{Status: SecurityFailed, Commit: secCommit, UsageSource: "stats", Reason: "boom"})
 	r.start(t) // running: not counted
 	// A third open finding, of another severity, and one dismissed.
@@ -349,14 +350,19 @@ func TestSecurityMetricsTotals(t *testing.T) {
 		t.Fatalf("MetricsTotals: %v", err)
 	}
 	scans := map[string]int64{}
+	byScope := map[string]int64{}
 	for _, u := range got.SecurityScans {
+		byScope[u.Status+"/"+u.Scope] += u.Count
 		if u.Instance != "main" || u.Project != "acme/p7" {
 			t.Errorf("scan row of %s/%s, want main/acme/p7", u.Instance, u.Project)
 		}
 		scans[u.Status] += u.Count
 	}
-	if scans[SecurityComplete] != 2 || scans[SecurityFailed] != 1 || len(scans) != 2 {
-		t.Errorf("SecurityScans = %v, want complete 2 and failed 1", scans)
+	if scans[SecurityComplete] != 3 || scans[SecurityFailed] != 1 || len(scans) != 2 {
+		t.Errorf("SecurityScans = %v, want complete 3 and failed 1", scans)
+	}
+	if byScope["complete/full"] != 2 || byScope["complete/scoped"] != 1 || byScope["failed/full"] != 1 || len(byScope) != 3 {
+		t.Errorf("SecurityScans by scope = %v, want complete/full 2, complete/scoped 1 and failed/full 1", byScope)
 	}
 	open := map[string]int64{}
 	for _, u := range got.SecurityOpen {

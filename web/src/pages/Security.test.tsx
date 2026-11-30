@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,6 +13,7 @@ import {
   securityScanFailed,
   securityScanPartial,
   securityScanRunning,
+  securityScanScoped,
   securityView,
   ssoAdmin,
 } from "../test/fixtures";
@@ -197,6 +198,197 @@ describe("Security", () => {
     const box = await screen.findByRole("dialog");
     expect(within(box).getByText("Steps, main agent: 200")).toBeInTheDocument();
     expect(within(box).getByText("Steps, sub-agents: from the skill (100)")).toBeInTheDocument();
+  });
+
+  // A view whose Start box has the given scope settings.
+  const withStart = (start: Partial<SecurityView["start"]>): SecurityView => ({ ...securityView, start: { ...securityView.start, ...start } });
+  const from2 = { id: securityScanPartial.id, number: 2 };
+
+  it("the box sends the picked categories and Continue", async () => {
+    const user = userEvent.setup();
+    const fake = fakeApi({
+      ...routes(withStart({ continueFrom: from2, defaultMode: "continue" })),
+      [`POST ${sec}/scans`]: { status: 202, body: { scan: securityScanRunning } },
+    });
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    const box = await screen.findByRole("dialog");
+    // Picked in the reverse of the contract order: the body is in contract order.
+    await user.click(within(box).getByRole("checkbox", { name: "Obvious things" }));
+    await user.click(within(box).getByRole("checkbox", { name: "Injection" }));
+    await user.click(within(box).getByRole("button", { name: "Start scan" }));
+    const posts = fake.find("POST", `${sec}/scans`);
+    expect(posts).toHaveLength(1);
+    expect(JSON.stringify(posts[0].body)).toBe(`{"categories":["injection","obvious"],"mode":"continue","continueFrom":"${securityScanPartial.id}"}`);
+  });
+
+  it("the box lists 8 core classes and 10 domains, none ticked", async () => {
+    const user = userEvent.setup();
+    fakeApi(routes(securityView));
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    const box = await screen.findByRole("dialog");
+    expect(within(within(box).getByRole("group", { name: "Core classes" })).getAllByRole("checkbox")).toHaveLength(8);
+    expect(within(within(box).getByRole("group", { name: "Domains" })).getAllByRole("checkbox")).toHaveLength(10);
+    for (const c of within(box).getAllByRole("checkbox")) expect(c).not.toBeChecked();
+    expect(within(box).getByText("None ticked: a full scan.")).toBeInTheDocument();
+  });
+
+  it("Continue is the default after a partial scan", async () => {
+    const user = userEvent.setup();
+    const fake = fakeApi({
+      ...routes(withStart({ continueFrom: from2, defaultMode: "continue" })),
+      [`POST ${sec}/scans`]: { status: 202, body: { scan: securityScanRunning } },
+    });
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    const box = await screen.findByRole("dialog");
+    expect(within(box).getByRole("radio", { name: "Continue from scan #2" })).toBeChecked();
+    expect(within(box).getByRole("radio", { name: "Fresh" })).not.toBeChecked();
+    await user.click(within(box).getByRole("button", { name: "Start scan" }));
+    expect(fake.find("POST", `${sec}/scans`)[0].body).toEqual({ categories: [], mode: "continue", continueFrom: securityScanPartial.id });
+  });
+
+  it("Fresh is the default after a complete scan, and Continue is offered", async () => {
+    const user = userEvent.setup();
+    const fake = fakeApi({
+      ...routes(withStart({ continueFrom: from2, defaultMode: "fresh" })),
+      [`POST ${sec}/scans`]: { status: 202, body: { scan: securityScanRunning } },
+    });
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    const box = await screen.findByRole("dialog");
+    expect(within(box).getByRole("radio", { name: "Fresh" })).toBeChecked();
+    expect(within(box).getByRole("radio", { name: "Continue from scan #2" })).not.toBeChecked();
+    await user.click(within(box).getByRole("button", { name: "Start scan" }));
+    expect(fake.find("POST", `${sec}/scans`)[0].body).toEqual({ categories: [], mode: "fresh" });
+  });
+
+  it("only Fresh without a scan to continue", async () => {
+    const user = userEvent.setup();
+    fakeApi(routes(securityView));
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    const box = await screen.findByRole("dialog");
+    expect(within(box).getAllByRole("radio")).toHaveLength(1);
+    expect(within(box).getByRole("radio", { name: "Fresh" })).toBeChecked();
+    expect(within(box).queryByRole("radio", { name: /Continue/ })).not.toBeInTheDocument();
+  });
+
+  it("each opening starts from the defaults", async () => {
+    const user = userEvent.setup();
+    fakeApi(routes(withStart({ continueFrom: from2, defaultMode: "continue" })));
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    let box = await screen.findByRole("dialog");
+    await user.click(within(box).getByRole("checkbox", { name: "Injection" }));
+    await user.click(within(box).getByRole("radio", { name: "Fresh" }));
+    await user.click(within(box).getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Start scan" }));
+    box = await screen.findByRole("dialog");
+    expect(within(box).getByRole("checkbox", { name: "Injection" })).not.toBeChecked();
+    expect(within(box).getByRole("radio", { name: "Continue from scan #2" })).toBeChecked();
+  });
+
+  it("an old image shows one line and no picker", async () => {
+    const user = userEvent.setup();
+    const line = "the scan image is too old for categories: use v0.15.0 or newer";
+    const fake = fakeApi({
+      ...routes(withStart({ scopeOff: line })),
+      [`POST ${sec}/scans`]: { status: 202, body: { scan: securityScanRunning } },
+    });
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    const box = await screen.findByRole("dialog");
+    expect(within(box).getByText(line)).toBeInTheDocument();
+    expect(within(box).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(within(box).queryByRole("radio")).not.toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Start scan" }));
+    expect(fake.find("POST", `${sec}/scans`)[0].body).toEqual({ categories: [], mode: "fresh" });
+  });
+
+  it("a refusal stays readable in the box", async () => {
+    const user = userEvent.setup();
+    const gone = "the scan to continue from is no longer the newest scan that keeps its state: open Start scan again";
+    fakeApi({
+      ...routes(withStart({ continueFrom: from2, defaultMode: "continue" })),
+      [`POST ${sec}/scans`]: { status: 409, body: { error: gone } },
+    });
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    const box = await screen.findByRole("dialog");
+    await user.click(within(box).getByRole("button", { name: "Start scan" }));
+    expect(await within(box).findByText(gone)).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("Fresh is checked when the scan to continue from goes away while the box is open", async () => {
+    const user = userEvent.setup();
+    const gone = "the scan to continue from is no longer the newest scan that keeps its state: open Start scan again";
+    let posted = false;
+    const fake = fakeApi({
+      ...routes(securityView),
+      [`GET ${sec}`]: () => ({
+        body: posted ? withStart({ continueFrom: null, defaultMode: "fresh" }) : withStart({ continueFrom: from2, defaultMode: "continue" }),
+      }),
+      [`POST ${sec}/scans`]: () => {
+        const first = !posted;
+        posted = true;
+        return first ? { status: 409, body: { error: gone } } : { status: 202, body: { scan: securityScanRunning } };
+      },
+    });
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    const box = await screen.findByRole("dialog");
+    expect(within(box).getByRole("radio", { name: "Continue from scan #2" })).toBeChecked();
+    await user.click(within(box).getByRole("button", { name: "Start scan" }));
+    expect(await within(box).findByText(gone)).toBeInTheDocument();
+    await waitFor(() => expect(within(box).queryByRole("radio", { name: /Continue/ })).not.toBeInTheDocument());
+    expect(within(box).getByRole("radio", { name: "Fresh" })).toBeChecked();
+    await user.click(within(box).getByRole("button", { name: "Start scan" }));
+    expect(fake.find("POST", `${sec}/scans`)[1].body).toEqual({ categories: [], mode: "fresh" });
+  });
+
+  it("Start and Cancel mark the Security scans list and the Overview stale", async () => {
+    const user = userEvent.setup();
+    let started = false;
+    fakeApi({
+      ...routes(securityView),
+      [`GET ${sec}`]: () => ({ body: started ? { ...securityView, canStart: false, running: securityScanRunning } : securityView }),
+      [`POST ${sec}/scans`]: () => {
+        started = true;
+        return { status: 202, body: { scan: securityScanRunning } };
+      },
+      [`POST ${sec}/scans/${securityScanRunning.id}/cancel`]: { body: { scan: securityScanRunning } },
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { client } = renderApp(open);
+    const list = ["security-scan-list", "", "", 90, ""];
+    const overview = ["overview", 90];
+    const seed = () => {
+      client.setQueryData(list, { items: [], nextCursor: "" });
+      client.setQueryData(overview, {});
+    };
+    const stale = () => [client.getQueryState(list)?.isInvalidated, client.getQueryState(overview)?.isInvalidated];
+    seed();
+    expect(stale()).toEqual([false, false]);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Start scan" }));
+    await waitFor(() => expect(stale()).toEqual([true, true]));
+    seed();
+    expect(stale()).toEqual([false, false]);
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(stale()).toEqual([true, true]));
+  });
+
+  it("the Last scan card shows the categories", async () => {
+    fakeApi(routes(securityView));
+    const { unmount } = renderApp(open);
+    expect(await screen.findByText(/Categories: Full/)).toBeInTheDocument();
+    unmount();
+    fakeApi(routes(withLast(securityScanScoped)));
+    renderApp(open);
+    expect(await screen.findByText(/Categories: Injection, Web and auth/)).toBeInTheDocument();
   });
 
   it("a 409 stays on screen when the refresh shows the running scan", async () => {

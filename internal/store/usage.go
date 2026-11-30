@@ -1101,10 +1101,13 @@ type MetricsTotals struct {
 }
 
 // SecurityScanTotal is the scans of one repository that ended in one status
-// (complete, partial or failed). A queued or running scan is not counted.
+// (complete, partial or failed), full or scoped to some categories. A queued
+// or running scan is not counted.
 type SecurityScanTotal struct {
 	Instance, Project, Status string
-	Count                     int64
+	// Scope is "full" (the scan has no categories) or "scoped".
+	Scope string
+	Count int64
 }
 
 // SecurityOpenTotal is the open security findings of one repository with one
@@ -1411,13 +1414,14 @@ func (s *Store) MetricsTotals(ctx context.Context) (MetricsTotals, error) {
 	// A scan counts once it has ended; the scan's own row, not its hidden run,
 	// is the source. The project keeps the spelling it was queued with, so
 	// the same repository can come twice; the caller adds them.
-	if rows, err = s.pool.Query(ctx, `SELECT instance, project, state, count(*) FROM security_scans
-		WHERE state IN ('complete', 'partial', 'failed') GROUP BY instance, project, state`); err != nil {
+	if rows, err = s.pool.Query(ctx, `SELECT instance, project, state,
+			CASE WHEN cardinality(categories) = 0 THEN 'full' ELSE 'scoped' END AS scope, count(*) FROM security_scans
+		WHERE state IN ('complete', 'partial', 'failed') GROUP BY instance, project, state, scope`); err != nil {
 		return MetricsTotals{}, err
 	}
 	if t.SecurityScans, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (SecurityScanTotal, error) {
 		var u SecurityScanTotal
-		err := row.Scan(&u.Instance, &u.Project, &u.Status, &u.Count)
+		err := row.Scan(&u.Instance, &u.Project, &u.Status, &u.Scope, &u.Count)
 		return u, err
 	}); err != nil {
 		return MetricsTotals{}, err

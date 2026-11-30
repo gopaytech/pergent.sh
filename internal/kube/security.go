@@ -17,6 +17,7 @@ import (
 
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/security"
+	"github.com/gopaytech/pergent.sh/internal/security/category"
 )
 
 // A security scan Job runs `pergent scan` over one commit. It has one
@@ -60,6 +61,33 @@ type SecurityJobParams struct {
 	Prior                          []byte
 	Resources                      corev1.ResourceRequirements
 	WorkSize                       resource.Quantity
+	// Categories are the category keys the scan is scoped to. Empty means a
+	// full scan. They reach pergent only when its image reads them.
+	Categories []string
+}
+
+// categoriesEnv is PERGENT_SCAN_CATEGORIES: the keys joined by "," in contract
+// order. It is empty for a full scan, and for an image that would ignore it.
+func categoriesEnv(categories []string, image string) []corev1.EnvVar {
+	if len(categories) == 0 {
+		return nil
+	}
+	if ok, _ := config.SecurityScopeImage(image); !ok {
+		return nil
+	}
+	var keys []string
+	for _, k := range category.Keys {
+		for _, c := range categories {
+			if c == k {
+				keys = append(keys, k)
+				break
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: "PERGENT_SCAN_CATEGORIES", Value: strings.Join(keys, ",")}}
 }
 
 var fullSHA = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -130,6 +158,7 @@ func BuildSecurityJob(p SecurityJobParams) *batchv1.Job {
 		env = append(env, corev1.EnvVar{Name: "OPENCODE_BASE_URL", Value: p.LLM.BaseURL})
 	}
 	env = append(env, windowEnv(p.LLM, p.Image)...)
+	env = append(env, categoriesEnv(p.Categories, p.Image)...)
 	env = append(env,
 		secretEnv("OPENCODE_API_KEY", secret, keyLLMKey),
 		secretEnv("PERGENT_RESULT_TOKEN", secret, keyResultToken),

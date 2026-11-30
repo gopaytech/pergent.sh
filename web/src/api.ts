@@ -104,6 +104,8 @@ export type SetupView = { llm: boolean; instance: boolean; skill: boolean; repos
 export type OverviewView = {
   stats: StatsView;
   recent: ReviewSummary[];
+  // The 5 newest security scans of any age, across the repositories the person sees.
+  recentScans: SecurityScanListItem[];
   setup: SetupView | null;
 };
 
@@ -523,6 +525,34 @@ export type QuotaView = { repository: QuotaUseView; instance: QuotaUseView };
 // them as text only, never as HTML. codeUrl is checked with safeHref.
 
 export type SecurityState = "queued" | "running" | "complete" | "partial" | "failed";
+
+// SecurityMode is how a scan starts: from scratch, or from an earlier scan.
+export type SecurityMode = "fresh" | "continue";
+
+// CategoryKey is one of the 18 scan categories, in contract order. "other" is
+// never one of them: it is only the category of a finding that matches none.
+export type CategoryKey =
+  | "injection"
+  | "access-control"
+  | "resource-file"
+  | "crypto-secrets"
+  | "business-logic"
+  | "feature-abuse"
+  | "chained"
+  | "obvious"
+  | "web-auth"
+  | "client-side"
+  | "cloud-deployment"
+  | "supply-chain"
+  | "ai-llm"
+  | "data-isolation"
+  | "protocols-rpc"
+  | "resource-exhaustion"
+  | "memory-safety"
+  | "desktop-mobile";
+
+// SecurityScanRefView names a scan: its id and its number in the repository.
+export type SecurityScanRefView = { id: string; number: number };
 export type Severity = "critical" | "high" | "medium" | "low";
 export type FindingState = "open" | "dismissed" | "fixed";
 export type DismissReason = "false_positive" | "wont_fix" | "used_in_tests" | "mitigated" | "acceptable_risk";
@@ -547,7 +577,11 @@ export type SecurityCountsView = {
 
 // SecurityStartView is what the Start scan confirm box shows. model is "" when
 // no chain entry can be used. lastTokens and lastSeconds (the newest complete
-// scan) are null with none. stepsFromSkill: no step limit is set.
+// scan) are null with none. stepsFromSkill: no step limit is set. scopeOff is
+// why categories and Continue are off ("" when they are on). continueFrom is
+// the scan a Continue would start from (null with none, or when scopeOff is
+// set). defaultMode is "continue" only when continueFrom is the newest ended
+// scan and it is partial; else "fresh".
 export type SecurityStartView = {
   model: string;
   maxSteps: number;
@@ -559,6 +593,9 @@ export type SecurityStartView = {
   timeoutSeconds: number;
   lastTokens: number | null;
   lastSeconds: number | null;
+  scopeOff: string;
+  continueFrom: SecurityScanRefView | null;
+  defaultMode: SecurityMode;
 };
 
 export type SecurityCoverageView = { done: number; planned: number };
@@ -566,7 +603,11 @@ export type SecurityCoverageView = { done: number; planned: number };
 // SecurityScanView is one security scan. reason says why it is partial or
 // failed ("cancelled" for a cancelled one). A time not reached is null.
 // usageSource is "stats", "stats_poll" or "stream" (a string: more may come);
-// "" with no usage. hasSarif: the scan still keeps its SARIF.
+// "" with no usage. hasSarif: the scan still keeps its SARIF. categories are
+// the category keys the scan covers (empty: a full scan); continuedFrom is the
+// scan a Continue started from (null with none, or when that scan is gone);
+// continueNote says what a Continue did when it did not go as asked ("" for
+// none), shown as plain text.
 export type SecurityScanView = {
   id: string;
   number: number;
@@ -590,6 +631,10 @@ export type SecurityScanView = {
   fixedCount: number;
   hasSarif: boolean;
   cancelRequested: boolean;
+  categories: CategoryKey[];
+  mode: SecurityMode;
+  continuedFrom: SecurityScanRefView | null;
+  continueNote: string;
 };
 
 // SecurityView is GET .../security. startOff is why Start scan is off ("" when
@@ -606,6 +651,19 @@ export type SecurityView = {
 
 export type SecurityScansView = { scans: SecurityScanView[] };
 
+// SecurityScanListItem is one scan of the list across repositories: its
+// repository, the scan, and the open findings whose last scan it is.
+export type SecurityScanListItem = {
+  instance: string;
+  project: string;
+  scan: SecurityScanView;
+  open: SecurityCountsView;
+};
+
+// SecurityScanListView is GET /api/security-scans: 50 scans at most, newest
+// first. nextCursor, when not "", is passed as cursor for the next page.
+export type SecurityScanListView = { items: SecurityScanListItem[]; nextCursor: string };
+
 // SecurityFindingRowView is one finding in a list. ruleId is the skill's
 // attack class (such as "injection"), not a CWE; cwe is set only when a rule
 // tag is CWE-<n>, else "".
@@ -621,6 +679,8 @@ export type SecurityFindingRowView = {
   needsValidation: boolean;
   firstSeenAt: string;
   firstScan: number;
+  // The category key of the rule: a CategoryKey, or "other".
+  category: string;
 };
 
 // SecurityScanDetailView is GET .../security/scans/{id}. log is the redacted
@@ -690,9 +750,13 @@ export type SecuritySettingsRequest = {
   findingsInReviews?: boolean | null;
 };
 
-// The findings list filter. Rule is the attack class (ruleId). An empty or
-// missing key is left out of the query.
-export type SecurityFilter = { state?: string; severity?: string; rule?: string; q?: string };
+// The findings list filter. Rule is the attack class (ruleId); category is a
+// category key or "other". An empty or missing key is left out of the query.
+export type SecurityFilter = { state?: string; severity?: string; rule?: string; category?: string; q?: string };
+
+// The filter of the Security scans list: state, repository (project, a path),
+// period in days, team and the page cursor. An empty or missing key is left out.
+export type SecurityScansFilter = { state?: string; project?: string; days: number; team?: string; cursor?: string };
 
 // --- readiness (GET .../readiness) ---
 //
@@ -1892,6 +1956,11 @@ export const paths = {
   repoSecurity: (instance: string, project: string, open: { finding?: number; scan?: string } = {}) =>
     `/repos/${seg(instance)}/${proj(project)}${query([["tab", "security"], ["finding", open.finding], ["scan", open.scan]])}`,
 
+  // The Security scans page, and its list route.
+  securityScans: "/security-scans",
+  apiSecurityScans: (filter: SecurityScansFilter) =>
+    `/api/security-scans${query([["state", filter.state], ["project", filter.project], ["days", filter.days], ["team", filter.team], ["cursor", filter.cursor]])}`,
+
   apiReview: (instance: string, project: string, number: number) =>
     `/api/reviews/${seg(instance)}/${proj(project)}/${seg(String(number))}`,
   // action is "rerun", "dismiss" or "restore".
@@ -1937,7 +2006,7 @@ export const paths = {
   // The Security tab and its routes. A finding id is a number, a scan id a string.
   apiRepoSecurity: (instance: string, project: string) => `/api/repositories/${seg(instance)}/${proj(project)}/security`,
   apiRepoSecurityFindings: (instance: string, project: string, filter: SecurityFilter) =>
-    `/api/repositories/${seg(instance)}/${proj(project)}/security/findings${query([["state", filter.state], ["severity", filter.severity], ["rule", filter.rule], ["q", filter.q]])}`,
+    `/api/repositories/${seg(instance)}/${proj(project)}/security/findings${query([["state", filter.state], ["severity", filter.severity], ["rule", filter.rule], ["category", filter.category], ["q", filter.q]])}`,
   apiRepoSecurityFinding: (instance: string, project: string, id: number) =>
     `/api/repositories/${seg(instance)}/${proj(project)}/security/findings/${seg(String(id))}`,
   apiRepoSecurityFindingAction: (instance: string, project: string, id: number, action: "dismiss" | "restore") =>

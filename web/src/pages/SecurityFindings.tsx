@@ -9,6 +9,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 import { api, paths, type Severity, type SecurityFindingRowView, type SecurityFindingsView } from "../api";
+import { categoryLabel, securityCategories } from "../securityCategories";
 import { Ago, ErrorBox, Loading, Pill, type Tone } from "../ui";
 import { useUrlParam } from "../urlState";
 import { useSearchText } from "../useSearchText";
@@ -28,15 +29,17 @@ export function SeverityPill({ severity }: { severity: Severity }) {
 const states = ["open", "dismissed", "fixed", "all"] as const;
 const stateText: Record<(typeof states)[number], string> = { open: "Open", dismissed: "Dismissed", fixed: "Fixed", all: "All" };
 const severities = ["", "critical", "high", "medium", "low"] as const;
+const categoryKeys = ["", ...securityCategories.map((c) => c.key), "other"] as const;
 const selectWidth = "w-40";
 
 // SecurityFindings is the findings list of the Security tab. The filters (state,
-// severity, Rule, search) stay in the address. Rule is the attack class the
+// severity, Rule, Category, search) stay in the address. Rule is the attack class the
 // scan skill gave (ruleId), never a CWE: a CWE shows beside it only when the
 // API sends one. Titles and files are the model's: they are shown as text.
 export default function SecurityFindings({ instance, project }: { instance: string; project: string }) {
   const [state, setState] = useUrlParam<string>("state", "open", states);
   const [severity, setSeverity] = useUrlParam<string>("severity", "", severities);
+  const [category, setCategory] = useUrlParam<string>("category", "", categoryKeys);
   const [params, setParams] = useSearchParams();
   const rule = params.get("rule") ?? "";
   const setRule = (v: string) =>
@@ -47,7 +50,7 @@ export default function SecurityFindings({ instance, project }: { instance: stri
       return next;
     });
   const [typed, setTyped, q] = useSearchText();
-  const filter = { state: state === "all" ? "" : state, severity, rule, q };
+  const filter = { state: state === "all" ? "" : state, severity, rule, category, q };
   const findings = useQuery({
     queryKey: ["security-findings", instance, project, filter],
     queryFn: () => api.get<SecurityFindingsView>(paths.apiRepoSecurityFindings(instance, project, filter)),
@@ -103,6 +106,14 @@ export default function SecurityFindings({ instance, project }: { instance: stri
             </option>
           ))}
         </NativeSelect>
+        <NativeSelect className={selectWidth} aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)}>
+          <option value="">All categories</option>
+          {[...securityCategories.map((c) => c.key), "other"].map((k) => (
+            <option key={k} value={k}>
+              {categoryLabel(k)}
+            </option>
+          ))}
+        </NativeSelect>
         <Input
           type="search"
           className="w-64"
@@ -135,6 +146,7 @@ function Rows({ rows, truncated, openFinding }: { rows: SecurityFindingRowView[]
             <TableHead>Severity</TableHead>
             <TableHead>Finding</TableHead>
             <TableHead>Rule</TableHead>
+            <TableHead>Category</TableHead>
             <TableHead>File</TableHead>
             <TableHead>First seen</TableHead>
           </TableRow>
@@ -159,6 +171,7 @@ function Rows({ rows, truncated, openFinding }: { rows: SecurityFindingRowView[]
                 {f.ruleId}
                 {f.cwe !== "" && <span className="text-muted-foreground"> · {f.cwe}</span>}
               </TableCell>
+              <TableCell>{categoryLabel(f.category)}</TableCell>
               <TableCell className="break-all whitespace-normal">
                 {f.file}
                 {f.startLine > 0 ? `:${f.startLine}` : ""}

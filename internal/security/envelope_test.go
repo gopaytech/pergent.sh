@@ -149,3 +149,29 @@ func TestParseEnvelopeDropsBigState(t *testing.T) {
 		t.Fatalf("findings = %v %v", p.Findings, err)
 	}
 }
+
+func TestParseEnvelopeScope(t *testing.T) {
+	t.Parallel()
+	parse := func(edit ...string) Envelope {
+		t.Helper()
+		env, err := ParseEnvelope(body(edit...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+	if env := parse(); env.Categories != nil || env.ContinueIgnored != "" {
+		t.Fatalf("absent: %+v", env)
+	}
+	if env := parse(`"sarif"`, `"categories":[],"sarif"`); env.Categories == nil || len(env.Categories) != 0 {
+		t.Fatalf("empty: %#v", env.Categories)
+	}
+	env := parse(`"sarif"`, `"categories":["obvious"],"continue_ignored":"too old","sarif"`)
+	if len(env.Categories) != 1 || env.Categories[0] != "obvious" || env.ContinueIgnored != "too old" {
+		t.Fatalf("read: %+v", env)
+	}
+	env = parse(`"sarif"`, `"categories":["obv\u0000ious"],"continue_ignored":"to\u0000o old","sarif"`)
+	if len(env.Categories) != 1 || env.Categories[0] != "obvious" || env.ContinueIgnored != "too old" {
+		t.Fatalf("NUL: %+v", env)
+	}
+}

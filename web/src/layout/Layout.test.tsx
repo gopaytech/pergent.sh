@@ -15,7 +15,7 @@ afterEach(() => {
 const users = [userDev];
 const base = { "GET /api/overview?days=7": { body: overview } };
 const adminPages = ["Users", "Teams", "Integrations", "Settings", "Usage", "Audit log"];
-const userPages = ["Overview", "Repositories", "Reviews", "Skills", "Rules", "Teams"];
+const userPages = ["Overview", "Repositories", "Reviews", "Security scans", "Skills", "Rules", "Teams"];
 
 // expectAccount checks the menu's account block: the name on one line (the
 // whole name in its tooltip, as a long one is cut short), the role below it.
@@ -42,6 +42,8 @@ describe("Layout: the user area", () => {
     renderApp("/");
     const nav = await screen.findByRole("navigation", { name: "Main" });
     expect(linkNames(nav)).toEqual(userPages);
+    // Security scans sits right after Reviews, for every signed-in person.
+    expect(within(nav).getByRole("link", { name: "Security scans" })).toHaveAttribute("href", "/security-scans");
     expect(within(nav).queryByRole("link", { name: "API clients" })).not.toBeInTheDocument();
     // Teams is the user area's page of the user's own teams, not the admins'.
     expect(within(nav).getByRole("link", { name: "Teams" })).toHaveAttribute("href", "/teams");
@@ -57,7 +59,18 @@ describe("Layout: the user area", () => {
     renderApp("/");
     const nav = await screen.findByRole("navigation", { name: "Main" });
     // API clients sit right after Repositories, for an admin only.
-    expect(linkNames(nav)).toEqual(["Overview", "Repositories", "API clients", "Reviews", "Skills", "Rules", "Teams", "Admin area"]);
+    expect(linkNames(nav)).toEqual([
+      "Overview",
+      "Repositories",
+      "API clients",
+      "Reviews",
+      "Security scans",
+      "Skills",
+      "Rules",
+      "Teams",
+      "Admin area",
+    ]);
+    expect(within(nav).getByRole("link", { name: "Security scans" })).toHaveAttribute("href", "/security-scans");
     expect(within(nav).getByRole("link", { name: "API clients" })).toHaveAttribute("href", "/api-clients");
     expect(within(nav).getByRole("link", { name: "Admin area" })).toHaveAttribute("href", "/admin");
     for (const label of adminPages.filter((p) => p !== "Teams")) expect(within(nav).queryByRole("link", { name: label })).not.toBeInTheDocument();
@@ -109,7 +122,7 @@ describe("Layout: the admin area", () => {
     const nav = await screen.findByRole("navigation", { name: "Main" });
     expect(linkNames(nav)).toEqual(["Admin", ...adminPages, "User pages"]);
     expect(within(nav).getByRole("link", { name: "User pages" })).toHaveAttribute("href", "/");
-    for (const label of ["Overview", "Repositories", "Reviews", "Skills"]) {
+    for (const label of ["Overview", "Repositories", "Reviews", "Security scans", "Skills"]) {
       expect(within(nav).queryByRole("link", { name: label })).not.toBeInTheDocument();
     }
     expect(within(nav).getByRole("link", { name: "Users" })).toHaveClass("active");

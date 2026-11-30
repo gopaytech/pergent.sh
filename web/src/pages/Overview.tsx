@@ -7,16 +7,18 @@ import { Card, CardAction, CardHeader, CardTitle } from "@/components/ui/card";
 import { NativeSelect } from "@/components/ui/native-select";
 import { cn } from "@/lib/utils";
 
-import { api, type OverviewView, type SetupView } from "../api";
+import { api, paths, type OverviewView, type SetupView } from "../api";
 import { useMe } from "../layout/me";
 import { ErrorBox, Loading, PageHeader } from "../ui";
 import ReviewRows from "./ReviewRows";
+import ScanRows from "./ScanRows";
 import { useUrlParam } from "../urlState";
 
 const periods = [7, 30, 90];
 
-// Overview is the landing page: the numbers of the last days and the recent
-// reviews. A repository's setup problems are under its Setup checks tab.
+// Overview is the landing page: the numbers of the last days, the recent
+// reviews and the recent security scans. A repository's setup problems are
+// under its Setup checks tab.
 export default function Overview() {
   const me = useMe();
   const [days, setDays] = useUrlParam<number>("days", 7, periods);
@@ -83,6 +85,18 @@ function Body({ view, days }: { view: OverviewView; days: number }) {
           </CardAction>
         </CardHeader>
         <ReviewRows items={view.recent} empty="No reviews yet." />
+      </Card>
+      {/* The 5 newest scans of any age: the period above is for the reviews. */}
+      <Card role="region" aria-label="Recent security scans" className="gap-0 overflow-hidden py-0">
+        <CardHeader className="py-3">
+          <CardTitle>Recent security scans</CardTitle>
+          <CardAction>
+            <Link className="text-primary text-sm font-medium hover:underline" to={paths.securityScans}>
+              See all
+            </Link>
+          </CardAction>
+        </CardHeader>
+        <ScanRows items={view.recentScans} empty="No security scans yet." />
       </Card>
     </div>
   );

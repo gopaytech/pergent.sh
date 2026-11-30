@@ -57,7 +57,7 @@ var help = map[string]string{
 	APICallbacksTotal:      "Callbacks to API clients, by client and outcome: delivered and gave_up count callbacks, failed_attempt counts tries that failed. A callback given up because its client has no callback URL is in neither gave_up nor failed_attempt.",
 	ModelFallbackTotal:     "Review attempts dropped for the next entry of their model chain, by the entry dropped (from_model), the entry the next attempt ran on (to_model, none when it ran on none), the class the provider gave (quota, billing or auth) and the dropped entry's source (global or team). Dropped attempts are in no review count, only in this and the tokens.",
 	ModelEntryExhausted:    "Model entries skipped now because the provider said they are out of quota or credit, or rejected their key: 1 per entry, by name, source and class. A gauge: the series goes when the mark ends or is cleared.",
-	SecurityScansTotal:     "Security scans that ended, by status: complete, partial or failed.",
+	SecurityScansTotal:     "Security scans that ended, by status (complete, partial or failed) and scope (full or scoped).",
 	SecurityFindingsOpen:   "Open security findings, by severity: critical, high, medium or low.",
 }
 

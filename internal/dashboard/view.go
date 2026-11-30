@@ -67,13 +67,14 @@ const (
 
 // OverviewView is GET /api/overview?days=7 (days 1 to 90, default 7):
 // numbers over the runs started in the last days, the 10 most recently
-// updated reviews of the last 90 days. Setup is the setup checklist, for
-// admins only, and null once all four items are done (and for everyone
-// else).
+// updated reviews of the last 90 days, and the 5 newest security scans of
+// any age. Setup is the setup checklist, for admins only, and null once all
+// four items are done (and for everyone else).
 type OverviewView struct {
-	Stats  StatsView       `json:"stats"`
-	Recent []ReviewSummary `json:"recent"`
-	Setup  *SetupView      `json:"setup"`
+	Stats       StatsView              `json:"stats"`
+	Recent      []ReviewSummary        `json:"recent"`
+	RecentScans []SecurityScanListItem `json:"recentScans"`
+	Setup       *SetupView             `json:"setup"`
 }
 
 // SetupView is what an admin still has to set up, one item each: an LLM
@@ -2218,6 +2219,10 @@ type SecurityCountsView struct {
 // StepsFromSkill: no step limit is set, so both are the skill's own.
 // MaxStepsFromSkill and SubagentMaxStepsFromSkill say the same for each limit
 // alone: its own setting is unset, so the number is the skill's default.
+// ScopeOff is why categories and Continue are off ("" when they are on).
+// ContinueFrom is the scan a Continue would start from (null when there is
+// none, or when ScopeOff is set). DefaultMode is continue only when
+// ContinueFrom is the newest ended scan and it is partial; else fresh.
 type SecurityStartView struct {
 	Model            string `json:"model"`
 	MaxSteps         int    `json:"maxSteps"`
@@ -2229,6 +2234,26 @@ type SecurityStartView struct {
 	TimeoutSeconds            int    `json:"timeoutSeconds"`
 	LastTokens                *int64 `json:"lastTokens"`
 	LastSeconds               *int64 `json:"lastSeconds"`
+
+	ScopeOff     string               `json:"scopeOff"`
+	ContinueFrom *SecurityScanRefView `json:"continueFrom"`
+	DefaultMode  string               `json:"defaultMode"`
+}
+
+// SecurityStartRequest is the body of POST .../security/scans; an empty body
+// is {}. Categories are category keys (none is a full scan). Mode is fresh
+// (the default) or continue. ContinueFrom is the id of the scan to continue
+// from: required for continue, and only then.
+type SecurityStartRequest struct {
+	Categories   []string `json:"categories"`
+	Mode         string   `json:"mode"`
+	ContinueFrom string   `json:"continueFrom"`
+}
+
+// SecurityScanRefView names a scan: its id and its number in the repository.
+type SecurityScanRefView struct {
+	ID     string `json:"id"`
+	Number int64  `json:"number"`
 }
 
 // SecurityScanView is one security scan. State is queued, running, complete,
@@ -2241,7 +2266,11 @@ type SecurityStartView struct {
 // did not report it. Tokens is null until usage is recorded; UsageSource is
 // "stats", or "stream" when the sub-agents' tokens are missing. HasSARIF:
 // the scan still keeps its SARIF (the last 10 do). CancelRequested: a person
-// cancelled the scan and it has not ended yet, or it ended so.
+// cancelled the scan and it has not ended yet, or it ended so. Categories are
+// the category keys the scan covers (empty: a full scan); Mode is fresh or
+// continue; ContinuedFrom is the scan a Continue started from (null when
+// none, or when that scan is gone); ContinueNote says what the Continue did
+// when it did not go as asked ("" for none).
 type SecurityScanView struct {
 	ID              string                `json:"id"`
 	Number          int64                 `json:"number"`
@@ -2265,6 +2294,10 @@ type SecurityScanView struct {
 	FixedCount      int                   `json:"fixedCount"`
 	HasSARIF        bool                  `json:"hasSarif"`
 	CancelRequested bool                  `json:"cancelRequested"`
+	Categories      []string              `json:"categories"`
+	Mode            string                `json:"mode"`
+	ContinuedFrom   *SecurityScanRefView  `json:"continuedFrom"`
+	ContinueNote    string                `json:"continueNote"`
 }
 
 // SecurityCoverageView is how many of the planned parts the scan covered.
@@ -2277,6 +2310,27 @@ type SecurityCoverageView struct {
 // first.
 type SecurityScansView struct {
 	Scans []SecurityScanView `json:"scans"`
+}
+
+// SecurityScanListItem is one scan of the list across repositories: its
+// repository, the scan, and the open findings whose last scan it is.
+type SecurityScanListItem struct {
+	Instance string             `json:"instance"`
+	Project  string             `json:"project"`
+	Scan     SecurityScanView   `json:"scan"`
+	Open     SecurityCountsView `json:"open"`
+}
+
+// SecurityScanListView is GET
+// /api/security-scans?state=&instance=&project=&days=&team=&cursor=: 50
+// scans at most, of every repository the session sees, newest first. state,
+// project (a path, on instance when that is given, else on any) and team
+// filter as on the Reviews list; days (1 to 365, default 90) leaves out
+// scans queued longer ago. nextCursor, when not "", is passed as cursor for
+// the next page.
+type SecurityScanListView struct {
+	Items      []SecurityScanListItem `json:"items"`
+	NextCursor string                 `json:"nextCursor"`
 }
 
 // SecurityScanDetailView is GET .../security/scans/{id}: the scan, the
@@ -2293,7 +2347,7 @@ type SecurityScanDetailView struct {
 // or fixed; Severity critical, high, medium or low. RuleID is the skill's
 // attack class (such as injection), not a CWE; CWE is set only when a rule
 // tag holds CWE-<n>. FirstScan is the number of the scan that found it first,
-// FirstSeenAt when that scan ended.
+// FirstSeenAt when that scan ended. Category is its category key, or other.
 type SecurityFindingRowView struct {
 	ID              int64     `json:"id"`
 	State           string    `json:"state"`
@@ -2306,9 +2360,10 @@ type SecurityFindingRowView struct {
 	NeedsValidation bool      `json:"needsValidation"`
 	FirstSeenAt     time.Time `json:"firstSeenAt"`
 	FirstScan       int64     `json:"firstScan"`
+	Category        string    `json:"category"`
 }
 
-// SecurityFindingsView is GET .../security/findings?state=&severity=&rule=&q=:
+// SecurityFindingsView is GET .../security/findings?state=&severity=&rule=&category=&q=:
 // the findings that match, open first, then by severity and file, at most
 // 1000; Truncated is true when more matched.
 type SecurityFindingsView struct {

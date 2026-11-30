@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/gopaytech/pergent.sh/internal/security/category"
 )
 
 // The severities a security finding may have (SecurityFinding.Severity).
@@ -82,6 +84,8 @@ type SecurityFindingInput struct {
 // unusable, and the scan fails keeping none of it but its usage. A nil State
 // or SARIF is none. SkillName and SkillCommit are empty when the result does
 // not say. Usage is what each model used, stored in the same transaction.
+// ContinueNote "" keeps the note the scan got at launch; any other value
+// replaces it.
 type SecurityResult struct {
 	Status, Reason, Commit, UsageSource string
 	CoverageDone, CoveragePlanned       *int
@@ -90,13 +94,15 @@ type SecurityResult struct {
 	SkillName, SkillCommit              string
 	Findings                            []SecurityFindingInput
 	Usage                               []ScanModelUsage
+	ContinueNote                        string
 }
 
 // SecurityFinding is one finding of a repository, open, dismissed or fixed.
 // FirstScanID found it first, LastScanID found it last, and FixedScanID is
 // the complete scan that no longer found it (nil unless fixed).
 // FirstScanNumber is the number of FirstScanID and FirstSeenAt the time it
-// ended. The dismiss fields are set while it is dismissed.
+// ended. The dismiss fields are set while it is dismissed. Category is the
+// category key of its rule (category.Of), set each time a scan reports it.
 type SecurityFinding struct {
 	ID                                                               int64
 	Instance, Project, Fingerprint, State, RuleID, CWE               string
@@ -111,6 +117,7 @@ type SecurityFinding struct {
 	DismissReason, DismissComment, DismissedBy                       string
 	DismissedAt                                                      *time.Time
 	UpdatedAt                                                        time.Time
+	Category                                                         string
 }
 
 // SecurityFindingEvent is one thing that happened to a finding: found,
@@ -124,12 +131,13 @@ type SecurityFindingEvent struct {
 }
 
 // SecurityFindingFilter narrows SecurityFindings. An empty field matches
-// every finding. Rule is the rule ID, an attack class. Query matches a text
+// every finding. Rule is the rule ID, an attack class. Category is a
+// category key, other included. Query matches a text
 // in the file or the title, ignoring case; % and _ in it are plain
 // characters. Limit 0 or over the maximum is the maximum.
 type SecurityFindingFilter struct {
-	State, Severity, Rule, Query string
-	Limit                        int
+	State, Severity, Rule, Category, Query string
+	Limit                                  int
 }
 
 // SecurityCounts counts a repository's open findings by severity, and the
@@ -145,7 +153,7 @@ const findingColumns = `id, instance, project, fingerprint, state, rule_id, cwe,
 	fixed_scan_id::text,
 	(SELECT fs.number FROM security_scans fs WHERE fs.id = security_findings.first_scan_id),
 	(SELECT COALESCE(fs.finished_at, fs.queued_at) FROM security_scans fs WHERE fs.id = security_findings.first_scan_id),
-	COALESCE(dismiss_reason, ''), dismiss_comment, dismissed_by, dismissed_at, updated_at`
+	COALESCE(dismiss_reason, ''), dismiss_comment, dismissed_by, dismissed_at, updated_at, category`
 
 // findingRepo matches a repository's findings, the project ignoring case.
 const findingRepo = `instance = $1 AND lower(project) = lower($2)`
@@ -161,7 +169,7 @@ func scanFinding(row pgx.Row) (SecurityFinding, error) {
 		&f.Title, &f.Description, &f.Exploit, &f.FixHint, &f.Confidence, &f.File, &f.StartLine, &f.NeedsValidation,
 		&f.FirstScanID, &f.LastScanID, &f.FixedScanID, &f.FirstScanNumber, &f.FirstSeenAt, &f.DismissReason,
 		&f.DismissComment, &f.DismissedBy,
-		&f.DismissedAt, &f.UpdatedAt)
+		&f.DismissedAt, &f.UpdatedAt, &f.Category)
 	return f, err
 }
 
@@ -176,7 +184,7 @@ func (s *Store) queryFindings(ctx context.Context, sql string, args ...any) ([]S
 // upsertFindingSQL records one finding of the scan $3 by its fingerprint
 // $4: a new one is open, with a found event; a fixed one is open again, with
 // a reopened event; an open or dismissed one keeps its state. Each takes the
-// scan's fields and the scan as its last. It returns the event's row, so
+// scan's fields, its category ($18) and the scan as its last. It returns the event's row, so
 // the rows it changes count the findings that are new to the scan. prev
 // reads the row as it was before the statement. No lock is needed: only one
 // scan of a repository runs at a time, and a dismiss or restore beside it
@@ -186,9 +194,9 @@ const upsertFindingSQL = `WITH prev AS (
 	), up AS (
 		INSERT INTO security_findings AS f (instance, project, fingerprint, state, rule_id, cwe, tags, severity, title,
 			description, exploit, fix_hint, confidence, file, start_line, needs_validation, first_scan_id,
-			last_scan_id, updated_at)
+			last_scan_id, updated_at, category)
 		VALUES ($1, $2, $4, 'open', $5, $6, $7::text[], $8, $9, $10, $11, $12, $13, $14, $15, $16, $3::uuid,
-			$3::uuid, $17)
+			$3::uuid, $17, $18)
 		ON CONFLICT (instance, (lower(project)), fingerprint) DO UPDATE SET
 			state = CASE WHEN f.state = 'fixed' THEN 'open' ELSE f.state END,
 			fixed_scan_id = CASE WHEN f.state = 'fixed' THEN NULL ELSE f.fixed_scan_id END,
@@ -196,7 +204,7 @@ const upsertFindingSQL = `WITH prev AS (
 			title = EXCLUDED.title, description = EXCLUDED.description, exploit = EXCLUDED.exploit,
 			fix_hint = EXCLUDED.fix_hint, confidence = EXCLUDED.confidence, file = EXCLUDED.file,
 			start_line = EXCLUDED.start_line, needs_validation = EXCLUDED.needs_validation,
-			last_scan_id = EXCLUDED.last_scan_id, updated_at = EXCLUDED.updated_at
+			last_scan_id = EXCLUDED.last_scan_id, updated_at = EXCLUDED.updated_at, category = EXCLUDED.category
 		RETURNING f.id
 	)
 	INSERT INTO security_finding_events (finding_id, scan_id, kind, at)
@@ -205,29 +213,66 @@ const upsertFindingSQL = `WITH prev AS (
 	WHERE prev.id IS NULL OR prev.state = 'fixed'`
 
 // fixFindingsSQL fixes the repository's open findings that the complete
-// scan $3 did not find (their last scan is another one), each with a fixed
-// event. Dismissed findings stay dismissed.
-const fixFindingsSQL = `WITH fixed AS (
+// full scan $3 did not find (their last scan is another one), each with a
+// fixed event. Dismissed findings stay dismissed.
+const fixFindingsSQL = fixFindingsHead + fixFindingsTail
+
+// fixScopedFindingsSQL is fixFindingsSQL for a complete scoped scan: it fixes
+// only the open findings whose category is one of the scan's categories $5.
+// A scope never holds other; the test keeps other findings open if one did.
+const fixScopedFindingsSQL = fixFindingsHead + ` AND category = ANY($5::text[]) AND category <> 'other'` +
+	fixFindingsTail
+
+// fixFindingsHead and fixFindingsTail are the 2 fix SQLs before and after
+// the scoped scan's category test.
+const fixFindingsHead = `WITH fixed AS (
 		UPDATE security_findings SET state = 'fixed', fixed_scan_id = $3::uuid, updated_at = $4
-		WHERE ` + findingRepo + ` AND state = 'open' AND last_scan_id <> $3::uuid
+		WHERE ` + findingRepo + ` AND state = 'open' AND last_scan_id <> $3::uuid`
+
+const fixFindingsTail = `
 		RETURNING id
 	)
 	INSERT INTO security_finding_events (finding_id, scan_id, kind, at) SELECT id, $3::uuid, 'fixed', $4 FROM fixed`
 
+// skillUpdatedSQL is whether the skill $4@$5 of the complete scan $3 differs
+// from the repository's last complete full scan with a skill, or from its
+// last complete scan with a skill of any scope. With no such scan it is
+// false.
+const skillUpdatedSQL = `WITH skilled AS (
+		SELECT number, skill_name, skill_commit, cardinality(categories) = 0 AS is_full FROM security_scans
+		WHERE ` + findingRepo + ` AND state = 'complete' AND id <> $3::uuid AND (skill_name <> '' OR skill_commit <> '')
+	), baselines AS (
+		(SELECT skill_name, skill_commit FROM skilled WHERE is_full ORDER BY number DESC LIMIT 1)
+		UNION ALL
+		(SELECT skill_name, skill_commit FROM skilled ORDER BY number DESC LIMIT 1)
+	)
+	SELECT EXISTS (SELECT 1 FROM baselines WHERE skill_name <> $4::text OR skill_commit <> $5::text)`
+
 // pruneSecuritySQL drops the SARIF and state of the repository's finished
-// scans, except the newest few and the last complete one, which the next
-// scan reads its state from.
+// scans, except the newest few, the last complete one and the last complete
+// full one with a state. The next scan reads its state from the last
+// complete scan, and the findings of the last complete full scan from that
+// one's state.
 const pruneSecuritySQL = `WITH newest AS (
 		SELECT id FROM security_scans WHERE ` + findingRepo + ` AND state IN ('complete', 'partial', 'failed')
 		ORDER BY number DESC LIMIT $3
 	), last_complete AS (
 		SELECT id FROM security_scans WHERE ` + findingRepo + ` AND state = 'complete'
 		ORDER BY number DESC LIMIT 1
+	), last_full AS (
+		` + lastFullSQL + `
 	)
 	UPDATE security_scans SET sarif = NULL, state_files = NULL
 	WHERE ` + findingRepo + ` AND state IN ('complete', 'partial', 'failed')
 		AND (sarif IS NOT NULL OR state_files IS NOT NULL)
-		AND id NOT IN (SELECT id FROM newest) AND id NOT IN (SELECT id FROM last_complete)`
+		AND id NOT IN (SELECT id FROM newest) AND id NOT IN (SELECT id FROM last_complete)
+		AND id NOT IN (SELECT id FROM last_full)`
+
+// lastFullSQL selects the id of a repository's last complete full scan (no
+// categories) that keeps a state.
+const lastFullSQL = `SELECT id FROM security_scans WHERE ` + findingRepo + ` AND state = 'complete'
+		AND cardinality(categories) = 0 AND state_files IS NOT NULL
+		ORDER BY number DESC LIMIT 1`
 
 // CheckSecurityResult refuses a result FinishSecurityScan cannot store: a
 // status that is not an end, or a finding with no fingerprint or an unknown
@@ -274,20 +319,28 @@ func jsonParam(v map[string]string) (*string, error) {
 // with a reason that says so and keeps none of it but its usage source and
 // usage. Otherwise, in this order:
 //  1. The scan ends with the status, reason, usage source, coverage, skill,
-//     state and SARIF; its token is spent. Its usage rows are stored
+//     state and SARIF; its token is spent. A result's ContinueNote replaces
+//     the scan's note, and "" keeps it. Its usage rows are stored
 //     (insertScanUsage).
 //  2. Each finding is recorded by its fingerprint (see upsertFindingSQL); a
 //     fingerprint sent twice counts once, as first sent. NewCount counts the
 //     new and the reopened ones.
-//  3. A complete scan is SkillUpdated when the repository's last complete
-//     scan with a skill named another skill name or commit. A scan with no
+//  3. A complete scan, full or scoped, is SkillUpdated when its skill name
+//     or commit differs from one of 2 earlier complete scans with a skill:
+//     the repository's last full one (a scoped scan did not look at every
+//     category), and its last one of any scope. The second one catches a
+//     skill change after scoped scans only, and a return to the full scan's
+//     skill after a scoped scan with another skill. Either way the
+//     fingerprints may not match, so the scan fixes nothing. A scan with no
 //     skill (name and commit both empty) is no change, and later scans do
 //     not compare with it.
 //  4. Only a complete scan that names its skill and is not SkillUpdated
-//     fixes the open findings it did not find; FixedCount counts them. A
-//     scan with no skill fixes nothing: an unknown skill version cannot show
-//     its fingerprints match the old ones. A dismissed finding is never
-//     fixed.
+//     fixes; FixedCount counts what it fixes. A full scan fixes the open
+//     findings it did not find, other included. A scoped scan fixes only
+//     the open findings it did not find whose category is one of its
+//     categories: a finding of another category was not looked at. A scan
+//     with no skill fixes nothing: an unknown skill version cannot show its
+//     fingerprints match the old ones. A dismissed finding is never fixed.
 //  5. The repository's finished scans past the newest 10 lose their SARIF
 //     and state, except the last complete one.
 func (s *Store) FinishSecurityScan(ctx context.Context, id string, hash []byte, res SecurityResult, now time.Time) (bool, error) {
@@ -304,9 +357,10 @@ func (s *Store) FinishSecurityScan(ctx context.Context, id string, hash []byte, 
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
 	var instance, project, commit string
-	err = tx.QueryRow(ctx, `SELECT instance, project, commit FROM security_scans
+	var categories []string
+	err = tx.QueryRow(ctx, `SELECT instance, project, commit, categories FROM security_scans
 		WHERE id = $1::uuid AND state = 'running' AND ($2::bytea IS NULL OR token_hash = $2::bytea)
-		FOR UPDATE`, id, hash).Scan(&instance, &project, &commit)
+		FOR UPDATE`, id, hash).Scan(&instance, &project, &commit, &categories)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -330,10 +384,11 @@ func (s *Store) FinishSecurityScan(ctx context.Context, id string, hash []byte, 
 	skillName, skillCommit := cutText(res.SkillName), cutText(res.SkillCommit)
 	if _, err := tx.Exec(ctx, `UPDATE security_scans SET state = $2, reason = $3, usage_source = $4,
 			coverage_done = $5, coverage_planned = $6, skill_name = $7, skill_commit = $8, state_files = $9::jsonb,
-			sarif = $10::jsonb, finished_at = $11, token_hash = NULL
+			sarif = $10::jsonb, finished_at = $11, token_hash = NULL,
+			continue_note = CASE WHEN $12::text = '' THEN continue_note ELSE $12::text END
 		WHERE id = $1::uuid`,
 		id, res.Status, cutText(res.Reason), cutText(res.UsageSource), res.CoverageDone, res.CoveragePlanned,
-		skillName, skillCommit, state, sarif, now); err != nil {
+		skillName, skillCommit, state, sarif, now, cutText(res.ContinueNote)); err != nil {
 		return false, err
 	}
 	if err := insertScanUsage(ctx, tx, id, res.Usage); err != nil {
@@ -348,22 +403,19 @@ func (s *Store) FinishSecurityScan(ctx context.Context, id string, hash []byte, 
 	hasSkill := skillName != "" || skillCommit != ""
 	skillUpdated := false
 	if res.Status == SecurityComplete && hasSkill {
-		var lastName, lastCommit string
-		err := tx.QueryRow(ctx, `SELECT skill_name, skill_commit FROM security_scans
-			WHERE `+findingRepo+` AND state = 'complete' AND id <> $3::uuid AND (skill_name <> '' OR skill_commit <> '')
-			ORDER BY number DESC LIMIT 1`, instance, project, id).Scan(&lastName, &lastCommit)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-		case err != nil:
+		if err := tx.QueryRow(ctx, skillUpdatedSQL, instance, project, id, skillName, skillCommit).
+			Scan(&skillUpdated); err != nil {
 			return false, err
-		default:
-			skillUpdated = lastName != skillName || lastCommit != skillCommit
 		}
 	}
 
 	fixedCount := 0
 	if res.Status == SecurityComplete && hasSkill && !skillUpdated {
-		tag, err := tx.Exec(ctx, fixFindingsSQL, instance, project, id, now)
+		sql, args := fixFindingsSQL, []any{instance, project, id, now}
+		if len(categories) > 0 {
+			sql, args = fixScopedFindingsSQL, append(args, categories)
+		}
+		tag, err := tx.Exec(ctx, sql, args...)
 		if err != nil {
 			return false, err
 		}
@@ -399,7 +451,8 @@ func upsertFindings(ctx context.Context, tx pgx.Tx, instance, project, id string
 			tags = []string{}
 		}
 		b.Queue(upsertFindingSQL, instance, project, id, f.Fingerprint, f.RuleID, f.CWE, tags, f.Severity, f.Title,
-			f.Description, f.Exploit, f.FixHint, f.Confidence, f.File, f.StartLine, f.NeedsValidation, now)
+			f.Description, f.Exploit, f.FixHint, f.Confidence, f.File, f.StartLine, f.NeedsValidation, now,
+			category.Of(f.RuleID))
 	}
 	if b.Len() == 0 {
 		return 0, nil
@@ -431,8 +484,8 @@ func (s *Store) SecurityFindings(ctx context.Context, instance, project string, 
 	}
 	rows, err = s.queryFindings(ctx, `SELECT `+findingColumns+` FROM security_findings
 		WHERE `+findingRepo+` AND ($3 = '' OR state = $3) AND ($4 = '' OR severity = $4) AND ($5 = '' OR rule_id = $5)
-			AND ($6 = '' OR file ILIKE $6 OR title ILIKE $6)
-		`+findingOrder+` LIMIT $7`, instance, project, f.State, f.Severity, f.Rule, pattern, limit+1)
+			AND ($6 = '' OR file ILIKE $6 OR title ILIKE $6) AND ($7 = '' OR category = $7)
+		`+findingOrder+` LIMIT $8`, instance, project, f.State, f.Severity, f.Rule, pattern, f.Category, limit+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -550,9 +603,25 @@ func (s *Store) SecurityCountsOf(ctx context.Context, instance, project string) 
 // complete scan; found is false when it has none, or that scan sent no
 // state. The project is matched ignoring case.
 func (s *Store) LastCompleteSecurityState(ctx context.Context, instance, project string) (map[string]string, bool, error) {
+	return readStateFiles(s.pool.QueryRow(ctx, `SELECT state_files::text FROM security_scans
+		WHERE `+findingRepo+` AND state = 'complete' ORDER BY number DESC LIMIT 1`, instance, project))
+}
+
+// LastCompleteFullSecurityState returns the state of a repository's last
+// complete full scan (no categories) that keeps a state; nil when there is
+// none. Its findings are the anchors of the categories a later scoped scan
+// did not cover. The project is matched ignoring case.
+func (s *Store) LastCompleteFullSecurityState(ctx context.Context, instance, project string) (map[string]string, error) {
+	state, _, err := readStateFiles(s.pool.QueryRow(ctx, `SELECT state_files::text FROM security_scans
+		WHERE id = (`+lastFullSQL+`)`, instance, project))
+	return state, err
+}
+
+// readStateFiles reads the state_files::text row of one scan; found is false
+// when there is no row or the scan keeps no state.
+func readStateFiles(row pgx.Row) (map[string]string, bool, error) {
 	var raw *string
-	err := s.pool.QueryRow(ctx, `SELECT state_files::text FROM security_scans
-		WHERE `+findingRepo+` AND state = 'complete' ORDER BY number DESC LIMIT 1`, instance, project).Scan(&raw)
+	err := row.Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && raw == nil) {
 		return nil, false, nil
 	}

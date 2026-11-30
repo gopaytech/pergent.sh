@@ -30,6 +30,8 @@ type fakeSecurity struct {
 	// the repository's active scan comes with it.
 	fail error
 	off  string
+	// scopeOff is ScopeOff's answer.
+	scopeOff string
 }
 
 func (f *fakeSecurity) RequestSecurityScan(ctx context.Context, s security.Start) (store.SecurityScan, error) {
@@ -75,6 +77,18 @@ func (f *fakeSecurity) StartOff() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.off
+}
+
+func (f *fakeSecurity) ScopeOff() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.scopeOff
+}
+
+func (f *fakeSecurity) setScopeOff(off string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scopeOff = off
 }
 
 func (f *fakeSecurity) set(fail error, off string) {
@@ -530,7 +544,7 @@ func TestSecurityStartAnswers(t *testing.T) {
 	if busy.Error != security.ErrBusy.Error() || busy.Scan == nil || busy.Scan.ID != got.Scan.ID {
 		t.Errorf("busy = %+v; want the active scan", busy)
 	}
-	if audits := e.securityAudits(); !slices.Equal(audits[1:], []string{"security_scan_started acme/gadgets scan=1 model=" + model}) {
+	if audits := e.securityAudits(); !slices.Equal(audits[1:], []string{"security_scan_started acme/gadgets scan=1 model=" + model + " mode=fresh categories=full"}) {
 		t.Errorf("audit = %q", audits)
 	}
 
@@ -757,5 +771,260 @@ func TestSecurityPathPrefersRepository(t *testing.T) {
 	}
 	if v := getJSON[SecurityView](e, c, "/api/repositories/main/acme/security/security"); !v.CanStart {
 		t.Errorf("its own tab = %+v", v)
+	}
+}
+
+// securityScanScoped is securityScanDone for a scan with a scope: req gives
+// the categories, the mode and the scan it continues from.
+func (e *env) securityScanScoped(project string, req store.SecurityScanRequest, res store.SecurityResult) store.SecurityScan {
+	e.t.Helper()
+	req.Instance, req.Project, req.ProjectID, req.Branch, req.Commit = "main", project, testID(project), "main", securityCommit
+	req.StartedBy, req.TimeoutSeconds = "carol", 3600
+	sc, err := e.st.QueueSecurityScan(ctx, req, e.clock.now())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	claimed, ok, err := e.st.ClaimSecurityScan(ctx, 5, e.clock.now(), e.clock.now().Add(time.Hour))
+	if err != nil || !ok || claimed.ID != sc.ID {
+		e.t.Fatalf("ClaimSecurityScan = %+v, %v, %v; want scan %s", claimed, ok, err, sc.ID)
+	}
+	e.clock.advance(time.Minute)
+	res.Commit = securityCommit
+	if ok, err := e.st.FinishSecurityScan(ctx, sc.ID, nil, res, e.clock.now()); err != nil || !ok {
+		e.t.Fatalf("FinishSecurityScan = %v, %v", ok, err)
+	}
+	e.clock.advance(time.Minute)
+	got, err := e.st.SecurityScan(ctx, sc.ID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return got
+}
+
+// keptState is a result's state, so the scan can be continued from.
+var keptState = map[string]string{"coverage-ledger.json": "{}"}
+
+// Start scan takes categories, a mode and the scan to continue from. A bad
+// body is 400 and nothing starts; each refusal of the engine is 409 with its
+// text and no audit entry; an accepted start is audited with its scope.
+func TestSecurityStartScopeAPI(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f := e.withSecurity()
+	for _, p := range []string{"acme/full", "acme/scoped", "acme/refused"} {
+		e.dashboardRepo("main", p, nil)
+	}
+	c := e.signInOn(store.RoleMaintainer)
+	const base = "11111111-1111-4111-8111-111111111111"
+	post := func(project, body string) *httptest.ResponseRecorder {
+		return e.send(c, "POST", securityURL(project, "/scans"), body)
+	}
+	auditsOf := func(project string) []string {
+		var out []string
+		for _, a := range e.securityAudits() {
+			if strings.HasPrefix(a, "security_scan_started "+project+" ") {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+
+	t.Run("empty body", func(t *testing.T) {
+		rec := e.send(c, "POST", securityURL("acme/full", "/scans"), "")
+		decode[struct{}](t, rec, "start", http.StatusAccepted)
+		starts := f.started()
+		got := starts[len(starts)-1]
+		if got.Project != "acme/full" || len(got.Categories) != 0 || got.Mode != store.SecurityModeFresh || got.ContinueFrom != "" {
+			t.Errorf("start = %+v; want a full Fresh scan", got)
+		}
+		audits := auditsOf("acme/full")
+		if len(audits) != 1 || !strings.HasSuffix(audits[0], " mode=fresh categories=full") {
+			t.Errorf("audit = %q; want mode=fresh categories=full", audits)
+		}
+	})
+	t.Run("categories and continue", func(t *testing.T) {
+		body := `{"categories": ["obvious", "injection"], "mode": "continue", "continueFrom": "` + base + `"}`
+		decode[struct{}](t, post("acme/scoped", body), "start", http.StatusAccepted)
+		starts := f.started()
+		got := starts[len(starts)-1]
+		if got.Project != "acme/scoped" || !slices.Equal(got.Categories, []string{"injection", "obvious"}) ||
+			got.Mode != store.SecurityModeContinue || got.ContinueFrom != base {
+			t.Errorf("start = %+v; want injection and obvious, continue from %s", got, base)
+		}
+		audits := auditsOf("acme/scoped")
+		if len(audits) != 1 || !strings.HasSuffix(audits[0], " mode=continue categories=injection,obvious") {
+			t.Errorf("audit = %q; want mode=continue categories=injection,obvious", audits)
+		}
+	})
+	for name, tc := range map[string]struct{ body, want string }{
+		"bad key":               {`{"categories": ["nope"]}`, `"nope" is not a category key`},
+		"other":                 {`{"categories": ["other"]}`, `"other" is not a category you can pick`},
+		"twice":                 {`{"categories": ["injection", "injection"]}`, `category "injection" is listed twice`},
+		"bad mode":              {`{"mode": "both"}`, "mode must be fresh or continue"},
+		"continue with no id":   {`{"mode": "continue"}`, "continueFrom must be the id of the scan to continue from"},
+		"fresh with an id":      {`{"mode": "fresh", "continueFrom": "` + base + `"}`, "continueFrom is only for mode continue"},
+		"unknown field":         {`{"scope": "all"}`, msgBadSecurityStart},
+		"not an object":         {`[]`, msgBadSecurityStart},
+		"categories not a list": {`{"categories": "injection"}`, msgBadSecurityStart},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := len(f.started())
+			rec := post("acme/refused", tc.body)
+			if rec.Code != http.StatusBadRequest || errorOf(t, rec) != tc.want || len(f.started()) != n {
+				t.Errorf("%s = %d %s, %d starts; want 400 %q and no start", name, rec.Code, rec.Body, len(f.started())-n, tc.want)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		fail error
+		want string
+	}{
+		"no base":   {security.ErrNoContinue, security.ErrNoContinue.Error()},
+		"gone":      {security.ErrContinueGone, security.ErrContinueGone.Error()},
+		"old image": {&security.RefusedError{Reason: "Categories and Continue are off: the scan image is older than v0.15.0"}, "Categories and Continue are off: the scan image is older than v0.15.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.set(tc.fail, "")
+			defer f.set(nil, "")
+			rec := post("acme/refused", `{"categories": ["injection"], "mode": "continue", "continueFrom": "`+base+`"}`)
+			if rec.Code != http.StatusConflict || errorOf(t, rec) != tc.want {
+				t.Errorf("%s = %d %s; want 409 %q", name, rec.Code, rec.Body, tc.want)
+			}
+			if got := auditsOf("acme/refused"); len(got) != 0 {
+				t.Errorf("audit after a refusal = %q; want none", got)
+			}
+		})
+	}
+}
+
+// The tab says which scan a Continue starts from and which mode is the
+// default; a scan's view says its scope.
+func TestSecurityTabScope(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f := e.withSecurity()
+	c := e.signInOn(store.RoleMaintainer)
+	partial := securityResult()
+	partial.Status, partial.Reason, partial.State = store.SecurityPartial, "cancelled", keptState
+	complete := securityResult()
+	complete.State = keptState
+	failed := store.SecurityResult{Status: store.SecurityFailed, Reason: "the Job failed", UsageSource: "stats"}
+	tab := func(project string) SecurityView {
+		return getJSON[SecurityView](e, c, securityURL(project, ""))
+	}
+	refNumber := func(r *SecurityScanRefView) int64 {
+		if r == nil {
+			return 0
+		}
+		return r.Number
+	}
+
+	t.Run("no scan", func(t *testing.T) {
+		e.dashboardRepo("main", "acme/none", nil)
+		if s := tab("acme/none").Start; s.ContinueFrom != nil || s.DefaultMode != store.SecurityModeFresh || s.ScopeOff != "" {
+			t.Errorf("start = %+v; want no scan to continue from, fresh", s)
+		}
+	})
+	t.Run("newest partial", func(t *testing.T) {
+		e.dashboardRepo("main", "acme/partial", nil)
+		sc := e.securityScanScoped("acme/partial", store.SecurityScanRequest{}, partial)
+		s := tab("acme/partial").Start
+		if s.ContinueFrom == nil || s.ContinueFrom.ID != sc.ID || s.ContinueFrom.Number != sc.Number || s.DefaultMode != store.SecurityModeContinue {
+			t.Errorf("start = %+v; want scan %d, continue", s, sc.Number)
+		}
+	})
+	t.Run("newest complete", func(t *testing.T) {
+		e.dashboardRepo("main", "acme/complete", nil)
+		sc := e.securityScanScoped("acme/complete", store.SecurityScanRequest{}, complete)
+		s := tab("acme/complete").Start
+		if s.ContinueFrom == nil || s.ContinueFrom.ID != sc.ID || s.DefaultMode != store.SecurityModeFresh {
+			t.Errorf("start = %+v; want scan %d, fresh", s, sc.Number)
+		}
+	})
+	t.Run("a failed scan after a partial", func(t *testing.T) {
+		e.dashboardRepo("main", "acme/failed", nil)
+		sc := e.securityScanScoped("acme/failed", store.SecurityScanRequest{}, partial)
+		e.securityScanScoped("acme/failed", store.SecurityScanRequest{}, failed)
+		s := tab("acme/failed").Start
+		if s.ContinueFrom == nil || s.ContinueFrom.ID != sc.ID || s.DefaultMode != store.SecurityModeFresh {
+			t.Errorf("start = %+v; want the partial scan %d, fresh", s, sc.Number)
+		}
+	})
+	t.Run("scopeOff", func(t *testing.T) {
+		e.dashboardRepo("main", "acme/off", nil)
+		e.securityScanScoped("acme/off", store.SecurityScanRequest{}, partial)
+		f.setScopeOff("Categories and Continue are off: the scan image is old")
+		defer f.setScopeOff("")
+		s := tab("acme/off").Start
+		if s.ScopeOff != "Categories and Continue are off: the scan image is old" || s.ContinueFrom != nil || s.DefaultMode != store.SecurityModeFresh {
+			t.Errorf("start = %+v; want scopeOff set, no continueFrom, fresh", s)
+		}
+	})
+	t.Run("a scan view says its scope", func(t *testing.T) {
+		e.dashboardRepo("main", "acme/views", nil)
+		first := e.securityScanScoped("acme/views", store.SecurityScanRequest{}, partial)
+		second := e.securityScanScoped("acme/views", store.SecurityScanRequest{Categories: []string{"injection", "obvious"},
+			Mode: store.SecurityModeContinue, ContinuedFrom: first.ID}, func() store.SecurityResult {
+			r := complete
+			r.ContinueNote = "the changed files are unknown: nothing was skipped"
+			return r
+		}())
+		rec := e.send(c, "GET", securityURL("acme/views", "/scans"), "")
+		if !strings.Contains(rec.Body.String(), `"categories":[]`) {
+			t.Errorf("a full scan's categories are not []: %s", rec.Body)
+		}
+		list := decode[SecurityScansView](t, rec, "scans", http.StatusOK)
+		if len(list.Scans) != 2 {
+			t.Fatalf("scans = %+v; want 2", list.Scans)
+		}
+		newest, oldest := list.Scans[0], list.Scans[1]
+		if newest.ID != second.ID || !slices.Equal(newest.Categories, []string{"injection", "obvious"}) ||
+			newest.Mode != store.SecurityModeContinue || newest.ContinuedFrom == nil || newest.ContinuedFrom.ID != first.ID ||
+			refNumber(newest.ContinuedFrom) != first.Number || newest.ContinueNote != "the changed files are unknown: nothing was skipped" {
+			t.Errorf("continue scan = %+v", newest)
+		}
+		if oldest.Categories == nil || len(oldest.Categories) != 0 || oldest.Mode != store.SecurityModeFresh ||
+			oldest.ContinuedFrom != nil || oldest.ContinueNote != "" {
+			t.Errorf("full scan = %+v; want categories [], fresh, continuedFrom null", oldest)
+		}
+	})
+}
+
+// The findings list filters by category, and each row says its category.
+func TestSecurityFindingsCategory(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.withSecurity()
+	e.dashboardRepo("main", "acme/cats", nil)
+	c := e.signInOn(store.RoleMaintainer)
+	res := securityResult("a1", "b2", "c3")
+	// Real rules: the category comes from the rule's file and class.
+	res.Findings[0].RuleID = "CLIENT-SIDE.md#XSS"
+	res.Findings[1].RuleID = "security-audit"
+	res.Findings[2].RuleID = "ATTACK-CLASSES.md#Injection"
+	e.securityScanDone("acme/cats", res)
+	list := func(query string) *httptest.ResponseRecorder {
+		return e.send(c, "GET", securityURL("acme/cats", "/findings"+query), "")
+	}
+	rules := func(rec *httptest.ResponseRecorder) []string {
+		var out []string
+		for _, r := range decode[SecurityFindingsView](t, rec, "findings", http.StatusOK).Findings {
+			out = append(out, r.RuleID+"="+r.Category)
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	if got, want := rules(list("?category=client-side")), []string{"CLIENT-SIDE.md#XSS=client-side"}; !slices.Equal(got, want) {
+		t.Errorf("category=client-side = %q; want %q", got, want)
+	}
+	if got, want := rules(list("?category=other")), []string{"security-audit=other"}; !slices.Equal(got, want) {
+		t.Errorf("category=other = %q; want %q", got, want)
+	}
+	if got, want := rules(list("")), []string{"ATTACK-CLASSES.md#Injection=injection", "CLIENT-SIDE.md#XSS=client-side", "security-audit=other"}; !slices.Equal(got, want) {
+		t.Errorf("no filter = %q; want %q", got, want)
+	}
+	if rec := list("?category=bogus"); rec.Code != http.StatusBadRequest || errorOf(t, rec) != "category must be a category key or other" {
+		t.Errorf("category=bogus = %d %s; want 400", rec.Code, rec.Body)
 	}
 }

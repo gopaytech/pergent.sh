@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/chain"
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/forge"
 	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/quota"
@@ -64,6 +65,13 @@ const (
 	msgSecurityRead     = "couldn't read the repository's scan settings; see the pergent.sh log"
 	msgSecurityLost     = "the scan stopped before its Job started; start it again"
 	msgSecurityTimedOut = "the scan took longer than its timeout"
+	// msgSecurityContinueLost: the base scan of a Continue lost its state
+	// between Start and the launch.
+	msgSecurityContinueLost = "the scan to continue from no longer keeps its state; start the scan again"
+	// msgSecurityIgnoredCategories: the envelope's categories are not the
+	// scan's. msgSecurityUnaskedCategories: a full scan got a scoped one.
+	msgSecurityIgnoredCategories = "the scan image ignored the categories"
+	msgSecurityUnaskedCategories = "the scan image ran a scoped scan, but this scan is a full one"
 	// reasonSecurityCancelled is the reason of a cancelled scan.
 	reasonSecurityCancelled = "cancelled"
 )
@@ -76,14 +84,36 @@ func (e *Engine) StartOff() string {
 	return ""
 }
 
+// ScopeOff is why scan categories and Continue are off, "" when they are on:
+// the scan image must run a pergent that reads them.
+func (e *Engine) ScopeOff() string {
+	if ok, reason := config.SecurityScopeImage(e.SecurityImage); !ok {
+		return "Categories and Continue are off: " + reason
+	}
+	return ""
+}
+
+// scoped reports whether a scan has a scope: categories, or Continue.
+func scoped(categories []string, mode string) bool {
+	return len(categories) > 0 || mode == store.SecurityModeContinue
+}
+
 // RequestSecurityScan queues a scan of a repository for s.Actor and wakes the
-// scan loop. It refuses, in this order: security.ErrOff while the scan Jobs
-// have no way out; security.ErrNotOn and security.ErrPaused; security.ErrBusy,
-// with the repository's queued or running scan; the quota rules of a review's
-// start (securityQuota); and a *security.RefusedError when the platform does
-// not give the default branch or its newest commit. The scan is queued with
-// that branch and commit, the repository's ID and its scan settings.
+// scan loop. It refuses, in this order: a scope security.CheckScope refuses
+// (a *security.RefusedError); security.ErrOff while the scan Jobs have no way
+// out; security.ErrNotOn and security.ErrPaused; security.ErrBusy, with the
+// repository's queued or running scan; a scope with a scan image that ignores
+// it (a *security.RefusedError with ScopeOff); a Continue with no scan to
+// continue from (security.ErrNoContinue) or from a scan that is not that one
+// now (security.ErrContinueGone); the quota rules of a review's start
+// (securityQuota); and a *security.RefusedError when the platform does not
+// give the default branch or its newest commit. The scan is queued with that
+// branch and commit, the repository's ID, its scan settings and the scope.
 func (e *Engine) RequestSecurityScan(ctx context.Context, s security.Start) (store.SecurityScan, error) {
+	categories, mode, err := security.CheckScope(s.Categories, s.Mode, s.ContinueFrom)
+	if err != nil {
+		return store.SecurityScan{}, &security.RefusedError{Reason: err.Error()}
+	}
 	if !e.SecurityEgress {
 		return store.SecurityScan{}, security.ErrOff
 	}
@@ -102,6 +132,24 @@ func (e *Engine) RequestSecurityScan(ctx context.Context, s security.Start) (sto
 	}
 	if active != nil {
 		return *active, security.ErrBusy
+	}
+	if scoped(categories, mode) {
+		if off := e.ScopeOff(); off != "" {
+			return store.SecurityScan{}, &security.RefusedError{Reason: off}
+		}
+	}
+	continuedFrom := ""
+	if mode == store.SecurityModeContinue {
+		base, err := e.Store.ContinueBase(ctx, repo.Instance, repo.Project)
+		switch {
+		case err != nil:
+			return store.SecurityScan{}, err
+		case base == nil:
+			return store.SecurityScan{}, security.ErrNoContinue
+		case !strings.EqualFold(base.ID, s.ContinueFrom):
+			return store.SecurityScan{}, security.ErrContinueGone
+		}
+		continuedFrom = base.ID
 	}
 	// The repository's real ID: the quotas are counted by it.
 	p, found, err := e.Store.ProjectByPath(ctx, repo.Instance, repo.Project)
@@ -131,7 +179,7 @@ func (e *Engine) RequestSecurityScan(ctx context.Context, s security.Start) (sto
 	sc, err := e.Store.QueueSecurityScan(ctx, store.SecurityScanRequest{
 		Instance: repo.Instance, Project: repo.Project, ProjectID: p.ProjectID, Branch: t.Branch, Commit: t.Commit,
 		StartedBy: s.Actor, PastQuota: pastQuota, MaxSteps: set.MaxSteps, SubagentMaxSteps: set.SubagentMaxSteps,
-		TimeoutSeconds: timeout,
+		TimeoutSeconds: timeout, Categories: categories, Mode: mode, ContinuedFrom: continuedFrom,
 	}, now)
 	if errors.Is(err, store.ErrSecurityScanBusy) {
 		return sc, security.ErrBusy
@@ -140,7 +188,8 @@ func (e *Engine) RequestSecurityScan(ctx context.Context, s security.Start) (sto
 		return store.SecurityScan{}, err
 	}
 	e.log().Info("security scan: queued", "scan", sc.ID, "number", sc.Number, "instance", sc.Instance,
-		"project", sc.Project, "commit", sc.Commit, "by", s.Actor, "past_quota", pastQuota)
+		"project", sc.Project, "commit", sc.Commit, "by", s.Actor, "past_quota", pastQuota,
+		"categories", strings.Join(sc.Categories, ","), "mode", sc.Mode, "continued_from", sc.ContinuedFrom)
 	e.wakeSecurity()
 	return sc, nil
 }
@@ -343,11 +392,13 @@ func (e *Engine) launchSecurityScans(ctx context.Context) {
 
 // startSecurityScan starts a claimed scan's Job. The repository is read
 // again (gone or paused fails it), then the entry and the budget; the Job's
-// name, token hash, deadline and entry are stored (on the hidden run too, so
-// the model and team limits count its tokens) before the Job is created, so a
-// fast Job never posts before its token is known. Any stop fails the scan
-// with its reason. The platform is not asked anything: the commit was read
-// at Start.
+// name, token hash, deadline, entry and note are stored (on the hidden run
+// too, so the model and team limits count its tokens) before the Job is
+// created, so a fast Job never posts before its token is known. Any stop
+// fails the scan with its reason: a scope with a scan image that ignores it
+// fails with ScopeOff, so it never runs as a full scan. The commit was read
+// at Start; a Continue asks the platform only for the files changed since
+// its base (changedSince).
 func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	log := e.log().With("scan", sc.ID, "instance", sc.Instance, "project", sc.Project)
 	switch {
@@ -357,6 +408,13 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	case e.SecurityImage == "" || e.Launcher == nil:
 		e.failSecurityScan(ctx, sc, msgSecurityNoImage)
 		return
+	}
+	if scoped(sc.Categories, sc.Mode) {
+		// The image may have changed since Start.
+		if off := e.ScopeOff(); off != "" {
+			e.failSecurityScan(ctx, sc, off)
+			return
+		}
 	}
 	// LaunchSecurity does not check these: an out-of-range value never
 	// reaches a Job.
@@ -400,8 +458,13 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		e.failSecurityScan(ctx, sc, stop)
 		return
 	}
-	prior, err := e.securityPrior(ctx, sc)
-	if err != nil {
+	prior, note, err := e.securityPrior(ctx, sc)
+	switch {
+	case errors.Is(err, errContinueLost):
+		log.Info("security scan: the scan to continue from keeps no state", "continued_from", sc.ContinuedFrom)
+		e.failSecurityScan(ctx, sc, msgSecurityContinueLost)
+		return
+	case err != nil:
 		log.Error("security scan: building the prior file failed", "error", e.redact(err.Error()))
 		e.failSecurityScan(ctx, sc, msgSecurityRead)
 		return
@@ -421,6 +484,7 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	err = e.Store.StartSecurityJob(ctx, sc.ID, store.SecurityJobStart{
 		JobName: name, TokenHash: hash, Deadline: e.now().Add(jobDeadline + securityCancelGrace),
 		Entry: runEntry(dec), Provider: dec.Entry.LLM.Provider, Model: dec.Entry.LLM.Model, TokenBudget: sc.TokenBudget,
+		ContinueNote: note,
 	})
 	switch {
 	case errors.Is(err, store.ErrSecurityScanNotFound):
@@ -445,7 +509,7 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		LLM: dec.Entry.LLM, Timeout: timeout, Deadline: jobDeadline,
 		MaxSteps: sc.MaxSteps, SubagentMaxSteps: sc.SubagentMaxSteps, TokenBudget: sc.TokenBudget,
 		Proxy: e.Config.Security.Proxy, Prior: prior,
-		Resources: e.Config.Jobs.Resources, WorkSize: e.Config.Jobs.WorkSize,
+		Resources: e.Config.Jobs.Resources, WorkSize: e.Config.Jobs.WorkSize, Categories: sc.Categories,
 	}
 	lctx, cancel := context.WithTimeout(ctx, securityLaunchTimeout)
 	err = e.Launcher.LaunchSecurity(lctx, p, dec.Entry.Key, token)
@@ -456,7 +520,7 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		return
 	}
 	log.Info("security scan: Job started", "job", name, "commit", sc.Commit, "entry", dec.Entry.Name,
-		"budget", sc.TokenBudget != nil)
+		"budget", sc.TokenBudget != nil, "mode", sc.Mode, "note", note)
 	// A cancel asked for while the Job was being created found no Job to
 	// delete: stop it now, so pergent gets SIGTERM and posts partial.
 	again, err := e.Store.SecurityScan(ctx, sc.ID)
@@ -508,22 +572,98 @@ func (e *Engine) securityEntry(ctx context.Context, sc store.SecurityScan, repo 
 	return dec, in.OwnerTeam, "", nil
 }
 
-// securityPrior is the prior file of a scan: the last complete scan's state
-// and the dismissed findings (security.BuildPrior); nil when there are
-// neither.
-func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) ([]byte, error) {
-	state, _, err := e.Store.LastCompleteSecurityState(ctx, sc.Instance, sc.Project)
+// errContinueLost: the base scan of a Continue is gone or keeps no state.
+var errContinueLost = errors.New("the scan to continue from keeps no state")
+
+// securityPrior is the prior file of a scan and its note ("" for none). A
+// Fresh scan's is the last complete scan's state, with the findings of the
+// last complete full scan added (security.FreshState), and the dismissed
+// findings (security.BuildPrior); nil when there are neither. A Continue's is
+// security.BuildContinuePrior's, from the base scan's state and skill commit,
+// the states of the last complete scan and the last complete full scan, the
+// dismissed findings and the files changed since the base's commit; a base
+// that is gone or keeps no state is errContinueLost.
+func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) (prior []byte, note string, err error) {
+	last, _, err := e.Store.LastCompleteSecurityState(ctx, sc.Instance, sc.Project)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	lastFull, err := e.Store.LastCompleteFullSecurityState(ctx, sc.Instance, sc.Project)
+	if err != nil {
+		return nil, "", err
 	}
 	dismissed, err := e.Store.DismissedSecurityFindings(ctx, sc.Instance, sc.Project)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if len(state) == 0 && len(dismissed) == 0 {
-		return nil, nil
+	if sc.Mode != store.SecurityModeContinue {
+		state, ok := security.FreshState(last, lastFull)
+		if !ok {
+			e.log().Info("security scan: the earlier findings are not a list: the prior has the last complete scan's state only",
+				"scan", sc.ID, "instance", sc.Instance, "project", sc.Project)
+		}
+		if len(state) == 0 && len(dismissed) == 0 {
+			return nil, "", nil
+		}
+		prior, err = security.BuildPrior(state, dismissed)
+		return prior, "", err
 	}
-	return security.BuildPrior(state, dismissed)
+	if sc.ContinuedFrom == "" {
+		// The base scan was deleted since Start.
+		return nil, "", errContinueLost
+	}
+	base, err := e.Store.SecurityScan(ctx, sc.ContinuedFrom)
+	switch {
+	case errors.Is(err, store.ErrSecurityScanNotFound):
+		return nil, "", errContinueLost
+	case err != nil:
+		return nil, "", err
+	}
+	state, found, err := e.Store.SecurityScanState(ctx, base.ID)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case !found:
+		return nil, "", errContinueLost
+	}
+	return security.BuildContinuePrior(security.ContinueInput{
+		Base: state, LastComplete: last, LastFull: lastFull, SkillCommit: base.SkillCommit,
+		Changed: e.changedSince(ctx, sc, base.Commit), Dismissed: dismissed,
+	})
+}
+
+// changedSince lists the files changed from commit from to the scan's commit,
+// both sides of a rename. The same commit is an empty list, and the platform
+// is not asked. nil means unknown: a platform that can't compare commits, or
+// any error of the compare (it failed, the list may be partial, or from is not
+// an ancestor). It is never an empty list then: an empty list makes the scan
+// skip every covered unit.
+func (e *Engine) changedSince(ctx context.Context, sc store.SecurityScan, from string) []string {
+	if strings.EqualFold(from, sc.Commit) {
+		return []string{}
+	}
+	log := e.log().With("scan", sc.ID, "instance", sc.Instance, "project", sc.Project)
+	plat, ok := e.Platforms.Get(sc.Instance)
+	if !ok {
+		log.Info("security scan: the changed files are unknown: no platform for the instance")
+		return nil
+	}
+	inline, ok := plat.Forge.(forge.Inline)
+	if !ok {
+		log.Info("security scan: the changed files are unknown: the platform can't compare commits")
+		return nil
+	}
+	changed, err := inline.ChangedSince(ctx, sc.ProjectID, from, sc.Commit)
+	if err != nil {
+		log.Info("security scan: the changed files are unknown", "from", from, "to", sc.Commit,
+			"error", e.redact(err.Error()))
+		return nil
+	}
+	if changed == nil {
+		// A complete compare that lists no file: nothing changed.
+		return []string{}
+	}
+	return changed
 }
 
 // failSecurityScan ends a running scan as failed with reason, from the
@@ -910,7 +1050,10 @@ type securityIntake struct {
 // would refuse, is failed, unusable, with no findings, SARIF or state, but
 // its usage. Otherwise more than 5000 findings make a complete scan
 // partial, and a cancel asked for makes the reason cancelled and the status
-// partial, unless it failed.
+// partial, unless it failed. A complete or partial envelope whose categories
+// are not the scan's is failed (msgSecurityIgnoredCategories,
+// msgSecurityUnaskedCategories), with its usage but no findings, SARIF or
+// state. A continue_ignored text becomes the result's ContinueNote.
 func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (store.SecurityResult, []store.ScanModelUsage, securityIntake) {
 	var in securityIntake
 	unusable := func(why, commit, usageSource string) store.SecurityResult {
@@ -928,6 +1071,25 @@ func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 	in.stateDropped = env.StateDropped
 	in.withheld = withholdSecurity(&env, secrets)
 	usage := env.Usage.Rows(sc.Provider, sc.Model)
+	var note string
+	if env.ContinueIgnored != "" {
+		note = "continue ignored: " + securityReason(env.ContinueIgnored, secrets)
+	}
+	// Only a complete or partial envelope is checked: a failed one keeps its
+	// own reason (pergent sends no categories on an early input error).
+	if env.Status != store.SecurityFailed {
+		why := ""
+		switch {
+		case len(sc.Categories) > 0 && !sameSet(sc.Categories, env.Categories):
+			why = msgSecurityIgnoredCategories
+		case len(sc.Categories) == 0 && len(env.Categories) > 0:
+			why = msgSecurityUnaskedCategories
+		}
+		if why != "" {
+			return store.SecurityResult{Status: store.SecurityFailed, Reason: why, Commit: env.Commit,
+				UsageSource: env.Usage.Source, ContinueNote: note}, usage, in
+		}
+	}
 
 	p, err := security.ReadSARIF(env.SARIF)
 	if err != nil {
@@ -935,7 +1097,7 @@ func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 	}
 	res := store.SecurityResult{
 		Status: env.Status, Reason: securityReason(env.Reason, secrets), Commit: env.Commit,
-		UsageSource: env.Usage.Source, State: env.State, Findings: p.Findings,
+		UsageSource: env.Usage.Source, State: env.State, Findings: p.Findings, ContinueNote: note,
 	}
 	if c := env.Coverage; c != nil {
 		done, planned := c.Done, c.Planned
@@ -958,6 +1120,22 @@ func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 		return unusable(msgSecurityBadFinding, env.Commit, env.Usage.Source), usage, in
 	}
 	return res, usage, in
+}
+
+// sameSet reports whether a and b hold the same keys, in any order.
+func sameSet(a, b []string) bool {
+	in := make(map[string]bool, len(a))
+	for _, k := range a {
+		in[k] = true
+	}
+	seen := make(map[string]bool, len(b))
+	for _, k := range b {
+		if !in[k] {
+			return false
+		}
+		seen[k] = true
+	}
+	return len(seen) == len(in)
 }
 
 // securityReason is s as one line of at most 500 bytes, or security.Withheld

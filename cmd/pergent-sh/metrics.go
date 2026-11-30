@@ -269,7 +269,8 @@ func snapshotOf(t store.MetricsTotals, on []settings.Effective, library []store.
 	// is named only while it is switched on, like the review metrics.
 	for _, u := range t.SecurityScans {
 		snap.Add(metrics.SecurityScansTotal, u.Count, label("platform_instance", u.Instance), label("repository", repo(u.Instance, u.Project)),
-			label("status", oneOf(u.Status, store.SecurityComplete, store.SecurityPartial, store.SecurityFailed)))
+			label("status", oneOf(u.Status, store.SecurityComplete, store.SecurityPartial, store.SecurityFailed)),
+			label("scope", oneOf(u.Scope, "full", "scoped")))
 	}
 	for _, u := range t.SecurityOpen {
 		snap.Add(metrics.SecurityFindingsOpen, u.Count, label("platform_instance", u.Instance), label("repository", repo(u.Instance, u.Project)),

@@ -204,6 +204,100 @@ func TestSecurityResultOf(t *testing.T) {
 	}
 }
 
+// The envelope's categories must be the scan's, as a set. Only a complete or
+// partial envelope is checked: a failed one keeps its own reason.
+func TestSecurityResultCategories(t *testing.T) {
+	t.Parallel()
+	scoped := store.SecurityScan{ID: "s1", Commit: sha('c'), Provider: "acme", Model: "big",
+		Categories: []string{"injection", "crypto-secrets"}}
+	full := scoped
+	full.Categories = nil
+	body := func(cats []string, edit func(e *security.Envelope)) []byte {
+		return secBody(t, sha('c'), func(e *security.Envelope) {
+			e.Categories = cats
+			if edit != nil {
+				edit(e)
+			}
+		})
+	}
+	failedKept := func(t *testing.T, res store.SecurityResult, usage []store.ScanModelUsage, reason string) {
+		t.Helper()
+		if res.Status != store.SecurityFailed || res.Reason != reason {
+			t.Errorf("result = %s %q; want failed %q", res.Status, res.Reason, reason)
+		}
+		if len(usage) != 1 || res.UsageSource != "stats" {
+			t.Errorf("usage rows %d, source %q; want 1, stats", len(usage), res.UsageSource)
+		}
+		if len(res.Findings) != 0 || res.State != nil || res.SARIF != nil {
+			t.Errorf("a failed check kept findings, state or SARIF")
+		}
+		if err := store.CheckSecurityResult(res); err != nil {
+			t.Errorf("the store refuses it: %v", err)
+		}
+	}
+
+	t.Run("same set, other order", func(t *testing.T) {
+		res, _, _ := securityResultOf(scoped, body([]string{"crypto-secrets", "injection"}, nil), nil)
+		if res.Status != store.SecurityComplete || len(res.Findings) != 1 {
+			t.Errorf("result = %s %q, %d findings; want stored complete", res.Status, res.Reason, len(res.Findings))
+		}
+	})
+	t.Run("differ", func(t *testing.T) {
+		res, usage, _ := securityResultOf(scoped, body([]string{"injection"}, nil), nil)
+		failedKept(t, res, usage, msgSecurityIgnoredCategories)
+	})
+	t.Run("absent", func(t *testing.T) {
+		res, usage, _ := securityResultOf(scoped, body(nil, nil), nil)
+		failedKept(t, res, usage, msgSecurityIgnoredCategories)
+	})
+	t.Run("partial envelope is checked too", func(t *testing.T) {
+		res, usage, _ := securityResultOf(scoped, body([]string{"injection"}, func(e *security.Envelope) {
+			e.Status, e.Reason = "partial", "terminated"
+		}), nil)
+		failedKept(t, res, usage, msgSecurityIgnoredCategories)
+	})
+	t.Run("full scan, empty list", func(t *testing.T) {
+		res, _, _ := securityResultOf(full, body([]string{}, nil), nil)
+		if res.Status != store.SecurityComplete || len(res.Findings) != 1 {
+			t.Errorf("result = %s %q; want stored complete", res.Status, res.Reason)
+		}
+	})
+	t.Run("full scan, scoped envelope", func(t *testing.T) {
+		res, usage, _ := securityResultOf(full, body([]string{"injection"}, nil), nil)
+		failedKept(t, res, usage, msgSecurityUnaskedCategories)
+	})
+	t.Run("failed envelope keeps its reason", func(t *testing.T) {
+		res, usage, _ := securityResultOf(scoped, body([]string{}, func(e *security.Envelope) {
+			e.Status, e.Reason = "failed", "the input was bad"
+		}), nil)
+		if res.Status != store.SecurityFailed || res.Reason != "the input was bad" {
+			t.Errorf("result = %s %q; want failed with the envelope's reason", res.Status, res.Reason)
+		}
+		if len(usage) != 1 {
+			t.Errorf("usage rows = %d; want 1", len(usage))
+		}
+	})
+	t.Run("continue ignored", func(t *testing.T) {
+		res, _, _ := securityResultOf(full, body([]string{}, func(e *security.Envelope) {
+			e.ContinueIgnored = "the skill changed"
+		}), nil)
+		if res.ContinueNote != "continue ignored: the skill changed" {
+			t.Errorf("note = %q", res.ContinueNote)
+		}
+		if res.Status != store.SecurityComplete {
+			t.Errorf("status = %s; want complete", res.Status)
+		}
+	})
+	t.Run("continue ignored on a failed check", func(t *testing.T) {
+		res, _, _ := securityResultOf(scoped, body(nil, func(e *security.Envelope) {
+			e.ContinueIgnored = "the skill changed"
+		}), nil)
+		if res.Status != store.SecurityFailed || res.ContinueNote != "continue ignored: the skill changed" {
+			t.Errorf("result = %s, note %q", res.Status, res.ContinueNote)
+		}
+	})
+}
+
 // secRunning starts a scan of acme/widgets and returns it with its Job's
 // result token.
 func secRunning(t *testing.T, env *testEnv) (store.SecurityScan, string) {

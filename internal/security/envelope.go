@@ -52,6 +52,11 @@ type Envelope struct {
 	State    map[string]string `json:"state"`
 	SARIF    json.RawMessage   `json:"sarif"`
 
+	// Categories is what the scan image says it scanned: nil when absent,
+	// empty for []. ContinueIgnored is why the image ran a Continue as Fresh.
+	Categories      []string `json:"categories"`
+	ContinueIgnored string   `json:"continue_ignored"`
+
 	StateDropped int `json:"-"`
 }
 
@@ -129,6 +134,10 @@ func ParseEnvelope(body []byte) (Envelope, error) {
 	env.Reason = noNUL(env.Reason)
 	if env.Skill != nil {
 		env.Skill = &Skill{Name: noNUL(env.Skill.Name), Commit: noNUL(env.Skill.Commit)}
+	}
+	env.ContinueIgnored = noNUL(env.ContinueIgnored)
+	for i, c := range env.Categories {
+		env.Categories[i] = noNUL(c)
 	}
 	env.Usage.Source = noNUL(env.Usage.Source)
 	for i, m := range env.Usage.Models {

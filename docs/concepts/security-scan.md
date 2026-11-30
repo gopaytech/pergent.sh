@@ -64,9 +64,94 @@ One row per repository and fingerprint, stored in a SARIF 2.1.0 shape. A finding
 | **Dismissed** | A maintainer or an admin, with a reason: false positive, won't fix, used in tests, mitigated or acceptable risk, and an optional comment. Only an open finding can be dismissed. A later scan keeps it dismissed. Restore opens it again. |
 | **Fixed** | A **complete** scan does not find it. A partial or failed scan never sets it. A dismissed finding is never fixed. |
 
-**A skill update.** When the skill's name or commit differs from the last complete scan's, the first complete scan after it **fixes nothing** and the page says `Skill updated: some findings may show as new`, because a new version may build fingerprints in a new way. A complete scan that names no skill also fixes nothing.
+**A skill update.** A complete scan, full or scoped, counts as a skill change when its skill name or commit differs from one of 2 earlier complete scans that name a skill: the last **full** scan, or the last scan of any scope. A skill change **fixes nothing**, and the page says `Skill updated: some findings may show as new`, because a new version may build fingerprints in a new way. Both baselines are needed. A scoped scan did not look at every category, so the full scan is the true baseline. The last scan of any scope catches a skill change that only scoped scans saw, and a return to the full scan's skill after a scoped scan with another skill. A complete scan that names no skill also fixes nothing, and later scans do not compare with it.
 
-The next scan gets the skill's state from the last **complete** scan, and the repository's dismissed findings with the person's reason, so the skill does not report them again.
+**What a complete scan fixes.** Only a complete scan fixes a finding, and a dismissed finding is never fixed.
+
+| The complete scan | Fixes |
+| --- | --- |
+| Full (no categories) | Every open finding it did not find, `other` included. |
+| Scoped | Only the open findings it did not find whose category is one of its categories. A finding of another category was not looked at, so it stays open. |
+
+A scoped scan may report a finding outside its categories. pergent.sh stores it and it is open like any other.
+
+The next **Fresh** scan gets the skill's state from the last **complete** scan, with the findings of the last complete **full** scan added, and the repository's dismissed findings with the person's reason, so the skill does not report them again. A **Continue** scan gets more: see [Fresh and Continue](#fresh-and-continue).
+
+## Categories
+
+A scan can cover some of 18 categories instead of the whole repository. No category picked is a **full** scan. A scan stores its categories. The API takes the keys below.
+
+| Key | Label |
+| --- | --- |
+| `injection` | Injection |
+| `access-control` | Access control |
+| `resource-file` | Resource and file handling |
+| `crypto-secrets` | Cryptography and secrets |
+| `business-logic` | Business logic |
+| `feature-abuse` | Feature abuse and data leakage |
+| `chained` | Chained vulnerabilities |
+| `obvious` | Obvious things |
+| `web-auth` | Web and auth |
+| `client-side` | Client-side |
+| `cloud-deployment` | Cloud and deployment |
+| `supply-chain` | Supply chain |
+| `ai-llm` | AI and LLM |
+| `data-isolation` | Data isolation |
+| `protocols-rpc` | Protocols and RPC |
+| `resource-exhaustion` | Resource exhaustion |
+| `memory-safety` | Memory safety |
+| `desktop-mobile` | Desktop and mobile |
+
+**The category of a finding** comes from its rule, each time a scan reports it. pergent.sh trims spaces at both ends of the rule and lowers its ASCII letters. The first 8 keys (the attack classes) match the whole rule, for example `ATTACK-CLASSES.md#Injection`. The last 10 keys (the domains) match the part before the first `#`, which is the skill's file, for example `CLIENT-SIDE.md`. A rule that matches none, such as `security-audit`, is **Other** (`other`). Other is only a label for findings. A scan cannot pick it. A finding that exists before this release gets its category from its stored rule when the database is migrated.
+
+**The scan image gate.** Categories need a scan image of pergent v0.15.0 or newer. With an older `jobs.security_image`, pergent.sh refuses a start with categories. A scan that is queued when the image changes fails with the same reason. pergent.sh sends the keys to the Job as `PERGENT_SCAN_CATEGORIES`, only when the scan has categories and the image passes the gate.
+
+**The scan image must say it used them.** pergent v0.15.0 reports the categories it used. This is checked only on a complete or partial result: a failed result keeps its own reason.
+
+- A scoped scan whose result lists different categories, or none, fails with `the scan image ignored the categories`.
+- A full scan whose result lists categories fails with `the scan image ran a scoped scan, but this scan is a full one`.
+
+A scan that fails this way keeps its tokens and keeps no findings, SARIF or state.
+
+## Fresh and Continue
+
+Every scan has a mode. **Fresh** scans from the start. **Continue** builds on an earlier scan and skips work on files that did not change.
+
+| | Fresh | Continue |
+| --- | --- | --- |
+| Builds on | The last **complete** scan. | The newest **complete or partial** scan that still keeps its state (the last 10 scans, and the last complete one). This is the scan it continues from. |
+| The prior file holds | That scan's state, the findings of the last complete full scan, and the dismissed findings. No `continue` key. | The dismissed findings, the base scan's state, its skill commit and `changed_files`. |
+| Needs | Nothing. | A base scan, and a scan image of v0.15.0 or newer. |
+
+A Continue may build on a scan that was itself a Continue, with no limit on the chain. Each run's state holds everything before it. Both modes can have categories.
+
+**The merge.** A partial scan writes to `findings.json` only the findings it finished checking, so it may not list a finding the last complete scan had. A scoped scan may list only the findings of its categories. A later scan with no fingerprint for a finding would mark it fixed and open a copy. To stop this, the findings of earlier scans are merged into the prior `findings.json`, matched by fingerprint:
+
+- **Continue.** The base scan's findings, then every finding of the last complete scan that is not there yet, then every finding of the last complete **full** scan that is not there yet.
+- **Fresh.** The last complete scan's findings, then every finding of the last complete **full** scan that is not there yet. That full scan looked at every category, so it has the fingerprints of the categories a later scoped scan did not cover. When its `findings.json` is not a JSON list, the Fresh prior has the last complete scan's state only.
+
+**`changed_files`.** This is the list of paths that differ between the base scan's commit and the new commit, from the platform's compare (both sides of a rename). The code archive has no git history, so this list is the only way the scan can know that a file did not change. The scan skips a covered unit only when none of its reviewed paths is a changed file or a folder that holds one, and no changed file is a new file in its area. With the same commit the list is empty. A successful compare that lists no file also gives an empty list: nothing changed. The list is **unknown** when the platform cannot compare the 2 commits, the compare fails, the list may be partial, or the base commit is not an ancestor. The scan then keeps the state and skips nothing.
+
+**The size order.** The prior file has a max size of 800 KiB. When it is over the max, pergent.sh uses the first of these that fits:
+
+1. The Continue prior with the list.
+2. The Continue prior with `changed_files` unknown.
+3. The Fresh prior.
+
+pergent.sh never drops the base scan's coverage ledger from a Continue prior.
+
+**A skill change.** pergent compares the base scan's skill commit with the skill in the scan image. When they differ, the scan drops the ledger and the list, keeps the findings, and runs as Fresh.
+
+**The 4 notes.** The scan page shows one note when a Continue did not run as asked.
+
+| Note | Meaning |
+| --- | --- |
+| `the changed files are unknown: nothing was skipped` | `changed_files` was unknown, or too big to send. The scan ran, but it did all the work again. |
+| `Continue was too big: the scan ran as Fresh` | The prior file was over the max even with no list. |
+| `the earlier findings could not be read: the scan ran as Fresh` | The `findings.json` of the base scan, of the last complete scan or of the last complete full scan is not a JSON list. |
+| `continue ignored: the skill changed` | The skill in the scan image is not the base scan's skill. The text after `continue ignored: ` comes from the scan image. |
+
+**A Continue whose base lost its state** fails with `the scan to continue from no longer keeps its state; start the scan again`. This happens when the base scan was deleted or lost its state between the start and the launch. At the start, pergent.sh refuses a Continue when there is no scan to continue from, or when a newer scan keeps its state now.
 
 ## The Security tab
 
@@ -80,26 +165,62 @@ The **Security** tab is on the repository's page, right after **Reviews**. Every
 
 The filters of the findings list (state, severity, rule and the search text) stay in the address, so **Back to findings** returns to the same list. A finding wins over a scan when the address has both.
 
-**The summary** has the **Last scan** card: its state, how long it took, the tokens, the branch, the short commit and the skill. It shows the open findings by severity and the **Needs validation** count. A maintainer or an admin sees **Start scan**, which opens a box with the model, the step limits, the timeout and the cost of the last scan. While a scan is queued or running the button reads **Running** and **Cancel** appears. The tab asks again every 10 seconds then, and not at all when no scan is active.
+**The summary** has the **Last scan** card: its state, how long it took, the tokens, the branch, the short commit and the skill. It shows the open findings by severity and the **Needs validation** count. A maintainer or an admin sees **Start scan**, which opens a box with the model, the step limits, the timeout and the cost of the last scan, then the categories and the mode ([The Start box](#the-start-box)). While a scan is queued or running the button reads **Running** and **Cancel** appears. The tab asks again every 10 seconds then, and not at all when no scan is active.
 
-**The findings list** has a state filter (Open, Dismissed, Fixed, All; Open is the default), a severity filter, a rule filter and a search of the file and the title. It shows at most the first 1000, and says so.
+**The findings list** has a state filter (Open, Dismissed, Fixed, All; Open is the default), a severity filter, a rule filter, a **Category** filter (**All categories**, the 18 labels and **Other**) and a search of the file and the title. The table has a **Category** column. The filters stay in the address, `category=<key>` for the category. It shows at most the first 1000, and says so.
 
 **A finding's page** shows its texts, a link to the code, its history and, for a maintainer or an admin, **Dismiss** (a reason is needed, a comment is not) or **Restore**.
 
-**A scan's page** shows its state and reason, what it covered, its tokens, its log, and the findings it added and fixed. **Download SARIF** is a plain download of the stored file.
+**A scan's page** shows its state and reason, what it covered, its tokens, its log, and the findings it added and fixed. Three lines say how the scan was scoped:
+
+- `Categories: ` and the labels, or `Full` for a scan with no categories.
+- `Continued from scan #N`, for a Continue scan. It links to that scan.
+- The note, as plain text, when a Continue did not run as asked ([the 4 notes](#fresh-and-continue)).
+
+**Download SARIF** is a plain download of the stored file.
 
 **Texts.** The titles, descriptions, files, reasons and the log come from the model or from people. The dashboard shows them as plain text, never as Markdown or HTML.
 
 **What the tab says in special cases:**
 
-- `Skill updated: some findings may show as new`, when the scan's skill differs from the last complete scan's.
+- `Skill updated: some findings may show as new`, when the scan's skill differs from the skill of the last complete full scan, or of the last complete scan of any scope ([A skill update](#findings)).
 - `Sub-agent tokens are missing from this count.`, when only the main agent's tokens were counted.
 - When `securityJobEgress.cidrs` is empty (and `networkPolicy.enabled` is `true`), **Start scan** is off, and the tab says: `Start scan is off: an admin must set securityJobEgress.cidrs, or networkPolicy.enabled: false, in the Helm values first`.
 - On a paused repository, **Start scan** is off and the tab says `the repository is paused`. A finding's page has no **Dismiss** or **Restore**, and the scan settings can't be changed. This is a note, not an error.
 
+## The Start box
+
+**Start scan** opens a box. After the model, the steps, the timeout and the cost, it has 2 parts.
+
+**Categories.** One checkbox for each of the 18 categories, in 2 groups: **Core classes** (the first 8) and **Domains** (the last 10). The box starts with none ticked. **None ticked is a full scan.** The boxes are in contract order, whatever order you tick them.
+
+**Mode.** The box offers 2 modes:
+
+| Mode | When it is offered |
+| --- | --- |
+| `Continue from scan #N` | Only when there is a scan to continue from: the newest complete or partial scan that still keeps its state ([Fresh and Continue](#fresh-and-continue)). |
+| `Fresh` | Always. |
+
+Continue is the default only when that scan is partial and is also the newest ended scan of the repository. In every other case Fresh is the default. Each time you open the box it starts from the defaults.
+
+**An old scan image.** With a `jobs.security_image` older than v0.15.0, the box has no checkboxes and no mode. It shows one line, `Categories and Continue are off: ` and the reason, and **Start scan** runs a full Fresh scan.
+
+**The request.** The route, the body and the answers are in [HTTP routes](../reference/http-routes.md). The audit entry `security_scan_started` has the detail `scan=<n> model=<entry> mode=<fresh|continue> categories=<keys joined by ",", or full>`.
+
+## The Security scans page
+
+**Security scans** is a page of its own at `/security-scans`, in the sidebar right after **Reviews**. Everyone who is signed in sees it.
+
+- **Rows.** The scans of every repository the person can see, by the same rule as the Reviews list. Newest first, 50 a page, with **Load more**.
+- **Columns.** Repository (with the scan number, such as `group/app #12`), State, Mode (`Fresh` or `Continue`), Categories (the labels, or `Full`), Tokens, Open findings (`C 0 · H 1 · M 2 · L 0`, by severity), Started by and When.
+- **Filters.** Team, Repository, State and Time (7 days, 30 days, 90 days or a year; 90 days is the default). They stay in the address. There is no category filter.
+- **The link.** A row opens `?tab=security&scan=<id>` on the repository's page, which is [the scan's page](#the-security-tab).
+
+The **Overview** has a **Recent security scans** card right under **Recent reviews**. It lists the last 5 scans of any age, in the same columns, with **See all**, which opens this page. The number cards of the Overview still count reviews only.
+
 ## Retention
 
-Scan rows and findings, with their history, are kept for good. The raw SARIF and the state are kept for the **last 10 scans** of a repository, and for its last complete scan. Older scans lose both, so **Download SARIF** is gone from their page.
+Scan rows and findings, with their history, are kept for good. The raw SARIF and the state are kept for the **last 10 scans** of a repository, for its last complete scan, and for its last complete full scan. Older scans lose both, so **Download SARIF** is gone from their page, and they can not be continued from.
 
 ## Usage, quotas and limits
 
@@ -156,9 +277,13 @@ The scan page shows the reason.
 | failed | `the source is over the size limit`. |
 | failed | `the scan Job sent a result over 12 MiB`. |
 | failed | `pergent sent a result pergent.sh couldn't use: <why>`. |
+| failed | `the scan image ignored the categories`: a scoped scan whose result lists different categories, or none. |
+| failed | `the scan image ran a scoped scan, but this scan is a full one`. |
+| failed | `the scan to continue from no longer keeps its state; start the scan again`. |
+| failed | `Categories and Continue are off: <why>`: the scan image is older than v0.15.0. |
 
 A partial scan whose Job sent a result keeps its findings and its tokens, and fixes nothing. A scan that failed before its Job ran, or that ended with no result (a timeout, a launch failure, a source over the size limit, a body over 12 MiB), has no tokens. So has a scan whose Job sent a body that is not a valid envelope. When the envelope can be read but its SARIF or a finding cannot be used, the scan fails, keeps the tokens its Job reported, and keeps no findings. pergent.sh stores a result and its tokens in one step. When that step fails, the scan keeps running and the Job gets a 5xx, so pergent sends the result again.
 
 ## Routes and metrics
 
-The Job's routes are `GET /security-scans/{id}/source` and `POST /security-scans/{id}/result`: see [HTTP routes](../reference/http-routes.md). The metrics are `pergent_security_scans_total` and `pergent_security_findings_open`: see [Metrics](metrics.md). The isolation of the Job is in [What a Job can and cannot see](job-isolation.md).
+The Job's routes are `GET /security-scans/{id}/source` and `POST /security-scans/{id}/result`: see [HTTP routes](../reference/http-routes.md). The metrics are `pergent_security_scans_total` (with a `scope` label, `full` or `scoped`) and `pergent_security_findings_open`: see [Metrics](metrics.md). The isolation of the Job is in [What a Job can and cannot see](job-isolation.md).

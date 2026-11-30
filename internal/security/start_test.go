@@ -64,3 +64,37 @@ func TestCheckLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckScope(t *testing.T) {
+	t.Parallel()
+	const id = "123e4567-e89b-12d3-a456-426614174000"
+	tests := []struct {
+		name       string
+		cats       []string
+		mode, from string
+		wantErr    string
+	}{
+		{"bad mode", nil, "later", "", "mode must be fresh or continue"},
+		{"continue with a bad id", nil, "continue", "not-a-uuid", "continueFrom must be the id of the scan to continue from"},
+		{"continue with no id", nil, "continue", "", "continueFrom must be the id of the scan to continue from"},
+		{"from on fresh", nil, "fresh", id, "continueFrom is only for mode continue"},
+		{"from on empty mode", nil, "", id, "continueFrom is only for mode continue"},
+		{"bad key", []string{"nope"}, "fresh", "", `"nope" is not a category key`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, err := CheckScope(tc.cats, tc.mode, tc.from)
+			if err == nil || err.Error() != tc.wantErr {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+	keys, m, err := CheckScope([]string{" obvious", "injection"}, "continue", id)
+	if err != nil || m != "continue" || len(keys) != 2 || keys[0] != "injection" || keys[1] != "obvious" {
+		t.Fatalf("got %v %q %v", keys, m, err)
+	}
+	if keys, m, err := CheckScope(nil, "", ""); err != nil || m != "fresh" || keys != nil {
+		t.Fatalf("empty: %v %q %v", keys, m, err)
+	}
+}

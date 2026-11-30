@@ -18,6 +18,13 @@ const (
 	SecurityFailed   = "failed"
 )
 
+// How a security scan starts (SecurityScan.Mode): fresh, or continuing from
+// an earlier scan's state.
+const (
+	SecurityModeFresh    = "fresh"
+	SecurityModeContinue = "continue"
+)
+
 // securityCancelled is the reason of a scan cancelled before it ran.
 const securityCancelled = "cancelled"
 
@@ -42,7 +49,11 @@ const securityScanLock = 0x7365_6375 // "secu"
 // nil; Deadline is when the running scan is given up on. MaxSteps and
 // SubagentMaxSteps are nil for the skill's own limits; TokenBudget is nil
 // when no quota or limit applies. HasSARIF is whether the scan still keeps
-// its SARIF.
+// its SARIF. Categories are the category keys the scan covers, in contract
+// order; none is a full scan. Mode is fresh or continue. ContinuedFrom is
+// the scan it continues from and ContinuedFromNumber that scan's number:
+// "" and 0 when none, or when that scan is gone. ContinueNote says what the
+// scan ran when it is not what was asked.
 type SecurityScan struct {
 	ID, RunID                                          string
 	Number                                             int64
@@ -62,13 +73,18 @@ type SecurityScan struct {
 	UsageSource                                        string
 	NewCount, FixedCount                               int
 	HasSARIF                                           bool
+	Categories                                         []string
+	Mode, ContinuedFrom, ContinueNote                  string
+	ContinuedFromNumber                                int64
 }
 
 // SecurityScanRequest is what a person's Start asks for: the repository, the
 // default branch and the commit read from the platform at Start, who asked,
 // whether an admin started it (PastQuota: it goes past a used-up quota and
 // the admin limits, as an admin's review start does), and the settings it
-// runs with (nil step limits: the skill's own).
+// runs with (nil step limits: the skill's own). Categories are the keys it
+// covers (nil: a full scan); Mode "" is fresh; ContinuedFrom is the scan a
+// Continue starts from ("" for none).
 type SecurityScanRequest struct {
 	Instance, Project          string
 	ProjectID                  int64
@@ -76,12 +92,14 @@ type SecurityScanRequest struct {
 	PastQuota                  bool
 	MaxSteps, SubagentMaxSteps *int
 	TimeoutSeconds             int
+	Categories                 []string
+	Mode, ContinuedFrom        string
 }
 
 // SecurityJobStart is what StartSecurityJob records before the Job is
 // created: the Job's name, the hash of its result token, its deadline, and
 // the chain entry it runs on with that entry's provider and model. A nil
-// TokenBudget is no budget.
+// TokenBudget is no budget. ContinueNote is the scan's note ("" for none).
 type SecurityJobStart struct {
 	JobName         string
 	TokenHash       []byte
@@ -89,20 +107,29 @@ type SecurityJobStart struct {
 	Entry           RunEntry
 	Provider, Model string
 	TokenBudget     *int64
+	ContinueNote    string
 }
 
 const securityColumns = `id::text, run_id::text, number, instance, project, project_id, branch, commit, state, reason,
 	started_by, past_quota, queued_at, started_at, finished_at, deadline, cancel_requested_at, job_name, provider,
 	model, entry_name, max_steps, subagent_max_steps, timeout_seconds, token_budget, skill_name, skill_commit,
-	skill_updated, coverage_done, coverage_planned, usage_source, new_count, fixed_count, sarif IS NOT NULL`
+	skill_updated, coverage_done, coverage_planned, usage_source, new_count, fixed_count, sarif IS NOT NULL, categories,
+	mode, COALESCE(continued_from::text, ''), continue_note,
+	COALESCE((SELECT c.number FROM security_scans c WHERE c.id = security_scans.continued_from), 0)`
 
-func scanSecurity(row pgx.Row) (SecurityScan, error) {
-	var sc SecurityScan
-	err := row.Scan(&sc.ID, &sc.RunID, &sc.Number, &sc.Instance, &sc.Project, &sc.ProjectID, &sc.Branch, &sc.Commit,
+// securityDest are the fields of sc that securityColumns scan into, in order.
+func securityDest(sc *SecurityScan) []any {
+	return []any{&sc.ID, &sc.RunID, &sc.Number, &sc.Instance, &sc.Project, &sc.ProjectID, &sc.Branch, &sc.Commit,
 		&sc.State, &sc.Reason, &sc.StartedBy, &sc.PastQuota, &sc.QueuedAt, &sc.StartedAt, &sc.FinishedAt, &sc.Deadline,
 		&sc.CancelRequestedAt, &sc.JobName, &sc.Provider, &sc.Model, &sc.EntryName, &sc.MaxSteps, &sc.SubagentMaxSteps,
 		&sc.TimeoutSeconds, &sc.TokenBudget, &sc.SkillName, &sc.SkillCommit, &sc.SkillUpdated, &sc.CoverageDone,
-		&sc.CoveragePlanned, &sc.UsageSource, &sc.NewCount, &sc.FixedCount, &sc.HasSARIF)
+		&sc.CoveragePlanned, &sc.UsageSource, &sc.NewCount, &sc.FixedCount, &sc.HasSARIF, &sc.Categories, &sc.Mode,
+		&sc.ContinuedFrom, &sc.ContinueNote, &sc.ContinuedFromNumber}
+}
+
+func scanSecurity(row pgx.Row) (SecurityScan, error) {
+	var sc SecurityScan
+	err := row.Scan(securityDest(&sc)...)
 	return sc, err
 }
 
@@ -156,6 +183,13 @@ func (s *Store) tryQueueSecurityScan(ctx context.Context, q SecurityScanRequest,
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return SecurityScan{}, false, err
 	}
+	categories, mode := q.Categories, q.Mode
+	if categories == nil {
+		categories = []string{}
+	}
+	if mode == "" {
+		mode = SecurityModeFresh
+	}
 	var runID string
 	if err := tx.QueryRow(ctx, `INSERT INTO runs (instance, project_id, mr_iid, head_sha, kind, state, usage_recorded,
 			quota_checked, created_at)
@@ -165,13 +199,13 @@ func (s *Store) tryQueueSecurityScan(ctx context.Context, q SecurityScanRequest,
 	}
 	sc, err = scanSecurity(tx.QueryRow(ctx, `INSERT INTO security_scans (id, run_id, number, instance, project,
 			project_id, branch, commit, state, started_by, past_quota, queued_at, max_steps, subagent_max_steps,
-			timeout_seconds)
+			timeout_seconds, categories, mode, continued_from)
 		VALUES (gen_random_uuid(), $1::uuid,
 			(SELECT COALESCE(max(number), 0) + 1 FROM security_scans WHERE instance = $2 AND lower(project) = lower($3)),
-			$2, $3, $4, $5, $6, 'queued', $7, $8, $9, $10, $11, $12)
+			$2, $3, $4, $5, $6, 'queued', $7, $8, $9, $10, $11, $12, $13::text[], $14, NULLIF($15::text, '')::uuid)
 		RETURNING `+securityColumns,
 		runID, q.Instance, q.Project, q.ProjectID, q.Branch, q.Commit, q.StartedBy, q.PastQuota, now,
-		q.MaxSteps, q.SubagentMaxSteps, q.TimeoutSeconds))
+		q.MaxSteps, q.SubagentMaxSteps, q.TimeoutSeconds, categories, mode, q.ContinuedFrom))
 	if err != nil {
 		if !isUniqueViolation(err) {
 			return SecurityScan{}, false, err
@@ -237,9 +271,9 @@ func (s *Store) ClaimSecurityScan(ctx context.Context, limit int, now, deadline 
 
 // StartSecurityJob records, before the Job is created, the Job of a running
 // scan (its name, the hash of its result token, the new deadline, the
-// entry's name, provider and model, and the token budget) and, in the same
-// transaction, the entry on the scan's hidden run, as SetRunEntry and
-// SetRunModel write them on a review's run. Any other scan, and a running
+// entry's name, provider and model, the token budget and the note) and, in
+// the same transaction, the entry on the scan's hidden run, as SetRunEntry
+// and SetRunModel write them on a review's run. Any other scan, and a running
 // scan someone asked to cancel, is ErrSecurityScanNotFound: a cancelled scan
 // never gets a Job.
 func (s *Store) StartSecurityJob(ctx context.Context, id string, j SecurityJobStart) error {
@@ -255,9 +289,10 @@ func (s *Store) StartSecurityJob(ctx context.Context, id string, j SecurityJobSt
 	provider, model := cutText(j.Provider), cutText(j.Model)
 	var runID string
 	err = tx.QueryRow(ctx, `UPDATE security_scans SET job_name = $2, token_hash = $3, deadline = $4, provider = $5,
-			model = $6, entry_name = $7, token_budget = $8
+			model = $6, entry_name = $7, token_budget = $8, continue_note = $9
 		WHERE id = $1::uuid AND state = 'running' AND cancel_requested_at IS NULL RETURNING run_id::text`,
-		id, j.JobName, j.TokenHash, j.Deadline, provider, model, cutText(j.Entry.Name), j.TokenBudget).Scan(&runID)
+		id, j.JobName, j.TokenHash, j.Deadline, provider, model, cutText(j.Entry.Name), j.TokenBudget,
+		cutText(j.ContinueNote)).Scan(&runID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSecurityScanNotFound
 	}
@@ -334,6 +369,31 @@ func (s *Store) ActiveSecurityScan(ctx context.Context, instance, project string
 	return &sc, nil
 }
 
+// ContinueBase returns the scan a Continue of a repository starts from: the
+// newest by number that is complete or partial and still keeps its state.
+// It is nil when there is none. The project is matched ignoring case.
+func (s *Store) ContinueBase(ctx context.Context, instance, project string) (*SecurityScan, error) {
+	sc, err := scanSecurity(s.pool.QueryRow(ctx, `SELECT `+securityColumns+` FROM security_scans
+		WHERE `+findingRepo+` AND state IN ('complete', 'partial') AND state_files IS NOT NULL
+		ORDER BY number DESC LIMIT 1`, instance, project))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sc, nil
+}
+
+// SecurityScanState returns the state a scan keeps; found is false when the
+// scan does not exist or keeps none.
+func (s *Store) SecurityScanState(ctx context.Context, id string) (map[string]string, bool, error) {
+	if !fetchID.MatchString(id) {
+		return nil, false, nil
+	}
+	return readStateFiles(s.pool.QueryRow(ctx, `SELECT state_files::text FROM security_scans WHERE id = $1::uuid`, id))
+}
+
 // SecurityScans returns up to limit scans of a repository, newest first. The
 // project is matched ignoring case.
 func (s *Store) SecurityScans(ctx context.Context, instance, project string, limit int) ([]SecurityScan, error) {
@@ -342,6 +402,77 @@ func (s *Store) SecurityScans(ctx context.Context, instance, project string, lim
 	}
 	return s.querySecurityScans(ctx, `SELECT `+securityColumns+` FROM security_scans
 		WHERE instance = $1 AND lower(project) = lower($2) ORDER BY number DESC LIMIT $3`, instance, project, limit)
+}
+
+// SecurityScanFilter selects the scans SecurityScanList lists, of the
+// projects Visible lets be read.
+type SecurityScanFilter struct {
+	Visible Visibility
+	// State, when not "", keeps only the scans in that state.
+	State string
+	// Since, when not zero, leaves out the scans queued before it.
+	Since time.Time
+	// After, when not nil, starts the page after that scan; After.At is its
+	// queued_at.
+	After *ReviewCursor
+	Limit int
+}
+
+// SecurityScanListRow is one scan of SecurityScanList, with the open
+// findings whose last scan it is.
+type SecurityScanListRow struct {
+	Scan SecurityScan
+	Open SecurityCounts
+}
+
+// securityScanListSQL lists the scans of every repository, newest first,
+// through security_scans_queued_idx: those queued since $1, before the
+// cursor $2/$3, in the state $4 ("" for any), at most $5 of them. visible is
+// from visibleCondOn with n = 6, on the scan's own columns: the hidden run of
+// a scan has no repository, so it never decides what is visible. The open
+// findings are counted through security_findings_last_scan_idx.
+func securityScanListSQL(visible string) string {
+	return `SELECT ` + securityColumns + `, o.critical, o.high, o.medium, o.low, o.needs_validation
+	FROM security_scans CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE f.severity = 'critical') AS critical,
+			count(*) FILTER (WHERE f.severity = 'high') AS high, count(*) FILTER (WHERE f.severity = 'medium') AS medium,
+			count(*) FILTER (WHERE f.severity = 'low') AS low, count(*) FILTER (WHERE f.needs_validation) AS needs_validation
+		FROM security_findings f WHERE f.last_scan_id = security_scans.id AND f.state = 'open') o
+	WHERE security_scans.queued_at >= $1::timestamptz
+	  AND ($2::timestamptz IS NULL OR (security_scans.queued_at, security_scans.id) < ($2::timestamptz, $3::uuid))
+	  AND ($4::text = '' OR security_scans.state = $4::text)` + visible + `
+	ORDER BY security_scans.queued_at DESC, security_scans.id DESC
+	LIMIT $5`
+}
+
+// SecurityScanList returns the scans of the projects f.Visible lets be read,
+// newest first (by queued_at, ties by ID, descending), at most f.Limit of
+// them. A scan is read only when its own instance, path and project ID are
+// those of one visible project together, as a review is.
+func (s *Store) SecurityScanList(ctx context.Context, f SecurityScanFilter) ([]SecurityScanListRow, error) {
+	if f.Visible.none() || f.Limit <= 0 {
+		return nil, nil
+	}
+	var afterAt *time.Time
+	afterID := zeroUUID
+	if f.After != nil {
+		if !validUUID(f.After.ID) {
+			return nil, errors.New("store: malformed security scan cursor")
+		}
+		afterAt, afterID = &f.After.At, f.After.ID
+	}
+	cond, args := visibleCondOn(f.Visible, 6, "security_scans.instance", "security_scans.project",
+		"security_scans.project_id")
+	rows, err := s.pool.Query(ctx, securityScanListSQL(cond),
+		append([]any{f.Since, afterAt, afterID, f.State, f.Limit}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SecurityScanListRow, error) {
+		var r SecurityScanListRow
+		err := row.Scan(append(securityDest(&r.Scan),
+			&r.Open.Critical, &r.Open.High, &r.Open.Medium, &r.Open.Low, &r.Open.NeedsValidation)...)
+		return r, err
+	})
 }
 
 // RequestSecurityCancel asks a scan to stop at now. A running scan records

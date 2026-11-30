@@ -229,7 +229,7 @@ func TestSecurityMetricsDeclared(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"# HELP pergent_security_scans_total Security scans that ended, by status: complete, partial or failed.\n",
+		"# HELP pergent_security_scans_total Security scans that ended, by status (complete, partial or failed) and scope (full or scoped).\n",
 		"# TYPE pergent_security_scans_total counter\n",
 		"# HELP pergent_security_findings_open Open security findings, by severity: critical, high, medium or low.\n",
 		"# TYPE pergent_security_findings_open gauge\n",
