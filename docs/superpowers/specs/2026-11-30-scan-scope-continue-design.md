@@ -148,3 +148,66 @@ Each release only when the owner says so.
 - How the 18 checkboxes are grouped (core classes and domains) in the box.
 - The exact prompt words, as long as they keep the skill's scoped-run and prior-run rules.
 - Docs: `docs/concepts/security-scan.md`, `docs/upgrading.md`, the openapi file and the chart version, in the usual release flow.
+
+## Appendix: the contract between the 2 repositories
+
+### 1. The 18 category keys (same order everywhere)
+
+injection, access-control, resource-file, crypto-secrets, business-logic, feature-abuse, chained, obvious,
+web-auth, client-side, cloud-deployment, supply-chain, ai-llm, data-isolation, protocols-rpc,
+resource-exhaustion, memory-safety, desktop-mobile
+
+`other` is a derived value only (pergent.sh, from a rule that maps to no key). It is never sent to pergent and is not in the picker.
+
+- pergent.sh owns the rule -> category map (spec table "The 18 categories"). Matching: trim spaces, ignore case; `FILE.md#Class` for the 8 core keys must match the class name exactly (after trim/case); for the 10 domain keys only the FILE part matters. Anything else -> `other`.
+- pergent owns the key -> prompt text map (which ATTACK-CLASSES.md class, or which companion file, the scoped run covers).
+
+### 2. Job input: categories
+
+- Env `PERGENT_SCAN_CATEGORIES`, flag `--categories` on `pergent scan` (flag wins, same pattern as other scan inputs).
+- Value: comma list of keys, no spaces needed (trim each). Empty or unset = full scan.
+- An unknown key, `other`, or a duplicate key is a usage error (exit as other usage errors do).
+- pergent.sh sets the env only when the scan has categories AND the scan image passes the gate.
+
+### 3. Prior file (`--prior`, `PERGENT_SCAN_PRIOR`)
+
+Today: `{"state": {name: text}, "dismissed": [ ... ]}`. New optional top-level key, present ONLY on a Continue scan:
+
+```json
+{
+  "state": {"findings.json": "...", "coverage-ledger.json": "..."},
+  "dismissed": [],
+  "continue": {
+    "skill_commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+    "changed_files": ["src/a.go", "src/b.go"]
+  }
+}
+```
+
+- `continue.skill_commit`: the skill commit of the `continued_from` scan (string, required inside `continue`).
+- `continue.changed_files`: array of repository-relative paths, or JSON `null` = unknown. `[]` = same commit, nothing changed.
+- A Fresh scan's prior file has NO `continue` key at all (not null, not empty): pergent < v0.15.0 refuses unknown keys.
+- pergent validates each path like other repo paths (relative, no `..`, no NUL, no backslash). An invalid path makes the list unknown (log a warning), not an error.
+
+pergent behaviour:
+- No `continue` key: today's behaviour (Fresh).
+- `continue` and `skill_commit` == the manifest's pinned commit:
+  - `changed_files` known: write it as `changed-files.txt` (one path per line) beside the prior run folder, and add the skip line to the prompt (spec Part 1).
+  - `changed_files` null: keep the state, add no skip line.
+- `continue` and `skill_commit` differs: drop `coverage-ledger.json` from the prior state, keep `findings.json`, no skip line, and set envelope `continue_ignored` = `"the skill changed"`.
+
+### 4. Envelope (pergent -> pergent.sh POST result)
+
+Two new fields on `Envelope` (pergent `internal/scan/envelope.go`; pergent.sh `internal/security/envelope.go` reads them, unknown fields already ignored):
+
+- `categories`: array of keys pergent used, in the order of section 1; `[]` for a full scan. Always present from v0.15.0.
+- `continue_ignored`: string, `""` or `"the skill changed"`.
+
+pergent.sh: when the scan has categories and the envelope's `categories` (as a set) differ from the scan's, the scan fails with reason `the scan image ignored the categories`.
+
+### 5. pergent.sh-only parts (no pergent change)
+
+- Merge of findings for Continue: prior `findings.json` = the `continued_from` scan's records + every record of the last complete scan whose `fingerprint` is not among them. The skill's `findings.json` is a JSON array of objects with a `fingerprint` string.
+- Size order (pergent limit MaxPrior 800 KiB; pergent.sh constant MaxPriorBytes): try with the list; if too big, `changed_files: null`; if still too big, fall back to the Fresh prior and store the note `Continue was too big: the scan ran as Fresh`. Never silently drop `coverage-ledger.json` from a Continue prior.
+- Notes on the scan row (`continue_note`, shown on the scan page): `the changed files are unknown: nothing was skipped`, `Continue was too big: the scan ran as Fresh`, or the envelope's `continue ignored: the skill changed`.
+- Gate: `SecurityScopeMinVersion = "v0.15.0"`.
