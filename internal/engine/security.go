@@ -68,6 +68,10 @@ const (
 	// msgSecurityContinueLost: the base scan of a Continue lost its state
 	// between Start and the launch.
 	msgSecurityContinueLost = "the scan to continue from no longer keeps its state; start the scan again"
+	// msgSecurityIgnoredCategories: the envelope's categories are not the
+	// scan's. msgSecurityUnaskedCategories: a full scan got a scoped one.
+	msgSecurityIgnoredCategories = "the scan image ignored the categories"
+	msgSecurityUnaskedCategories = "the scan image ran a scoped scan, but this scan is a full one"
 	// reasonSecurityCancelled is the reason of a cancelled scan.
 	reasonSecurityCancelled = "cancelled"
 )
@@ -1036,7 +1040,10 @@ type securityIntake struct {
 // would refuse, is failed, unusable, with no findings, SARIF or state, but
 // its usage. Otherwise more than 5000 findings make a complete scan
 // partial, and a cancel asked for makes the reason cancelled and the status
-// partial, unless it failed.
+// partial, unless it failed. A complete or partial envelope whose categories
+// are not the scan's is failed (msgSecurityIgnoredCategories,
+// msgSecurityUnaskedCategories), with its usage but no findings, SARIF or
+// state. A continue_ignored text becomes the result's ContinueNote.
 func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (store.SecurityResult, []store.ScanModelUsage, securityIntake) {
 	var in securityIntake
 	unusable := func(why, commit, usageSource string) store.SecurityResult {
@@ -1054,6 +1061,25 @@ func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 	in.stateDropped = env.StateDropped
 	in.withheld = withholdSecurity(&env, secrets)
 	usage := env.Usage.Rows(sc.Provider, sc.Model)
+	var note string
+	if env.ContinueIgnored != "" {
+		note = "continue ignored: " + securityReason(env.ContinueIgnored, secrets)
+	}
+	// Only a complete or partial envelope is checked: a failed one keeps its
+	// own reason (pergent sends no categories on an early input error).
+	if env.Status != store.SecurityFailed {
+		why := ""
+		switch {
+		case len(sc.Categories) > 0 && !sameSet(sc.Categories, env.Categories):
+			why = msgSecurityIgnoredCategories
+		case len(sc.Categories) == 0 && len(env.Categories) > 0:
+			why = msgSecurityUnaskedCategories
+		}
+		if why != "" {
+			return store.SecurityResult{Status: store.SecurityFailed, Reason: why, Commit: env.Commit,
+				UsageSource: env.Usage.Source, ContinueNote: note}, usage, in
+		}
+	}
 
 	p, err := security.ReadSARIF(env.SARIF)
 	if err != nil {
@@ -1061,7 +1087,7 @@ func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 	}
 	res := store.SecurityResult{
 		Status: env.Status, Reason: securityReason(env.Reason, secrets), Commit: env.Commit,
-		UsageSource: env.Usage.Source, State: env.State, Findings: p.Findings,
+		UsageSource: env.Usage.Source, State: env.State, Findings: p.Findings, ContinueNote: note,
 	}
 	if c := env.Coverage; c != nil {
 		done, planned := c.Done, c.Planned
@@ -1084,6 +1110,22 @@ func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 		return unusable(msgSecurityBadFinding, env.Commit, env.Usage.Source), usage, in
 	}
 	return res, usage, in
+}
+
+// sameSet reports whether a and b hold the same keys, in any order.
+func sameSet(a, b []string) bool {
+	in := make(map[string]bool, len(a))
+	for _, k := range a {
+		in[k] = true
+	}
+	seen := make(map[string]bool, len(b))
+	for _, k := range b {
+		if !in[k] {
+			return false
+		}
+		seen[k] = true
+	}
+	return len(seen) == len(in)
 }
 
 // securityReason is s as one line of at most 500 bytes, or security.Withheld
