@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/gopaytech/pergent.sh/internal/security/category"
 )
 
 // The severities a security finding may have (SecurityFinding.Severity).
@@ -96,7 +98,8 @@ type SecurityResult struct {
 // FirstScanID found it first, LastScanID found it last, and FixedScanID is
 // the complete scan that no longer found it (nil unless fixed).
 // FirstScanNumber is the number of FirstScanID and FirstSeenAt the time it
-// ended. The dismiss fields are set while it is dismissed.
+// ended. The dismiss fields are set while it is dismissed. Category is the
+// category key of its rule (category.Of), set each time a scan reports it.
 type SecurityFinding struct {
 	ID                                                               int64
 	Instance, Project, Fingerprint, State, RuleID, CWE               string
@@ -111,6 +114,7 @@ type SecurityFinding struct {
 	DismissReason, DismissComment, DismissedBy                       string
 	DismissedAt                                                      *time.Time
 	UpdatedAt                                                        time.Time
+	Category                                                         string
 }
 
 // SecurityFindingEvent is one thing that happened to a finding: found,
@@ -124,12 +128,13 @@ type SecurityFindingEvent struct {
 }
 
 // SecurityFindingFilter narrows SecurityFindings. An empty field matches
-// every finding. Rule is the rule ID, an attack class. Query matches a text
+// every finding. Rule is the rule ID, an attack class. Category is a
+// category key, other included. Query matches a text
 // in the file or the title, ignoring case; % and _ in it are plain
 // characters. Limit 0 or over the maximum is the maximum.
 type SecurityFindingFilter struct {
-	State, Severity, Rule, Query string
-	Limit                        int
+	State, Severity, Rule, Category, Query string
+	Limit                                  int
 }
 
 // SecurityCounts counts a repository's open findings by severity, and the
@@ -145,7 +150,7 @@ const findingColumns = `id, instance, project, fingerprint, state, rule_id, cwe,
 	fixed_scan_id::text,
 	(SELECT fs.number FROM security_scans fs WHERE fs.id = security_findings.first_scan_id),
 	(SELECT COALESCE(fs.finished_at, fs.queued_at) FROM security_scans fs WHERE fs.id = security_findings.first_scan_id),
-	COALESCE(dismiss_reason, ''), dismiss_comment, dismissed_by, dismissed_at, updated_at`
+	COALESCE(dismiss_reason, ''), dismiss_comment, dismissed_by, dismissed_at, updated_at, category`
 
 // findingRepo matches a repository's findings, the project ignoring case.
 const findingRepo = `instance = $1 AND lower(project) = lower($2)`
@@ -161,7 +166,7 @@ func scanFinding(row pgx.Row) (SecurityFinding, error) {
 		&f.Title, &f.Description, &f.Exploit, &f.FixHint, &f.Confidence, &f.File, &f.StartLine, &f.NeedsValidation,
 		&f.FirstScanID, &f.LastScanID, &f.FixedScanID, &f.FirstScanNumber, &f.FirstSeenAt, &f.DismissReason,
 		&f.DismissComment, &f.DismissedBy,
-		&f.DismissedAt, &f.UpdatedAt)
+		&f.DismissedAt, &f.UpdatedAt, &f.Category)
 	return f, err
 }
 
@@ -176,7 +181,7 @@ func (s *Store) queryFindings(ctx context.Context, sql string, args ...any) ([]S
 // upsertFindingSQL records one finding of the scan $3 by its fingerprint
 // $4: a new one is open, with a found event; a fixed one is open again, with
 // a reopened event; an open or dismissed one keeps its state. Each takes the
-// scan's fields and the scan as its last. It returns the event's row, so
+// scan's fields, its category ($18) and the scan as its last. It returns the event's row, so
 // the rows it changes count the findings that are new to the scan. prev
 // reads the row as it was before the statement. No lock is needed: only one
 // scan of a repository runs at a time, and a dismiss or restore beside it
@@ -186,9 +191,9 @@ const upsertFindingSQL = `WITH prev AS (
 	), up AS (
 		INSERT INTO security_findings AS f (instance, project, fingerprint, state, rule_id, cwe, tags, severity, title,
 			description, exploit, fix_hint, confidence, file, start_line, needs_validation, first_scan_id,
-			last_scan_id, updated_at)
+			last_scan_id, updated_at, category)
 		VALUES ($1, $2, $4, 'open', $5, $6, $7::text[], $8, $9, $10, $11, $12, $13, $14, $15, $16, $3::uuid,
-			$3::uuid, $17)
+			$3::uuid, $17, $18)
 		ON CONFLICT (instance, (lower(project)), fingerprint) DO UPDATE SET
 			state = CASE WHEN f.state = 'fixed' THEN 'open' ELSE f.state END,
 			fixed_scan_id = CASE WHEN f.state = 'fixed' THEN NULL ELSE f.fixed_scan_id END,
@@ -196,7 +201,7 @@ const upsertFindingSQL = `WITH prev AS (
 			title = EXCLUDED.title, description = EXCLUDED.description, exploit = EXCLUDED.exploit,
 			fix_hint = EXCLUDED.fix_hint, confidence = EXCLUDED.confidence, file = EXCLUDED.file,
 			start_line = EXCLUDED.start_line, needs_validation = EXCLUDED.needs_validation,
-			last_scan_id = EXCLUDED.last_scan_id, updated_at = EXCLUDED.updated_at
+			last_scan_id = EXCLUDED.last_scan_id, updated_at = EXCLUDED.updated_at, category = EXCLUDED.category
 		RETURNING f.id
 	)
 	INSERT INTO security_finding_events (finding_id, scan_id, kind, at)
@@ -399,7 +404,8 @@ func upsertFindings(ctx context.Context, tx pgx.Tx, instance, project, id string
 			tags = []string{}
 		}
 		b.Queue(upsertFindingSQL, instance, project, id, f.Fingerprint, f.RuleID, f.CWE, tags, f.Severity, f.Title,
-			f.Description, f.Exploit, f.FixHint, f.Confidence, f.File, f.StartLine, f.NeedsValidation, now)
+			f.Description, f.Exploit, f.FixHint, f.Confidence, f.File, f.StartLine, f.NeedsValidation, now,
+			category.Of(f.RuleID))
 	}
 	if b.Len() == 0 {
 		return 0, nil
@@ -431,8 +437,8 @@ func (s *Store) SecurityFindings(ctx context.Context, instance, project string, 
 	}
 	rows, err = s.queryFindings(ctx, `SELECT `+findingColumns+` FROM security_findings
 		WHERE `+findingRepo+` AND ($3 = '' OR state = $3) AND ($4 = '' OR severity = $4) AND ($5 = '' OR rule_id = $5)
-			AND ($6 = '' OR file ILIKE $6 OR title ILIKE $6)
-		`+findingOrder+` LIMIT $7`, instance, project, f.State, f.Severity, f.Rule, pattern, limit+1)
+			AND ($6 = '' OR file ILIKE $6 OR title ILIKE $6) AND ($7 = '' OR category = $7)
+		`+findingOrder+` LIMIT $8`, instance, project, f.State, f.Severity, f.Rule, pattern, f.Category, limit+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -550,9 +556,15 @@ func (s *Store) SecurityCountsOf(ctx context.Context, instance, project string) 
 // complete scan; found is false when it has none, or that scan sent no
 // state. The project is matched ignoring case.
 func (s *Store) LastCompleteSecurityState(ctx context.Context, instance, project string) (map[string]string, bool, error) {
+	return readStateFiles(s.pool.QueryRow(ctx, `SELECT state_files::text FROM security_scans
+		WHERE `+findingRepo+` AND state = 'complete' ORDER BY number DESC LIMIT 1`, instance, project))
+}
+
+// readStateFiles reads the state_files::text row of one scan; found is false
+// when there is no row or the scan keeps no state.
+func readStateFiles(row pgx.Row) (map[string]string, bool, error) {
 	var raw *string
-	err := s.pool.QueryRow(ctx, `SELECT state_files::text FROM security_scans
-		WHERE `+findingRepo+` AND state = 'complete' ORDER BY number DESC LIMIT 1`, instance, project).Scan(&raw)
+	err := row.Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && raw == nil) {
 		return nil, false, nil
 	}
