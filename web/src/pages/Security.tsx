@@ -84,13 +84,21 @@ function Summary({ v, instance, project, paused, queryKey }: { v: SecurityView; 
     void client.invalidateQueries({ queryKey: ["security-scans", instance, project] });
     return client.invalidateQueries({ queryKey });
   };
+  // A start or a cancel that worked also changes the Security scans page and
+  // the Overview's Recent security scans.
+  const refreshAcross = () => {
+    for (const k of ["security-scan-list", "overview"]) void client.invalidateQueries({ queryKey: [k] });
+  };
   const [open, setOpen] = useState(false);
   // The start lives here, not in the box: a 409 usually means a scan is
   // active, the refresh then drops the box, and the error must stay readable.
   // The box is closed then too, or it opens by itself when that scan ends.
   const start = useMutation({
     mutationFn: (body: StartBody) => write("POST", paths.apiRepoSecurityScans(instance, project), body),
-    onSuccess: () => setOpen(false),
+    onSuccess: () => {
+      setOpen(false);
+      refreshAcross();
+    },
     onSettled: async (_data, error) => {
       await refresh();
       if (error && client.getQueryData<SecurityView>(queryKey)?.running) setOpen(false);
@@ -98,6 +106,7 @@ function Summary({ v, instance, project, paused, queryKey }: { v: SecurityView; 
   });
   const cancel = useMutation({
     mutationFn: (id: string) => write("POST", paths.apiRepoSecurityScanCancel(instance, project, id), {}),
+    onSuccess: refreshAcross,
     // A 409 means the scan ended meanwhile: the tab shows its end next.
     onSettled: refresh,
   });
@@ -217,7 +226,7 @@ function StartScan({
   const defaultMode: SecurityMode = s.continueFrom !== null && s.defaultMode === "continue" ? "continue" : "fresh";
   const [picked, setPicked] = useState<ReadonlySet<CategoryKey>>(new Set());
   const [mode, setMode] = useState<SecurityMode>(defaultMode);
-  const scoped = s.scopeOff === "";
+  const scopeOn = s.scopeOff === "";
   const toggle = (key: CategoryKey) =>
     setPicked((prev) => {
       const next = new Set(prev);
@@ -225,7 +234,7 @@ function StartScan({
       return next;
     });
   const submit = () => {
-    if (!scoped) {
+    if (!scopeOn) {
       start.mutate({ categories: [], mode: "fresh" });
       return;
     }
@@ -255,7 +264,7 @@ function StartScan({
           <DialogDescription>The scan reads the default branch and runs as a Job.</DialogDescription>
         </DialogHeader>
         <StartFacts s={s} />
-        {scoped ? <StartScope s={s} picked={picked} toggle={toggle} mode={mode} setMode={setMode} /> : <p className="text-sm">{s.scopeOff}</p>}
+        {scopeOn ? <StartScope s={s} picked={picked} toggle={toggle} mode={mode} setMode={setMode} /> : <p className="text-sm">{s.scopeOff}</p>}
         {start.isError && <ErrorBox error={start.error} />}
         <DialogFooter>
           <DialogClose className={buttonVariants({ variant: "outline" })}>Close</DialogClose>
@@ -286,6 +295,9 @@ function StartScope({
   mode: SecurityMode;
   setMode: (mode: SecurityMode) => void;
 }) {
+  // With no scan to continue from (it can go away while the box is open),
+  // Fresh is the mode shown and the one Start sends.
+  const shown: SecurityMode = s.continueFrom === null ? "fresh" : mode;
   const group = (title: string, domain: boolean) => (
     <fieldset className={groupClass}>
       <legend className="font-medium">{title}</legend>
@@ -311,12 +323,12 @@ function StartScope({
         <legend className="font-medium">Mode</legend>
         {s.continueFrom !== null && (
           <label className={optionClass}>
-            <input type="radio" name="scan-mode" checked={mode === "continue"} onChange={() => setMode("continue")} />
+            <input type="radio" name="scan-mode" checked={shown === "continue"} onChange={() => setMode("continue")} />
             {`Continue from scan #${s.continueFrom.number}`}
           </label>
         )}
         <label className={optionClass}>
-          <input type="radio" name="scan-mode" checked={mode === "fresh"} onChange={() => setMode("fresh")} />
+          <input type="radio" name="scan-mode" checked={shown === "fresh"} onChange={() => setMode("fresh")} />
           Fresh
         </label>
       </fieldset>

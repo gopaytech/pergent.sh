@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -320,6 +320,65 @@ describe("Security", () => {
     await user.click(within(box).getByRole("button", { name: "Start scan" }));
     expect(await within(box).findByText(gone)).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("Fresh is checked when the scan to continue from goes away while the box is open", async () => {
+    const user = userEvent.setup();
+    const gone = "the scan to continue from is no longer the newest scan that keeps its state: open Start scan again";
+    let posted = false;
+    const fake = fakeApi({
+      ...routes(securityView),
+      [`GET ${sec}`]: () => ({
+        body: posted ? withStart({ continueFrom: null, defaultMode: "fresh" }) : withStart({ continueFrom: from2, defaultMode: "continue" }),
+      }),
+      [`POST ${sec}/scans`]: () => {
+        const first = !posted;
+        posted = true;
+        return first ? { status: 409, body: { error: gone } } : { status: 202, body: { scan: securityScanRunning } };
+      },
+    });
+    renderApp(open);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    const box = await screen.findByRole("dialog");
+    expect(within(box).getByRole("radio", { name: "Continue from scan #2" })).toBeChecked();
+    await user.click(within(box).getByRole("button", { name: "Start scan" }));
+    expect(await within(box).findByText(gone)).toBeInTheDocument();
+    await waitFor(() => expect(within(box).queryByRole("radio", { name: /Continue/ })).not.toBeInTheDocument());
+    expect(within(box).getByRole("radio", { name: "Fresh" })).toBeChecked();
+    await user.click(within(box).getByRole("button", { name: "Start scan" }));
+    expect(fake.find("POST", `${sec}/scans`)[1].body).toEqual({ categories: [], mode: "fresh" });
+  });
+
+  it("Start and Cancel mark the Security scans list and the Overview stale", async () => {
+    const user = userEvent.setup();
+    let started = false;
+    fakeApi({
+      ...routes(securityView),
+      [`GET ${sec}`]: () => ({ body: started ? { ...securityView, canStart: false, running: securityScanRunning } : securityView }),
+      [`POST ${sec}/scans`]: () => {
+        started = true;
+        return { status: 202, body: { scan: securityScanRunning } };
+      },
+      [`POST ${sec}/scans/${securityScanRunning.id}/cancel`]: { body: { scan: securityScanRunning } },
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { client } = renderApp(open);
+    const list = ["security-scan-list", "", "", 90, ""];
+    const overview = ["overview", 90];
+    const seed = () => {
+      client.setQueryData(list, { items: [], nextCursor: "" });
+      client.setQueryData(overview, {});
+    };
+    const stale = () => [client.getQueryState(list)?.isInvalidated, client.getQueryState(overview)?.isInvalidated];
+    seed();
+    expect(stale()).toEqual([false, false]);
+    await user.click(await screen.findByRole("button", { name: "Start scan" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Start scan" }));
+    await waitFor(() => expect(stale()).toEqual([true, true]));
+    seed();
+    expect(stale()).toEqual([false, false]);
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(stale()).toEqual([true, true]));
   });
 
   it("the Last scan card shows the categories", async () => {
