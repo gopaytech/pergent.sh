@@ -1,13 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
+import { useId, useState, type ReactNode } from "react";
 
-import { ChevronRight } from "lucide-react";
-
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { api, type BuiltInRule, type LibrarySkill, type RuleSet, type SwitchOnBody } from "../api";
 import BuiltInRulePicker from "../BuiltInRulePicker";
 import { countText } from "../Fold";
 import { Loading } from "../ui";
+import { StepCard } from "./StepCard";
 
 // Setup is the review setup a Switch on sends: the skills and rule sets
 // (null: the default list) and the built-in rules ([]: none, the default).
@@ -37,8 +39,8 @@ export function setupText(s: Setup): string {
 }
 
 // row is one line of the section.
-const row = "flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-2.5 text-sm";
-const muted = "text-muted-foreground border-t px-4 py-2.5 text-sm";
+const row = "flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-5 py-2.5 text-sm";
+const muted = "text-muted-foreground border-t px-5 py-2.5 text-sm";
 const box = "accent-primary size-4";
 
 // ListChoice is the default list or a choice of names, for the skills or
@@ -86,7 +88,7 @@ function ListChoice({
         </label>
       </div>
       {value !== null && (
-        <div className="flex flex-wrap gap-x-4 gap-y-1.5 px-4 pb-2.5 text-sm">
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5 px-5 pb-2.5 text-sm">
           {names.length === 0 && <span className="text-muted-foreground">The library has none.</span>}
           {/* The server refuses an empty choice: none is not a list. Switch on
               is off until one is ticked. */}
@@ -109,13 +111,46 @@ function ListChoice({
   );
 }
 
-// ReviewSetup is the Add repository page's "Review setup (optional)": the
+// chipMax is the most chips one kind shows when the setup is folded; the
+// rest are counted in one "+N more" chip.
+const chipMax = 6;
+
+// Chips are the folded setup's chips for one kind, such as "Skill: a". names
+// null is a list that can't be read: the unread chip says what is used then.
+// none is the chip for an empty list, "" for no chip.
+function Chips({ label, names, unread, none }: { label: string; names: string[] | null; unread: string; none: string }) {
+  if (names === null) return <SetupChip muted>{unread}</SetupChip>;
+  if (names.length === 0) return none === "" ? null : <SetupChip muted>{none}</SetupChip>;
+  return (
+    <>
+      {names.slice(0, chipMax).map((n) => (
+        <SetupChip key={n}>
+          {label}: {n}
+        </SetupChip>
+      ))}
+      {names.length > chipMax && <SetupChip muted>+{names.length - chipMax} more</SetupChip>}
+    </>
+  );
+}
+
+function SetupChip({ muted = false, children }: { muted?: boolean; children: ReactNode }) {
+  return (
+    <li>
+      <Badge variant={muted ? "outline" : "secondary"} className={cn("font-normal", muted && "text-muted-foreground")}>
+        {children}
+      </Badge>
+    </li>
+  );
+}
+
+// ReviewSetup is step 2 of the Add repository page, "Review setup": the
 // skills, rule sets and built-in rules every Switch on from the page sends.
-// It reads the Settings tab's lists, under the same keys. With no default
-// skills it starts open, since a repository switched on with the defaults
-// then has no skills; otherwise it starts folded, with the default lists in
-// one line. builtInRulesOff is why reviews would leave chosen built-in rules
-// out ("" when they use them).
+// It reads the Settings tab's lists, under the same keys. Folded, it shows
+// what a Switch on would use as chips (the default lists, or the choice);
+// Edit opens the choices, which stay mounted while folded, only hidden.
+// With no default skills it starts open, since a repository switched on
+// with the defaults then has no skills. builtInRulesOff is why reviews would
+// leave chosen built-in rules out ("" when they use them).
 export function ReviewSetup({ value, onChange, builtInRulesOff }: { value: Setup; onChange: (s: Setup) => void; builtInRulesOff: string }) {
   const library = useQuery({ queryKey: ["skills"], queryFn: () => api.get<LibrarySkill[]>("/api/skills") });
   const ruleLibrary = useQuery({ queryKey: ["rule-sets"], queryFn: () => api.get<RuleSet[]>("/api/rule-sets") });
@@ -126,72 +161,97 @@ export function ReviewSetup({ value, onChange, builtInRulesOff }: { value: Setup
   // written in the dashboard are offered, as on the Settings tab.
   const offeredRuleSets = (ruleLibrary.data ?? []).filter((x) => x.source === "dashboard").map((x) => x.name);
   const noDefaults = library.isSuccess && defaultSkills.length === 0;
-  const chosen = setupText(value);
-  const summary =
-    chosen !== "defaults"
-      ? chosen
-      : library.isSuccess && ruleLibrary.isSuccess
-        ? `Default: ${countText(defaultSkills.length, "skill")}, ${countText(defaultRuleSets.length, "rule set")}`
-        : "";
+  // null until Edit is pressed: open while there are no default skills.
+  const [opened, setOpened] = useState<boolean | null>(null);
+  const open = opened ?? noDefaults;
+  const body = useId();
+  const usingDefaults = value.skills === null && value.ruleSets === null && value.builtInRules.length === 0;
+  // What a Switch on would use, for the chips; null for a list not read yet.
+  const skills = value.skills ?? (library.isSuccess ? defaultSkills : null);
+  const sets = value.ruleSets ?? (ruleLibrary.isSuccess ? defaultRuleSets : null);
+  const read = (library.isSuccess || value.skills !== null) && (ruleLibrary.isSuccess || value.ruleSets !== null);
+  const waiting = library.isPending || ruleLibrary.isPending;
   return (
-    <details className="group/setup border-b" open={noDefaults}>
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-sm [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="text-muted-foreground size-4 shrink-0 transition-transform group-open/setup:rotate-90" aria-hidden="true" />
-        <span className="font-medium">Review setup (optional)</span>
-        {summary !== "" && <span className="text-muted-foreground min-w-0 truncate">{summary}</span>}
-      </summary>
-      <div className="text-muted-foreground px-4 pb-2.5 text-sm">
-        Every repository you switch on from this page gets this setup. Claim and Resume do not change it. You can change it
-        later on the repository&apos;s Settings tab.
-      </div>
-      {library.isPending ? (
-        <Loading />
-      ) : library.isError ? (
-        <div className={muted}>The skills can&apos;t be read now. A repository you switch on gets the default skills.</div>
-      ) : (
-        <ListChoice
-          label="Skills"
-          one="Skill"
-          name="setup-skills"
-          names={library.data.map((s) => s.name)}
-          defaults={defaultSkills}
-          value={value.skills}
-          onChange={(skills) => onChange({ ...value, skills })}
-        />
-      )}
-      {ruleLibrary.isPending ? (
-        <Loading />
-      ) : ruleLibrary.isError ? (
-        <div className={muted}>The rule sets can&apos;t be read now. A repository you switch on gets the default rule sets.</div>
-      ) : (
-        <ListChoice
-          label="Rule sets"
-          one="Rule set"
-          name="setup-rule-sets"
-          names={offeredRuleSets}
-          defaults={defaultRuleSets}
-          value={value.ruleSets}
-          onChange={(ruleSets) => onChange({ ...value, ruleSets })}
-        />
-      )}
-      <div className={cn(row, "font-medium")}>Built-in rules</div>
-      {builtInRulesOff !== "" && (
-        <div className={cn("text-muted-foreground px-4 pb-2.5 text-sm", value.builtInRules.length > 0 && "text-bad")}>{builtInRulesOff}</div>
-      )}
-      {builtIns.isPending ? (
-        <Loading />
-      ) : builtIns.isError ? (
-        <div className={muted}>The built-in rules can&apos;t be read now. A repository you switch on gets none.</div>
-      ) : (
-        <div className="border-t">
-          <BuiltInRulePicker
-            rules={builtIns.data}
-            selected={value.builtInRules}
-            disabled={false}
-            onChange={(builtInRules) => onChange({ ...value, builtInRules })}
-          />
+    <StepCard
+      step={2}
+      title="Review setup"
+      className="gap-0 overflow-hidden pb-0"
+      action={
+        <Button type="button" variant="outline" size="sm" aria-expanded={open} aria-controls={body} onClick={() => setOpened(!open)}>
+          {open ? "Done" : "Edit"}
+        </Button>
+      }
+    >
+      {!open && (
+        <div className="grid gap-2.5 px-5 pt-4 pb-5">
+          {waiting && !read ? (
+            <div className="text-muted-foreground text-[13px]">Reading the setup…</div>
+          ) : (
+            <ul aria-label="Chosen setup" className="flex flex-wrap gap-1.5">
+              <Chips label="Skill" names={skills} unread="Skills: the default list" none="No skills" />
+              <Chips label="Rules" names={sets} unread="Rule sets: the default list" none="No rule sets" />
+              <Chips label="Built-in rule" names={value.builtInRules} unread="" none="" />
+            </ul>
+          )}
+          <div className="text-muted-foreground text-[13px]">
+            {usingDefaults ? "The default setup. " : ""}It applies to every repository you switch on below.
+          </div>
         </div>
       )}
-    </details>
+      <div id={body} hidden={!open} className="pt-4">
+        <div className="text-muted-foreground px-5 pb-4 text-[13px]">
+          Every repository you switch on from this page gets this setup. Claim and Resume do not change it. You can change it
+          later on the repository&apos;s Settings tab.
+        </div>
+        {library.isPending ? (
+          <Loading />
+        ) : library.isError ? (
+          <div className={muted}>The skills can&apos;t be read now. A repository you switch on gets the default skills.</div>
+        ) : (
+          <ListChoice
+            label="Skills"
+            one="Skill"
+            name="setup-skills"
+            names={library.data.map((s) => s.name)}
+            defaults={defaultSkills}
+            value={value.skills}
+            onChange={(skills) => onChange({ ...value, skills })}
+          />
+        )}
+        {ruleLibrary.isPending ? (
+          <Loading />
+        ) : ruleLibrary.isError ? (
+          <div className={muted}>The rule sets can&apos;t be read now. A repository you switch on gets the default rule sets.</div>
+        ) : (
+          <ListChoice
+            label="Rule sets"
+            one="Rule set"
+            name="setup-rule-sets"
+            names={offeredRuleSets}
+            defaults={defaultRuleSets}
+            value={value.ruleSets}
+            onChange={(ruleSets) => onChange({ ...value, ruleSets })}
+          />
+        )}
+        <div className={cn(row, "font-medium")}>Built-in rules</div>
+        {builtInRulesOff !== "" && (
+          <div className={cn("text-muted-foreground px-5 pb-2.5 text-sm", value.builtInRules.length > 0 && "text-bad")}>{builtInRulesOff}</div>
+        )}
+        {builtIns.isPending ? (
+          <Loading />
+        ) : builtIns.isError ? (
+          <div className={muted}>The built-in rules can&apos;t be read now. A repository you switch on gets none.</div>
+        ) : (
+          <div className="border-t">
+            <BuiltInRulePicker
+              rules={builtIns.data}
+              selected={value.builtInRules}
+              disabled={false}
+              onChange={(builtInRules) => onChange({ ...value, builtInRules })}
+            />
+          </div>
+        )}
+      </div>
+    </StepCard>
   );
 }
