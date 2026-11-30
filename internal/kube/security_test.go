@@ -388,3 +388,33 @@ func TestSecurityJobModelWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurityJobCategories(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		tag        string
+		categories []string
+		want       string // "" means no env
+	}{
+		{"none", "v0.15.0", nil, ""},
+		{"two on a new image", "v0.15.0", []string{"injection", "obvious"}, "injection,obvious"},
+		{"contract order", "v0.15.0", []string{"obvious", "injection"}, "injection,obvious"},
+		{"two on an old image", "v0.14.0", []string{"injection", "obvious"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := testSecurityParams()
+			p.Image = "example.com/pergent-security:" + c.tag
+			p.Categories = c.categories
+			job := BuildSecurityJob(p)
+			got, found := "", false
+			for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+				if e.Name == "PERGENT_SCAN_CATEGORIES" {
+					got, found = e.Value, true
+				}
+			}
+			if found != (c.want != "") || got != c.want {
+				t.Errorf("PERGENT_SCAN_CATEGORIES = %q (set %v), want %q", got, found, c.want)
+			}
+		})
+	}
+}

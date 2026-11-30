@@ -20,7 +20,12 @@ var ModelWindowMinVersion = "v0.14.0"
 // get no context window or max output for now: ". A run's page shows it, so it
 // names the tag only, never the registry.
 func ModelWindowImage(image string) (ok bool, reason string) {
-	min := ModelWindowMinVersion
+	return imageGate(image, ModelWindowMinVersion)
+}
+
+// imageGate is the check behind ModelWindowImage and SecurityScopeImage: the
+// image tag must be a version at or above min. "" as min refuses every image.
+func imageGate(image, min string) (bool, string) {
 	if min == "" {
 		return false, "no pergent image reads them yet"
 	}
