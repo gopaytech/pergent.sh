@@ -162,13 +162,19 @@ The **Security** tab is on the repository's page, right after **Reviews**. Every
 
 The filters of the findings list (state, severity, rule and the search text) stay in the address, so **Back to findings** returns to the same list. A finding wins over a scan when the address has both.
 
-**The summary** has the **Last scan** card: its state, how long it took, the tokens, the branch, the short commit and the skill. It shows the open findings by severity and the **Needs validation** count. A maintainer or an admin sees **Start scan**, which opens a box with the model, the step limits, the timeout and the cost of the last scan. While a scan is queued or running the button reads **Running** and **Cancel** appears. The tab asks again every 10 seconds then, and not at all when no scan is active.
+**The summary** has the **Last scan** card: its state, how long it took, the tokens, the branch, the short commit and the skill. It shows the open findings by severity and the **Needs validation** count. A maintainer or an admin sees **Start scan**, which opens a box with the model, the step limits, the timeout and the cost of the last scan, then the categories and the mode ([The Start box](#the-start-box)). While a scan is queued or running the button reads **Running** and **Cancel** appears. The tab asks again every 10 seconds then, and not at all when no scan is active.
 
-**The findings list** has a state filter (Open, Dismissed, Fixed, All; Open is the default), a severity filter, a rule filter and a search of the file and the title. It shows at most the first 1000, and says so.
+**The findings list** has a state filter (Open, Dismissed, Fixed, All; Open is the default), a severity filter, a rule filter, a **Category** filter (**All categories**, the 18 labels and **Other**) and a search of the file and the title. The table has a **Category** column. The filters stay in the address, `category=<key>` for the category. It shows at most the first 1000, and says so.
 
 **A finding's page** shows its texts, a link to the code, its history and, for a maintainer or an admin, **Dismiss** (a reason is needed, a comment is not) or **Restore**.
 
-**A scan's page** shows its state and reason, what it covered, its tokens, its log, and the findings it added and fixed. **Download SARIF** is a plain download of the stored file.
+**A scan's page** shows its state and reason, what it covered, its tokens, its log, and the findings it added and fixed. Three lines say how the scan was scoped:
+
+- `Categories: ` and the labels, or `Full` for a scan with no categories.
+- `Continued from scan #N`, for a Continue scan. It links to that scan.
+- The note, as plain text, when a Continue did not run as asked ([the 4 notes](#fresh-and-continue)).
+
+**Download SARIF** is a plain download of the stored file.
 
 **Texts.** The titles, descriptions, files, reasons and the log come from the model or from people. The dashboard shows them as plain text, never as Markdown or HTML.
 
@@ -178,6 +184,36 @@ The filters of the findings list (state, severity, rule and the search text) sta
 - `Sub-agent tokens are missing from this count.`, when only the main agent's tokens were counted.
 - When `securityJobEgress.cidrs` is empty (and `networkPolicy.enabled` is `true`), **Start scan** is off, and the tab says: `Start scan is off: an admin must set securityJobEgress.cidrs, or networkPolicy.enabled: false, in the Helm values first`.
 - On a paused repository, **Start scan** is off and the tab says `the repository is paused`. A finding's page has no **Dismiss** or **Restore**, and the scan settings can't be changed. This is a note, not an error.
+
+## The Start box
+
+**Start scan** opens a box. After the model, the steps, the timeout and the cost, it has 2 parts.
+
+**Categories.** One checkbox for each of the 18 categories, in 2 groups: **Core classes** (the first 8) and **Domains** (the last 10). The box starts with none ticked. **None ticked is a full scan.** The boxes are in contract order, whatever order you tick them.
+
+**Mode.** The box offers 2 modes:
+
+| Mode | When it is offered |
+| --- | --- |
+| `Continue from scan #N` | Only when there is a scan to continue from: the newest complete or partial scan that still keeps its state ([Fresh and Continue](#fresh-and-continue)). |
+| `Fresh` | Always. |
+
+Continue is the default only when that scan is partial and is also the newest scan of the repository. In every other case Fresh is the default. Each time you open the box it starts from the defaults.
+
+**An old scan image.** With a `jobs.security_image` older than v0.15.0, the box has no checkboxes and no mode. It shows one line, `Categories and Continue are off: ` and the reason, and **Start scan** runs a full Fresh scan.
+
+**The request.** The route, the body and the answers are in [HTTP routes](../reference/http-routes.md). The audit entry `security_scan_started` has the detail `scan=<n> model=<entry> mode=<fresh|continue> categories=<keys joined by ",", or full>`.
+
+## The Security scans page
+
+**Security scans** is a page of its own at `/security-scans`, in the sidebar right after **Reviews**. Everyone who is signed in sees it.
+
+- **Rows.** The scans of every repository the person can see, by the same rule as the Reviews list. Newest first, 50 a page, with **Load more**.
+- **Columns.** Repository (with the scan number, such as `group/app #12`), State, Mode (`Fresh` or `Continue`), Categories (the labels, or `Full`), Tokens, Open findings (`C 0 · H 1 · M 2 · L 0`, by severity), Started by and When.
+- **Filters.** Team, Repository, State and Time (7 days, 30 days, 90 days or a year; 90 days is the default). They stay in the address. There is no category filter.
+- **The link.** A row opens `?tab=security&scan=<id>` on the repository's page, which is [the scan's page](#the-security-tab).
+
+The **Overview** has a **Recent security scans** card right under **Recent reviews**. It lists the last 5 scans of any age, in the same columns, with **See all**, which opens this page. The number cards of the Overview still count reviews only.
 
 ## Retention
 
