@@ -75,7 +75,7 @@ One row per repository and fingerprint, stored in a SARIF 2.1.0 shape. A finding
 
 A scoped scan may report a finding outside its categories. pergent.sh stores it and it is open like any other.
 
-The next **Fresh** scan gets the skill's state from the last **complete** scan, and the repository's dismissed findings with the person's reason, so the skill does not report them again. A **Continue** scan gets more: see [Fresh and Continue](#fresh-and-continue).
+The next **Fresh** scan gets the skill's state from the last **complete** scan, with the findings of the last complete **full** scan added, and the repository's dismissed findings with the person's reason, so the skill does not report them again. A **Continue** scan gets more: see [Fresh and Continue](#fresh-and-continue).
 
 ## Categories
 
@@ -108,7 +108,7 @@ A scan can cover some of 18 categories instead of the whole repository. No categ
 
 **The scan image must say it used them.** pergent v0.15.0 reports the categories it used. This is checked only on a complete or partial result: a failed result keeps its own reason.
 
-- A scoped scan whose result lists other categories fails with `the scan image ignored the categories`.
+- A scoped scan whose result lists different categories, or none, fails with `the scan image ignored the categories`.
 - A full scan whose result lists categories fails with `the scan image ran a scoped scan, but this scan is a full one`.
 
 A scan that fails this way keeps its tokens and keeps no findings, SARIF or state.
@@ -120,14 +120,17 @@ Every scan has a mode. **Fresh** scans from the start. **Continue** builds on an
 | | Fresh | Continue |
 | --- | --- | --- |
 | Builds on | The last **complete** scan. | The newest **complete or partial** scan that still keeps its state (the last 10 scans, and the last complete one). This is the scan it continues from. |
-| The prior file holds | That scan's state and the dismissed findings. No `continue` key. | The dismissed findings, the base scan's state, its skill commit and `changed_files`. |
+| The prior file holds | That scan's state, the findings of the last complete full scan, and the dismissed findings. No `continue` key. | The dismissed findings, the base scan's state, its skill commit and `changed_files`. |
 | Needs | Nothing. | A base scan, and a scan image of v0.15.0 or newer. |
 
 A Continue may build on a scan that was itself a Continue, with no limit on the chain. Each run's state holds everything before it. Both modes can have categories.
 
-**The merge.** A partial scan writes to `findings.json` only the findings it finished checking, so it may not list a finding the last complete scan had. A Continue scan would then mark that finding fixed. To stop this, the prior `findings.json` is the base scan's findings plus every finding of the last complete scan that the base does not list (matched by fingerprint).
+**The merge.** A partial scan writes to `findings.json` only the findings it finished checking, so it may not list a finding the last complete scan had. A scoped scan may list only the findings of its categories. A later scan with no fingerprint for a finding would mark it fixed and open a copy. To stop this, the findings of earlier scans are merged into the prior `findings.json`, matched by fingerprint:
 
-**`changed_files`.** This is the list of paths that differ between the base scan's commit and the new commit, from the platform's compare (both sides of a rename). The code archive has no git history, so this list is the only way the scan can know that a file did not change. The scan skips a covered unit only when none of its files is in the list. With the same commit the list is empty. A successful compare that lists no file also gives an empty list: nothing changed. The list is **unknown** when the platform cannot compare the 2 commits, the compare fails, the list may be partial, or the base commit is not an ancestor. The scan then keeps the state and skips nothing.
+- **Continue.** The base scan's findings, then every finding of the last complete scan that is not there yet, then every finding of the last complete **full** scan that is not there yet.
+- **Fresh.** The last complete scan's findings, then every finding of the last complete **full** scan that is not there yet. That full scan looked at every category, so it has the fingerprints of the categories a later scoped scan did not cover. When its `findings.json` is not a JSON list, the Fresh prior has the last complete scan's state only.
+
+**`changed_files`.** This is the list of paths that differ between the base scan's commit and the new commit, from the platform's compare (both sides of a rename). The code archive has no git history, so this list is the only way the scan can know that a file did not change. The scan skips a covered unit only when none of its reviewed paths is a changed file or a folder that holds one, and no changed file is a new file in its area. With the same commit the list is empty. A successful compare that lists no file also gives an empty list: nothing changed. The list is **unknown** when the platform cannot compare the 2 commits, the compare fails, the list may be partial, or the base commit is not an ancestor. The scan then keeps the state and skips nothing.
 
 **The size order.** The prior file has a max size of 800 KiB. When it is over the max, pergent.sh uses the first of these that fits:
 
@@ -145,7 +148,7 @@ pergent.sh never drops the base scan's coverage ledger from a Continue prior.
 | --- | --- |
 | `the changed files are unknown: nothing was skipped` | `changed_files` was unknown, or too big to send. The scan ran, but it did all the work again. |
 | `Continue was too big: the scan ran as Fresh` | The prior file was over the max even with no list. |
-| `the earlier findings could not be read: the scan ran as Fresh` | The `findings.json` of the base scan or of the last complete scan is not a JSON list. |
+| `the earlier findings could not be read: the scan ran as Fresh` | The `findings.json` of the base scan, of the last complete scan or of the last complete full scan is not a JSON list. |
 | `continue ignored: the skill changed` | The skill in the scan image is not the base scan's skill. The text after `continue ignored: ` comes from the scan image. |
 
 **A Continue whose base lost its state** fails with `the scan to continue from no longer keeps its state; start the scan again`. This happens when the base scan was deleted or lost its state between the start and the launch. At the start, pergent.sh refuses a Continue when there is no scan to continue from, or when a newer scan keeps its state now.
@@ -180,7 +183,7 @@ The filters of the findings list (state, severity, rule and the search text) sta
 
 **What the tab says in special cases:**
 
-- `Skill updated: some findings may show as new`, when the scan's skill differs from the last complete scan's.
+- `Skill updated: some findings may show as new`, when the scan's skill differs from the skill of the last complete full scan, or of the last complete scan of any scope ([A skill update](#findings)).
 - `Sub-agent tokens are missing from this count.`, when only the main agent's tokens were counted.
 - When `securityJobEgress.cidrs` is empty (and `networkPolicy.enabled` is `true`), **Start scan** is off, and the tab says: `Start scan is off: an admin must set securityJobEgress.cidrs, or networkPolicy.enabled: false, in the Helm values first`.
 - On a paused repository, **Start scan** is off and the tab says `the repository is paused`. A finding's page has no **Dismiss** or **Restore**, and the scan settings can't be changed. This is a note, not an error.
@@ -198,7 +201,7 @@ The filters of the findings list (state, severity, rule and the search text) sta
 | `Continue from scan #N` | Only when there is a scan to continue from: the newest complete or partial scan that still keeps its state ([Fresh and Continue](#fresh-and-continue)). |
 | `Fresh` | Always. |
 
-Continue is the default only when that scan is partial and is also the newest scan of the repository. In every other case Fresh is the default. Each time you open the box it starts from the defaults.
+Continue is the default only when that scan is partial and is also the newest ended scan of the repository. In every other case Fresh is the default. Each time you open the box it starts from the defaults.
 
 **An old scan image.** With a `jobs.security_image` older than v0.15.0, the box has no checkboxes and no mode. It shows one line, `Categories and Continue are off: ` and the reason, and **Start scan** runs a full Fresh scan.
 
@@ -217,7 +220,7 @@ The **Overview** has a **Recent security scans** card right under **Recent revie
 
 ## Retention
 
-Scan rows and findings, with their history, are kept for good. The raw SARIF and the state are kept for the **last 10 scans** of a repository, and for its last complete scan. Older scans lose both, so **Download SARIF** is gone from their page, and they can not be continued from.
+Scan rows and findings, with their history, are kept for good. The raw SARIF and the state are kept for the **last 10 scans** of a repository, for its last complete scan, and for its last complete full scan. Older scans lose both, so **Download SARIF** is gone from their page, and they can not be continued from.
 
 ## Usage, quotas and limits
 
@@ -274,7 +277,7 @@ The scan page shows the reason.
 | failed | `the source is over the size limit`. |
 | failed | `the scan Job sent a result over 12 MiB`. |
 | failed | `pergent sent a result pergent.sh couldn't use: <why>`. |
-| failed | `the scan image ignored the categories`: a scoped scan whose result lists other categories. |
+| failed | `the scan image ignored the categories`: a scoped scan whose result lists different categories, or none. |
 | failed | `the scan image ran a scoped scan, but this scan is a full one`. |
 | failed | `the scan to continue from no longer keeps its state; start the scan again`. |
 | failed | `Categories and Continue are off: <why>`: the scan image is older than v0.15.0. |

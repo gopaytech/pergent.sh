@@ -2715,8 +2715,9 @@ paths:
         For anyone who can see the repository. The SARIF 2.1.0 log the scan
         sent, as a file to save (`Content-Disposition: attachment;
         filename="<last path part>-scan-<n>.sarif"`). Only the last 10 scans
-        of a repository, and its last complete scan, keep it: 404 for the
-        others (`hasSarif` is false), and for a scan of another repository.
+        of a repository, its last complete scan and its last complete full
+        scan keep it: 404 for the others (`hasSarif` is false), and for a scan
+        of another repository.
       x-pergent-access: session
       x-pergent-pattern: GET /api/repositories/{instance}/{rest...}
       security:
@@ -9109,7 +9110,7 @@ components:
         skillCommit: {type: string}
         skillUpdated:
           type: boolean
-          description: The skill changed since the last complete scan, so this scan fixed nothing.
+          description: The skill differs from the skill of the last complete full scan, or of the last complete scan of any scope, so this scan fixed nothing.
         coverage:
           oneOf:
           - $ref: '#/components/schemas/SecurityCoverageView'
