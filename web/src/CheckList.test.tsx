@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 
 import CheckList from "./CheckList";
@@ -15,7 +15,7 @@ function Host({
 }: {
   value?: string[];
   onChange?: (v: string[]) => void;
-  summary?: (t: string) => React.ReactNode;
+  summary?: (t: string) => ReactNode;
 }) {
   const [v, setV] = useState(value);
   return (
