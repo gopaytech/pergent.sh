@@ -69,7 +69,7 @@ export default function SecurityScan({ instance, project, id }: { instance: stri
           <span>{[s.durationSeconds !== null ? duration(s.durationSeconds) : null, s.branch, s.commit.slice(0, 7), s.model, s.skillName !== "" ? `skill ${s.skillName}` : null].filter((f) => f).join(" · ")}</span>
           {s.hasSarif && (
             <a className={buttonVariants({ variant: "outline", size: "sm" }) + " ml-auto"} href={paths.apiRepoSecurityScanSarif(instance, project, s.id)} download>
-              Download SARIF
+              Download result
             </a>
           )}
         </div>

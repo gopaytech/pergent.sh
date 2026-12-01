@@ -178,7 +178,7 @@ The filters of the findings list (state, severity, rule and the search text) sta
 - `Continued from scan #N`, for a Continue scan. It links to that scan.
 - The note, as plain text, when a Continue did not run as asked ([the 4 notes](#fresh-and-continue)).
 
-**Download SARIF** is a plain download of the stored file.
+**Download result** downloads the stored SARIF file of the scan.
 
 **Texts.** The titles, descriptions, files, reasons and the log come from the model or from people. The dashboard shows them as plain text, never as Markdown or HTML.
 
@@ -227,7 +227,7 @@ The **Overview** has a **Recent security scans** card right under **Recent revie
 
 ## Retention
 
-Scan rows and findings, with their history, are kept for good. The raw SARIF and the state are kept for the **last 10 scans** of a repository, for its last complete scan, and for its last complete full scan. Older scans lose both, so **Download SARIF** is gone from their page, and they can not be continued from.
+Scan rows and findings, with their history, are kept for good. The raw SARIF and the state are kept for the **last 10 scans** of a repository, for its last complete scan, and for its last complete full scan. Older scans lose both, so **Download result** is gone from their page, and they can not be continued from.
 
 ## Usage, quotas and limits
 
