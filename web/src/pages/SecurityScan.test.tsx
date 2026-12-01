@@ -137,10 +137,10 @@ describe("SecurityScan", () => {
     expect(within(fixed).getByRole("link", { name: /A key in a test file/ }).getAttribute("href")).not.toContain("scan=");
   });
 
-  it("Download SARIF links to the file", async () => {
+  it("Download result links to the SARIF file", async () => {
     fakeApi(routes(detail(securityScanComplete)));
     renderApp(page(id));
-    const link = await screen.findByRole("link", { name: "Download SARIF" });
+    const link = await screen.findByRole("link", { name: "Download result" });
     expect(link).toHaveAttribute("href", `${sec}/scans/${id}/sarif`);
     expect(link).toHaveAttribute("download");
   });
@@ -149,7 +149,7 @@ describe("SecurityScan", () => {
     fakeApi(routes(detail({ ...securityScanComplete, hasSarif: false })));
     renderApp(page(id));
     await screen.findByRole("heading", { name: "Scan 1" });
-    expect(screen.queryByRole("link", { name: "Download SARIF" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Download result" })).not.toBeInTheDocument();
   });
 
   it("shows the log as plain text", async () => {
