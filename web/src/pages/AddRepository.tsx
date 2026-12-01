@@ -1,8 +1,8 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 
-import { SearchIcon, TriangleAlert } from "lucide-react";
+import { SearchIcon } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import {
   ApiError,
   api,
+  isStatus,
   paths,
   type AvailableView,
   type InstanceAdminView,
@@ -28,7 +29,7 @@ import { useMe } from "../layout/me";
 import { useWrite } from "../layout/write";
 import { ErrorBox, Loading, NotFound, PageHeader } from "../ui";
 import { countText } from "../Fold";
-import { ReviewSetup, noSetup, setupFields, setupText, type Setup } from "./ReviewSetup";
+import { ReviewSetup, noSetup, noSkillsText, setupFields, setupText, type Setup } from "./ReviewSetup";
 import { StepCard } from "./StepCard";
 
 // canAddRepository says whether the session may use the Add repository page:
@@ -135,24 +136,54 @@ type ActKind = "onboard" | "claim" | "resume";
 // repository page, with the path as the server spells it.
 type Done = { kind: ActKind; setup: string; open: string };
 
+// Group is a Switch on of several repositories: the projects in the order they
+// are sent, the one being sent (at; order.length when it is over), and how
+// many came on and failed so far.
+type Group = { order: string[]; at: number; ok: number; failed: number; running: boolean };
+
+// lostText is a row's error when the review bot can't reach it any more (404).
+const lostText = "The review bot can't reach this repository now.";
+
 // Picker lists the repositories the review bot or App of an instance can
 // reach, to switch one on. The person names the instance first. An admin
 // switches repositories on; a maintainer onboards, claims or resumes the ones
 // of a team they maintain (the buttons follow the row's state and owner). A
 // row that was switched on, claimed or resumed here says so, with a link to
 // the repository, in place of its button. The review setup, like the owner
-// team, applies to every Switch on from the page. The steps are 3 cards:
-// where and who, the review setup, and the list.
+// team, applies to every Switch on from the page. A row that can be switched
+// on also has a checkbox, and the bar above the list switches on the ticked
+// ones, one at a time. The steps are 3 cards: where and who, the review
+// setup, and the list.
 function Picker() {
   const me = useMe();
   const [instance, setInstance] = useState("");
   // The rows done on this page, by instance/project, so a result that comes
   // back after the instance changed is never shown under the new one.
   const [done, setDone] = useState(() => new Map<string, Done>());
-  // A new instance also drops the last button's error.
+  // The rows ticked for Switch on N and the errors of the rows that failed in
+  // a group, by project, and the group that runs or ran last.
+  const [selected, setSelected] = useState(() => new Set<string>());
+  const [rowError, setRowError] = useState(() => new Map<string, string>());
+  const [group, setGroup] = useState<Group | null>(null);
+  // run counts the groups started and the instance changes: a group that
+  // runs on after the instance changed stops and leaves the page alone.
+  const run = useRef(0);
+  // Leaving the page stops a group too, after the request in flight.
+  useEffect(() => {
+    const live = run;
+    return () => {
+      live.current++;
+    };
+  }, []);
+  // A new instance also drops the last button's error, the ticks, the row
+  // errors and the group.
   const pick = (name: string) => {
     setInstance(name);
     setDone(new Map());
+    setSelected(new Set());
+    setRowError(new Map());
+    setGroup(null);
+    run.current++;
     act.reset();
   };
   const choice = me.admin ? (
@@ -186,15 +217,17 @@ function Picker() {
   const maintained = (myTeams.data ?? []).filter((t) => t.role === "maintainer");
   const today = chosen ? teams.data?.find((t) => t.repos.some((r) => r.instance === instance && r.project === "" && r.owner)) : undefined;
   // A repository switched on here gets the default skills unless the review
-  // setup chooses some: with none set, it has no skills and isn't reviewed.
-  // A library that can't be read says nothing.
+  // setup chooses some: with none, it has no skills and isn't reviewed.
   const library = useQuery({ queryKey: ["skills"], queryFn: () => api.get<LibrarySkill[]>("/api/skills") });
-  const noDefaults = library.isSuccess && !library.data.some((s) => s.inDefaults);
+  const defaultSkills = (library.data ?? []).filter((s) => s.inDefaults).map((s) => s.name);
   // The review setup every Switch on sends; the defaults send nothing.
   const [setup, setSetup] = useState<Setup>(noSetup);
-  // Choose with nothing ticked is a list the server refuses: Switch on waits
-  // for a tick.
-  const emptyChoice = setup.skills?.length === 0 || setup.ruleSets?.length === 0;
+  // No skill ticked is a list the server refuses: Switch on waits for a tick.
+  // A library that can't be read never sets it.
+  const noSkills = library.isSuccess && (setup.skills ?? defaultSkills).length === 0;
+  // skillsWait is true while the library is read: a Switch on then would send no
+  // skills, so the button waits. A library that fails to read does not wait.
+  const skillsWait = library.isPending;
   const base = me.admin
     ? `/api/admin/instances/${encodeURIComponent(instance)}/repositories`
     : `/api/repositories/available?instance=${encodeURIComponent(instance)}`;
@@ -240,6 +273,31 @@ function Picker() {
         : maintained.some((t) => String(t.id) === ownerTeam)
           ? ownerTeam
           : "";
+  // switchOn is the Switch on (Onboard) request of one repository, with the
+  // instance, review setup and owner team ("" for none) it is given.
+  const switchOn = (inst: string, project: string, sent: Setup, owner: string) => {
+    const body: SwitchOnBody = {
+      project,
+      instance: inst,
+      ...(owner !== "" && { ownerTeam: Number(owner) }),
+      ...setupFields(sent),
+    };
+    return write<RepositoryDetailView>("POST", "/api/repositories", body);
+  };
+  // reread reads the lists a switch-on changes again.
+  const reread = (owner: string) => {
+    client.invalidateQueries({ queryKey: ["repositories"] });
+    client.invalidateQueries({ queryKey: ["available"] });
+    client.invalidateQueries({ queryKey: ["my-teams"] });
+    client.invalidateQueries({ queryKey: ["teams"] });
+    if (owner !== "") client.invalidateQueries({ queryKey: ["team", Number(owner)] });
+  };
+  // markDone notes a row done on this page, linked under the path the server
+  // returned.
+  const markDone = (inst: string, project: string, kind: ActKind, setupWord: string, detail: RepositoryDetailView) => {
+    const open = paths.repo(detail.repo.instance, detail.repo.project);
+    setDone((old) => new Map(old).set(`${inst}/${project}`, { kind, setup: setupWord, open }));
+  };
   const act = useMutation({
     // inst and sent are the instance and the review setup on the page when
     // the button was pressed. Claim and Resume send no setup: they keep the
@@ -247,26 +305,25 @@ function Picker() {
     mutationFn: ({ kind, instance: inst, project, setup: sent }: { kind: ActKind; instance: string; project: string; setup: Setup }) => {
       if (kind === "claim") return write<RepositoryDetailView>("POST", paths.apiRepoClaim(inst, project), { team: Number(team) });
       if (kind === "resume") return write<RepositoryDetailView>("PUT", paths.apiAdminRepo(inst, project), { enabled: true });
-      const body: SwitchOnBody = {
-        project,
-        instance: inst,
-        ...(team !== "" && { ownerTeam: Number(team) }),
-        ...setupFields(sent),
-      };
-      return write<RepositoryDetailView>("POST", "/api/repositories", body);
+      return switchOn(inst, project, sent, team);
+    },
+    // An old group error must not show next to the new result.
+    onMutate: ({ project }) => {
+      setRowError((old) => {
+        if (!old.has(project)) return old;
+        const next = new Map(old);
+        next.delete(project);
+        return next;
+      });
     },
     // The page stays: the row says what happened and links to the
     // repository, under the path the server returned.
     onSuccess: (detail, { kind, instance: inst, project, setup: sent }) => {
-      client.invalidateQueries({ queryKey: ["repositories"] });
-      client.invalidateQueries({ queryKey: ["available"] });
-      client.invalidateQueries({ queryKey: ["my-teams"] });
-      client.invalidateQueries({ queryKey: ["teams"] });
-      if (team !== "") client.invalidateQueries({ queryKey: ["team", Number(team)] });
-      const open = paths.repo(detail.repo.instance, detail.repo.project);
-      setDone((old) => new Map(old).set(`${inst}/${project}`, { kind, setup: kind === "onboard" ? setupText(sent) : "", open }));
+      reread(team);
+      markDone(inst, project, kind, kind === "onboard" ? setupText(sent) : "", detail);
     },
   });
+  const running = group?.running ?? false;
   // The state badge of a row: its state and owner team, such as
   // "On · Payments" or "Paused · no owner".
   const badge = (r: AvailableView["items"][number]) => (
@@ -289,18 +346,30 @@ function Picker() {
         </span>
       );
     }
-    const button = (kind: ActKind, label: string, needsTeam: boolean) => (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label={`${label} ${r.project}`}
-        disabled={act.isPending || (needsTeam && team === "") || (kind === "onboard" && emptyChoice)}
-        onClick={() => act.mutate({ kind, instance, project: r.project, setup })}
-      >
-        {label}
-      </Button>
-    );
+    // While a group runs, its rows not sent yet say so in place of a button.
+    const pos = group ? group.order.indexOf(r.project) : -1;
+    if (group && group.running && pos >= group.at) {
+      return <span className="text-muted-foreground text-xs">{pos === group.at ? "Switching on…" : "Waiting"}</span>;
+    }
+    const button = (kind: ActKind, label: string, needsTeam: boolean) => {
+      const failed = kind === "onboard" ? rowError.get(r.project) : undefined;
+      return (
+        <>
+          {failed !== undefined && <span className="text-bad text-xs">{failed}</span>}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={`${label} ${r.project}`}
+            disabled={act.isPending || running || (needsTeam && team === "") || (kind === "onboard" && (noSkills || skillsWait))}
+            title={kind === "onboard" && noSkills ? noSkillsText : undefined}
+            onClick={() => act.mutate({ kind, instance, project: r.project, setup })}
+          >
+            {label}
+          </Button>
+        </>
+      );
+    };
     if (me.admin) {
       if (r.state === "off") return button("onboard", "Switch on", false);
       if (r.state === "paused")
@@ -340,6 +409,74 @@ function Picker() {
   // so a row switched on here keeps its line after the list is read again.
   const shown = items.filter((r) => show === "all" || r.state === "off" || done.has(`${instance}/${r.project}`));
   const off = items.filter((r) => r.state === "off").length;
+  // selectable says whether a row's button is Switch on (Onboard), so it can
+  // be ticked: off, not done here, and for a maintainer with no owner or an
+  // owner team they maintain.
+  const selectable = (r: AvailableView["items"][number]) =>
+    r.state === "off" && !done.has(`${instance}/${r.project}`) && (me.admin || r.ownerTeam === "" || mine.has(r.ownerTeam));
+  // picked are the ticked rows, in list order; pickable the rows shown that
+  // can be ticked.
+  // A tick on a row that a search hides stays in selected, but it is not
+  // counted and not sent.
+  const picked = items.filter((r) => selectable(r) && selected.has(r.project));
+  const pickable = shown.filter(selectable);
+  const allPicked = pickable.length > 0 && pickable.every((r) => selected.has(r.project));
+  const tickRows = (projects: string[], tick: boolean) =>
+    setSelected((old) => {
+      const next = new Set(old);
+      for (const p of projects) {
+        if (tick) next.add(p);
+        else next.delete(p);
+      }
+      return next;
+    });
+  // runGroup switches on the ticked rows, in list order and one at a time,
+  // with the instance, owner team and review setup of the press. A row that
+  // comes on is unticked and shows its result; one that fails stays ticked
+  // with its error, and the rest go on.
+  const runGroup = async () => {
+    const inst = instance;
+    const owner = team;
+    const sent = setup;
+    const order = picked.map((r) => r.project);
+    if (order.length === 0) return;
+    const id = ++run.current;
+    let ok = 0;
+    let failed = 0;
+    for (const [i, project] of order.entries()) {
+      setGroup({ order, at: i, ok, failed, running: true });
+      try {
+        const detail = await switchOn(inst, project, sent, owner);
+        ok++;
+        markDone(inst, project, "onboard", setupText(sent), detail);
+        if (run.current !== id) break;
+        tickRows([project], false);
+        setRowError((old) => {
+          const next = new Map(old);
+          next.delete(project);
+          return next;
+        });
+      } catch (err) {
+        failed++;
+        if (run.current !== id) break;
+        const msg = isStatus(err, 404) ? lostText : err instanceof Error ? err.message : String(err);
+        setRowError((old) => new Map(old).set(project, msg));
+      }
+    }
+    reread(owner);
+    if (run.current === id) setGroup({ order, at: order.length, ok, failed, running: false });
+  };
+  // The bar's line: the progress while a group runs, then what it did and
+  // how many are ticked.
+  const summary = group && !group.running ? `${group.ok} switched on${group.failed > 0 ? `, ${group.failed} failed` : ""}` : "";
+  const status =
+    group && group.running
+      ? `Switching on ${group.at + 1} of ${group.order.length}…`
+      : summary !== "" && picked.length > 0
+        ? `${summary} · ${picked.length} selected`
+        : summary !== ""
+          ? summary
+          : `${picked.length} selected`;
   // What the count covers: the whole list, the search's, or the pages read
   // so far when there are more. The API gives no total.
   const counted = available.hasNextPage ? "loaded so far" : search !== "" ? "match the search" : "the review bot can reach";
@@ -405,16 +542,6 @@ function Picker() {
   ) : null;
   return (
     <section aria-label="Add repository" className="mb-4 grid gap-4">
-      {/* Ticked skills replace the default list, so the warning goes away. */}
-      {noDefaults && !setup.skills?.length && (
-        <Alert variant="warn" className="items-center gap-3 py-2.5 has-[>svg]:flex [&>svg]:translate-y-0" role="note">
-          <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 grow">No default skills are set. A repository with no skills is not reviewed.</span>
-          <Button asChild variant="outline" size="sm" className="text-foreground">
-            <Link to="/admin/settings">Set default skills</Link>
-          </Button>
-        </Alert>
-      )}
       <StepCard step={1} title="Where and who">
         <div className="grid gap-4 px-5 sm:grid-cols-2">
           {choice}
@@ -478,6 +605,33 @@ function Picker() {
           )}
           {available.data && (
             <div className="border-t">
+              {(pickable.length > 0 || group) && (
+                <div role="group" aria-label="Selected repositories" className="bg-muted/40 flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-5 py-2.5 text-sm">
+                  <label className="flex grow items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      className="accent-primary size-4 shrink-0"
+                      checked={allPicked}
+                      disabled={running || pickable.length === 0}
+                      onChange={(e) => tickRows(pickable.map((r) => r.project), e.target.checked)}
+                    />
+                    Select all shown
+                  </label>
+                  <span className="text-muted-foreground text-[13px]" aria-live="polite">
+                    {status}
+                  </span>
+                  {noSkills && <span className="text-bad text-xs">{noSkillsText}</span>}
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={picked.length === 0 || running || act.isPending || (!me.admin && team === "") || noSkills || skillsWait}
+                    title={noSkills ? noSkillsText : undefined}
+                    onClick={() => void runGroup()}
+                  >
+                    {`${me.admin ? "Switch on" : "Onboard"} ${picked.length}`}
+                  </Button>
+                </div>
+              )}
               {truncated && (
                 <div className="text-muted-foreground border-b px-5 py-2.5 text-[13px]">The list is too long to read whole. Search to find others.</div>
               )}
@@ -494,14 +648,26 @@ function Picker() {
               {shown.length > 0 && (
                 <ul aria-label="Repositories">
                   {shown.map((r) => {
-                    const { group, name } = projectParts(r.project);
+                    const { group: path, name } = projectParts(r.project);
                     return (
                       <li className={pickerRow} key={`${r.instance}/${r.project}`} title={r.project}>
+                        {selectable(r) ? (
+                          <input
+                            type="checkbox"
+                            className="accent-primary size-4 shrink-0"
+                            aria-label={`Select ${r.project}`}
+                            checked={selected.has(r.project)}
+                            disabled={running}
+                            onChange={(e) => tickRows([r.project], e.target.checked)}
+                          />
+                        ) : (
+                          pickable.length > 0 && <span className="size-4 shrink-0" aria-hidden="true" />
+                        )}
                         <div className="min-w-0 grow">
                           <span className="sr-only">{r.project}</span>
-                          {group !== "" && (
+                          {path !== "" && (
                             <div className="text-muted-foreground truncate text-xs" aria-hidden="true">
-                              {group}
+                              {path}
                             </div>
                           )}
                           <div className="truncate text-[15px] font-medium" aria-hidden="true">

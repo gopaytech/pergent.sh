@@ -9,7 +9,9 @@ export type Call = {
 };
 
 export type Reply = { status?: number; body?: unknown };
-export type Route = Reply | ((call: Call) => Reply);
+// A route function may return a promise, to hold the answer until the test
+// resolves it.
+export type Route = Reply | ((call: Call) => Reply | Promise<Reply>);
 
 // fakeApi replaces fetch with one that answers "METHOD /path?query" from
 // routes, and records every call. A request no route answers gets 404, like
@@ -27,7 +29,7 @@ export function fakeApi(routes: Record<string, Route>) {
     };
     calls.push(call);
     const route = routes[`${method} ${url}`];
-    const reply: Reply = route === undefined ? { status: 404, body: { error: "not found" } } : typeof route === "function" ? route(call) : route;
+    const reply: Reply = route === undefined ? { status: 404, body: { error: "not found" } } : typeof route === "function" ? await route(call) : route;
     const status = reply.status ?? 200;
     return new Response(status === 204 ? null : JSON.stringify(reply.body ?? {}), {
       status,
