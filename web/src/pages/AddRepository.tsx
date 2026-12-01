@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 
-import { SearchIcon, TriangleAlert } from "lucide-react";
+import { SearchIcon } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -28,7 +28,7 @@ import { useMe } from "../layout/me";
 import { useWrite } from "../layout/write";
 import { ErrorBox, Loading, NotFound, PageHeader } from "../ui";
 import { countText } from "../Fold";
-import { ReviewSetup, noSetup, setupFields, setupText, type Setup } from "./ReviewSetup";
+import { ReviewSetup, noSetup, noSkillsText, setupFields, setupText, type Setup } from "./ReviewSetup";
 import { StepCard } from "./StepCard";
 
 // canAddRepository says whether the session may use the Add repository page:
@@ -186,15 +186,14 @@ function Picker() {
   const maintained = (myTeams.data ?? []).filter((t) => t.role === "maintainer");
   const today = chosen ? teams.data?.find((t) => t.repos.some((r) => r.instance === instance && r.project === "" && r.owner)) : undefined;
   // A repository switched on here gets the default skills unless the review
-  // setup chooses some: with none set, it has no skills and isn't reviewed.
-  // A library that can't be read says nothing.
+  // setup chooses some: with none, it has no skills and isn't reviewed.
   const library = useQuery({ queryKey: ["skills"], queryFn: () => api.get<LibrarySkill[]>("/api/skills") });
-  const noDefaults = library.isSuccess && !library.data.some((s) => s.inDefaults);
+  const defaultSkills = (library.data ?? []).filter((s) => s.inDefaults).map((s) => s.name);
   // The review setup every Switch on sends; the defaults send nothing.
   const [setup, setSetup] = useState<Setup>(noSetup);
-  // Choose with nothing ticked is a list the server refuses: Switch on waits
-  // for a tick.
-  const emptyChoice = setup.skills?.length === 0 || setup.ruleSets?.length === 0;
+  // No skill ticked is a list the server refuses: Switch on waits for a tick.
+  // A library that can't be read never sets it.
+  const noSkills = library.isSuccess && (setup.skills ?? defaultSkills).length === 0;
   const base = me.admin
     ? `/api/admin/instances/${encodeURIComponent(instance)}/repositories`
     : `/api/repositories/available?instance=${encodeURIComponent(instance)}`;
@@ -295,7 +294,8 @@ function Picker() {
         variant="outline"
         size="sm"
         aria-label={`${label} ${r.project}`}
-        disabled={act.isPending || (needsTeam && team === "") || (kind === "onboard" && emptyChoice)}
+        disabled={act.isPending || (needsTeam && team === "") || (kind === "onboard" && noSkills)}
+        title={kind === "onboard" && noSkills ? noSkillsText : undefined}
         onClick={() => act.mutate({ kind, instance, project: r.project, setup })}
       >
         {label}
@@ -405,16 +405,6 @@ function Picker() {
   ) : null;
   return (
     <section aria-label="Add repository" className="mb-4 grid gap-4">
-      {/* Ticked skills replace the default list, so the warning goes away. */}
-      {noDefaults && !setup.skills?.length && (
-        <Alert variant="warn" className="items-center gap-3 py-2.5 has-[>svg]:flex [&>svg]:translate-y-0" role="note">
-          <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 grow">No default skills are set. A repository with no skills is not reviewed.</span>
-          <Button asChild variant="outline" size="sm" className="text-foreground">
-            <Link to="/admin/settings">Set default skills</Link>
-          </Button>
-        </Alert>
-      )}
       <StepCard step={1} title="Where and who">
         <div className="grid gap-4 px-5 sm:grid-cols-2">
           {choice}
