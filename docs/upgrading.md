@@ -1,5 +1,15 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+**Add repository: a skills list, and Switch on for several repositories.** See [Who sees what](concepts/dashboard.md#who-sees-what).
+
+- **No migration, no new config key and no API change.** Only the dashboard changes.
+- **Review setup shows the skills as a list,** with the default skills ticked and marked `default`. You can search the rest. If the ticks are the default list, the page sends no skills, so the repository follows the default list later.
+- **The page no longer shows rule sets or the no-default-skills warning.** A new repository gets the default rule sets. Change them on the repository's Settings tab.
+- **Switch on is off until a skill is ticked.** Its tooltip says `Tick at least one skill in Review setup.`
+- **Switch on several repositories at once.** Tick the rows, or **Select all shown**, then press **Switch on N** (**Onboard N** for a maintainer). They are switched on one at a time. A row that fails stays ticked and shows its error, so pressing the button again retries only the failed rows.
+
 ## Upgrading to 0.30.0
 
 **A new layout for the Add repository page.** See [Who sees what](concepts/dashboard.md#who-sees-what).

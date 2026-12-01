@@ -2,7 +2,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fakeApi } from "../test/fakeApi";
+import { fakeApi, type Call, type Reply } from "../test/fakeApi";
 import {
   instanceDashboardGitLab,
   instanceGitLab,
@@ -41,6 +41,10 @@ async function settle() {
 }
 
 const location = () => screen.getByTestId("location");
+
+// rowSwitchOn names a row's Switch on button: its path has a slash, and the
+// bar's Switch on <N> has none.
+const rowSwitchOn = /^Switch on .*\//;
 
 // rowOf is the picker's row of a repository: its path and its button or text.
 // A path with no group also shows as the name, so take the first match.
@@ -271,18 +275,18 @@ describe("Add repository", () => {
     });
     const picker = await openPicker();
     expect(await within(picker).findByText("acme/repo-000")).toBeInTheDocument();
-    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(50);
+    expect(within(picker).getAllByRole("button", { name: rowSwitchOn })).toHaveLength(50);
 
     await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
     expect(await within(picker).findByText("acme/repo-050")).toBeInTheDocument();
     // The first page stays, and the next is under it.
     expect(within(picker).getByText("acme/repo-000")).toBeInTheDocument();
-    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(99);
+    expect(within(picker).getAllByRole("button", { name: rowSwitchOn })).toHaveLength(99);
     expect(fake.find("GET", "/api/admin/instances/main/repositories?search=&page=2")).toHaveLength(1);
 
     await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
     expect(await within(picker).findByText("acme/repo-103")).toBeInTheDocument();
-    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(104);
+    expect(within(picker).getAllByRole("button", { name: rowSwitchOn })).toHaveLength(104);
     expect(within(picker).queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
     expect(within(picker).queryByText("No repository to switch on.")).not.toBeInTheDocument();
     // Nothing was read ahead.
@@ -307,7 +311,7 @@ describe("Add repository", () => {
     await userEvent.type(within(picker).getByRole("searchbox", { name: "Search" }), "pay{Enter}");
     expect(await within(picker).findByText("acme/payments")).toBeInTheDocument();
     // Only the search's first page: the old list is gone, and Load more is the search's.
-    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(1);
+    expect(within(picker).getAllByRole("button", { name: rowSwitchOn })).toHaveLength(1);
     expect(within(picker).queryByText("acme/repo-000")).not.toBeInTheDocument();
     expect(within(picker).getByRole("button", { name: "Load more" })).toBeEnabled();
     expect(fake.find("GET", "/api/admin/instances/main/repositories?search=pay")).toHaveLength(1);
@@ -327,7 +331,7 @@ describe("Add repository", () => {
     await within(picker).findByText("acme/repo-000");
     await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
     expect(await within(picker).findByText("could not ask GitLab")).toBeInTheDocument();
-    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(50);
+    expect(within(picker).getAllByRole("button", { name: rowSwitchOn })).toHaveLength(50);
 
     fail = false;
     await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
@@ -361,7 +365,7 @@ describe("Add repository", () => {
     expect(within(picker).queryByText("Everything on this page is already switched on.")).not.toBeInTheDocument();
     await userEvent.click(within(picker).getByRole("button", { name: "Load more" }));
     expect(await within(picker).findByText("Everything on this page is already switched on.")).toBeInTheDocument();
-    expect(within(picker).getAllByRole("button", { name: /^Switch on / })).toHaveLength(3);
+    expect(within(picker).getAllByRole("button", { name: rowSwitchOn })).toHaveLength(3);
   });
 
   it("never shows the no-default-skills warning", async () => {
@@ -1052,5 +1056,261 @@ describe("Add repository: the review setup", () => {
     expect(await within(picker).findByText(message)).toBeInTheDocument();
     expect(within(picker).getByRole("button", { name: "Switch on acme/payments" })).toBeInTheDocument();
     expect(within(picker).queryByRole("link", { name: "Open acme/payments" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Add repository: several at once", () => {
+  const skill = (name: string, inDefaults = false) => ({ ...skillWritten, name, inDefaults });
+  const row = (project: string, state: "off" | "paused" | "on" = "off", ownerTeam = "") => ({
+    instance: "main",
+    project,
+    platform: "gitlab",
+    state,
+    ownerTeam,
+    config: false,
+  });
+  const page = (items: unknown[]) => ({ items, page: 1, hasMore: false, truncated: false, instanceOwner: "", builtInRulesOff: "" });
+  const lost = "The review bot can't reach this repository now.";
+  // created answers a Switch on with the repository the request named.
+  const created = (call: Call): Reply => ({
+    status: 201,
+    body: repoDetail({ ...repoPayments, project: (call.body as { project: string }).project }),
+  });
+  const projectOf = (call: Call) => (call.body as { project: string }).project;
+  // routes are an admin's, on instance main with the off rows group/a,
+  // group/b and group/c, and skill a the default.
+  const routes = ({
+    items = [row("group/a"), row("group/b"), row("group/c")],
+    skills = [skill("a", true), skill("b")],
+    post = created,
+  }: {
+    items?: unknown[];
+    skills?: unknown[];
+    post?: (call: Call) => Reply | Promise<Reply>;
+  } = {}) => ({
+    "GET /api/me": { body: operator },
+    "GET /api/admin/instances": { body: [instanceGitLab] },
+    "GET /api/teams": { body: [teamPayments, teamEmpty] },
+    "GET /api/skills": { body: skills },
+    "GET /api/built-in-rules": { body: [{ name: "r1", paths: ["r1/**"], rule: "Check r1." }] },
+    "GET /api/admin/instances/main/repositories?search=": { body: page(items) },
+    "POST /api/repositories": post,
+  });
+  // holdFirst answers the first Switch on only when release is called, and
+  // the others at once.
+  const holdFirst = () => {
+    let release: (() => void) | undefined;
+    let first = true;
+    const post = (call: Call): Reply | Promise<Reply> => {
+      if (!first) return created(call);
+      first = false;
+      return new Promise<Reply>((resolve) => {
+        release = () => resolve(created(call));
+      });
+    };
+    return { post, release: () => release?.() };
+  };
+  // open shows the page with instance main chosen and its list read.
+  const open = async () => {
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    await within(picker).findByRole("checkbox", { name: "Select group/a" });
+    return picker;
+  };
+  // setupOf is the Review setup card once the skills are read, opened.
+  const setupOf = async (picker: HTMLElement) => {
+    const setup = within(picker).getByRole("region", { name: "Review setup" });
+    await within(setup).findByRole("checkbox", { name: "Skill a", hidden: true });
+    const edit = within(setup).queryByRole("button", { name: "Edit" });
+    if (edit) await userEvent.click(edit);
+    return setup;
+  };
+  const barOf = (picker: HTMLElement) => within(picker).getByRole("group", { name: "Selected repositories" });
+  const tickRow = (picker: HTMLElement, project: string) => userEvent.click(within(picker).getByRole("checkbox", { name: `Select ${project}` }));
+  // press waits for the bar's button to be usable (the skills are read), then presses it.
+  const press = async (bar: HTMLElement, name: string) => {
+    const button = within(bar).getByRole("button", { name });
+    await vi.waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+  };
+
+  it("switches on the ticked rows one at a time with the setup at the press", async () => {
+    const hold = holdFirst();
+    const fake = fakeApi(routes({ post: hold.post }));
+    const picker = await open();
+    const setup = await setupOf(picker);
+    await userEvent.selectOptions(await within(picker).findByLabelText("Owner team"), "Payments");
+    const bar = barOf(picker);
+    expect(within(bar).getByText("0 selected")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Switch on 0" })).toBeDisabled();
+    await tickRow(picker, "group/a");
+    await tickRow(picker, "group/c");
+    expect(within(bar).getByText("2 selected")).toBeInTheDocument();
+    await press(bar, "Switch on 2");
+    await vi.waitFor(() => expect(fake.find("POST", "/api/repositories")).toHaveLength(1));
+    // A change to the setup or the owner team while it runs is not sent.
+    await userEvent.click(within(setup).getByRole("checkbox", { name: "Skill b" }));
+    await userEvent.selectOptions(within(picker).getByLabelText("Owner team"), "None");
+    hold.release();
+    await within(picker).findByRole("link", { name: "Open group/c" });
+    expect(fake.find("POST", "/api/repositories").map((c) => c.body)).toEqual([
+      { project: "group/a", instance: "main", ownerTeam: teamPayments.id },
+      { project: "group/c", instance: "main", ownerTeam: teamPayments.id },
+    ]);
+    expect(rowOf(picker, "group/a")).toHaveTextContent("Switched on · defaults · Open");
+    expect(rowOf(picker, "group/c")).toHaveTextContent("Switched on · defaults · Open");
+    expect(await within(bar).findByText("2 switched on")).toBeInTheDocument();
+    // The done rows have no checkbox; the one not ticked keeps its own.
+    expect(within(picker).queryByRole("checkbox", { name: "Select group/a" })).not.toBeInTheDocument();
+    expect(within(picker).queryByRole("checkbox", { name: "Select group/c" })).not.toBeInTheDocument();
+    expect(within(picker).getByRole("checkbox", { name: "Select group/b" })).not.toBeChecked();
+  });
+
+  it("keeps a failed row ticked with its error, and the button retries only it", async () => {
+    const fake = fakeApi(
+      routes({ post: (call) => (projectOf(call) === "group/b" ? { status: 404, body: { error: "not found" } } : created(call)) }),
+    );
+    const picker = await open();
+    const bar = barOf(picker);
+    await userEvent.click(within(bar).getByRole("checkbox", { name: "Select all shown" }));
+    await press(bar, "Switch on 3");
+    expect(await within(bar).findByText("2 switched on, 1 failed · 1 selected")).toBeInTheDocument();
+    const b = rowOf(picker, "group/b");
+    expect(within(b).getByText(lost)).toHaveClass("text-bad");
+    expect(within(b).getByRole("checkbox", { name: "Select group/b" })).toBeChecked();
+    expect(within(b).getByRole("button", { name: "Switch on group/b" })).toBeEnabled();
+    expect(within(picker).queryByText("not found")).not.toBeInTheDocument();
+    await press(bar, "Switch on 1");
+    expect(await within(bar).findByText("0 switched on, 1 failed · 1 selected")).toBeInTheDocument();
+    expect(fake.find("POST", "/api/repositories").map(projectOf)).toEqual(["group/a", "group/b", "group/c", "group/b"]);
+  });
+
+  it("says 0 switched on, 3 failed when every row fails", async () => {
+    fakeApi(routes({ post: () => ({ status: 502, body: { error: "could not ask GitLab" } }) }));
+    const picker = await open();
+    const bar = barOf(picker);
+    await userEvent.click(within(bar).getByRole("checkbox", { name: "Select all shown" }));
+    await press(bar, "Switch on 3");
+    expect(await within(bar).findByText("0 switched on, 3 failed · 3 selected")).toBeInTheDocument();
+    for (const project of ["group/a", "group/b", "group/c"]) {
+      const r = rowOf(picker, project);
+      expect(within(r).getByText("could not ask GitLab")).toBeInTheDocument();
+      expect(within(r).getByRole("checkbox", { name: `Select ${project}` })).toBeChecked();
+    }
+    expect(within(picker).queryByRole("link", { name: /^Open / })).not.toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Switch on 3" })).toBeEnabled();
+  });
+
+  it("Select all shown ticks only the rows that can be switched on", async () => {
+    fakeApi(routes({ items: [row("group/a"), row("group/on", "on", "Payments"), row("group/paused", "paused"), row("group/c")] }));
+    const picker = await open();
+    await showAll(picker);
+    await within(picker).findByText("group/on");
+    expect(within(picker).queryByRole("checkbox", { name: "Select group/on" })).not.toBeInTheDocument();
+    expect(within(picker).queryByRole("checkbox", { name: "Select group/paused" })).not.toBeInTheDocument();
+    const bar = barOf(picker);
+    const all = within(bar).getByRole("checkbox", { name: "Select all shown" });
+    await userEvent.click(all);
+    expect(all).toBeChecked();
+    expect(within(picker).getByRole("checkbox", { name: "Select group/a" })).toBeChecked();
+    expect(within(picker).getByRole("checkbox", { name: "Select group/c" })).toBeChecked();
+    expect(within(bar).getByText("2 selected")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Switch on 2" })).toBeInTheDocument();
+    await userEvent.click(all);
+    expect(within(bar).getByText("0 selected")).toBeInTheDocument();
+    expect(within(picker).getByRole("checkbox", { name: "Select group/a" })).not.toBeChecked();
+  });
+
+  it("is off with nothing selected, and with no skill ticked says why", async () => {
+    fakeApi(routes({ skills: [skill("a"), skill("b")] }));
+    const picker = await open();
+    const setup = await setupOf(picker);
+    const bar = barOf(picker);
+    expect(within(bar).getByText("Tick at least one skill in Review setup.")).toHaveClass("text-bad");
+    expect(within(bar).getByRole("button", { name: "Switch on 0" })).toBeDisabled();
+    await tickRow(picker, "group/a");
+    await tickRow(picker, "group/b");
+    const button = within(bar).getByRole("button", { name: "Switch on 2" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("title", "Tick at least one skill in Review setup.");
+    await userEvent.click(within(setup).getByRole("checkbox", { name: "Skill a" }));
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute("title");
+    expect(within(bar).queryByText("Tick at least one skill in Review setup.")).not.toBeInTheDocument();
+    // With the ticks gone it is off again.
+    await tickRow(picker, "group/a");
+    await tickRow(picker, "group/b");
+    expect(within(bar).getByRole("button", { name: "Switch on 0" })).toBeDisabled();
+  });
+
+  it("shows Waiting and Switching on…, and turns every row button off, while a group runs", async () => {
+    const hold = holdFirst();
+    fakeApi(routes({ post: hold.post }));
+    const picker = await open();
+    const bar = barOf(picker);
+    await tickRow(picker, "group/a");
+    await tickRow(picker, "group/b");
+    await press(bar, "Switch on 2");
+    expect(await within(bar).findByText("Switching on 1 of 2…")).toBeInTheDocument();
+    expect(within(rowOf(picker, "group/a")).getByText("Switching on…")).toBeInTheDocument();
+    expect(within(rowOf(picker, "group/b")).getByText("Waiting")).toBeInTheDocument();
+    expect(within(picker).queryByRole("button", { name: "Switch on group/a" })).not.toBeInTheDocument();
+    expect(within(picker).queryByRole("button", { name: "Switch on group/b" })).not.toBeInTheDocument();
+    expect(within(picker).getByRole("button", { name: "Switch on group/c" })).toBeDisabled();
+    expect(within(bar).getByRole("button", { name: "Switch on 2" })).toBeDisabled();
+    expect(within(picker).getByRole("checkbox", { name: "Select group/c" })).toBeDisabled();
+    hold.release();
+    expect(await within(bar).findByText("2 switched on")).toBeInTheDocument();
+    expect(rowOf(picker, "group/a")).toHaveTextContent("Switched on · defaults · Open");
+    expect(rowOf(picker, "group/b")).toHaveTextContent("Switched on · defaults · Open");
+    expect(within(picker).getByRole("button", { name: "Switch on group/c" })).toBeEnabled();
+    expect(within(picker).getByRole("checkbox", { name: "Select group/c" })).toBeEnabled();
+  });
+
+  it("a maintainer's bar says Onboard N and needs an owner team", async () => {
+    const second = { ...myTeams[1], id: 9, name: "Core", role: "maintainer" as const };
+    const fake = fakeApi({
+      ...routes(),
+      "GET /api/me": { body: maintainer },
+      "GET /api/repositories": { body: [repoWidgets] },
+      "GET /api/me/teams": { body: [myTeams[0], second, myTeams[1]] },
+      "GET /api/repositories/available?instance=main&search=": { body: page([row("group/a")]) },
+    });
+    const picker = await open();
+    await setupOf(picker);
+    const bar = barOf(picker);
+    await tickRow(picker, "group/a");
+    const button = within(bar).getByRole("button", { name: "Onboard 1" });
+    expect(button).toBeDisabled();
+    await userEvent.selectOptions(await within(picker).findByLabelText("Owner team"), "Core");
+    expect(button).toBeEnabled();
+    await userEvent.click(button);
+    await within(picker).findByRole("link", { name: "Open group/a" });
+    expect(fake.find("POST", "/api/repositories").map((c) => c.body)).toEqual([{ project: "group/a", instance: "main", ownerTeam: 9 }]);
+    expect(await within(bar).findByText("1 switched on")).toBeInTheDocument();
+  });
+
+  it("a new instance clears the selection, the row errors and the summary", async () => {
+    const extra = (project: string) => ({ ...row(project), instance: "extra" });
+    fakeApi({
+      ...routes({ post: (call) => (projectOf(call) === "group/b" ? { status: 404, body: { error: "not found" } } : created(call)) }),
+      "GET /api/admin/instances": { body: [instanceGitLab, instanceDashboardGitLab] },
+      "GET /api/admin/instances/extra/repositories?search=": { body: page([extra("group/a"), extra("group/b")]) },
+    });
+    const picker = await open();
+    await tickRow(picker, "group/a");
+    await tickRow(picker, "group/b");
+    await press(barOf(picker), "Switch on 2");
+    expect(await within(barOf(picker)).findByText("1 switched on, 1 failed · 1 selected")).toBeInTheDocument();
+    expect(within(rowOf(picker, "group/b")).getByText(lost)).toBeInTheDocument();
+    await userEvent.selectOptions(within(picker).getByLabelText("Instance"), "extra");
+    const a = await within(picker).findByRole("checkbox", { name: "Select group/a" });
+    expect(a).not.toBeChecked();
+    expect(within(picker).getByRole("checkbox", { name: "Select group/b" })).not.toBeChecked();
+    const bar = barOf(picker);
+    expect(within(bar).getByText("0 selected")).toBeInTheDocument();
+    expect(within(bar).queryByText(/switched on/)).not.toBeInTheDocument();
+    expect(within(picker).queryByText(lost)).not.toBeInTheDocument();
   });
 });
