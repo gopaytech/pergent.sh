@@ -913,6 +913,21 @@ describe("Add repository: the review setup", () => {
     expect(button).not.toHaveAttribute("title");
   });
 
+  it("turns Switch on off with the reason when the default skill is unticked, and on when ticked again", async () => {
+    fakeApi(routes());
+    const picker = await open();
+    const setup = await setupOf(picker);
+    await expand(setup);
+    const button = within(picker).getByRole("button", { name: "Switch on acme/payments" });
+    expect(button).toBeEnabled();
+    await tick(setup, "Skill a");
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("title", "Tick at least one skill in Review setup.");
+    await tick(setup, "Skill a");
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute("title");
+  });
+
   it("is folded with the default skills as chips when defaults exist", async () => {
     fakeApi(routes({ skills: [skill("a", true), skill("b", true), skill("c", true)] }));
     const picker = await open();

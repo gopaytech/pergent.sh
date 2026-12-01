@@ -194,6 +194,9 @@ function Picker() {
   // No skill ticked is a list the server refuses: Switch on waits for a tick.
   // A library that can't be read never sets it.
   const noSkills = library.isSuccess && (setup.skills ?? defaultSkills).length === 0;
+  // skillsWait is true while the library is read: a Switch on then would send no
+  // skills, so the button waits. A library that fails to read does not wait.
+  const skillsWait = library.isPending;
   const base = me.admin
     ? `/api/admin/instances/${encodeURIComponent(instance)}/repositories`
     : `/api/repositories/available?instance=${encodeURIComponent(instance)}`;
@@ -294,7 +297,7 @@ function Picker() {
         variant="outline"
         size="sm"
         aria-label={`${label} ${r.project}`}
-        disabled={act.isPending || (needsTeam && team === "") || (kind === "onboard" && noSkills)}
+        disabled={act.isPending || (needsTeam && team === "") || (kind === "onboard" && (noSkills || skillsWait))}
         title={kind === "onboard" && noSkills ? noSkillsText : undefined}
         onClick={() => act.mutate({ kind, instance, project: r.project, setup })}
       >
