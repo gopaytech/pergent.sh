@@ -1,5 +1,15 @@
 # ⬆️ Upgrading
 
+## Upgrading to 0.30.0
+
+**A new layout for the Add repository page.** See [Who sees what](concepts/dashboard.md#who-sees-what).
+
+- **No migration, no new config key and no API change.** Only the dashboard changes. Rolling back to 0.29.0 is safe.
+- **The page has 3 numbered cards:** **Where and who** (the instance and the owner team), **Review setup** (folded, it shows the skills and rules a **Switch on** would use as chips, with **Edit**), and **Pick repositories**.
+- **The list shows only the repositories that are off at first.** This **Off only** filter is the default for everyone. To see the repositories that are on or paused, choose **Show** `All`. A maintainer who wants to **Claim** a repository with no owner, or to **Resume** a paused one, must choose `All` first, because that repository is not off.
+- **The search runs as you type.** It reads the list again a moment after you stop typing, or at once when you press Enter. A line under the search counts the repositories read and how many are off.
+- **The default Job images do not change:** `jobs.image` is still `ghcr.io/gopaytech/pergent:v0.15.0` and `jobs.security_image` is still `ghcr.io/gopaytech/pergent-security:v0.15.0`.
+
 ## Upgrading to 0.29.0
 
 **Start scan and Add repository are pages.** See [The Start scan page](concepts/security-scan.md#the-start-scan-page).
