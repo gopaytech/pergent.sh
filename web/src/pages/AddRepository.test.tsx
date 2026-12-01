@@ -1268,6 +1268,24 @@ describe("Add repository: several at once", () => {
     expect(within(picker).getByRole("checkbox", { name: "Select group/c" })).toBeEnabled();
   });
 
+  it("stops the rest of the group when the page is left", async () => {
+    const hold = holdFirst();
+    const fake = fakeApi(routes({ post: hold.post }));
+    renderApp("/repos/add");
+    const picker = await screen.findByRole("region", { name: "Add repository" });
+    await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    await tickRow(picker, "group/a");
+    await tickRow(picker, "group/b");
+    await press(barOf(picker), "Switch on 2");
+    await vi.waitFor(() => expect(fake.find("POST", "/api/repositories")).toHaveLength(1));
+    // Leave for Repositories, then let the first answer come.
+    await userEvent.click(screen.getByRole("link", { name: "← Repositories" }));
+    await vi.waitFor(() => expect(location()).toHaveTextContent(/^\/repos$/));
+    await act(async () => hold.release());
+    await act(async () => new Promise<void>((r) => setTimeout(r, 50)));
+    expect(fake.find("POST", "/api/repositories").map(projectOf)).toEqual(["group/a"]);
+  });
+
   it("a maintainer's bar says Onboard N and needs an owner team", async () => {
     const second = { ...myTeams[1], id: 9, name: "Core", role: "maintainer" as const };
     const fake = fakeApi({

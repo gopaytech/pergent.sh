@@ -168,6 +168,13 @@ function Picker() {
   // run counts the groups started and the instance changes: a group that
   // runs on after the instance changed stops and leaves the page alone.
   const run = useRef(0);
+  // Leaving the page stops a group too, after the request in flight.
+  useEffect(() => {
+    const live = run;
+    return () => {
+      live.current++;
+    };
+  }, []);
   // A new instance also drops the last button's error, the ticks, the row
   // errors and the group.
   const pick = (name: string) => {
@@ -441,8 +448,8 @@ function Picker() {
       } catch (err) {
         failed++;
         if (run.current !== id) break;
-        const text = isStatus(err, 404) ? lostText : err instanceof Error ? err.message : String(err);
-        setRowError((old) => new Map(old).set(project, text));
+        const msg = isStatus(err, 404) ? lostText : err instanceof Error ? err.message : String(err);
+        setRowError((old) => new Map(old).set(project, msg));
       }
     }
     reread(owner);
