@@ -307,6 +307,15 @@ function Picker() {
       if (kind === "resume") return write<RepositoryDetailView>("PUT", paths.apiAdminRepo(inst, project), { enabled: true });
       return switchOn(inst, project, sent, team);
     },
+    // An old group error must not show next to the new result.
+    onMutate: ({ project }) => {
+      setRowError((old) => {
+        if (!old.has(project)) return old;
+        const next = new Map(old);
+        next.delete(project);
+        return next;
+      });
+    },
     // The page stays: the row says what happened and links to the
     // repository, under the path the server returned.
     onSuccess: (detail, { kind, instance: inst, project, setup: sent }) => {
@@ -407,6 +416,8 @@ function Picker() {
     r.state === "off" && !done.has(`${instance}/${r.project}`) && (me.admin || r.ownerTeam === "" || mine.has(r.ownerTeam));
   // picked are the ticked rows, in list order; pickable the rows shown that
   // can be ticked.
+  // A tick on a row that a search hides stays in selected, but it is not
+  // counted and not sent.
   const picked = items.filter((r) => selectable(r) && selected.has(r.project));
   const pickable = shown.filter(selectable);
   const allPicked = pickable.length > 0 && pickable.every((r) => selected.has(r.project));

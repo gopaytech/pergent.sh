@@ -1274,6 +1274,7 @@ describe("Add repository: several at once", () => {
     renderApp("/repos/add");
     const picker = await screen.findByRole("region", { name: "Add repository" });
     await userEvent.selectOptions(await within(picker).findByLabelText("Instance"), "main");
+    await within(picker).findByRole("checkbox", { name: "Select group/a" });
     await tickRow(picker, "group/a");
     await tickRow(picker, "group/b");
     await press(barOf(picker), "Switch on 2");
