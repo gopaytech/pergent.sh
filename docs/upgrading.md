@@ -1,5 +1,15 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+**A switch to turn security scans off for every repository.** See [The switch for all scans](concepts/security-scan.md#the-switch-for-all-scans).
+
+- **One migration:** `0058_security_scan_switch.sql` adds the column `repo_defaults.security_scans_enabled`. It runs at start.
+- **Scans stay on after the upgrade.** No stored value means on, so nothing changes until an admin turns the switch off.
+- **A new card on the admin Settings page,** **Security scans**, and a new route, `GET` and `PUT /api/admin/security-scans`.
+- **While the switch is off,** **Start scan** is refused with 409. Queued scans fail, and running scans finish.
+- **Rolling back is safe.** An older version ignores the new column. Scans start again there, even if the switch was off.
+
 ## Upgrading to 0.31.0
 
 **Add repository: a skills list, and Switch on for several repositories.** See [Who sees what](concepts/dashboard.md#who-sees-what).

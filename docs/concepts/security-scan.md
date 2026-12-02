@@ -257,6 +257,18 @@ An admin's **Remove** of the repository drops these settings and its scan model 
 
 Instance level: `security.max_running` (default 1, up to 20) keeps scans from taking the Job slots reviews need. See the [config reference](../reference/configuration.md).
 
+## The switch for all scans
+
+An admin can turn security scans off for every repository. The **Security scans** card is on the admin **Settings** page. Scans are on until an admin turns them off, so an upgrade keeps them on.
+
+While the switch is off:
+
+- **Start scan** is refused with 409 and the message `Security scans are disabled. Ask your administrator to enable them.` This includes **Continue** and a scan with a scope.
+- The Security tab shows the same message, and its **Start scan** button is off.
+- A scan that was queued when the switch went off fails with the same message. A scan that is running finishes.
+
+Turning the switch on lets people start scans again. Each change that really changes the value is in the audit log as `security_scans_disabled` or `security_scans_enabled`, with `queued_failed=<n>`, the number of queued scans that failed. Saving the same value writes no entry.
+
 ## Findings in reviews
 
 With **Use security findings in reviews** on, a review of the repository gets the **open** findings in the files the change touches, as data (`security-findings.md`), up to about 32 KiB. This is off by default.

@@ -1182,6 +1182,10 @@ export type SecretView = { set: boolean; updatedAt: string | null };
 // is what an admin set; "" means default is used.
 export type CommentFooterView = { note: string; default: string };
 
+// SecurityScansSwitchView says whether security scans can start. Off means
+// no repository can start one.
+export type SecurityScansSwitchView = { enabled: boolean };
+
 // DefaultsView is the settings a repository switched on in the browser gets
 // when it sets none (jobMemory "" is none).
 export type DefaultValues = {
