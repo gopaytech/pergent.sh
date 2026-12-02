@@ -53,9 +53,8 @@ describe("TeamModels", () => {
     renderApp("/teams/2?tab=models");
     const list = await screen.findByRole("region", { name: "Model list" });
     const review = await screen.findByRole("region", { name: "Review models" });
-    for (const box of [list, review]) {
-      expect(box).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used.");
-    }
+    expect(review).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used.");
+    expect(list).not.toHaveTextContent("Tried in order");
   });
 
   it("shows a viewer the entries and their states with no button that changes them", async () => {

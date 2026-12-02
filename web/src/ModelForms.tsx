@@ -284,7 +284,7 @@ export function AddModelForm<T extends { name: string }>({
       {teamsMayUse && (
         <Label className="font-normal">
           <Switch label="Teams may use it" checked={forTeams} onChange={setForTeams} />
-          <span>Teams may use it in their chains. Its key then pays for their reviews.</span>
+          <span>Teams may use it in their review models and security scan models. Its key then pays for their reviews.</span>
         </Label>
       )}
       {refusal !== "" && <ErrorBox error={new ApiError(0, refusal)} />}

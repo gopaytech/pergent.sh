@@ -833,7 +833,7 @@ function Models({ v }: { v: ModelsAdminView }) {
         <div hidden={!open}>
           <MarkBanner entries={v.models} />
           <div className={cardText}>
-            {modelHelp} Review models below are the default for every repository, unless its team or the repository has its own. A
+            Review models below are the default for every repository, unless its team or the repository has its own. A
             team may use only the models with teams may use on.
           </div>
           {!v.canSetDefault && (

@@ -36,7 +36,7 @@ export default function TeamModelsTab({ team }: { team: number }) {
         <CardHeader className="border-b py-4">
           <CardTitle>Model list</CardTitle>
           <CardDescription>
-            {modelHelp} The team's own models and keys. They run only for repositories this team owns, and only where a review list names them.
+            The team's own models and keys. They run only for repositories this team owns, and only where a review list names them.
           </CardDescription>
         </CardHeader>
         <MarkBanner entries={v.models} />

@@ -1452,10 +1452,12 @@ describe("AdminSettings review models", () => {
     fakeApi({ ...routes(operator), "GET /api/admin/chain": { body: chain } });
     await openSettings();
     const review = await screen.findByRole("region", { name: "Review models" });
-    expect(within(review).getByRole("button", { name: /^Review models/ })).toHaveTextContent("openai/gpt-5 → Claude Sonnet");
+    await vi.waitFor(() =>
+      expect(within(review).getByRole("button", { name: /^Review models/ })).toHaveTextContent("openai/gpt-5 → Claude Sonnet"),
+    );
     expect(review).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used.");
     const models = await screen.findByRole("region", { name: "Model list" });
-    expect(models).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used.");
+    expect(models).not.toHaveTextContent("Tried in order");
     for (const box of [review, models]) {
       expect(within(box).getByRole("heading", { level: 2 })).not.toHaveTextContent(/chain/i);
     }

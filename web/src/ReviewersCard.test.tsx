@@ -47,13 +47,15 @@ describe("ReviewersCard", () => {
   it("folds to the names of reviewer 1 and says whether multi review is on", async () => {
     fakeApi(routes());
     renderApp("/repos/main/acme/payments?tab=settings");
-    expect(await screen.findByRole("button", { name: /^Review models/ })).toHaveTextContent("qwen3.5 → Claude Sonnet · multi review off");
+    const head = await screen.findByRole("button", { name: /^Review models/ });
+    await vi.waitFor(() => expect(head).toHaveTextContent("qwen3.5 → Claude Sonnet · multi review off"));
   });
 
   it("folds to the number of reviewers and a judge with 2 or more", async () => {
     fakeApi(routes(two));
     renderApp("/repos/main/acme/payments?tab=settings");
-    expect(await screen.findByRole("button", { name: /^Review models/ })).toHaveTextContent("qwen3.5 → Claude Sonnet · 2 reviewers and a judge");
+    const head = await screen.findByRole("button", { name: /^Review models/ });
+    await vi.waitFor(() => expect(head).toHaveTextContent("qwen3.5 → Claude Sonnet · 2 reviewers and a judge"));
   });
 
   it("starts with the help line", async () => {
