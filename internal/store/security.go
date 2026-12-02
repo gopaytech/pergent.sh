@@ -273,9 +273,9 @@ func (s *Store) ClaimSecurityScan(ctx context.Context, limit int, now, deadline 
 // scan (its name, the hash of its result token, the new deadline, the
 // entry's name, provider and model, the token budget and the note) and, in
 // the same transaction, the entry on the scan's hidden run, as SetRunEntry
-// and SetRunModel write them on a review's run. Any other scan, and a running
-// scan someone asked to cancel, is ErrSecurityScanNotFound: a cancelled scan
-// never gets a Job.
+// and SetRunModel write them on a review's run. Any other scan, a running
+// scan someone asked to cancel, and any scan while the security scan switch is
+// off, is ErrSecurityScanNotFound: such a scan never gets a Job.
 func (s *Store) StartSecurityJob(ctx context.Context, id string, j SecurityJobStart) error {
 	if !fetchID.MatchString(id) {
 		return ErrSecurityScanNotFound
@@ -290,7 +290,9 @@ func (s *Store) StartSecurityJob(ctx context.Context, id string, j SecurityJobSt
 	var runID string
 	err = tx.QueryRow(ctx, `UPDATE security_scans SET job_name = $2, token_hash = $3, deadline = $4, provider = $5,
 			model = $6, entry_name = $7, token_budget = $8, continue_note = $9
-		WHERE id = $1::uuid AND state = 'running' AND cancel_requested_at IS NULL RETURNING run_id::text`,
+		WHERE id = $1::uuid AND state = 'running' AND cancel_requested_at IS NULL
+			AND COALESCE((SELECT security_scans_enabled FROM repo_defaults WHERE id = 1), true)
+		RETURNING run_id::text`,
 		id, j.JobName, j.TokenHash, j.Deadline, provider, model, cutText(j.Entry.Name), j.TokenBudget,
 		cutText(j.ContinueNote)).Scan(&runID)
 	if errors.Is(err, pgx.ErrNoRows) {

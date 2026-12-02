@@ -2457,7 +2457,9 @@ paths:
       description: |
         For anyone who can see the repository. The queued or running scan, the
         last scan that ended, the open findings' counts, and what Start scan
-        would run with. `startOff` says why Start scan is off. Every
+        would run with. `startOff` says why Start scan is off. When an admin turned security
+        scans off, it carries that message first, before the reason for no way
+        out. Every
         `/security` route is 404 when the install has no security scans. A
         repository whose own path ends in `/security` keeps its own routes.
       x-pergent-access: session
@@ -2652,8 +2654,9 @@ paths:
         scan is queued on the default branch's newest commit, read from the
         platform now. An admin's scan goes past the quotas and the admin
         limits, as an admin's Start review does, but not a team's own limit.
-        409 when scans are off (the Helm values give the scan Jobs no way
-        out), the repository is not switched on, a scan is queued or running
+        409 when an admin turned security scans off (`Security scans are
+        disabled. Ask your administrator to enable them.`), scans are off (the
+        Helm values give the scan Jobs no way out), the repository is not switched on, a scan is queued or running
         (`scan` is that scan), a quota or a limit stops every model of the
         chain, a team's own limit stops an admin, or the platform did not give
         the branch or its commit. The body is optional (an empty body is
@@ -9088,7 +9091,7 @@ components:
           description: The session is a maintainer or an admin, the repository is not paused, no scan is queued or running, and `startOff` is empty.
         startOff:
           type: string
-          description: Why Start scan is off ("" when it is on). Scans with no way out give the engine's text; a paused repository gives `the repository is paused`.
+          description: Why Start scan is off ("" when it is on). An admin who turned security scans off gives `Security scans are disabled. Ask your administrator to enable them.`, checked first. Scans with no way out give the engine's text; a paused repository gives `the repository is paused`.
         canManage:
           type: boolean
           description: The session may start, cancel, dismiss, restore and change the settings.

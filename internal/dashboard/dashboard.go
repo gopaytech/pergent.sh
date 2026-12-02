@@ -115,7 +115,7 @@ type Readiness interface {
 }
 
 // SecurityScans is the engine's side of the Security tab. RequestSecurityScan
-// refuses with security.ErrOff, ErrPaused, ErrNotOn, ErrBusy (with the active
+// refuses with security.ErrDisabled, ErrOff, ErrPaused, ErrNotOn, ErrBusy (with the active
 // scan), ErrQuota, a *security.TeamLimitError or a *security.RefusedError;
 // CancelSecurityScan with security.ErrEnded (with the scan) or
 // store.ErrSecurityScanNotFound. A start with a scope can also be refused

@@ -18,8 +18,8 @@ func (s *Store) SecurityScansEnabled(ctx context.Context) (bool, error) {
 }
 
 // SetSecurityScansEnabled turns security scans on or off for every
-// repository. changed is false when the switch already was on (NULL counts as
-// on); nothing is written then. Turning it off fails every queued scan with
+// repository. changed is false when the switch already had that value (NULL counts
+// as on); nothing is written then. Turning it off fails every queued scan with
 // reason and finished_at now, and failed is how many; running scans are left
 // to end. It is one transaction that holds the lock ClaimSecurityScan takes,
 // so a claim cannot run between the write and the failing.

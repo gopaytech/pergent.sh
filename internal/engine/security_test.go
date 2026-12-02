@@ -204,6 +204,16 @@ func TestSecurityStartDisabled(t *testing.T) {
 	if _, err := env.Engine.RequestSecurityScan(env.ctx, secAdmin(testProjectPath)); !errors.Is(err, security.ErrDisabled) {
 		t.Errorf("RequestSecurityScan = %v; want ErrDisabled", err)
 	}
+	// A scoped or Continue start is refused for the switch first, not for its scope.
+	for name, st := range map[string]security.Start{
+		"categories": {Instance: testInstance, Project: testProjectPath, Actor: "maya", Categories: []string{"injection"}},
+		"continue": {Instance: testInstance, Project: testProjectPath, Actor: "maya",
+			Mode: store.SecurityModeContinue, ContinueFrom: "00000000-0000-4000-8000-000000000001"},
+	} {
+		if _, err := env.Engine.RequestSecurityScan(env.ctx, st); !errors.Is(err, security.ErrDisabled) {
+			t.Errorf("%s start = %v; want ErrDisabled", name, err)
+		}
+	}
 	if active, err := env.Store.ActiveSecurityScan(env.ctx, testInstance, testProjectPath); err != nil || active != nil {
 		t.Errorf("active scan = %+v, %v; want none", active, err)
 	}

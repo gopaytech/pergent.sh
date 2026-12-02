@@ -517,11 +517,18 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	switch {
 	case errors.Is(err, store.ErrSecurityScanNotFound):
 		// Ended, or cancelled since the claim: a cancelled scan gets no Job.
-		if again, err := e.Store.SecurityScan(ctx, sc.ID); err == nil && again.State == store.SecurityRunning &&
-			again.CancelRequestedAt != nil {
-			log.Info("security scan: cancelled before its Job started")
-			e.endSecurityScan(ctx, again, store.SecurityPartial, reasonSecurityCancelled)
-			return
+		// An admin may also have switched scans off since the check above.
+		if again, err := e.Store.SecurityScan(ctx, sc.ID); err == nil && again.State == store.SecurityRunning {
+			if again.CancelRequestedAt != nil {
+				log.Info("security scan: cancelled before its Job started")
+				e.endSecurityScan(ctx, again, store.SecurityPartial, reasonSecurityCancelled)
+				return
+			}
+			if on, err := e.Store.SecurityScansEnabled(ctx); err == nil && !on {
+				log.Info("security scan: switched off before its Job started")
+				e.failSecurityScan(ctx, sc, security.ErrDisabled.Error())
+				return
+			}
 		}
 		log.Info("security scan: the scan ended before its Job started")
 		return
