@@ -1532,7 +1532,8 @@ describe("AdminSettings: no chain B", () => {
     const fake = fakeApi(routes(operator));
     await openSettings();
     const card = await screen.findByRole("region", { name: "Review models" });
-    expect(await within(card).findByText("Claude Sonnet")).toBeInTheDocument();
+    // The folded summary and the list both name it.
+    expect((await within(card).findAllByText("Claude Sonnet")).length).toBeGreaterThan(0);
     expect(document.body).not.toHaveTextContent(/\bchain B\b/i);
     expect(fake.calls.filter((c) => c.url.includes("panel-chain"))).toHaveLength(0);
   });

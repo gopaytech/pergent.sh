@@ -37,7 +37,7 @@ export default function ScanModelsCard({
   resetPath?: string;
   queryKey: unknown[];
   // invalidate lists the query keys to read again after a change: every
-  // page that shows a scan list.
+  // page that shows a scan list. queryKey itself is never read again.
   invalidate: unknown[][];
   plain?: boolean;
   // paused is a paused repository: nothing there is edited.
@@ -50,7 +50,9 @@ export default function ScanModelsCard({
   const [note, setNote] = useState("");
   const done = (next: ChainView, message: string) => {
     client.setQueryData(queryKey, next);
-    for (const k of invalidate) void client.invalidateQueries({ queryKey: k });
+    // The answer is this list's new state, so it is not read again.
+    const self = JSON.stringify(queryKey);
+    for (const k of invalidate) void client.invalidateQueries({ queryKey: k, predicate: (q) => JSON.stringify(q.queryKey) !== self });
     setEditing(false);
     setNote(message);
   };
