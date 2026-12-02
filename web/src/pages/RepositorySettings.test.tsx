@@ -177,7 +177,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     const box = await card();
     expect(await within(box).findByText("team Payments")).toBeInTheDocument();
     expect(names(box)).toEqual(["qwen3.5", "Claude Sonnet"]);
-    expect(within(box).queryByRole("button", { name: "Save chain" })).not.toBeInTheDocument();
+    expect(within(box).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(within(box).getByRole("button", { name: "Edit reviewer 1" })).toBeInTheDocument();
   });
 
@@ -195,7 +195,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     await userEvent.click(within(box).getByRole("button", { name: "Remove Claude Sonnet" }));
     await userEvent.selectOptions(within(box).getByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
     await userEvent.click(within(box).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(box).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     const [put] = fake.find("PUT", chainPath);
     expect(put.headers.get("X-CSRF-Token")).toBe("csrf-123");
     expect(put.body).toEqual({
@@ -233,7 +233,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     const box = await card();
     await edit(box);
     await userEvent.click(await within(box).findByRole("button", { name: "Move openai/gpt-5 up" }));
-    await userEvent.click(within(box).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", chainPath)[0].body).toEqual({
       entries: [
         { source: "global", id: "config" },
@@ -250,7 +250,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     expect(await within(box).findByText("An admin saved this list.")).toBeInTheDocument();
     await edit(box);
     expect(within(box).getByText("You can't keep this entry here. Remove it to save.")).toBeInTheDocument();
-    expect(within(box).getByRole("button", { name: "Save chain" })).toBeDisabled();
+    expect(within(box).getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
   it("shows a maintainer of another team the chain with no button that changes it", async () => {
@@ -310,7 +310,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("who is trusted, the token quota and the status settings"));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("The model chain stays as it is."));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("The review models and the security scan models stay as they are."));
     confirm.mockRestore();
   });
 });

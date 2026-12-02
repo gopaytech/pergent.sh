@@ -869,7 +869,7 @@ function Models({ v }: { v: ModelsAdminView }) {
       <ScanModelsCard
         path={paths.apiAdminSecurityChain()}
         queryKey={scanKey}
-        invalidate={[scanKey, ["security-chain"], ["team-security-chain"], ["security"]]}
+        invalidate={[scanKey, modelsKey, ["security-chain"], ["team-security-chain"], ["security"]]}
       />
     </>
   );

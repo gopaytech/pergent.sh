@@ -539,7 +539,7 @@ describe("RepositoryDetail", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }));
-    expect(confirm).toHaveBeenCalledWith("Put every setting of this repository back to its default? The model chain stays as it is.");
+    expect(confirm).toHaveBeenCalledWith("Put every setting of this repository back to its default? The review models and the security scan models stay as they are.");
     confirm.mockRestore();
   });
 

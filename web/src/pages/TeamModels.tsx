@@ -37,7 +37,7 @@ export default function TeamModelsTab({ team }: { team: number }) {
         <CardHeader className="border-b py-4">
           <CardTitle>Model list</CardTitle>
           <CardDescription>
-            The team's own models and keys. They run only for repositories this team owns, and only where a review list names them.
+            The team's own models and keys. They run only for repositories this team owns, and only where a review list or a security scan list names them.
           </CardDescription>
         </CardHeader>
         <MarkBanner entries={v.models} />
@@ -51,7 +51,7 @@ export default function TeamModelsTab({ team }: { team: number }) {
         plain
         path={paths.apiTeamSecurityChain(team)}
         queryKey={["team-security-chain", team]}
-        invalidate={[["team-security-chain", team], ["security-chain"], ["admin-security-chain"], ["security"]]}
+        invalidate={[["team-security-chain", team], ["team-models", team], ["security-chain"], ["admin-security-chain"], ["security"]]}
       />
       {v.canEdit && <AddTeamModel team={team} windowOff={v.windowOff} />}
     </>

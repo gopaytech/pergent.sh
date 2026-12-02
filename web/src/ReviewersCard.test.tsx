@@ -82,7 +82,7 @@ describe("ReviewersCard", () => {
     const r2 = await group(box, "Reviewer 2");
     await userEvent.selectOptions(within(r2).getByRole("combobox", { name: "Entry to add" }), `global:${entryOpus.id}`);
     await userEvent.click(within(r2).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(r2).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(r2).getByRole("button", { name: "Save" }));
     const [put] = fake.find("PUT", reviewersPath);
     expect(put.headers.get("X-CSRF-Token")).toBe("csrf-123");
     expect(put.body).toEqual({ reviewers: [[ref(entryOpus)]], judge: [ref(entryOpus)] });
@@ -100,7 +100,7 @@ describe("ReviewersCard", () => {
     const r3 = await group(box, "Reviewer 3");
     await userEvent.selectOptions(within(r3).getByRole("combobox", { name: "Entry to add" }), `global:${entrySonnet.id}`);
     await userEvent.click(within(r3).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(r3).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(r3).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", reviewersPath)[0].body).toEqual({ reviewers: [[ref(entryOpus)], [ref(entrySonnet)]], judge: [ref(entryOpus)] });
   });
 
@@ -145,7 +145,7 @@ describe("ReviewersCard", () => {
     const r2 = await group(box, "Reviewer 2");
     await userEvent.selectOptions(within(r2).getByRole("combobox", { name: "Entry to add" }), `global:${entrySonnet.id}`);
     await userEvent.click(within(r2).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(r2).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(r2).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", reviewersPath)[0].body).toEqual({
       reviewers: [[ref(entryOpus), ref(entrySonnet)]],
       judge: [ref(entryOpus)],
@@ -161,7 +161,7 @@ describe("ReviewersCard", () => {
     await userEvent.click(within(judge).getByRole("button", { name: `Remove ${entryOpus.name}` }));
     await userEvent.selectOptions(within(judge).getByRole("combobox", { name: "Entry to add" }), `team:${entryTeamQwen.id}`);
     await userEvent.click(within(judge).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(judge).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(judge).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", reviewersPath)[0].body).toEqual({ reviewers: [[ref(entryOpus)]], judge: [ref(entryTeamQwen)] });
   });
 
@@ -176,7 +176,7 @@ describe("ReviewersCard", () => {
     const r3 = await group(box, "Reviewer 3");
     await userEvent.selectOptions(within(r3).getByRole("combobox", { name: "Entry to add" }), `global:${entryOpus.id}`);
     await userEvent.click(within(r3).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(r3).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(r3).getByRole("button", { name: "Save" }));
     expect(await within(box).findByRole("alert")).toHaveTextContent("reviewer 3 starts with the same model as reviewer 2");
   });
 

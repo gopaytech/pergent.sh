@@ -1337,8 +1337,8 @@ export type ChainEntryView = {
 // owner team's, named by team, or the global one). readOnly is set when the
 // session may not change it; choices are then empty. savedByAdmin says an
 // admin saved it: a repository chain an admin saved may hold global entries
-// teams may not use. source "chain" is a scan chain with none of its own: it
-// shows the repository's model chain in effect.
+// teams may not use. source "chain" is a scan list with none of its own, none
+// from the team and none from the admin: it shows the review models in effect.
 export type ChainView = {
   scope: "global" | "team" | "repo";
   source: "repository" | "team" | "global" | "chain";

@@ -1479,7 +1479,7 @@ describe("AdminSettings review models", () => {
     const card = await screen.findByRole("region", { name: "Review models" });
     await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(card).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     const [put] = fake.find("PUT", "/api/admin/chain");
     expect(put.headers.get("X-CSRF-Token")).toBe("csrf-123");
     expect(put.body).toEqual({
@@ -1499,7 +1499,7 @@ describe("AdminSettings review models", () => {
     });
     await openSettings();
     const card = await screen.findByRole("region", { name: "Review models" });
-    await userEvent.click(await within(card).findByRole("button", { name: "Save chain" }));
+    await userEvent.click(await within(card).findByRole("button", { name: "Save" }));
     expect(await within(card).findByRole("alert")).toHaveTextContent("the chain has more than 5 entries");
   });
 
@@ -1617,11 +1617,11 @@ describe("AdminSettings folding", () => {
     expect(fake.find("PUT", "/api/admin/models/m-opus/limit")[0].body).toEqual({ monthlyTokens: 50000 });
   });
 
-  it("puts Save chain in the card's save bar", async () => {
+  it("puts Save in the card's save bar", async () => {
     fakeApi(routes(operator));
     await openSettings();
     const card = screen.getByRole("region", { name: "Review models" });
-    expect(inSaveBar(within(card).getByRole("button", { name: "Save chain" }))).toBe(true);
+    expect(inSaveBar(within(card).getByRole("button", { name: "Save" }))).toBe(true);
   });
 });
 
@@ -1650,7 +1650,7 @@ describe("AdminSettings security scan models", () => {
     await userEvent.click(within(card).getByRole("button", { name: "Edit scan models" }));
     await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(card).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security/chain")).toHaveLength(1));
     expect(fake.find("PUT", "/api/admin/security/chain")[0].body).toEqual({
       entries: [
@@ -1671,7 +1671,7 @@ describe("AdminSettings security scan models", () => {
     await userEvent.click(await within(card).findByRole("button", { name: "Edit scan models" }));
     await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "openai/gpt-5 (global)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(card).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security/chain")).toHaveLength(1));
     expect(fake.find("PUT", "/api/admin/security/chain")[0].body).toEqual({ entries: [{ source: "global", id: "config" }] });
   });

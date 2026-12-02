@@ -170,12 +170,14 @@ func stateOf(reason string) string {
 // shownChain is a chain to show: its scope and where its entries come from
 // (ChainView's), the resolver's view of it (in: the entries known, the
 // marks, the owner team and whether an admin saved it) and how many of its
-// first entries are the config file's.
+// first entries are the config file's. noFixed leaves ChainEntryView.Fixed
+// false for every entry: a scan list has no fixed entries.
 type shownChain struct {
 	scope, source string
 	team          string
 	in            chain.Input
 	fixed         int
+	noFixed       bool
 }
 
 // chainEntries reads the entries every chain view needs: every entry known
@@ -207,14 +209,14 @@ func (d *Dashboard) chainViewLimits(ctx context.Context, in *chain.Input, team i
 
 // entryView is ref as a chain shows it, at position pos (0 for a choice).
 // canClear says whether the session may clear a mark of it.
-func entryView(in chain.Input, ref store.EntryRef, pos int, teams map[int64]string, canClear func(store.EntryRef) bool) ChainEntryView {
+func entryView(in chain.Input, ref store.EntryRef, pos int, teams map[int64]string, canClear func(store.EntryRef) bool, noFixed bool) ChainEntryView {
 	v := ChainEntryView{Position: pos, Source: ref.Source, ID: ref.ID, State: stateOf(chain.EntryReason(in, ref))}
 	if m, ok := in.Entries[ref]; ok {
 		v.Name, v.Provider, v.Model = m.Name, m.LLM.Provider, m.LLM.Model
 		if m.TeamID != 0 {
 			v.Team = teams[m.TeamID]
 		}
-		v.Fixed = m.Source == instances.SourceConfig
+		v.Fixed = !noFixed && m.Source == instances.SourceConfig
 	}
 	if mk, ok := in.Marks[ref]; ok {
 		v.Class, v.Until, v.CanClear = mk.Class, mk.Until, canClear(ref)
@@ -228,10 +230,10 @@ func (d *Dashboard) chainView(c shownChain, choices []instances.Model, teams map
 	v := ChainView{Scope: c.scope, Source: c.source, Team: c.team, ReadOnly: choices == nil, SavedByAdmin: c.in.SavedByAdmin,
 		Entries: make([]ChainEntryView, 0, len(c.in.Refs)), Choices: []ChainEntryView{}}
 	for i, ref := range c.in.Refs {
-		v.Entries = append(v.Entries, entryView(c.in, ref, i+1, teams, canClear))
+		v.Entries = append(v.Entries, entryView(c.in, ref, i+1, teams, canClear, c.noFixed))
 	}
 	for _, m := range choices {
-		v.Choices = append(v.Choices, entryView(c.in, chain.RefOf(m), 0, teams, canClear))
+		v.Choices = append(v.Choices, entryView(c.in, chain.RefOf(m), 0, teams, canClear, c.noFixed))
 	}
 	return v
 }

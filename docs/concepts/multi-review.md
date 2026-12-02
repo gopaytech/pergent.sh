@@ -12,7 +12,7 @@ A multi review runs each review on 1 to 5 reviewers at the same time. Each revie
 | Reviewers 2 to 5 | Each has its own model chain. At most 5 reviewers in all. |
 | Judge | A model chain of its own. It checks the findings of every reviewer against the code. With 2 or more reviewers a judge is needed. |
 
-The **Reviewers** card is on the repository's Settings tab (for a viewer, on **Skills & instructions**). Anyone who can see a repository sees its reviewers. Nobody sees a key. Admins and maintainers of the owner team change them. The rights are the model chain's.
+The **Review models** card is on the repository's Settings tab (for a viewer, on **Skills & instructions**). Anyone who can see a repository sees its reviewers. Nobody sees a key. Admins and maintainers of the owner team change them. The rights are the model chain's.
 
 - **1 reviewer** is today's review. No judge runs, and nothing changes.
 - **Add a reviewer.** If the judge has no entry, it starts as the first entry of reviewer 2. You can change it.

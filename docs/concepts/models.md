@@ -18,7 +18,7 @@ There are 2 kinds of entries:
 
 | | Global entries | Team entries |
 | --- | --- | --- |
-| Where | **Models**, on the admin **Settings** page | The **Models** tab of the team's page under **Teams** (`/teams/<id>?tab=models`) |
+| Where | **Model list**, on the admin **Settings** page | The **Models** tab of the team's page under **Teams** (`/teams/<id>?tab=models`) |
 | Who adds, changes and removes them | Admins | Admins and the maintainers of the team |
 | Who sees them | Admins see the list. Others see an entry's name, provider and model in the chains they can see. | Every member of the team. A viewer sees no base URL. |
 | Chains that can name them | The global chain and any repository chain. A team chain only while **Teams may use it** is on. | The team's own chain, and the chains of the repositories the team owns |
@@ -76,7 +76,7 @@ Each backup needs its own `api_key_env`, in the Secret like the main key. See [C
 
 ## The global chain and the default
 
-Admins change the global chain on the admin **Settings** page, under **Global chain**. It holds global entries only.
+Admins change the global chain on the admin **Settings** page, under **Review models**. It holds global entries only.
 
 - Until an admin saves it, the global chain is the default entry alone, or the config file's entries when the file has an `llm:` block. The first entry added to the list becomes the default.
 - Saving the chain makes its first entry the default.
@@ -100,13 +100,15 @@ An admin ticks **owner** on a team's entry for a repository, or for a whole inst
 
 ### A team chain
 
-On the **Models** tab of the team's page, under **Team chain**. A maintainer of the team, or an admin, changes it. It can hold the team's own entries and the global entries teams may use, mixed, in any order.
+On the **Models** tab of the team's page, under **Review models**. A maintainer of the team, or an admin, changes it. It can hold the team's own entries and the global entries teams may use, mixed, in any order.
 
-A team with no chain of its own shows the global chain and says `This team has no chain of its own: its repositories use the global chain.` **Make a team chain** starts an empty one. Saving it with no entries goes back to the global chain.
+A team with no list of its own shows the default list and says `This team has no models of its own: its repositories use the default.` **Make a team list** starts an empty one. Saving it with no entries goes back to the default list.
+
+Security scans have their own lists, in the **Security scan models** card. It follows **Review models** on the admin **Settings** page, the team's **Models** tab and the repository's **Settings** tab. See [Security scans](security-scan.md).
 
 ### A repository's own chain
 
-On the repository's **Settings** tab, under **Model chain**. A viewer has no Settings tab and sees the same card, read-only, on **Skills & instructions**. The card shows the chain in effect and where it comes from. **Give it its own chain** starts from the chain in effect. **Inherit again** drops the repository's own chain, after a confirm.
+On the repository's **Settings** tab, under **Review models**, in the part **Reviewer 1**. A viewer has no Settings tab and sees the same card, read-only, on **Skills & instructions**. The card shows the chain in effect and where it comes from. **Edit** starts from the chain in effect. **Inherit again** drops the repository's own chain, after a confirm.
 
 | Who | May put in it |
 | --- | --- |
@@ -162,7 +164,7 @@ A mark is on the entry, so every chain that names it skips it.
 
 - A `quota` or `billing` mark ends after `fallback.quota_cooldown`. An `auth` mark ends when someone enters a new key for the entry.
 - **Clear mark** ends one now. An admin can clear any mark, and a maintainer of a team can clear the marks of the team's own entries.
-- While any entry has a mark, the admin **Models** list and the team's page show the banner `Reviews skip these entries until the mark ends or someone clears it.`, with each marked entry.
+- While any entry has a mark, the admin **Model list** and the team's page show the banner `Reviews skip these entries until the mark ends or someone clears it.`, with each marked entry.
 - Setting a mark is audited as `model_marked`, by `pergent`, with the detail `model=<name> class=<class>`. Clearing one is `model_mark_cleared`.
 - Prometheus shows marked entries as `pergent_model_entry_exhausted` ([Metrics](metrics.md)).
 
@@ -237,7 +239,7 @@ pergent.sh can't check this for you. A review that can't connect fails, and its 
 
 ## Reviewers 2 to 5 and the judge
 
-A repository's model chain is **reviewer 1**. Reviewers 2 to 5 and a judge are more chains, for [multi review](multi-review.md). It is experimental, and it needs pergent v0.12.0 or newer in `jobs.image`, the default. They are on the repository's **Reviewers** card and follow the same rights as the model chain.
+A repository's model chain is **reviewer 1**. Reviewers 2 to 5 and a judge are more chains, for [multi review](multi-review.md). It is experimental, and it needs pergent v0.12.0 or newer in `jobs.image`, the default. They are on the repository's **Review models** card and follow the same rights as the model chain.
 
 ## Rolling back
 

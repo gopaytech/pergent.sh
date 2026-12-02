@@ -82,7 +82,7 @@ describe("TeamModels", () => {
     const chain = await screen.findByRole("region", { name: "Review models" });
     expect(within(await within(chain).findByRole("list", { name: "Model chain" })).getAllByRole("listitem")).toHaveLength(2);
     expect(within(chain).getByText("qwen3.5")).toBeInTheDocument();
-    expect(within(chain).queryByRole("button", { name: "Save chain" })).not.toBeInTheDocument();
+    expect(within(chain).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
   });
 
   it("lets a maintainer add an entry with a write-only key, and forgets the key", async () => {
@@ -175,7 +175,7 @@ describe("TeamModels", () => {
     await userEvent.selectOptions(pick, "Claude Opus (global)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
     await userEvent.click(within(card).getByRole("button", { name: "Move Claude Opus up" }));
-    await userEvent.click(within(card).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     const [put] = fake.find("PUT", "/api/teams/2/chain");
     expect(put.headers.get("X-CSRF-Token")).toBe("csrf-maint");
     expect(put.body).toEqual({
@@ -196,12 +196,12 @@ describe("TeamModels", () => {
     const card = await screen.findByRole("region", { name: "Review models" });
     expect(await within(card).findByText("This team has no models of its own: its repositories use the default.")).toBeInTheDocument();
     expect(within(card).getByText("openai/gpt-5")).toBeInTheDocument();
-    expect(within(card).queryByRole("button", { name: "Save chain" })).not.toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     await userEvent.click(within(card).getByRole("button", { name: "Make a team list" }));
     expect(within(card).getByText("No entries.")).toBeInTheDocument();
     await userEvent.selectOptions(within(card).getByRole("combobox", { name: "Entry to add" }), "qwen3.5 (team Payments)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(card).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", "/api/teams/2/chain")[0].body).toEqual({ entries: [{ source: "team", id: "t-qwen" }] });
   });
 

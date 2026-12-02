@@ -179,7 +179,7 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
             view.role === "admin"
               ? ""
               : " The re-run caps stay as they are; only an admin of this repository resets them. So do the linked repositories, who is trusted, the token quota and the status settings.";
-          if (window.confirm(`Put every setting of this repository back to its default?${caps} The model chain stays as it is.`)) reset.mutate();
+          if (window.confirm(`Put every setting of this repository back to its default?${caps} The review models and the security scan models stay as they are.`)) reset.mutate();
         }}
       />
       {note && (

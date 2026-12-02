@@ -132,7 +132,7 @@ export default function ScanModelsCard({
             busy={busy}
             onSave={(entries) => save.mutate(entries)}
             onCancel={() => setEditing(false)}
-            onClear={(e) => clear.mutate(e)}
+            onClear={(e) => clear.mutate(e, { onSuccess: () => void client.invalidateQueries({ queryKey }) })}
           />
         </>
       )}

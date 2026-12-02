@@ -72,9 +72,9 @@ export default function ChainEditor({
   busy?: boolean;
   // label names the list: each chain of the Reviewers card has its own.
   label?: string;
-  // note is the caller's word on the last save, shown beside Save chain.
+  // note is the caller's word on the last save, shown beside Save.
   note?: string;
-  // onCancel, when given, puts a Cancel beside Save chain: for an editor
+  // onCancel, when given, puts a Cancel beside Save: for an editor
   // that was opened by a button, so it can be closed again.
   onCancel?: () => void;
   onSave: (entries: ChainRef[]) => void;
@@ -187,7 +187,7 @@ export default function ChainEditor({
               Add
             </Button>
           </div>
-          {tooLong && <div className="text-bad text-sm">A chain holds at most {maxChain} entries. Remove one to save.</div>}
+          {tooLong && <div className="text-bad text-sm">A list holds at most {maxChain} models. Remove one to save.</div>}
         </div>
       )}
       {!readOnly && (
@@ -208,7 +208,7 @@ export default function ChainEditor({
             disabled={!canSave}
             onClick={() => onSave(draft.filter((e) => !e.fixed).map((e) => ({ source: e.source, id: e.id })))}
           >
-            Save chain
+            Save
           </Button>
         </div>
       )}

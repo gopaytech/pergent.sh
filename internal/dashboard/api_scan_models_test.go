@@ -30,7 +30,17 @@ func TestAdminScanChainAPI(t *testing.T) {
 	if len(v.Choices) != 2 {
 		t.Errorf("choices = %+v, want the config entry and the dashboard one", v.Choices)
 	}
+	for _, ent := range append(append([]ChainEntryView{}, v.Entries...), v.Choices...) {
+		if ent.Fixed {
+			t.Errorf("entry %s is fixed in the admin scan view, want no fixed entry", ent.ID)
+		}
+	}
 	v = decode[ChainView](t, e.sendJSON(c, "PUT", adminScanChainURL, entryBody("global/config", "global/"+a.ID)), "PUT", http.StatusOK)
+	for _, ent := range v.Entries {
+		if ent.Fixed {
+			t.Errorf("saved entry %s is fixed, want none", ent.ID)
+		}
+	}
 	if v.Source != "global" || !slices.Equal(chainRefs(v), []string{"global/config", "global/" + a.ID}) {
 		t.Errorf("saved = %+v", v)
 	}

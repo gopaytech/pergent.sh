@@ -81,7 +81,7 @@ describe("ScanModelsCard on the team page", () => {
     await userEvent.click(await within(box).findByRole("button", { name: "Edit scan models" }));
     await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
     await userEvent.click(within(box).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(box).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", teamPath)).toHaveLength(1));
     expect(fake.find("PUT", teamPath)[0].body).toEqual({
       entries: [
@@ -150,7 +150,7 @@ describe("ScanModelsCard on the repository Settings tab", () => {
     await userEvent.click(await within(box).findByRole("button", { name: "Edit scan models" }));
     await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
     await userEvent.click(within(box).getByRole("button", { name: "Add" }));
-    await userEvent.click(within(box).getByRole("button", { name: "Save chain" }));
+    await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", scan)).toHaveLength(1));
     expect(fake.find("PUT", scan)[0].body).toEqual({
       entries: [

@@ -4201,7 +4201,6 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ChainView'}
         '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
     put:
@@ -4892,7 +4891,7 @@ paths:
       description: |
         Admins only. The list a scan uses when neither its repository nor its
         owner team has one: the saved list (`source` `global`), else the
-        global chain (`chain`). None is fixed.
+        global chain (`chain`). None is fixed. Anyone else gets 404.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -4903,14 +4902,14 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ChainView'}
         '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
     put:
       operationId: putAdminScanChain
       tags: [Instances and settings]
       summary: Save the admin's security scan list
       description: |
-        Admins only. Any global entry, the config file's too, at most 5. No
+        Admins only; anyone else gets 404. Any global entry, the config file's too, at most 5. No
         entries clears the list. Audited as `chain_changed`
         (`security scan global: <names>`, or `inherit` on a clear).
       x-pergent-access: admin
@@ -4931,6 +4930,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
   /api/admin/models/{id}/default:
     post:
@@ -8135,7 +8135,7 @@ components:
           description: The session may clear the mark.
         fixed:
           type: boolean
-          description: One of the config file's entries, which stay at the front of the global chain.
+          description: One of the config file's entries, which stay at the front of the global review list. It is only set there; no scan list has a fixed entry.
     ChainRequest:
       type: object
       required: [entries]

@@ -53,7 +53,7 @@ const (
 	msgFixedNotRestored    = "a fixed finding can't be restored"
 	msgBadSecuritySettings = `the body must be {"maxSteps", "subagentMaxSteps", "timeoutSeconds", "findingsInReviews"}: numbers, true or false, or null for the default`
 	msgBadSecurityTimeout  = "the scan timeout must be from 600 to 21600 seconds (10 minutes to 6 hours)"
-	msgEmptyScanChain      = "a scan chain needs an entry: reset it to use the repository's model chain"
+	msgEmptyScanChain      = "a scan list needs an entry: press Clear to use the team's or the admin's scan models, or the review models"
 	msgNeedsRoleSecurity   = msgNeedsRoleReview
 	msgBadScanListState    = "state must be queued, running, complete, partial or failed"
 )
@@ -989,23 +989,29 @@ func (d *Dashboard) scanShown(ctx context.Context, repo settings.Effective) (c s
 	if err != nil {
 		return shownChain{}, 0, err
 	}
-	c.scope = store.ScopeRepo
+	c.scope, c.noFixed = store.ScopeRepo, true
+	// The scan reads a team's or the admin's list in its own scope
+	// (chain.LoadScan), so the entries show the state the scan sees.
+	var inScope string
 	switch level {
 	case chain.ScanLevelRepo:
 		c.source, c.team = "repository", ""
+		inScope = store.ScopeRepo
 	case chain.ScanLevelTeam:
 		teams, err := d.teamNames(ctx)
 		if err != nil {
 			return shownChain{}, 0, err
 		}
 		c.source, c.team = store.ScopeTeam, teams[owner]
+		inScope = store.ScopeTeam
 	case chain.ScanLevelGlobal:
 		c.source, c.team = store.ScopeGlobal, ""
+		inScope = store.ScopeGlobal
 	default:
 		c.source = sourceRepositoryChain
 		return c, owner, nil
 	}
-	c.in.Scope, c.in.Refs, c.in.SavedByAdmin = store.ScopeRepo, list.Entries, list.SavedByAdmin
+	c.in.Scope, c.in.Refs, c.in.SavedByAdmin = inScope, list.Entries, list.SavedByAdmin
 	c.fixed = 0
 	return c, owner, nil
 }
@@ -1094,8 +1100,8 @@ func (d *Dashboard) putScanChain(w http.ResponseWriter, r *http.Request, se Sess
 	d.writeScanChain(w, r, se, repo)
 }
 
-// resetScanChain drops the repository's own scan chain: its scans use its
-// model chain again. Who may is who may save it.
+// resetScanChain drops the repository's own scan list: its scans use the
+// team's scan list, then the admin's, then the review models. Who may is who may save it.
 func (d *Dashboard) resetScanChain(w http.ResponseWriter, r *http.Request, se Session, repo settings.Effective) {
 	ctx := r.Context()
 	if _, ok := d.scanChainChoices(w, r, se, repo); !ok {

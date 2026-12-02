@@ -44,7 +44,7 @@ func (d *Dashboard) globalScanShown(ctx context.Context) (shownChain, error) {
 	}
 	if !ok {
 		c, err := d.globalShown(ctx)
-		c.source = sourceRepositoryChain
+		c.source, c.noFixed = sourceRepositoryChain, true
 		return c, err
 	}
 	in, err := d.chainEntries(ctx)
@@ -52,7 +52,7 @@ func (d *Dashboard) globalScanShown(ctx context.Context) (shownChain, error) {
 		return shownChain{}, err
 	}
 	in.Scope, in.Refs, in.SavedByAdmin = store.ScopeGlobal, own.Entries, true
-	return shownChain{scope: store.ScopeGlobal, source: store.ScopeGlobal, in: in}, nil
+	return shownChain{scope: store.ScopeGlobal, source: store.ScopeGlobal, in: in, noFixed: true}, nil
 }
 
 // teamScanShown is team t's scan list: its own (source "team"), else the
@@ -69,7 +69,7 @@ func (d *Dashboard) teamScanShown(ctx context.Context, t store.Team) (shownChain
 			return shownChain{}, err
 		}
 		in.Scope, in.Refs, in.OwnerTeam, in.SavedByAdmin = store.ScopeTeam, own.Entries, t.ID, own.SavedByAdmin
-		return shownChain{scope: store.ScopeTeam, source: store.ScopeTeam, team: t.Name, in: in}, nil
+		return shownChain{scope: store.ScopeTeam, source: store.ScopeTeam, team: t.Name, in: in, noFixed: true}, nil
 	}
 	_, ok, err = d.ownScanList(ctx, store.ScopeGlobal, 0)
 	if err != nil {
@@ -78,10 +78,11 @@ func (d *Dashboard) teamScanShown(ctx context.Context, t store.Team) (shownChain
 	if ok {
 		c, err := d.globalScanShown(ctx)
 		c.scope = store.ScopeTeam
+		c.noFixed = true
 		return c, err
 	}
 	c, err := d.teamShown(ctx, t)
-	c.source = sourceRepositoryChain
+	c.source, c.noFixed = sourceRepositoryChain, true
 	return c, err
 }
 
