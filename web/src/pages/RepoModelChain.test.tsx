@@ -18,11 +18,11 @@ const routes = {
   [`GET ${payments}/reviewers`]: { body: reviewersNone },
 };
 
-describe("RepoModelChain: one Reviewers card", () => {
-  it("puts the model chain in the Reviewers card as reviewer 1, with no other chain card", async () => {
+describe("RepoModelChain: one Review models card", () => {
+  it("puts the model chain in the Review models card as reviewer 1, with no other chain card", async () => {
     const fake = fakeApi(routes);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    const box = await screen.findByRole("region", { name: "Reviewers" });
+    const box = await screen.findByRole("region", { name: "Review models" });
     const one = await within(box).findByRole("group", { name: "Reviewer 1" });
     expect(await within(one).findByText("qwen3.5")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Model chain" })).not.toBeInTheDocument();

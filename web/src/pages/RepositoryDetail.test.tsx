@@ -1471,7 +1471,7 @@ describe("RepositoryDetail while paused, and Remove", () => {
       "GET /api/repositories/main/acme/tools": { body: repoDetail(repoToolsPaused, "maintainer") },
     });
     expect(await screen.findByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByRole("region", { name: "Reviewers" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Review models" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Remove repository" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove repository" })).not.toBeInTheDocument();
   });

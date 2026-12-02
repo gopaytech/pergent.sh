@@ -153,8 +153,8 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     [`GET ${chainPath}`]: { body: chain },
     [`GET ${payments}/reviewers`]: { body: reviewersNone },
   });
-  // card is reviewer 1 in the Reviewers card.
-  const card = async () => within(await screen.findByRole("region", { name: "Reviewers" })).findByRole("group", { name: "Reviewer 1" });
+  // card is reviewer 1 in the Review models card.
+  const card = async () => within(await screen.findByRole("region", { name: "Review models" })).findByRole("group", { name: "Reviewer 1" });
   // edit opens reviewer 1's editor.
   const edit = async (box: HTMLElement) => userEvent.click(await within(box).findByRole("button", { name: "Edit reviewer 1" }));
   const names = (box: HTMLElement) =>
@@ -175,7 +175,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     fakeApi(routes(repoDetail(repoPayments)));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("Inherited from the chain of its owner team, Payments.")).toBeInTheDocument();
+    expect(await within(box).findByText("team Payments")).toBeInTheDocument();
     expect(names(box)).toEqual(["qwen3.5", "Claude Sonnet"]);
     expect(within(box).queryByRole("button", { name: "Save chain" })).not.toBeInTheDocument();
     expect(within(box).getByRole("button", { name: "Edit reviewer 1" })).toBeInTheDocument();
@@ -184,7 +184,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
   it("says when the repository inherits the global chain", async () => {
     fakeApi(routes(repoDetail(repoPayments), ssoAdmin, { ...chainRepoInherit, source: "global", team: "" }));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    expect(await within(await card()).findByText("Inherited from the global chain.")).toBeInTheDocument();
+    expect(await within(await card()).findByText("default")).toBeInTheDocument();
   });
 
   it("gives the repository its own chain, starting from the one in effect, with a PUT of the entries", async () => {
@@ -204,7 +204,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
         { source: "global", id: "m-opus" },
       ],
     });
-    expect(await within(box).findByText("This repository has its own chain.")).toBeInTheDocument();
+    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
   });
 
   it("puts a repository's own chain back to inherit with a POST, after a confirmation", async () => {
@@ -216,13 +216,13 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("This repository has its own chain.")).toBeInTheDocument();
+    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
     await edit(box);
     await userEvent.click(within(box).getByRole("button", { name: "Inherit again" }));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("owner team's chain, or the global chain"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("owner team's models, or the default"));
     const [post] = fake.find("POST", `${chainPath}/reset`);
     expect(post.headers.get("X-CSRF-Token")).toBe("csrf-123");
-    expect(await within(box).findByText("Inherited from the chain of its owner team, Payments.")).toBeInTheDocument();
+    expect(await within(box).findByText("team Payments")).toBeInTheDocument();
   });
 
   it("keeps a config file's entry movable in a repository's chain, and sends it", async () => {
@@ -247,7 +247,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     fakeApi(routes(repoDetail(repoPayments, "maintainer"), viewer, chain));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("An admin saved this chain.")).toBeInTheDocument();
+    expect(await within(box).findByText("An admin saved this list.")).toBeInTheDocument();
     await edit(box);
     expect(within(box).getByText("You can't keep this entry here. Remove it to save.")).toBeInTheDocument();
     expect(within(box).getByRole("button", { name: "Save chain" })).toBeDisabled();
@@ -261,11 +261,11 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("This repository has its own chain.")).toBeInTheDocument();
+    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
     // The only button is the card's fold.
     const changes = (el: HTMLElement) => within(el).queryAllByRole("button").filter((b) => !b.hasAttribute("data-fold"));
     expect(changes(box)).toHaveLength(0);
-    const reviewers = screen.getByRole("region", { name: "Reviewers" });
+    const reviewers = screen.getByRole("region", { name: "Review models" });
     expect(await within(reviewers).findByText("Only admins and maintainers of the repository's owner team change its reviewers.")).toBeInTheDocument();
     expect(changes(reviewers)).toHaveLength(0);
   });
@@ -276,7 +276,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     });
     renderApp("/repos/main/acme/payments?tab=inputs");
     const box = await card();
-    expect(await within(box).findByText("Inherited from the chain of its owner team, Payments.")).toBeInTheDocument();
+    expect(await within(box).findByText("team Payments")).toBeInTheDocument();
     expect(names(box)).toEqual(["qwen3.5", "Claude Sonnet"]);
     expect(within(box).queryByRole("button")).not.toBeInTheDocument();
   });
@@ -469,7 +469,7 @@ describe("RepositorySettings: folded cards", () => {
     expect(fold("CI jobs")).toHaveTextContent("none chosen");
     expect(fold("Built-in rules")).toHaveTextContent("none enabled");
     expect(fold("Review Job")).toHaveTextContent(/timeout \d+s · \d+ steps/);
-    expect(await screen.findByRole("button", { name: /^Reviewers/ })).toHaveAttribute("aria-expanded", "false");
+    expect(await screen.findByRole("button", { name: /^Review models/ })).toHaveAttribute("aria-expanded", "false");
     // A folded card's fields are hidden until it is opened.
     expect(screen.queryByRole("textbox", { name: "Max steps" })).not.toBeInTheDocument();
     await userEvent.click(fold("Review Job"));

@@ -5,13 +5,10 @@ import { Button } from "@/components/ui/button";
 
 import { paths, type ChainEntryView, type ChainRef, type ChainView } from "../api";
 import ChainEditor from "../ChainEditor";
+import { sourceBadge } from "../modelSummary";
 import { useWrite } from "../layout/write";
 import ReviewersCard, { repoChainQuery, useClearMark } from "../ReviewersCard";
 import { ErrorBox, Loading } from "../ui";
-
-// inheritText says where an inherited chain comes from.
-const inheritText = (c: ChainView) =>
-  c.source === "team" ? `Inherited from the chain of its owner team, ${c.team}.` : "Inherited from the global chain.";
 
 // RepoModelChain is a repository's Reviewers card. Reviewer 1 is its model
 // chain: the entries its reviews try in order. It inherits its owner team's
@@ -52,7 +49,7 @@ function ReviewerOne({ instance, project }: { instance: string; project: string 
   const reset = useMutation({
     mutationFn: () => write<ChainView>("POST", paths.apiRepoChainReset(instance, project), {}),
     onMutate: () => setNote(""),
-    onSuccess: (next) => done(next, "It inherits its chain again."),
+    onSuccess: (next) => done(next, "It inherits its models again."),
   });
   const clear = useClearMark();
   const busy = save.isPending || reset.isPending;
@@ -90,7 +87,7 @@ function ReviewerOne({ instance, project }: { instance: string; project: string 
           onSave={(entries) => save.mutate(entries)}
           onCancel={() => setEditing(false)}
           onReset={() => {
-            if (window.confirm("Drop this repository's own chain? Its reviews then use its owner team's chain, or the global chain.")) {
+            if (window.confirm("Drop this repository's own models? Its reviews then use its owner team's models, or the default.")) {
               reset.mutate();
             }
           }}
@@ -144,8 +141,8 @@ function ChainBody({
   const editing = !chain.readOnly && asked;
   return (
     <>
-      <div className="text-muted-foreground px-4 pb-3 text-sm">{own ? "This repository has its own chain." : inheritText(chain)}</div>
-      {own && chain.savedByAdmin && <div className="text-muted-foreground px-4 pb-3 text-sm">An admin saved this chain.</div>}
+      <div className="text-muted-foreground px-4 pb-3 text-sm">{sourceBadge(chain)}</div>
+      {own && chain.savedByAdmin && <div className="text-muted-foreground px-4 pb-3 text-sm">An admin saved this list.</div>}
       <ChainEditor
         // A new answer from the server, or the start of an edit, starts the editor again.
         key={`${JSON.stringify(chain)}:${editing}`}

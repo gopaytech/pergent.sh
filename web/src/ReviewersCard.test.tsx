@@ -34,7 +34,7 @@ const routes = (reviewers: ReviewersView = reviewersNone, me = ssoAdmin) => ({
   [`GET ${payments}/chain`]: { body: chainRepoInherit },
   [`GET ${reviewersPath}`]: { body: reviewers },
 });
-const card = () => screen.findByRole("region", { name: "Reviewers" });
+const card = () => screen.findByRole("region", { name: "Review models" });
 const group = (box: HTMLElement, name: string) => within(box).findByRole("group", { name });
 const ref = (e: { source: string; id: string }) => ({ source: e.source, id: e.id });
 
@@ -44,12 +44,30 @@ const two = reviewersWith([[entryOpus]], [entryOpus]);
 const four = reviewersWith([[entryOpus], [entrySonnet], [entryConfig, entryOpus]], [entryOpus]);
 
 describe("ReviewersCard", () => {
+  it("folds to the names of reviewer 1 and says whether multi review is on", async () => {
+    fakeApi(routes());
+    renderApp("/repos/main/acme/payments?tab=settings");
+    expect(await screen.findByRole("button", { name: /^Review models/ })).toHaveTextContent("qwen3.5 → Claude Sonnet · multi review off");
+  });
+
+  it("folds to the number of reviewers and a judge with 2 or more", async () => {
+    fakeApi(routes(two));
+    renderApp("/repos/main/acme/payments?tab=settings");
+    expect(await screen.findByRole("button", { name: /^Review models/ })).toHaveTextContent("qwen3.5 → Claude Sonnet · 2 reviewers and a judge");
+  });
+
+  it("starts with the help line", async () => {
+    fakeApi(routes());
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    expect(await card()).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used.");
+  });
+
   it("shows reviewer 1 as the chain in effect, and no judge and no cost with 1 reviewer", async () => {
     fakeApi(routes());
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
     const one = await group(box, "Reviewer 1");
-    expect(await within(one).findByText("Inherited from the chain of its owner team, Payments.")).toBeInTheDocument();
+    expect(await within(one).findByText("team Payments")).toBeInTheDocument();
     expect(within(box).queryByRole("group", { name: "Judge" })).not.toBeInTheDocument();
     expect(box).not.toHaveTextContent(/times the cost/);
   });

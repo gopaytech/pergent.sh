@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 
 import { api, paths, type ChainEntryView, type ChainRef, type ChainView, type TeamModelsView, type TeamModelView } from "../api";
 import ChainEditor from "../ChainEditor";
+import { modelHelp } from "../modelSummary";
 import { useWrite } from "../layout/write";
 import MarkBanner, { markText } from "../MarkBanner";
 import { AddModelForm, EditModelForm, windowText } from "../ModelForms";
@@ -31,11 +32,11 @@ export default function TeamModelsTab({ team }: { team: number }) {
   const v = models.data;
   return (
     <>
-      <Card role="region" aria-label="Models" className="gap-0 py-0">
+      <Card role="region" aria-label="Model list" className="gap-0 py-0">
         <CardHeader className="border-b py-4">
-          <CardTitle>Models</CardTitle>
+          <CardTitle>Model list</CardTitle>
           <CardDescription>
-            The team's own models and keys. They run only for repositories this team owns, and only where a chain names them.
+            {modelHelp} The team's own models and keys. They run only for repositories this team owns, and only where a review list names them.
           </CardDescription>
         </CardHeader>
         <MarkBanner entries={v.models} />
@@ -75,7 +76,7 @@ function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamMo
   const remove = useMutation({ mutationFn: () => write<void>("DELETE", paths.apiTeamModel(team, m.id)), onSuccess: changed });
   const clear = useMutation({ mutationFn: () => write<void>("DELETE", paths.apiTeamModelMark(team, m.id)), onSuccess: changed });
   const confirmRemove = () => {
-    const chains = m.usedIn.length > 0 ? `, and it is taken out of these chains: ${m.usedIn.join(", ")}` : "";
+    const chains = m.usedIn.length > 0 ? `, and it is taken out of these lists: ${m.usedIn.join(", ")}` : "";
     if (window.confirm(`Remove ${m.name}? Its key is deleted${chains}.`)) remove.mutate();
   };
   return (
@@ -91,7 +92,7 @@ function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamMo
       )}
       {m.baseURL && <div className={muted}>Base URL {m.baseURL}</div>}
       <div className={muted}>Key {secretText(m.key)}</div>
-      {m.usedIn.length > 0 && <div className={muted}>In chains: {m.usedIn.join(", ")}</div>}
+      {m.usedIn.length > 0 && <div className={muted}>Used in: {m.usedIn.join(", ")}</div>}
       {m.mark?.live && (
         <div className="flex items-center gap-3">
           <span className="text-warn min-w-0 grow text-xs">Marked: {markText(m.mark)}</span>
@@ -152,12 +153,11 @@ function TeamChain({ team }: { team: number }) {
   });
   const own = chain.data?.source === "team";
   return (
-    <Card role="region" aria-label="Team chain" className="gap-0 py-0">
+    <Card role="region" aria-label="Review models" className="gap-0 py-0">
       <CardHeader className="border-b py-4">
-        <CardTitle>Team chain</CardTitle>
+        <CardTitle>Review models</CardTitle>
         <CardDescription>
-          Reviews of the repositories this team owns try these entries in order, unless a repository has its own chain. When the
-          provider says an entry is out of quota or credit, or rejects its key, the review starts again on the next one.
+          {modelHelp} They are used for the repositories this team owns, unless a repository has its own.
         </CardDescription>
       </CardHeader>
       {chain.isPending && <Loading />}
@@ -168,14 +168,14 @@ function TeamChain({ team }: { team: number }) {
       )}
       {chain.isSuccess && !own && (
         <>
-          <div className={cn(pad, "text-muted-foreground text-sm")}>This team has no chain of its own: its repositories use the global chain.</div>
+          <div className={cn(pad, "text-muted-foreground text-sm")}>This team has no models of its own: its repositories use the default.</div>
           {!starting && (
             <>
               <ChainEditor key={JSON.stringify(chain.data)} value={chain.data} choices={[]} readOnly onSave={() => {}} onClear={(e) => clear.mutate(e)} />
               {!chain.data.readOnly && (
                 <div className={pad}>
                   <Button type="button" variant="outline" size="sm" onClick={() => setStarting(true)}>
-                    Make a team chain
+                    Make a team list
                   </Button>
                 </div>
               )}
@@ -196,7 +196,7 @@ function TeamChain({ team }: { team: number }) {
       )}
       {chain.isSuccess && own && (
         <>
-          {!chain.data.readOnly && <div className={cn(pad, "text-muted-foreground text-sm")}>Save it with no entries to use the global chain again.</div>}
+          {!chain.data.readOnly && <div className={cn(pad, "text-muted-foreground text-sm")}>Save it with no entries to use the default again.</div>}
           <ChainEditor
             // A new answer from the server starts the editor again from it.
             key={JSON.stringify(chain.data)}
