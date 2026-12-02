@@ -4,7 +4,7 @@
 
 **Goal:** Scan model lists at the admin, team and repository level, with the same 2 cards (Review models, Security scan models) on all 3 pages.
 
-**Architecture:** `security_scan_chains` gets the `global` and `team` scopes. `chain.ScanList` walks repository → owner team → admin and `LoadScan` falls back to the review chain when no level has a list. The dashboard adds admin and team routes beside the existing repository route, and the web shows one shared scan card on each page.
+**Architecture:** `security_scan_chains` gets the `global` and `team` scopes. `chain.ScanList` walks repository, then owner team, then admin and `LoadScan` falls back to the review chain when no level has a list. The dashboard adds admin and team routes beside the existing repository route, and the web shows one shared scan card on each page.
 
 **Tech Stack:** Go (pgx, PostgreSQL migrations), React 18 + TanStack Query, Vitest.
 
@@ -16,7 +16,7 @@
 - Card help line, every model card: `Tried in order. If one fails or hits its limit, the next one is used.` The scan card adds: ` A scan uses only the first usable one.`
 - Badges: `overridden here` (repository's own), `team <name>`, `default` (the admin's), `same as review models`.
 - Folded summary: the entry names in order joined by ` → `; `No models` when empty.
-- Order a scan uses: repository scan list → owner team scan list → admin scan list → the review chain in effect (today's `chain.Load`). A list saved with no entries counts as none.
+- Order a scan uses: repository scan list, then owner team scan list, then admin scan list, then the review chain in effect (today's `chain.Load`). A list saved with no entries counts as none.
 - A level whose list has entries wins even when no entry can run; the scan fails and never tries the next level.
 - Failure messages, exactly:
   - `No usable model in the security scan models of this repository. Check their keys and limits.`
@@ -102,7 +102,7 @@ Expected: no output.
 
 - [ ] **Step 1: Write the failing tests**
 
-`TestNoModelMessage` (pure, table): `("repo","")`, `("team","payments")`, `("global","")`, `("review","")` → the 4 exact strings.
+`TestNoModelMessage` (pure, table): `("repo","")`, `("team","payments")`, `("global","")`, `("review","")` give the 4 exact strings, in that order.
 
 `TestSecurityNoModelNamesList` (engine, DB): a team scan list whose only entry has no key; the claimed scan fails with `No usable model in the security scan models of team <the test team's name>. Check their keys and limits.`
 
@@ -133,17 +133,17 @@ Run: `go test ./internal/security/ -run '^TestNoModelMessage$' && go vet ./inter
 **Interfaces:**
 - Consumes: `chain.ScanList`, the level constants (Task 1).
 - Produces (all answer `ChainView`):
-  - `func (d *Dashboard) globalScanShown(ctx) (shownChain, error)`: own list → `source` `global`; else `globalShown` with `source` `chain`.
-  - `func (d *Dashboard) teamScanShown(ctx, t store.Team) (shownChain, error)`: own → `team`; else the admin list → `global`; else `teamShown` with `source` `chain`.
-  - `scanShown` (repository) now: own → `repository`; owner team → `team` (name in `team`); admin → `global`; else today's `chain`.
+  - `func (d *Dashboard) globalScanShown(ctx) (shownChain, error)`: its own list gives `source` `global`; else `globalShown` with `source` `chain`.
+  - `func (d *Dashboard) teamScanShown(ctx, t store.Team) (shownChain, error)`: its own list gives `team`; else the admin list gives `global`; else `teamShown` with `source` `chain`.
+  - `scanShown` (repository) now: its own list gives `repository`; the owner team's gives `team` (name in `team`); the admin's gives `global`; else today's `chain`.
   - Handlers `getAdminScanChain`, `putAdminScanChain`, `getTeamScanChain`, `putTeamScanChain` on the routes in Global Constraints. Admin choices: every `d.registry.GlobalModels()`, none fixed. Team: `teamFor(RoleViewer)` to read, `teamFor(RoleMaintainer)` to write, choices `teamChoices`.
   - `usedIn` also lists `store.ChainScan` lists, labelled `security scan (global)`, `security scan (team <name>)`, `security scan (<instance>/<project>)`.
 
 - [ ] **Step 1: Write the failing tests**
 
-`TestAdminScanChainAPI`: non-admin `GET` 404; admin `GET` with none saved → `source` `chain` and the global review entries; `PUT` a Helm config model then a dashboard one → 200, `source` `global`, that order; audit `security scan global: <a>, <b>`; `PUT {"entries": []}` → `source` `chain`, audit `security scan global: inherit`.
+`TestAdminScanChainAPI`: non-admin `GET` 404; admin `GET` with none saved gives `source` `chain` and the global review entries; `PUT` a Helm config model then a dashboard one gives 200, `source` `global`, that order; audit `security scan global: <a>, <b>`; `PUT {"entries": []}` gives `source` `chain`, audit `security scan global: inherit`.
 
-`TestTeamScanChainAPI`: a viewer member `GET` → `readOnly` true, `choices` empty; viewer `PUT` 403; a non-member 404; a maintainer `PUT` a global model teams may not use → 400; `PUT` own model → `source` `team`; with none, `source` `global` when the admin list exists.
+`TestTeamScanChainAPI`: a viewer member's `GET` gives `readOnly` true, `choices` empty; viewer `PUT` 403; a non-member 404; a maintainer `PUT` a global model teams may not use gets 400; `PUT` of its own model gives `source` `team`; with none, `source` `global` when the admin list exists.
 
 `TestSecurityChainSources` (repository `GET .../security/chain`): `chain`, then `global`, then `team` (with `team` name), then `repository`, as each list is saved.
 
@@ -173,7 +173,7 @@ Expected: ok.
 - Test: `AdminSettings.test.tsx`, `TeamModels.test.tsx`, `RepoModelChain.test.tsx`
 
 **Interfaces:**
-- Produces: `export function modelNames(c: ChainView | undefined): string` (names joined by ` → `, `No models` when empty, `""` while loading) and `export function sourceBadge(c: ChainView): string` (the 4 badges of Global Constraints, `source` `repository` → `overridden here`, `team` → `team <c.team>`, `global` → `default`, `chain` → `same as review models`).
+- Produces: `export function modelNames(c: ChainView | undefined): string` (names joined by ` → `, `No models` when empty, `""` while loading) and `export function sourceBadge(c: ChainView): string` (the 4 badges of Global Constraints, `repository` is `overridden here`, `team` is `team <c.team>`, `global` is `default`, `chain` is `same as review models`).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -209,6 +209,6 @@ Page tests: the admin page has **Security scan models** right after **Review mod
 
 - [ ] **Step 3: Docs**
 
-`security-scan.md`: the 4-step order, who may edit each list, the failure messages, and the settings table row "Scan models" moves to its own section. `dashboard.md`: the card names. `upgrading.md` `## Unreleased`: migration 0059; scans keep their models until someone saves scan models; the cards are renamed (Global chain → Review models, Reviewers → Review models, Team chain → Review models, Models → Model list); rolling back is safe and scans go back to today's models. Run the prose check on each file; it must exit 0.
+`security-scan.md`: the 4-step order, who may edit each list, the failure messages, and the settings table row "Scan models" moves to its own section. `dashboard.md`: the card names. `upgrading.md` `## Unreleased`: migration 0059; scans keep their models until someone saves scan models; the cards are renamed (Global chain, Reviewers and Team chain become Review models; Models becomes Model list); rolling back is safe and scans go back to today's models. Run the prose check on each file; it must exit 0.
 
 - [ ] **Step 4: Commit** `feat(web): Security scan models cards on every page`
