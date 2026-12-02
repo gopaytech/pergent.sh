@@ -27,7 +27,7 @@
 - Audit `chain_changed` details: `security scan global: <names>`, `security scan team <name>: <names>`, `inherit` in place of the names on a clear. The repository's stays `security scan: ...`.
 - `ChainView.source` for a scan list: `repository`, `team`, `global`, or `chain` (the review models).
 - Who may: admin list, admins only, any global model (Helm config models too, none fixed); team list, that team's maintainers and admins, `teamChoices`; repository list, unchanged.
-- Repo rules: no release; DB tests and web tests run on CI only (no Postgres, no `npm ci` locally); `go test` locally only with an exact `-run`; commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; docs in easy English and pass `python3 ~/Documents/personal/github/workflow/skills/prose-slop-check/check.py <file>`.
+- Repo rules: no release; DB tests and web tests run on CI only (no Postgres, no `npm ci` locally); `go test` locally only with an exact `-run`; commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; docs in easy English and pass the owner's prose check.
 
 ## Review Focus
 
