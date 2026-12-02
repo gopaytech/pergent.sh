@@ -72,16 +72,27 @@ const (
 	// scan's. msgSecurityUnaskedCategories: a full scan got a scoped one.
 	msgSecurityIgnoredCategories = "the scan image ignored the categories"
 	msgSecurityUnaskedCategories = "the scan image ran a scoped scan, but this scan is a full one"
+	// msgSecuritySwitchRead: the admin switch could not be read.
+	msgSecuritySwitchRead = "could not read the security scan switch"
 	// reasonSecurityCancelled is the reason of a cancelled scan.
 	reasonSecurityCancelled = "cancelled"
 )
 
 // StartOff is why Start scan is off for every repository, "" when it is on.
-func (e *Engine) StartOff() string {
-	if !e.SecurityEgress {
-		return security.ErrOff.Error()
+// The admin switch comes first: it is the reason to show while it is off,
+// whatever the egress is. A read error is returned, never swallowed.
+func (e *Engine) StartOff(ctx context.Context) (string, error) {
+	on, err := e.Store.SecurityScansEnabled(ctx)
+	if err != nil {
+		return "", err
 	}
-	return ""
+	if !on {
+		return security.ErrDisabled.Error(), nil
+	}
+	if !e.SecurityEgress {
+		return security.ErrOff.Error(), nil
+	}
+	return "", nil
 }
 
 // ScopeOff is why scan categories and Continue are off, "" when they are on:
@@ -100,7 +111,8 @@ func scoped(categories []string, mode string) bool {
 
 // RequestSecurityScan queues a scan of a repository for s.Actor and wakes the
 // scan loop. It refuses, in this order: a scope security.CheckScope refuses
-// (a *security.RefusedError); security.ErrOff while the scan Jobs have no way
+// (a *security.RefusedError); security.ErrDisabled while an admin has the
+// security scans switched off; security.ErrOff while the scan Jobs have no way
 // out; security.ErrNotOn and security.ErrPaused; security.ErrBusy, with the
 // repository's queued or running scan; a scope with a scan image that ignores
 // it (a *security.RefusedError with ScopeOff); a Continue with no scan to
@@ -113,6 +125,13 @@ func (e *Engine) RequestSecurityScan(ctx context.Context, s security.Start) (sto
 	categories, mode, err := security.CheckScope(s.Categories, s.Mode, s.ContinueFrom)
 	if err != nil {
 		return store.SecurityScan{}, &security.RefusedError{Reason: err.Error()}
+	}
+	on, err := e.Store.SecurityScansEnabled(ctx)
+	if err != nil {
+		return store.SecurityScan{}, err
+	}
+	if !on {
+		return store.SecurityScan{}, security.ErrDisabled
 	}
 	if !e.SecurityEgress {
 		return store.SecurityScan{}, security.ErrOff
@@ -401,7 +420,16 @@ func (e *Engine) launchSecurityScans(ctx context.Context) {
 // its base (changedSince).
 func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	log := e.log().With("scan", sc.ID, "instance", sc.Instance, "project", sc.Project)
+	// A scan queued before an admin switched scans off is never launched.
+	on, err := e.Store.SecurityScansEnabled(ctx)
 	switch {
+	case err != nil:
+		log.Error("security scan: reading the security scan switch failed", "error", e.redact(err.Error()))
+		e.failSecurityScan(ctx, sc, msgSecuritySwitchRead)
+		return
+	case !on:
+		e.failSecurityScan(ctx, sc, security.ErrDisabled.Error())
+		return
 	case !e.SecurityEgress:
 		e.failSecurityScan(ctx, sc, security.ErrOff.Error())
 		return

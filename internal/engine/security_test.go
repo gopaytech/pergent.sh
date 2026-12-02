@@ -175,8 +175,8 @@ func TestSecurityStartOffWithoutEgress(t *testing.T) {
 	if _, err := env.Engine.RequestSecurityScan(env.ctx, secAdmin(testProjectPath)); !errors.Is(err, security.ErrOff) {
 		t.Fatalf("RequestSecurityScan = %v; want ErrOff", err)
 	}
-	if got := env.Engine.StartOff(); got != "Start scan is off: an admin must set securityJobEgress.cidrs, or networkPolicy.enabled: false, in the Helm values first" {
-		t.Errorf("StartOff = %q", got)
+	if got, err := env.Engine.StartOff(env.ctx); err != nil || got != "Start scan is off: an admin must set securityJobEgress.cidrs, or networkPolicy.enabled: false, in the Helm values first" {
+		t.Errorf("StartOff = %q, %v", got, err)
 	}
 	if active, err := env.Store.ActiveSecurityScan(env.ctx, testInstance, testProjectPath); err != nil || active != nil {
 		t.Errorf("active scan = %+v, %v; want none", active, err)
@@ -185,8 +185,60 @@ func TestSecurityStartOffWithoutEgress(t *testing.T) {
 		t.Errorf("%d project reads; want none", n)
 	}
 	env.Engine.SecurityEgress = true
-	if got := env.Engine.StartOff(); got != "" {
-		t.Errorf("StartOff with egress = %q; want empty", got)
+	if got, err := env.Engine.StartOff(env.ctx); err != nil || got != "" {
+		t.Errorf("StartOff with egress = %q, %v; want empty", got, err)
+	}
+}
+
+// With the admin switch off, no scan starts, whatever the egress is.
+func TestSecurityStartDisabled(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t)
+	serveScanRepo(env, testProjectID, testProjectPath, sha('c'))
+	if _, _, err := env.Store.SetSecurityScansEnabled(env.ctx, false, security.ErrDisabled.Error(), env.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := env.Engine.StartOff(env.ctx); err != nil || got != security.ErrDisabled.Error() {
+		t.Errorf("StartOff = %q, %v; want the disabled message", got, err)
+	}
+	if _, err := env.Engine.RequestSecurityScan(env.ctx, secAdmin(testProjectPath)); !errors.Is(err, security.ErrDisabled) {
+		t.Errorf("RequestSecurityScan = %v; want ErrDisabled", err)
+	}
+	if active, err := env.Store.ActiveSecurityScan(env.ctx, testInstance, testProjectPath); err != nil || active != nil {
+		t.Errorf("active scan = %+v, %v; want none", active, err)
+	}
+	env.Engine.SecurityEgress = false
+	if got, err := env.Engine.StartOff(env.ctx); err != nil || got != security.ErrDisabled.Error() {
+		t.Errorf("StartOff without egress = %q, %v; want the disabled message first", got, err)
+	}
+	if _, _, err := env.Store.SetSecurityScansEnabled(env.ctx, true, "", env.Now()); err != nil {
+		t.Fatal(err)
+	}
+	env.Engine.SecurityEgress = true
+	if got, err := env.Engine.StartOff(env.ctx); err != nil || got != "" {
+		t.Errorf("StartOff after switching on = %q, %v; want empty", got, err)
+	}
+}
+
+// A scan queued, then claimed, after an admin switched scans off is failed
+// at launch and never gets a Job.
+func TestSecurityLaunchWhileDisabled(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t)
+	if _, _, err := env.Store.SetSecurityScansEnabled(env.ctx, false, security.ErrDisabled.Error(), env.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	claimed, ok, err := env.Store.ClaimSecurityScan(env.ctx, 1, env.Now(), env.Now().Add(time.Minute))
+	if err != nil || !ok || claimed.ID != sc.ID {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	env.Engine.startSecurityScan(env.ctx, claimed)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityFailed || got.Reason != security.ErrDisabled.Error() {
+		t.Errorf("scan = %s %q; want failed, %q", got.State, got.Reason, security.ErrDisabled.Error())
+	}
+	if secJob(t, env, sc.ID) != nil {
+		t.Errorf("a scan launched while disabled got a Job")
 	}
 }
 

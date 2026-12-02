@@ -362,7 +362,11 @@ func (d *Dashboard) securityTab(w http.ResponseWriter, r *http.Request, se Sessi
 			return
 		}
 	}
-	off := d.securityScans.StartOff()
+	off, err := d.securityScans.StartOff(ctx)
+	if err != nil {
+		d.failed(w, r, "reading the security scan switch", err)
+		return
+	}
 	if off == "" && repo.Paused {
 		off = msgPaused
 	}
@@ -842,7 +846,7 @@ func (d *Dashboard) securityStart(w http.ResponseWriter, r *http.Request, se Ses
 		writeError(w, http.StatusConflict, fmt.Sprintf(msgTeamLimitUsedUp, team.Team))
 	case errors.As(err, &refused):
 		writeError(w, http.StatusConflict, refused.Error())
-	case errors.Is(err, security.ErrOff), errors.Is(err, security.ErrPaused), errors.Is(err, security.ErrNotOn),
+	case errors.Is(err, security.ErrOff), errors.Is(err, security.ErrDisabled), errors.Is(err, security.ErrPaused), errors.Is(err, security.ErrNotOn),
 		errors.Is(err, security.ErrQuota), errors.Is(err, security.ErrNoContinue), errors.Is(err, security.ErrContinueGone):
 		writeError(w, http.StatusConflict, err.Error())
 	case err != nil:
