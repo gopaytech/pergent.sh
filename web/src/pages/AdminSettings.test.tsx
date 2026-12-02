@@ -66,6 +66,7 @@ const routes = (me = ssoAdmin) => ({
   "GET /api/rule-sets": { body: ruleSets },
   "GET /api/admin/models": { body: models },
   "GET /api/admin/chain": { body: { ...chainGlobal, entries: [entrySonnet] } },
+  "GET /api/admin/security/chain": { body: { ...chainGlobal, source: "chain", entries: [entrySonnet] } },
 });
 
 describe("AdminSettings comment footer", () => {
@@ -1621,5 +1622,36 @@ describe("AdminSettings folding", () => {
     await openSettings();
     const card = screen.getByRole("region", { name: "Review models" });
     expect(inSaveBar(within(card).getByRole("button", { name: "Save chain" }))).toBe(true);
+  });
+});
+
+describe("AdminSettings security scan models", () => {
+  const scan: ChainView = { ...chainGlobal, source: "global", entries: [entrySonnet, entryOpus], choices: [choice(entryConfig), choice(entrySonnet), choice(entryOpus)] };
+
+  it("puts Security scan models right after Review models, folded to the names in order", async () => {
+    fakeApi({ ...routes(operator), "GET /api/admin/security/chain": { body: scan } });
+    renderApp("/admin/settings");
+    await screen.findByRole("heading", { name: "Settings", level: 1 });
+    const head = await screen.findByRole("button", { name: /^Security scan models/ });
+    await vi.waitFor(() => expect(head).toHaveTextContent("Claude Sonnet → Claude Opus"));
+    const review = await screen.findByRole("region", { name: "Review models" });
+    expect(review.nextElementSibling).toBe(screen.getByRole("region", { name: "Security scan models" }));
+  });
+
+  it("shows same as review models with no list, and saves on the admin path", async () => {
+    const fake = fakeApi({
+      ...routes(operator),
+      "GET /api/admin/security/chain": { body: { ...chainGlobal, source: "chain", entries: [entrySonnet], choices: scan.choices } },
+      "PUT /api/admin/security/chain": { body: scan },
+    });
+    await openSettings();
+    const card = await screen.findByRole("region", { name: "Security scan models" });
+    expect(await within(card).findByText("same as review models")).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "Edit scan models" }));
+    await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
+    await userEvent.click(within(card).getByRole("button", { name: "Add" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save chain" }));
+    await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security/chain")).toHaveLength(1));
+    expect(fake.find("PUT", "/api/admin/security/chain")[0].body).toEqual({ entries: [{ source: "global", id: "m-opus" }] });
   });
 });

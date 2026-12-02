@@ -44,6 +44,7 @@ import { blockingHelp, blockingLabel, failureHelp, failureLabel, notUsedNote } f
 import { ErrorBox, Loading, Switch, bytesText } from "../ui";
 import { useUnsavedGuard } from "../unsaved";
 import RepoModelChain from "./RepoModelChain";
+import ScanModelsCard from "../ScanModelsCard";
 import SecurityScanSettings from "./SecurityScanSettings";
 
 // SettingsTab edits a repository's settings (maintainers and admins only;
@@ -199,6 +200,13 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
       {/* The model chain is not a setting: it has its own routes, and the
           config does not set it, so it is there for every repository. */}
       <RepoModelChain instance={repo.instance} project={repo.project} defaultOpen={false} />
+      <ScanModelsCard
+        path={paths.apiRepoSecurityChain(repo.instance, repo.project)}
+        resetPath={paths.apiRepoSecurityChainReset(repo.instance, repo.project)}
+        queryKey={["security-chain", repo.instance, repo.project]}
+        invalidate={[["security-chain", repo.instance, repo.project], ["security", repo.instance, repo.project], ["team-security-chain"], ["admin-security-chain"]]}
+        paused={repo.paused}
+      />
       <SecurityScanSettings instance={repo.instance} project={repo.project} paused={repo.paused} />
       {/* Which teams cover a repository is an admin's to say, also for a
           repository the config sets up: it is not one of its settings. */}

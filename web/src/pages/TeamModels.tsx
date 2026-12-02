@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 
 import { api, paths, type ChainEntryView, type ChainRef, type ChainView, type TeamModelsView, type TeamModelView } from "../api";
 import ChainEditor from "../ChainEditor";
+import ScanModelsCard from "../ScanModelsCard";
 import { modelHelp } from "../modelSummary";
 import { useWrite } from "../layout/write";
 import MarkBanner, { markText } from "../MarkBanner";
@@ -46,6 +47,12 @@ export default function TeamModelsTab({ team }: { team: number }) {
         ))}
       </Card>
       <TeamChain team={team} />
+      <ScanModelsCard
+        plain
+        path={paths.apiTeamSecurityChain(team)}
+        queryKey={["team-security-chain", team]}
+        invalidate={[["team-security-chain", team], ["security-chain"], ["admin-security-chain"], ["security"]]}
+      />
       {v.canEdit && <AddTeamModel team={team} windowOff={v.windowOff} />}
     </>
   );

@@ -27,6 +27,7 @@ import {
   type TeamView,
 } from "../api";
 import ChainEditor from "../ChainEditor";
+import ScanModelsCard from "../ScanModelsCard";
 import { modelHelp, modelNames } from "../modelSummary";
 import LimitField from "../LimitField";
 import CommentLayoutEditor from "../CommentLayoutEditor";
@@ -802,6 +803,7 @@ function SkillPicker({
 
 const modelsKey = ["admin-models"];
 const chainKey = ["admin-chain"];
+const scanKey = ["admin-security-chain"];
 
 const repositoriesText = (n: number) => `${n} ${n === 1 ? "repository" : "repositories"}`;
 
@@ -864,6 +866,11 @@ function Models({ v }: { v: ModelsAdminView }) {
         </div>
       </Card>
       <GlobalChain />
+      <ScanModelsCard
+        path={paths.apiAdminSecurityChain()}
+        queryKey={scanKey}
+        invalidate={[scanKey, ["security-chain"], ["team-security-chain"], ["security"]]}
+      />
     </>
   );
 }
