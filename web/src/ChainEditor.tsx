@@ -80,8 +80,8 @@ export default function ChainEditor({
   onSave: (entries: ChainRef[]) => void;
   onClear: (entry: ChainEntryView) => void;
 }) {
-  // The server marks the config file's entries fixed in every chain; they
-  // stay in front of the global chain only.
+  // The server marks the config file's entries fixed in review lists (never
+  // in a scan list); they stay in front of the global review list only.
   const [draft, setDraft] = useState<ChainEntryView[]>(() =>
     value.entries.map((e) => (e.fixed && value.scope !== "global" ? { ...e, fixed: false } : e)),
   );

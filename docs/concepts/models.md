@@ -116,7 +116,7 @@ On the repository's **Settings** tab, under **Review models**, in the part **Rev
 | A maintainer of the owner team | The team's entries, and the global entries teams may use |
 | Anyone else | Nothing: the card is read-only |
 
-- **A chain an admin saved** keeps its global entries usable, even when a team owns the repository and **Teams may use it** is off for them. The card says `An admin saved this chain.` A maintainer who saves it again can keep only what teams may use. The editor marks the other entries `You can't keep this entry here. Remove it to save.` After the save, it counts as a team's chain.
+- **A chain an admin saved** keeps its global entries usable, even when a team owns the repository and **Teams may use it** is off for them. The card says `An admin saved this list.` A maintainer who saves it again can keep only what teams may use. The editor marks the other entries `You can't keep this entry here. Remove it to save.` After the save, it counts as a team's chain.
 - A repository in the config file can have its own chain too.
 - A repository's chain needs an entry: `a repository's chain needs an entry: reset it to inherit its owner team's or the global chain`.
 - **Reset to defaults** on Settings leaves the chain as it is.

@@ -4201,6 +4201,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ChainView'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
     put:
@@ -4902,6 +4903,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ChainView'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
     put:
@@ -8135,7 +8137,7 @@ components:
           description: The session may clear the mark.
         fixed:
           type: boolean
-          description: One of the config file's entries, which stay at the front of the global review list. It is only set there; no scan list has a fixed entry.
+          description: One of the config file's entries in a review list. They stay at the front of the global review list only. A scan list never sets it.
     ChainRequest:
       type: object
       required: [entries]
