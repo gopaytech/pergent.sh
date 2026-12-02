@@ -976,25 +976,37 @@ func (d *Dashboard) putSecuritySettings(w http.ResponseWriter, r *http.Request, 
 
 // --- GET, PUT .../security/chain and POST .../security/chain/reset ---
 
-// scanShown is repo's scan chain as chain.LoadScan reads it: its own (source
-// "repository"), else the repository's model chain in effect (source
+// scanShown is repo's scan list as chain.LoadScan reads it: the first list
+// with entries (chain.ScanList), as source "repository", "team" (team naming
+// it) or "global"; with none, the repository's model chain in effect (source
 // "chain", with that chain's team). owner is its owner team, 0 for none.
 func (d *Dashboard) scanShown(ctx context.Context, repo settings.Effective) (c shownChain, owner int64, err error) {
 	c, owner, err = d.repoShown(ctx, repo)
 	if err != nil {
 		return shownChain{}, 0, err
 	}
-	own, found, err := d.Store.ChainOf(ctx, store.ChainScan, store.ScopeRepo, 0, repo.Instance, repo.Project)
+	list, level, err := chain.ScanList(ctx, d.Store, owner, repo.Instance, repo.Project)
 	if err != nil {
 		return shownChain{}, 0, err
 	}
-	if found && len(own.Entries) > 0 {
-		c.in.Scope, c.in.Refs, c.in.SavedByAdmin = store.ScopeRepo, own.Entries, own.SavedByAdmin
-		c.source, c.team, c.fixed = "repository", "", 0
-	} else {
-		c.source = sourceRepositoryChain
-	}
 	c.scope = store.ScopeRepo
+	switch level {
+	case chain.ScanLevelRepo:
+		c.source, c.team = "repository", ""
+	case chain.ScanLevelTeam:
+		teams, err := d.teamNames(ctx)
+		if err != nil {
+			return shownChain{}, 0, err
+		}
+		c.source, c.team = store.ScopeTeam, teams[owner]
+	case chain.ScanLevelGlobal:
+		c.source, c.team = store.ScopeGlobal, ""
+	default:
+		c.source = sourceRepositoryChain
+		return c, owner, nil
+	}
+	c.in.Scope, c.in.Refs, c.in.SavedByAdmin = store.ScopeRepo, list.Entries, list.SavedByAdmin
+	c.fixed = 0
 	return c, owner, nil
 }
 

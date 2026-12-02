@@ -36,6 +36,8 @@ func (d *Dashboard) teamAPIRoutes(mux *http.ServeMux) {
 	route("GET /api/teams/{id}/usage", d.teamUsage)
 	route("GET /api/teams/{id}/chain", d.getTeamChain)
 	route("PUT /api/teams/{id}/chain", d.putTeamChain)
+	route("GET /api/teams/{id}/security/chain", d.getTeamScanChain)
+	route("PUT /api/teams/{id}/security/chain", d.putTeamScanChain)
 }
 
 // teamAccess is what se may do on team id: RoleAdmin for an admin, the

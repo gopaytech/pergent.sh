@@ -78,6 +78,17 @@ func chainLabel(c store.Chain, teams map[int64]string) string {
 	return c.Instance + "/" + c.Project
 }
 
+// scanChainLabel names a security scan list in a model's usedIn.
+func scanChainLabel(c store.Chain, teams map[int64]string) string {
+	switch c.Scope {
+	case store.ScopeGlobal:
+		return "security scan (global)"
+	case store.ScopeTeam:
+		return "security scan (team " + teams[c.TeamID] + ")"
+	}
+	return "security scan (" + c.Instance + "/" + c.Project + ")"
+}
+
 // teamNames are the teams' names by ID.
 func (d *Dashboard) teamNames(ctx context.Context) (map[int64]string, error) {
 	teams, err := d.Store.Teams(ctx)
@@ -100,6 +111,18 @@ func (d *Dashboard) usedIn(ctx context.Context, teams map[int64]string) (map[sto
 	out := map[store.EntryRef][]string{}
 	for _, c := range chains {
 		label := chainLabel(c, teams)
+		for _, ref := range c.Entries {
+			if l := out[ref]; len(l) == 0 || l[len(l)-1] != label {
+				out[ref] = append(out[ref], label)
+			}
+		}
+	}
+	scans, err := d.Store.ChainsOf(ctx, store.ChainScan)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range scans {
+		label := scanChainLabel(c, teams)
 		for _, ref := range c.Entries {
 			if l := out[ref]; len(l) == 0 || l[len(l)-1] != label {
 				out[ref] = append(out[ref], label)
