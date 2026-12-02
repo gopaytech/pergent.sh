@@ -66,7 +66,10 @@ review list of that level: a team list may run only the global models teams may 
 any global model, and a repository list as today.
 
 A level whose list has entries wins even when none of them can run (removed, no key, limits used up).
-The scan then fails with today's "no usable model" message and does not try the next level. This is
+The scan then fails and does not try the next level. Its message (today `no model of the chain can
+be used`) names the list, so a maintainer knows which card to fix: `No usable model in the security
+scan models of <this repository | team <name> | the admin settings>. Check their keys and limits.`
+When the list in use is the review models (step 4), it names those instead. This is
 how a review list works too, and it keeps the cost in the hands of whoever saved the list.
 
 ### Storage
@@ -132,6 +135,9 @@ Admin Settings                        Team > Models tab                 Reposito
                                                                          Security scan  100 steps · 1h
 ```
 
+- **Model list:** the card that lists the models and their keys is called **Models** today, on the
+  admin Settings page and on the team's Models tab. It is renamed **Model list** on both, so no 2
+  cards are named almost the same. The team tab itself stays **Models**.
 - **Admin Settings:** "Global chain" is renamed **Review models**. A new **Security scan models**
   card follows it. Until an admin saves a list, the card shows the review models with the badge
   `same as review models`.
@@ -152,7 +158,9 @@ Admin Settings                        Team > Models tab                 Reposito
   the admin route), the `source` per level, the audit detail, an entry not allowed at that level is 400.
 - engine: a scan uses the team's scan models over the admin's, and the review models when no level has
   scan models.
-- web: the 3 pages show both cards with the new names, the badge and the folded summary.
+- engine: the failure message names the list in use, for each level.
+- web: the 3 pages show both cards with the new names, the badge and the folded summary, and the
+  **Model list** title.
 
 ## Docs
 
@@ -160,6 +168,15 @@ Admin Settings                        Team > Models tab                 Reposito
 card names), `docs/reference/http-routes.md` (the 2 new route pairs) and an `## Unreleased` note in
 `docs/upgrading.md`: one migration, scans keep their models until someone saves scan models, and the
 cards have new names.
+
+## Decided with the owner
+
+- No scan list anywhere: scans use the review models, as today.
+- A list with entries wins even when none of its models can run; the scan fails, naming the list.
+- Helm config models are free in the admin scan list: any position, or left out.
+- Who edits a scan list is who edits the review list at that level.
+- No scan models in the Helm config, and no separate token limit for scans.
+- The scan page does not show which level its model came from.
 
 ## Left to the builder
 
