@@ -20,6 +20,7 @@ import {
   type DefaultsView,
   type LibrarySkill,
   type RuleSet,
+  type SecurityScansSwitchView,
   type ModelAdminView,
   type ModelsAdminView,
   type TeamLimitView,
@@ -58,16 +59,20 @@ const hint = "text-muted-foreground text-sm";
 export default function AdminSettings() {
   const defaults = useQuery({ queryKey: ["admin-defaults"], queryFn: () => api.get<DefaultsView>("/api/admin/defaults") });
   const footer = useQuery({ queryKey: ["admin-comment-footer"], queryFn: () => api.get<CommentFooterView>("/api/admin/comment-footer") });
+  const scans = useQuery({ queryKey: ["admin-security-scans"], queryFn: () => api.get<SecurityScansSwitchView>("/api/admin/security-scans") });
   const models = useQuery({ queryKey: modelsKey, queryFn: () => api.get<ModelsAdminView>("/api/admin/models") });
   return (
     <div className="max-w-[1100px]">
-      <PageHeader title="Settings" description="What a repository starts with, the review comment's footer, and the models reviews run on." />
+      <PageHeader title="Settings" description="What a repository starts with, the review comment's footer, the security scan switch, and the models reviews run on." />
       {defaults.isPending && <Loading />}
       {defaults.isError && <ErrorBox error={defaults.error} />}
       {defaults.isSuccess && <Defaults v={defaults.data} />}
       {footer.isPending && <Loading />}
       {footer.isError && <ErrorBox error={footer.error} />}
       {footer.isSuccess && <CommentFooter v={footer.data} />}
+      {scans.isPending && <Loading />}
+      {scans.isError && <ErrorBox error={scans.error} />}
+      {scans.isSuccess && <SecurityScansCard v={scans.data} />}
       {models.isPending && <Loading />}
       {models.isError && <ErrorBox error={models.error} />}
       {models.isSuccess && <Models v={models.data} />}
@@ -126,6 +131,66 @@ function CommentFooter({ v }: { v: CommentFooterView }) {
             )}
             <Button type="submit" size="sm" disabled={save.isPending}>
               Save footer
+            </Button>
+          </div>
+        </div>
+      </Card>
+    </form>
+  );
+}
+
+// --- the security scan switch ---
+
+function SecurityScansCard({ v }: { v: SecurityScansSwitchView }) {
+  const client = useQueryClient();
+  const write = useWrite();
+  const [open, setOpen] = useState(false);
+  const [on, setOn] = useState(v.enabled);
+  const [note, setNote] = useState("");
+  const save = useMutation({
+    mutationFn: (next: boolean) => write<SecurityScansSwitchView>("PUT", "/api/admin/security-scans", { enabled: next }),
+    onMutate: () => setNote(""),
+    onSuccess: (saved) => {
+      client.setQueryData(["admin-security-scans"], saved);
+      setOn(saved.enabled);
+      setNote("Security scans saved.");
+    },
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    save.mutate(on);
+  };
+  return (
+    <form aria-label="Security scans" onSubmit={submit}>
+      <Card className={foldCard(open)}>
+        <FoldHead title="Security scans" summary={v.enabled ? "On" : "Off"} open={open} onToggle={() => setOpen(!open)} />
+        <div hidden={!open}>
+          <div className={setRow}>
+            <div>
+              <div className={setName}>Security scans</div>
+              <div className={setHelp}>
+                Let maintainers and admins start security scans.
+                <br />
+                Turning this off fails the queued scans; running scans finish.
+              </div>
+            </div>
+            <div>
+              <Switch label="Security scans" checked={on} disabled={save.isPending} onChange={setOn} />
+            </div>
+          </div>
+          {save.isError && (
+            <div className="p-4">
+              <ErrorBox error={save.error} />
+            </div>
+          )}
+          <div className={foot}>
+            {note && (
+              <span className="text-muted-foreground min-w-0 flex-1 text-sm" role="status">
+                {note}
+              </span>
+            )}
+            <Button type="submit" size="sm" disabled={save.isPending || on === v.enabled}>
+              Save
             </Button>
           </div>
         </div>

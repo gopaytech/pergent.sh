@@ -175,6 +175,23 @@ func TestSecurityStartSetsCarrierEntry(t *testing.T) {
 	if got, err := s.SecurityScan(ctx, cancelled.ID); err != nil || got.JobName != "" {
 		t.Errorf("cancelled scan = %+v, %v; want no Job", got, err)
 	}
+	// While the switch is off a claimed scan never gets a Job.
+	off := queueSecurity(t, s, scanRequest("main", "acme/docs"), t0.Add(3*time.Minute))
+	if _, ok, err := s.ClaimSecurityScan(ctx, 3, t0, t0.Add(time.Hour)); err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	if _, _, err := s.SetSecurityScansEnabled(ctx, false, "off", t0.Add(4*time.Minute)); err != nil {
+		t.Fatalf("switch off: %v", err)
+	}
+	if err := s.StartSecurityJob(ctx, off.ID, start); !errors.Is(err, ErrSecurityScanNotFound) {
+		t.Errorf("StartSecurityJob while the switch is off = %v; want ErrSecurityScanNotFound", err)
+	}
+	if got, err := s.SecurityScan(ctx, off.ID); err != nil || got.JobName != "" {
+		t.Errorf("scan with the switch off = %+v, %v; want no Job", got, err)
+	}
+	if _, _, err := s.SetSecurityScansEnabled(ctx, true, "", t0.Add(5*time.Minute)); err != nil {
+		t.Fatalf("switch on: %v", err)
+	}
 	sc, err := s.SecurityScan(ctx, queued.ID)
 	if err != nil || sc.JobName != "pergent-security-1" || sc.Provider != "openai" || sc.Model != "gpt-5" ||
 		sc.EntryName != "Team key" || sc.TokenBudget == nil || *sc.TokenBudget != 5000 ||

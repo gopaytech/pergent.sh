@@ -28,6 +28,8 @@ var (
 	// ErrOff: the chart did not give the scan Jobs a way to the network, so
 	// no scan may start.
 	ErrOff = errors.New("Start scan is off: an admin must set securityJobEgress.cidrs, or networkPolicy.enabled: false, in the Helm values first")
+	// ErrDisabled: an admin turned security scans off for every repository.
+	ErrDisabled = errors.New("Security scans are disabled. Ask your administrator to enable them.")
 	// ErrPaused: the repository is paused.
 	ErrPaused = errors.New("the repository is paused")
 	// ErrNotOn: the repository is not switched on.

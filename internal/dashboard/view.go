@@ -980,6 +980,11 @@ type AdminSettingsView struct {
 	LLM      LLMView      `json:"llm"`
 }
 
+// SecurityScansSwitchView is whether security scans may start.
+type SecurityScansSwitchView struct {
+	Enabled bool `json:"enabled"`
+}
+
 // CommentFooterView is the text at the bottom of every review comment.
 type CommentFooterView struct {
 	// Note is what an admin set; "" means Default is used.

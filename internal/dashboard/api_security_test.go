@@ -73,10 +73,10 @@ func (f *fakeSecurity) CancelSecurityScan(ctx context.Context, instance, project
 	return sc, err
 }
 
-func (f *fakeSecurity) StartOff() string {
+func (f *fakeSecurity) StartOff(context.Context) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.off
+	return f.off, nil
 }
 
 func (f *fakeSecurity) ScopeOff() string {
@@ -507,6 +507,7 @@ func TestSecurityStartAnswers(t *testing.T) {
 		want string
 	}{
 		"off":        {security.ErrOff, security.ErrOff.Error()},
+		"disabled":   {security.ErrDisabled, security.ErrDisabled.Error()},
 		"not on":     {security.ErrNotOn, security.ErrNotOn.Error()},
 		"quota":      {security.ErrQuota, security.ErrQuota.Error()},
 		"team limit": {&security.TeamLimitError{Team: "Payments"}, "every model of the chain is at the team's own limit: a maintainer of Payments can raise it on the team page"},

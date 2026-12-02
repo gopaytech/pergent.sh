@@ -115,17 +115,18 @@ type Readiness interface {
 }
 
 // SecurityScans is the engine's side of the Security tab. RequestSecurityScan
-// refuses with security.ErrOff, ErrPaused, ErrNotOn, ErrBusy (with the active
+// refuses with security.ErrDisabled, ErrOff, ErrPaused, ErrNotOn, ErrBusy (with the active
 // scan), ErrQuota, a *security.TeamLimitError or a *security.RefusedError;
 // CancelSecurityScan with security.ErrEnded (with the scan) or
 // store.ErrSecurityScanNotFound. A start with a scope can also be refused
 // with security.ErrNoContinue or security.ErrContinueGone. StartOff is why
-// Start scan is off for every repository, "" when it is on. ScopeOff is why
+// Start scan is off for every repository, "" when it is on (an error is a
+// failed read of the admin switch). ScopeOff is why
 // categories and Continue are off, "" when they are on.
 type SecurityScans interface {
 	RequestSecurityScan(ctx context.Context, s security.Start) (store.SecurityScan, error)
 	CancelSecurityScan(ctx context.Context, instance, project, id string) (store.SecurityScan, error)
-	StartOff() string
+	StartOff(ctx context.Context) (string, error)
 	ScopeOff() string
 }
 

@@ -61,6 +61,7 @@ const routes = (me = ssoAdmin) => ({
   "GET /api/me": { body: me },
   "GET /api/admin/defaults": { body: defaults },
   "GET /api/admin/comment-footer": { body: commentFooter },
+  "GET /api/admin/security-scans": { body: { enabled: true } },
   "GET /api/skills": { body: librarySkills },
   "GET /api/rule-sets": { body: ruleSets },
   "GET /api/admin/models": { body: models },
@@ -111,6 +112,43 @@ describe("AdminSettings comment footer", () => {
     await userEvent.type(within(form).getByLabelText("Text"), "a <b>");
     await userEvent.click(within(form).getByRole("button", { name: "Save footer" }));
     expect(await within(form).findByText(/can't contain </)).toBeInTheDocument();
+  });
+});
+
+describe("AdminSettings security scans", () => {
+  it("shows the switch on", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const form = await screen.findByRole("form", { name: "Security scans" });
+    expect(within(form).getByRole("heading", { name: /^Security scans/ })).toBeInTheDocument();
+    expect(within(form).getByText(/Let maintainers and admins start security scans\./)).toBeInTheDocument();
+    expect(within(form).getByRole("switch", { name: "Security scans" })).toBeChecked();
+  });
+
+  it("turning scans off saves enabled false", async () => {
+    const fake = fakeApi({
+      ...routes(),
+      "PUT /api/admin/security-scans": { body: { enabled: false } },
+    });
+    await openSettings();
+    const form = await screen.findByRole("form", { name: "Security scans" });
+    await userEvent.click(within(form).getByRole("switch", { name: "Security scans" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Save" }));
+    expect(await within(form).findByRole("status")).toHaveTextContent("Security scans saved.");
+    expect(fake.find("PUT", "/api/admin/security-scans")[0].body).toEqual({ enabled: false });
+    expect(within(form).getByRole("switch", { name: "Security scans" })).not.toBeChecked();
+  });
+
+  it("Save is off until the switch changes", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const form = await screen.findByRole("form", { name: "Security scans" });
+    const save = within(form).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    await userEvent.click(within(form).getByRole("switch", { name: "Security scans" }));
+    expect(save).toBeEnabled();
+    await userEvent.click(within(form).getByRole("switch", { name: "Security scans" }));
+    expect(save).toBeDisabled();
   });
 });
 
