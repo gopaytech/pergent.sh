@@ -260,7 +260,7 @@ A list with entries wins, even when no entry in it can run. The scan then fails 
 | `default` | The list is the admin's. |
 | `same as review models` | No level has scan models, so the review models are used. |
 
-A level with no list of its own shows the list it uses. **Edit** on such a level starts from an empty list.
+A level with no list of its own shows the list it uses. **Edit** on such a level starts from the list shown, as it does on the **Review models** card.
 
 ### Who may edit a list
 
@@ -270,7 +270,7 @@ A level with no list of its own shows the list it uses. **Edit** on such a level
 | Team | The maintainers of the team, and admins | The team's own models, and the global models that teams may use. |
 | Repository | The maintainers of the owner team, and admins | The same as for the review models of the repository. |
 
-Everyone who can see the level can read its list. To clear a list, save it with no entries (admin and team), or press **Clear** (repository). The level then uses the next step of the order. Scan models are set only on the dashboard. The Helm config has no `llm:` entry for them.
+Everyone who can see the level can read its list. To clear a list, press **Clear** at any of the 3 levels. The level then uses the next step of the order. Scan models are set only on the dashboard. The Helm config has no `llm:` entry for them.
 
 ## Cancel
 

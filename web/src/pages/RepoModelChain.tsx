@@ -38,6 +38,9 @@ function ReviewerOne({ instance, project }: { instance: string; project: string 
     // reviewers' warnings compare their first models with it.
     client.invalidateQueries({ queryKey: ["repo", instance] });
     client.invalidateQueries({ queryKey: ["repo-reviewers", instance, project] });
+    client.invalidateQueries({ queryKey: ["security-chain"] });
+    client.invalidateQueries({ queryKey: ["team-security-chain"] });
+    client.invalidateQueries({ queryKey: ["admin-security-chain"] });
     setEditing(false);
     setNote(message);
   };

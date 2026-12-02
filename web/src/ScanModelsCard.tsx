@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
-import { api, type ChainRef, type ChainView } from "./api";
+import { api, type ChainEntryView, type ChainRef, type ChainView } from "./api";
 import ChainEditor from "./ChainEditor";
 import { FoldCard } from "./Fold";
 import { useWrite } from "./layout/write";
@@ -70,6 +70,10 @@ export default function ScanModelsCard({
   const can = c !== undefined && !c.readOnly && !paused;
   const own = c !== undefined && c.source === ownSource[c.scope] && c.entries.length > 0;
   const shown = can && editing;
+  // No scan list holds a fixed entry: the config file's models are free here,
+  // in any place, so the editor must not pin them in front or drop them.
+  const free = (list: ChainEntryView[]) => list.map((e) => ({ ...e, fixed: false }));
+  const view = c && { ...c, entries: free(c.entries), choices: free(c.choices) };
   const body = (
     <>
       {note && (
@@ -121,9 +125,8 @@ export default function ScanModelsCard({
             // A new answer from the server, or the start of an edit, starts the editor again.
             key={`${JSON.stringify(c)}:${shown}`}
             label="Scan models"
-            // Without a list of its own, an edit starts from no entries: the list shown is another level's.
-            value={own || !shown ? c : { ...c, entries: [] }}
-            choices={shown ? c.choices : []}
+            value={view ?? c}
+            choices={shown && view ? view.choices : []}
             readOnly={!shown}
             allowEmpty={!resetPath}
             busy={busy}

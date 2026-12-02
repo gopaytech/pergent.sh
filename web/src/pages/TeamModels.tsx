@@ -68,6 +68,9 @@ function useTeamChanged(team: number) {
     client.invalidateQueries({ queryKey: ["team-chain", team] });
     client.invalidateQueries({ queryKey: ["repo-chain"] });
     client.invalidateQueries({ queryKey: ["repo-reviewers"] });
+    client.invalidateQueries({ queryKey: ["security-chain"] });
+    client.invalidateQueries({ queryKey: ["team-security-chain"] });
+    client.invalidateQueries({ queryKey: ["admin-security-chain"] });
   };
 }
 
@@ -145,6 +148,9 @@ function TeamChain({ team }: { team: number }) {
       client.invalidateQueries({ queryKey: ["team-models", team] });
       client.invalidateQueries({ queryKey: ["repo-chain"] });
       client.invalidateQueries({ queryKey: ["repo-reviewers"] });
+      client.invalidateQueries({ queryKey: ["security-chain"] });
+      client.invalidateQueries({ queryKey: ["team-security-chain"] });
+      client.invalidateQueries({ queryKey: ["admin-security-chain"] });
       setStarting(false);
       setNote("Saved.");
     },

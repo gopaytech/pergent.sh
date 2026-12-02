@@ -1185,6 +1185,9 @@ function GlobalChain() {
     client.invalidateQueries({ queryKey: modelsKey });
     client.invalidateQueries({ queryKey: ["repo"] });
     client.invalidateQueries({ queryKey: ["repo-chain"] });
+    client.invalidateQueries({ queryKey: ["security-chain"] });
+    client.invalidateQueries({ queryKey: ["team-security-chain"] });
+    client.invalidateQueries({ queryKey: ["admin-security-chain"] });
   };
   const save = useMutation({
     mutationFn: (entries: ChainRef[]) => write<ChainView>("PUT", "/api/admin/chain", { entries }),

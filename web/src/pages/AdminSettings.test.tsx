@@ -1652,6 +1652,27 @@ describe("AdminSettings security scan models", () => {
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
     await userEvent.click(within(card).getByRole("button", { name: "Save chain" }));
     await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security/chain")).toHaveLength(1));
-    expect(fake.find("PUT", "/api/admin/security/chain")[0].body).toEqual({ entries: [{ source: "global", id: "m-opus" }] });
+    expect(fake.find("PUT", "/api/admin/security/chain")[0].body).toEqual({
+      entries: [
+        { source: "global", id: "m-sonnet" },
+        { source: "global", id: "m-opus" },
+      ],
+    });
+  });
+
+  it("holds a config file model like any other: it is sent, not pinned or dropped", async () => {
+    const fake = fakeApi({
+      ...routes(operator),
+      "GET /api/admin/security/chain": { body: { ...chainGlobal, source: "chain", entries: [], choices: [choice(entryConfig), choice(entrySonnet)] } },
+      "PUT /api/admin/security/chain": { body: scan },
+    });
+    await openSettings();
+    const card = await screen.findByRole("region", { name: "Security scan models" });
+    await userEvent.click(await within(card).findByRole("button", { name: "Edit scan models" }));
+    await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "openai/gpt-5 (global)");
+    await userEvent.click(within(card).getByRole("button", { name: "Add" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save chain" }));
+    await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security/chain")).toHaveLength(1));
+    expect(fake.find("PUT", "/api/admin/security/chain")[0].body).toEqual({ entries: [{ source: "global", id: "config" }] });
   });
 });

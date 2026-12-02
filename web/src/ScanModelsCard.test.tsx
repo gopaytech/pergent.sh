@@ -127,7 +127,7 @@ describe("ScanModelsCard on the repository Settings tab", () => {
     [`GET ${payments}/chain`]: { body: chainRepoInherit },
     [`GET ${payments}/reviewers`]: { body: { reviewers: [], judge: null, warnings: [], addRefusal: "" } },
     [`GET ${payments}/security/settings`]: { body: securitySettings },
-    [scan]: { body: chain },
+    [`GET ${scan}`]: { body: chain },
   });
   const repoCard = () => screen.findByRole("region", { name: title });
 
@@ -143,7 +143,7 @@ describe("ScanModelsCard on the repository Settings tab", () => {
     expect(await within(box).findByText("team Payments")).toBeInTheDocument();
   });
 
-  it("Save sends PUT on the repository path", async () => {
+  it("Edit starts from the list shown, and Save sends PUT on the repository path", async () => {
     const fake = fakeApi({ ...routes(inherited), [`PUT ${scan}`]: { body: chainRepoCustom } });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
@@ -152,7 +152,13 @@ describe("ScanModelsCard on the repository Settings tab", () => {
     await userEvent.click(within(box).getByRole("button", { name: "Add" }));
     await userEvent.click(within(box).getByRole("button", { name: "Save chain" }));
     await vi.waitFor(() => expect(fake.find("PUT", scan)).toHaveLength(1));
-    expect(fake.find("PUT", scan)[0].body).toEqual({ entries: [{ source: "global", id: "m-opus" }] });
+    expect(fake.find("PUT", scan)[0].body).toEqual({
+      entries: [
+        { source: "team", id: "t-qwen" },
+        { source: "global", id: "m-sonnet" },
+        { source: "global", id: "m-opus" },
+      ],
+    });
   });
 
   it("a paused repository shows no Edit and no Clear", async () => {
