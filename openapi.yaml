@@ -2854,9 +2854,9 @@ paths:
       summary: The repository's security scan chain
       description: |
         Anyone who sees the repository. The chain a scan picks its model from:
-        the repository's own scan chain (`source` `repository`), else the
-        repository's model chain in effect (`source` `chain`, with that
-        chain's `team`). Read-only unless the session is an admin or a
+        the repository's own scan list (`source` `repository`), else its owner
+        team's (`team`), else the admin's (`global`), else the repository's
+        model chain in effect (`source` `chain`, with that chain's `team`). Read-only unless the session is an admin or a
         maintainer of the owner team.
       x-pergent-access: session
       x-pergent-pattern: GET /api/repositories/{instance}/{rest...}
@@ -4179,6 +4179,63 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/security/chain:
+    get:
+      operationId: getTeamScanChain
+      tags: [Organization]
+      summary: A team's security scan list
+      description: |
+        Members of the team and admins; anyone else gets 404. The list its
+        repositories use for a scan when they have none of their own: the
+        team's (`source` `team`), else the admin's (`global`), else the
+        team's model chain in effect (`chain`).
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      responses:
+        '200':
+          description: The list.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChainView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    put:
+      operationId: putTeamScanChain
+      tags: [Organization]
+      summary: Save a team's security scan list
+      description: |
+        Maintainers of the team and admins (403 for a viewer of the team or a
+        maintainer of another team, 404 for anyone else). The entries a team
+        chain may hold, at most 5; any other is 400. No entries clears the
+        list. Audited as `chain_changed` (`security scan team <name>: <names>`,
+        or `inherit` on a clear).
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChainRequest'}
+      responses:
+        '200':
+          description: The list saved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChainView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/audit:
     get:
       operationId: listAudit
@@ -4826,6 +4883,56 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/security/chain:
+    get:
+      operationId: getAdminScanChain
+      tags: [Instances and settings]
+      summary: The admin's security scan list
+      description: |
+        Admins only. The list a scan uses when neither its repository nor its
+        owner team has one: the saved list (`source` `global`), else the
+        global chain (`chain`). None is fixed. Anyone else gets 404.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: The list.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChainView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    put:
+      operationId: putAdminScanChain
+      tags: [Instances and settings]
+      summary: Save the admin's security scan list
+      description: |
+        Admins only; anyone else gets 404. Any global entry, the config file's too, at most 5. No
+        entries clears the list. Audited as `chain_changed`
+        (`security scan global: <names>`, or `inherit` on a clear).
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChainRequest'}
+      responses:
+        '200':
+          description: The list saved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChainView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
   /api/admin/models/{id}/default:
     post:
@@ -7907,9 +8014,9 @@ components:
           enum: [repository, team, global, chain]
           description: >-
             Where the entries come from. A repository that inherits shows its
-            owner team's chain, or the global one. A security scan chain is
-            `repository` when the repository has its own, else `chain`: the
-            repository's model chain in effect.
+            owner team's chain, or the global one. A security scan list is
+            `repository`, `team` or `global` for the first list with entries,
+            else `chain`: the model chain in effect.
         team:
           type: string
           description: The team of a team chain, or the owner team a repository's entries come from; empty otherwise.
@@ -8030,7 +8137,7 @@ components:
           description: The session may clear the mark.
         fixed:
           type: boolean
-          description: One of the config file's entries, which stay at the front of the global chain.
+          description: One of the config file's entries in a review list. They stay at the front of the global review list only. A scan list never sets it.
     ChainRequest:
       type: object
       required: [entries]

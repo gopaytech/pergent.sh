@@ -382,6 +382,50 @@ func TestSecurityScanSettings(t *testing.T) {
 	})
 }
 
+// The scan list has 3 scopes: the global list, a team's and a repository's.
+// Each is saved and read back, a removed team takes its list, and the
+// database refuses a global list that names a team or a repository.
+func TestScanChainScopes(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	team := newTeam(t, s, "Payments")
+	g := newModel(t, s, "openai", "gpt-5", "", nil)
+	tm := newTeamModel(t, s, team, "Team key", nil)
+	G, T := EntryRef{SourceGlobal, g.ID}, EntryRef{SourceTeam, tm.ID}
+	if err := s.SaveChainOf(ctx, ChainScan, Chain{Scope: ScopeGlobal, Entries: []EntryRef{G}, SavedByAdmin: true}, t0); err != nil {
+		t.Fatalf("save the global scan list: %v", err)
+	}
+	if err := s.SaveChainOf(ctx, ChainScan, Chain{Scope: ScopeTeam, TeamID: team, Entries: []EntryRef{T, G}}, t0); err != nil {
+		t.Fatalf("save the team scan list: %v", err)
+	}
+	gc, found, err := s.ChainOf(ctx, ChainScan, ScopeGlobal, 0, "", "")
+	if err != nil || !found || !slices.Equal(gc.Entries, []EntryRef{G}) || gc.Scope != ScopeGlobal {
+		t.Errorf("global scan list = %+v, %v, %v; want [G]", gc, found, err)
+	}
+	tc, found, err := s.ChainOf(ctx, ChainScan, ScopeTeam, team, "", "")
+	if err != nil || !found || !slices.Equal(tc.Entries, []EntryRef{T, G}) || tc.TeamID != team {
+		t.Errorf("team scan list = %+v, %v, %v; want [T G]", tc, found, err)
+	}
+	if ok, err := s.DeleteTeam(ctx, team, nil); err != nil || !ok {
+		t.Fatalf("DeleteTeam = %v, %v", ok, err)
+	}
+	if _, found, err := s.ChainOf(ctx, ChainScan, ScopeTeam, team, "", ""); err != nil || found {
+		t.Errorf("the removed team's scan list: found %v, %v; want gone", found, err)
+	}
+	if _, found, err := s.ChainOf(ctx, ChainScan, ScopeGlobal, 0, "", ""); err != nil || !found {
+		t.Errorf("the global scan list after a team was removed: found %v, %v; want kept", found, err)
+	}
+	other := newTeam(t, s, "Web")
+	for name, c := range map[string]Chain{
+		"a global list with a team":      {Scope: ScopeGlobal, TeamID: other},
+		"a global list with an instance": {Scope: ScopeGlobal, Instance: "main", Project: "acme/api"},
+	} {
+		if err := s.SaveChainOf(ctx, ChainScan, c, t0); err == nil {
+			t.Errorf("%s was saved; want the database to refuse it", name)
+		}
+	}
+}
+
 // A repository's scan chain is saved and read by the chain code, leaves the
 // repository's own model setting alone, loses a removed team entry, and goes
 // with a reset, a removed team or a removed repository.

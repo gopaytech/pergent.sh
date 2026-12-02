@@ -1337,8 +1337,8 @@ export type ChainEntryView = {
 // owner team's, named by team, or the global one). readOnly is set when the
 // session may not change it; choices are then empty. savedByAdmin says an
 // admin saved it: a repository chain an admin saved may hold global entries
-// teams may not use. source "chain" is a scan chain with none of its own: it
-// shows the repository's model chain in effect.
+// teams may not use. source "chain" is a scan list with none of its own, none
+// from the team and none from the admin: it shows the review models in effect.
 export type ChainView = {
   scope: "global" | "team" | "repo";
   source: "repository" | "team" | "global" | "chain";
@@ -2056,9 +2056,13 @@ export const paths = {
   apiTeamModel: (id: number, model: string) => `/api/teams/${seg(String(id))}/models/${seg(model)}`,
   apiTeamModelMark: (id: number, model: string) => `/api/teams/${seg(String(id))}/models/${seg(model)}/mark`,
   apiTeamChain: (id: number) => `/api/teams/${seg(String(id))}/chain`,
+  // A team's security scan models: GET, PUT {entries}; no entries clears them.
+  apiTeamSecurityChain: (id: number) => `/api/teams/${seg(String(id))}/security/chain`,
   // A team's limits (GET), and the limit of one of its own entries: PUT {monthlyTokens}, DELETE for none.
   apiTeamLimits: (id: number) => `/api/teams/${seg(String(id))}/limits`,
   apiTeamModelLimit: (id: number, model: string) => `/api/teams/${seg(String(id))}/models/${seg(model)}/limit`,
+  // The admin's security scan models: GET, PUT {entries}; no entries clears them.
+  apiAdminSecurityChain: () => "/api/admin/security/chain",
   apiAdminModelMark: (id: string) => `/api/admin/models/${seg(id)}/mark`,
   // A global entry's model limit, and a team's limit on it: PUT {monthlyTokens}, DELETE for none.
   apiAdminModelLimit: (id: string) => `/api/admin/models/${seg(id)}/limit`,

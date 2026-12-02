@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**Security scan models, at the admin, team and repository level.** See [Security scan models](concepts/security-scan.md#security-scan-models).
+
+- **One migration:** `0059` lets `security_scan_chains` hold the admin's list and the lists of teams. It runs at start.
+- **Scans keep their models after the upgrade.** Until someone saves scan models, a scan uses the review models, as before. A repository's own scan list still wins.
+- **Order a scan uses:** the repository's scan models, then its owner team's, then the admin's, then the review models. A list with entries wins even when no entry can run. The scan then fails and names the list.
+- **New routes:** `GET` and `PUT /api/admin/security/chain`, and `GET` and `PUT /api/teams/{id}/security/chain`.
+- **The cards have new names.** **Global chain**, **Reviewers** and **Team chain** are now **Review models**. **Models** is now **Model list**, on the admin Settings page and on the team's Models tab. A new **Security scan models** card follows **Review models** on all 3 pages. The **Scan model** row left the **Security scan** card. A script that looks for the old text must change.
+- **Rolling back is safe.** An older version reads only the repository's scan lists and ignores the new ones. Scans go back to the models they used before.
+
 **A switch to turn security scans off for every repository.** See [The switch for all scans](concepts/security-scan.md#the-switch-for-all-scans).
 
 - **One migration:** `0058_security_scan_switch.sql` adds the column `repo_defaults.security_scans_enabled`. It runs at start.

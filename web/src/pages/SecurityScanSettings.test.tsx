@@ -34,7 +34,8 @@ describe("SecurityScanSettings", () => {
     fakeApi(routes());
     renderApp(open, { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("The repository's model chain")).toBeInTheDocument();
+    expect(await within(box).findByLabelText("Max steps, main agent")).toBeInTheDocument();
+    expect(within(box).queryByText("Scan model")).not.toBeInTheDocument();
     expect(within(box).getByLabelText("Max steps, main agent")).toHaveValue("");
     expect(within(box).getByLabelText("Max steps, main agent")).toHaveAttribute("placeholder", "from the skill (600)");
     expect(within(box).getByLabelText("Max steps, each sub-agent")).toHaveAttribute("placeholder", "from the skill (100)");
@@ -90,24 +91,6 @@ describe("SecurityScanSettings", () => {
     expect(await within(box).findByText("max steps: out of range")).toBeInTheDocument();
   });
 
-  it("the chain edits on the security chain path and Inherit resets it", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      [`PUT ${payments}/security/chain`]: { body: { ...chainRepoCustom, entries: chainRepoCustom.entries } },
-      [`POST ${payments}/security/chain/reset`]: { body: inherited },
-    });
-    renderApp(open, { unfolded: true });
-    const box = await card();
-    await userEvent.click(await within(box).findByRole("button", { name: "Edit scan model" }));
-    await userEvent.click(within(box).getByRole("button", { name: "Save chain" }));
-    await vi.waitFor(() => expect(fake.find("PUT", `${payments}/security/chain`)).toHaveLength(1));
-    expect(fake.find("PUT", `${payments}/security/chain`)[0].body).toHaveProperty("entries");
-    expect(await within(box).findByText("This repository has its own scan chain.")).toBeInTheDocument();
-    vi.stubGlobal("confirm", () => true);
-    await userEvent.click(within(box).getByRole("button", { name: "Inherit the repository's chain" }));
-    await vi.waitFor(() => expect(fake.find("POST", `${payments}/security/chain/reset`)).toHaveLength(1));
-  });
-
   it("a viewer sees values and no Edit or Save", async () => {
     const set = { ...securitySettings, maxSteps: 300, canEdit: false };
     fakeApi({ ...routes(set, { ...inherited, readOnly: true }) });
@@ -115,7 +98,6 @@ describe("SecurityScanSettings", () => {
     const box = await card();
     expect(await within(box).findByText("300")).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Save scan settings" })).not.toBeInTheDocument();
-    expect(within(box).queryByRole("button", { name: "Edit scan model" })).not.toBeInTheDocument();
     expect(within(box).queryByLabelText("Max steps, main agent")).not.toBeInTheDocument();
     expect(within(box).queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -125,8 +107,6 @@ describe("SecurityScanSettings", () => {
     renderApp(open, { unfolded: true });
     const box = await card();
     expect(await within(box).findByRole("button", { name: "Save scan settings" })).toBeInTheDocument();
-    expect(within(box).queryByRole("button", { name: "Edit scan model" })).not.toBeInTheDocument();
-    expect(within(box).queryByRole("button", { name: "Inherit the repository's chain" })).not.toBeInTheDocument();
   });
 
   it("a paused repository shows values, a note and no edit controls", async () => {
@@ -136,8 +116,6 @@ describe("SecurityScanSettings", () => {
     const box = await card();
     expect(await within(box).findByText(/This repository is paused/)).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Save scan settings" })).not.toBeInTheDocument();
-    expect(within(box).queryByRole("button", { name: "Edit scan model" })).not.toBeInTheDocument();
-    expect(within(box).queryByRole("button", { name: "Inherit the repository's chain" })).not.toBeInTheDocument();
     expect(within(box).queryByLabelText("Max steps, main agent")).not.toBeInTheDocument();
     expect(within(box).queryByRole("alert")).not.toBeInTheDocument();
   });

@@ -539,7 +539,7 @@ describe("RepositoryDetail", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }));
-    expect(confirm).toHaveBeenCalledWith("Put every setting of this repository back to its default? The model chain stays as it is.");
+    expect(confirm).toHaveBeenCalledWith("Put every setting of this repository back to its default? The review models and the security scan models stay as they are.");
     confirm.mockRestore();
   });
 
@@ -1471,7 +1471,7 @@ describe("RepositoryDetail while paused, and Remove", () => {
       "GET /api/repositories/main/acme/tools": { body: repoDetail(repoToolsPaused, "maintainer") },
     });
     expect(await screen.findByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByRole("region", { name: "Reviewers" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Review models" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Remove repository" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove repository" })).not.toBeInTheDocument();
   });

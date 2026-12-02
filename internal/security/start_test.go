@@ -31,6 +31,21 @@ func TestStartErrorTexts(t *testing.T) {
 	}
 }
 
+func TestNoModelMessage(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ level, team, want string }{
+		{"repo", "", "No usable model in the security scan models of this repository. Check their keys and limits."},
+		{"team", "payments", "No usable model in the security scan models of team payments. Check their keys and limits."},
+		{"global", "", "No usable model in the security scan models of the admin settings. Check their keys and limits."},
+		{"review", "", "No usable model in the review models. Check their keys and limits."},
+	}
+	for _, c := range cases {
+		if got := NoModelMessage(c.level, c.team); got != c.want {
+			t.Errorf("NoModelMessage(%q, %q) = %q, want %q", c.level, c.team, got, c.want)
+		}
+	}
+}
+
 func ptr(n int) *int { return &n }
 
 func TestCheckLimits(t *testing.T) {

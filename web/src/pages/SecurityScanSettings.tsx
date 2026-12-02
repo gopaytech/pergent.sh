@@ -4,11 +4,9 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-import { api, paths, type ChainRef, type ChainView, type SecuritySettingsRequest, type SecuritySettingsView } from "../api";
-import ChainEditor from "../ChainEditor";
+import { api, paths, type SecuritySettingsRequest, type SecuritySettingsView } from "../api";
 import { FoldCard } from "../Fold";
 import { useWrite } from "../layout/write";
-import { useClearMark } from "../ReviewersCard";
 import { ErrorBox, Loading, Switch } from "../ui";
 
 const row = "grid grid-cols-1 items-center gap-4 border-b px-4 py-3.5 last:border-b-0 sm:grid-cols-[1fr_280px]";
@@ -38,13 +36,12 @@ function longText(seconds: number): string {
 const minutesText = (seconds: number | null) => (seconds === null ? "" : String(Math.round(seconds / 60)));
 
 const settingsKey = (instance: string, project: string) => ["security-settings", instance, project];
-const chainKey = (instance: string, project: string) => ["security-chain", instance, project];
 
-// SecurityScanSettings is a repository's Security scan card: the scan's model
-// chain (empty: the repository's own chain), its step limits and timeout, and
-// whether reviews get the open findings. Everyone who sees the repository
-// sees it; the server says who edits (canEdit, and readOnly on the chain). On
-// a paused repository nothing is edited, and that is not an error.
+// SecurityScanSettings is a repository's Security scan card: the scan's step
+// limits and timeout, and whether reviews get the open findings. The scan's
+// models are in the Security scan models card. Everyone who sees the
+// repository sees it; the server says who edits (canEdit). On a paused
+// repository nothing is edited, and that is not an error.
 export default function SecurityScanSettings({ instance, project, paused }: { instance: string; project: string; paused: boolean }) {
   const settings = useQuery({
     queryKey: settingsKey(instance, project),
@@ -53,8 +50,7 @@ export default function SecurityScanSettings({ instance, project, paused }: { in
   // Kept here: a saved answer remounts the form, which would lose it.
   const [note, setNote] = useState("");
   return (
-    <FoldCard label="Security scan" title="Security scan" summary="scan model, limits, findings in reviews">
-      <ScanChain instance={instance} project={project} paused={paused} />
+    <FoldCard label="Security scan" title="Security scan" summary="limits, findings in reviews">
       {settings.isPending && <Loading />}
       {settings.isError && (
         <div className="px-4 py-3">
@@ -199,105 +195,5 @@ function Limits({
         </div>
       )}
     </>
-  );
-}
-
-// ScanChain is the scan's model chain in effect. With none of its own it is
-// the repository's chain; Edit gives the scan its own, starting from that,
-// and Inherit drops it again. The write rule is the repository chain's.
-function ScanChain({ instance, project, paused }: { instance: string; project: string; paused: boolean }) {
-  const client = useQueryClient();
-  const write = useWrite();
-  const key = chainKey(instance, project);
-  const chain = useQuery({ queryKey: key, queryFn: () => api.get<ChainView>(paths.apiRepoSecurityChain(instance, project)) });
-  const [editing, setEditing] = useState(false);
-  const [note, setNote] = useState("");
-  const done = (next: ChainView, message: string) => {
-    client.setQueryData(key, next);
-    // The Security tab names the model a scan would use.
-    void client.invalidateQueries({ queryKey: ["security", instance, project] });
-    setEditing(false);
-    setNote(message);
-  };
-  const save = useMutation({
-    mutationFn: (entries: ChainRef[]) => write<ChainView>("PUT", paths.apiRepoSecurityChain(instance, project), { entries }),
-    onMutate: () => setNote(""),
-    onSuccess: (next) => done(next, "Saved."),
-  });
-  const reset = useMutation({
-    mutationFn: () => write<ChainView>("POST", paths.apiRepoSecurityChainReset(instance, project), {}),
-    onMutate: () => setNote(""),
-    onSuccess: (next) => done(next, "The scan uses the repository's chain again."),
-  });
-  const clear = useClearMark();
-  const busy = save.isPending || reset.isPending;
-  const c = chain.data;
-  const can = c !== undefined && !c.readOnly && !paused;
-  const own = c?.source === "repository";
-  const shown = can && editing;
-  return (
-    <div role="group" aria-label="Scan model" className="border-b">
-      <div className="flex items-center gap-2 px-4 py-3 text-sm">
-        <b className="min-w-0 grow font-semibold">Scan model</b>
-        {can && !editing && (
-          <Button type="button" variant="outline" size="sm" aria-label="Edit scan model" disabled={busy} onClick={() => { setNote(""); setEditing(true); }}>
-            Edit
-          </Button>
-        )}
-        {can && own && !editing && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              if (window.confirm("Drop the scan's own chain? Scans then use the repository's model chain.")) reset.mutate();
-            }}
-          >
-            Inherit the repository's chain
-          </Button>
-        )}
-      </div>
-      {chain.isPending && <Loading />}
-      {chain.isError && (
-        <div className="px-4 py-3">
-          <ErrorBox error={chain.error} />
-        </div>
-      )}
-      {c && (
-        <>
-          <div className="text-muted-foreground px-4 pb-3 text-sm">
-            {own ? "This repository has its own scan chain." : "The repository's model chain"}
-          </div>
-          <ChainEditor
-            // A new answer from the server, or the start of an edit, starts the editor again.
-            key={`${JSON.stringify(c)}:${shown}`}
-            label="Scan model chain"
-            value={c}
-            choices={shown ? c.choices : []}
-            readOnly={!shown}
-            busy={busy}
-            onSave={(entries) => save.mutate(entries)}
-            onCancel={() => setEditing(false)}
-            onClear={(e) => clear.mutate(e)}
-          />
-        </>
-      )}
-      {note && (
-        <div className="text-ok border-t px-4 py-3 text-sm" role="status">
-          {note}
-        </div>
-      )}
-      {save.isError && (
-        <div className="px-4 py-3">
-          <ErrorBox error={save.error} />
-        </div>
-      )}
-      {reset.isError && (
-        <div className="px-4 py-3">
-          <ErrorBox error={reset.error} />
-        </div>
-      )}
-    </div>
   );
 }

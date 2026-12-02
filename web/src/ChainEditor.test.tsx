@@ -31,7 +31,7 @@ describe("ChainEditor", () => {
     const { onSave } = setup({ ...chainGlobal, entries: [entryConfig, entrySonnet, entryOpus] });
     await userEvent.click(screen.getByRole("button", { name: "Move Claude Opus up" }));
     expect(names()).toEqual(["openai/gpt-5", "Claude Opus", "Claude Sonnet"]);
-    await userEvent.click(screen.getByRole("button", { name: "Save chain" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onSave).toHaveBeenCalledWith([
       { source: "global", id: "m-opus" },
       { source: "global", id: "m-sonnet" },
@@ -60,7 +60,7 @@ describe("ChainEditor", () => {
     const { onSave } = setup(repo);
     expect(rowOf("openai/gpt-5")).not.toHaveTextContent("from the config file");
     await userEvent.click(screen.getByRole("button", { name: "Move openai/gpt-5 up" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save chain" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onSave).toHaveBeenCalledWith([
       { source: "global", id: "config" },
       { source: "global", id: "m-sonnet" },
@@ -76,7 +76,7 @@ describe("ChainEditor", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(names()).toEqual(["openai/gpt-5", "Claude Sonnet", "Claude Opus"]);
     await userEvent.click(screen.getByRole("button", { name: "Remove Claude Sonnet" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save chain" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onSave).toHaveBeenCalledWith([{ source: "global", id: "m-opus" }]);
   });
 
@@ -85,12 +85,12 @@ describe("ChainEditor", () => {
     const chain: ChainView = { ...chainGlobal, entries: [entryConfig, ...more], choices: [...more.map(choice), choice(entrySonnet)] };
     setup(chain);
     // 5 entries: Save works.
-    expect(screen.getByRole("button", { name: "Save chain" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Entry to add" }), "Claude Sonnet (global)");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(rows()).toHaveLength(6);
-    expect(screen.getByRole("button", { name: "Save chain" })).toBeDisabled();
-    expect(screen.getByText("A chain holds at most 5 entries. Remove one to save.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByText("A list holds at most 5 models. Remove one to save.")).toBeInTheDocument();
   });
 
   it("says what reviews do with each entry now", () => {
@@ -139,7 +139,7 @@ describe("ChainEditor", () => {
   it("shows a read-only chain with no buttons that change it", () => {
     setup({ ...chainGlobal, readOnly: true, choices: [] });
     expect(names()).toEqual(["openai/gpt-5", "Claude Sonnet"]);
-    expect(screen.queryByRole("button", { name: "Save chain" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "Entry to add" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Move|^Remove/ })).not.toBeInTheDocument();
   });
@@ -160,9 +160,9 @@ describe("ChainEditor", () => {
     const { onSave } = setup(chain);
     expect(rowOf("Claude Opus")).toHaveTextContent("You can't keep this entry here. Remove it to save.");
     expect(rowOf("qwen3.5")).not.toHaveTextContent("You can't keep");
-    expect(screen.getByRole("button", { name: "Save chain" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Remove Claude Opus" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save chain" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onSave).toHaveBeenCalledWith([{ source: "team", id: "t-qwen" }]);
   });
 
@@ -170,20 +170,20 @@ describe("ChainEditor", () => {
     const one: ChainView = { ...chainGlobal, entries: [entrySonnet], choices: [choice(entrySonnet)] };
     const first = render(<ChainEditor value={one} choices={one.choices} readOnly={false} onSave={vi.fn()} onClear={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Remove Claude Sonnet" }));
-    expect(screen.getByRole("button", { name: "Save chain" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(screen.getByText("No entries.")).toBeInTheDocument();
     first.unmount();
 
     const onSave = vi.fn();
     render(<ChainEditor value={one} choices={one.choices} readOnly={false} allowEmpty onSave={onSave} onClear={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Remove Claude Sonnet" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save chain" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onSave).toHaveBeenCalledWith([]);
   });
 
   it("turns Save off while a save is on its way", () => {
     setup(chainGlobal, { busy: true });
-    expect(screen.getByRole("button", { name: "Save chain" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 });
 

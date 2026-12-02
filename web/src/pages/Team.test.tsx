@@ -75,7 +75,7 @@ describe("Team page", () => {
     renderApp("/teams/2");
     await userEvent.click(await screen.findByRole("tab", { name: "Models" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/teams/2?tab=models");
-    expect(await screen.findByRole("region", { name: "Team chain" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Review models" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: "Repositories" }));
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/teams\/2$/);
   });

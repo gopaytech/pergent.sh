@@ -27,6 +27,8 @@ import {
   type TeamView,
 } from "../api";
 import ChainEditor from "../ChainEditor";
+import ScanModelsCard from "../ScanModelsCard";
+import { modelHelp, modelNames } from "../modelSummary";
 import LimitField from "../LimitField";
 import CommentLayoutEditor from "../CommentLayoutEditor";
 import { FoldHead, countText } from "../Fold";
@@ -801,6 +803,7 @@ function SkillPicker({
 
 const modelsKey = ["admin-models"];
 const chainKey = ["admin-chain"];
+const scanKey = ["admin-security-chain"];
 
 const repositoriesText = (n: number) => `${n} ${n === 1 ? "repository" : "repositories"}`;
 
@@ -813,8 +816,8 @@ function Models({ v }: { v: ModelsAdminView }) {
   const [adding, setAdding] = useState(false);
   return (
     <>
-      <Card role="region" className={foldCard(open)} aria-label="Models">
-        <FoldHead title="Models" summary={modelsSummary(v)} open={open} onToggle={() => setOpen(!open)}>
+      <Card role="region" className={foldCard(open)} aria-label="Model list">
+        <FoldHead title="Model list" summary={modelsSummary(v)} open={open} onToggle={() => setOpen(!open)}>
           {!adding && (
             <Button
               type="button"
@@ -832,8 +835,8 @@ function Models({ v }: { v: ModelsAdminView }) {
         <div hidden={!open}>
           <MarkBanner entries={v.models} />
           <div className={cardText}>
-            Reviews run on the global chain below, unless a repository's owner team or the repository has a chain of its own. A
-            team chain may use only the entries with teams may use on.
+            Review models below are the default for every repository, unless its team or the repository has its own. A
+            team may use only the models with teams may use on.
           </div>
           {!v.canSetDefault && (
             <div className={cardText}>
@@ -863,6 +866,11 @@ function Models({ v }: { v: ModelsAdminView }) {
         </div>
       </Card>
       <GlobalChain />
+      <ScanModelsCard
+        path={paths.apiAdminSecurityChain()}
+        queryKey={scanKey}
+        invalidate={[scanKey, modelsKey, ["security-chain"], ["team-security-chain"], ["security"]]}
+      />
     </>
   );
 }
@@ -937,7 +945,7 @@ function ModelRow({
   const fromConfig = m.source === "config";
   const busy = makeDefault.isPending || remove.isPending || forTeams.isPending;
   const confirmRemove = () => {
-    const chains = m.usedIn.length > 0 ? ` These chains name it and will skip it: ${m.usedIn.join(", ")}.` : "";
+    const chains = m.usedIn.length > 0 ? ` These lists name it and will skip it: ${m.usedIn.join(", ")}.` : "";
     if (window.confirm(`Remove ${m.name} from the list? Its key is deleted.${chains}`)) remove.mutate();
   };
   return (
@@ -1177,6 +1185,9 @@ function GlobalChain() {
     client.invalidateQueries({ queryKey: modelsKey });
     client.invalidateQueries({ queryKey: ["repo"] });
     client.invalidateQueries({ queryKey: ["repo-chain"] });
+    client.invalidateQueries({ queryKey: ["security-chain"] });
+    client.invalidateQueries({ queryKey: ["team-security-chain"] });
+    client.invalidateQueries({ queryKey: ["admin-security-chain"] });
   };
   const save = useMutation({
     mutationFn: (entries: ChainRef[]) => write<ChainView>("PUT", "/api/admin/chain", { entries }),
@@ -1196,12 +1207,11 @@ function GlobalChain() {
     },
   });
   return (
-    <Card role="region" className={foldCard(open)} aria-label="Global chain">
-      <FoldHead title="Global chain" summary={chainSummary(chain.data)} open={open} onToggle={() => setOpen(!open)} />
+    <Card role="region" className={foldCard(open)} aria-label="Review models">
+      <FoldHead title="Review models" summary={modelNames(chain.data)} open={open} onToggle={() => setOpen(!open)} />
       <div hidden={!open}>
         <div className={cardText}>
-          Reviews try the entries in this order. When the provider says an entry is out of quota or credit, or rejects its key, the
-          review starts again on the next one. The first entry is the default.
+          {modelHelp} The first one is the default.
         </div>
         {chain.isPending && <Loading />}
         {chain.isError && <ErrorBox error={chain.error} />}
@@ -1224,12 +1234,4 @@ function GlobalChain() {
       </div>
     </Card>
   );
-}
-
-// chainSummary is the folded chain card's line: how many entries, and the
-// first, which reviews try first.
-function chainSummary(c: ChainView | undefined) {
-  if (!c) return "";
-  if (c.entries.length === 0) return "No entries";
-  return `${countText(c.entries.length, "entry", "entries")} · first ${c.entries[0].name}`;
 }

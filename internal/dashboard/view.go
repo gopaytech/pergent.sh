@@ -1553,6 +1553,11 @@ type AuditView struct {
 //   - GET /api/admin/chain: ChainView (admins), the global chain. PUT
 //     /api/admin/chain {"entries": [{"source", "id"}]}: global entries only,
 //     the config's in front, at most 5; 200, ChainView.
+//   - GET /api/admin/security/chain: ChainView (admins), the security scan
+//     list every repository may use. PUT /api/admin/security/chain
+//     {"entries": [...]}: any global entry, at most 5; no entries clears it.
+//     GET and PUT /api/teams/{id}/security/chain are the team's: members read,
+//     maintainers and admins write, with a team chain's entries.
 //   - GET /api/admin/sign-in: SignInAdminView (admins). PUT /api/admin/sign-in
 //     {"mode", "label", "issuer", "clientID", "clientSecret", "header",
 //     "audience", "jwksURL", "emailClaim", "allowedDomains", "allowedEmails"}
@@ -1721,7 +1726,8 @@ type MarkView struct {
 // ChainView is a chain as GET .../chain shows it. Scope is the chain asked
 // for: "global", "team" or "repo". Source is where its entries come from:
 // "repository" (a repository's own chain), "team" (its owner team's, Team
-// naming it) or "global". ReadOnly is true when the session may not change
+// naming it) or "global". A security scan list adds "chain" when no list has
+// entries: the model chain in effect. ReadOnly is true when the session may not change
 // it. SavedByAdmin is whether an admin saved the chain shown (a repository
 // chain an admin saved may name global entries teams may not use). Choices
 // are the entries the session may put in it, empty when ReadOnly.

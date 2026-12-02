@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 
 import { api, paths, type ChainEntryView, type ChainRef, type ChainView, type MyTeamView, type ReviewersView } from "./api";
 import ChainEditor from "./ChainEditor";
-import { FoldCard, countText } from "./Fold";
+import { FoldCard } from "./Fold";
+import { modelHelp, modelNames } from "./modelSummary";
 import { useWrite } from "./layout/write";
 import { addReviewer, costHint, draftOf, removeReviewer, setReviewer, type ReviewersDraft } from "./reviewers";
 import { ErrorBox, Loading } from "./ui";
@@ -107,15 +108,14 @@ export default function ReviewersCard({
 
   return (
     <FoldCard
-      label="Reviewers"
-      title="Reviewers"
-      summary={reviewers === 1 ? "1 reviewer, multi review off" : `${countText(reviewers, "reviewer")} and a judge`}
+      label="Review models"
+      title="Review models"
+      summary={[modelNames(one.data), reviewers === 1 ? "multi review off" : `${reviewers} reviewers and a judge`].filter((p) => p !== "").join(" · ")}
       defaultOpen={defaultOpen}
     >
       <div className="text-muted-foreground border-b px-4 py-3 text-sm">
-        Each reviewer is a model chain: the models a review tries, in order. When the provider says an entry is out of quota or
-        credit, or rejects its key, the review starts again on the next one. With 2 or more reviewers, they all review each change
-        at the same time, and a judge checks their findings and writes one result. Multi review is experimental.
+        {modelHelp} With 2 or more reviewers, they all review each change at the same time, and a judge checks their findings and
+        writes one result. Multi review is experimental.
       </div>
       {v?.warnings.map((w) => (
         <Alert variant="warn" className="block rounded-none border-x-0 border-t-0" role="note" key={w}>
@@ -291,7 +291,7 @@ function ChainGroup({
         )}
       </div>
       {intro && <div className="text-muted-foreground px-4 pb-3 text-sm">{intro}</div>}
-      {chain.savedByAdmin && <div className="text-muted-foreground px-4 pb-3 text-sm">An admin saved this chain.</div>}
+      {chain.savedByAdmin && <div className="text-muted-foreground px-4 pb-3 text-sm">An admin saved this list.</div>}
       <ChainEditor
         // The start of an edit starts the editor again from the chain.
         key={String(canEdit)}
