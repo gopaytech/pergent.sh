@@ -10,6 +10,22 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
+// NoModelMessage is the reason a scan fails when no model of its list can run.
+// level is where the list came from ("repo", "team", "global"; anything else
+// is the review models); team is the owner team's name, used for "team" only.
+func NoModelMessage(level, team string) string {
+	const tail = ". Check their keys and limits."
+	switch level {
+	case "repo":
+		return "No usable model in the security scan models of this repository" + tail
+	case "team":
+		return "No usable model in the security scan models of team " + team + tail
+	case "global":
+		return "No usable model in the security scan models of the admin settings" + tail
+	}
+	return "No usable model in the review models" + tail
+}
+
 // Start is a person's request to scan a repository: who asks, and whether
 // they are an admin, who may go past a used-up quota and the admin limits.
 // The dashboard has checked that they are a maintainer or an admin.

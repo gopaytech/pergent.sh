@@ -506,6 +506,32 @@ func TestSecurityLaunchNoBudgetWithoutLimits(t *testing.T) {
 	}
 }
 
+// A team scan list whose only entry has no key fails the scan, and the reason
+// names the list.
+func TestSecurityNoModelNamesList(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t)
+	team := teamOwning(t, env, "Payments")
+	m, err := env.Store.CreateTeamModel(env.ctx, store.TeamModel{TeamID: team, Name: "no-key", Provider: "openai", Model: "gpt-a"}, env.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Engine.Instances.LoadLLM(env.ctx); err != nil {
+		t.Fatal(err)
+	}
+	err = env.Store.SaveChainOf(env.ctx, store.ChainScan, store.Chain{Scope: store.ScopeTeam, TeamID: team,
+		Entries: []store.EntryRef{{Source: store.SourceTeam, ID: m.ID}}}, env.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	want := "No usable model in the security scan models of team Payments. Check their keys and limits."
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityFailed || got.Reason != want {
+		t.Errorf("scan = %s %q; want failed, %q", got.State, got.Reason, want)
+	}
+}
+
 // An entry with a live quota mark is passed over at launch; a failed scan is
 // never tried again on another entry.
 func TestSecurityNoFallback(t *testing.T) {

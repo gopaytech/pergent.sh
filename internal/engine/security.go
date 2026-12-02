@@ -59,7 +59,6 @@ var (
 // Why a security scan failed, as the dashboard shows it. The Job's failures
 // are kube.SecurityFailure's.
 const (
-	msgSecurityNoModel  = "no model of the chain can be used"
 	msgSecurityNoImage  = "security scans need a scan image (jobs.security_image)"
 	msgSecurityStart    = "couldn't start the scan Job; see the pergent.sh log"
 	msgSecurityRead     = "couldn't read the repository's scan settings; see the pergent.sh log"
@@ -602,7 +601,17 @@ func (e *Engine) securityEntry(ctx context.Context, sc store.SecurityScan, repo 
 		dec = pastAdmin(in)
 	}
 	if !dec.Runs() {
-		return dec, 0, msgSecurityNoModel, nil
+		name := ""
+		if in.ScanLevel == chain.ScanLevelTeam {
+			t, found, err := e.Store.Team(ctx, in.OwnerTeam)
+			if err != nil {
+				return chain.Decision{}, 0, "", err
+			}
+			if found {
+				name = t.Name
+			}
+		}
+		return dec, 0, security.NoModelMessage(in.ScanLevel, name), nil
 	}
 	return dec, in.OwnerTeam, "", nil
 }

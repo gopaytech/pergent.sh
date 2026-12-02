@@ -288,7 +288,7 @@ The scan page shows the reason.
 | partial | `token budget reached`. |
 | partial | A step limit or the scan timeout stopped the model. |
 | partial | `more than 5000 findings: the first 5000 are kept`. |
-| failed | `no model of the chain can be used`. |
+| failed | `No usable model in the security scan models of <this repository, team <name> or the admin settings>. Check their keys and limits.` It names the list that was used. When the review models were used, it names those. |
 | failed | `security scans need a scan image (jobs.security_image)`. |
 | failed | `couldn't start the scan Job; see the pergent.sh log`. |
 | failed | `the scan stopped before its Job started; start it again` (pergent.sh restarted). |
