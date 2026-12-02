@@ -1,6 +1,9 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.32.0
+
+- **Two migrations,** `0058` and `0059`. Both run at start. Rolling back to 0.31.0 is safe.
+- **The default Job images do not change:** `jobs.image` is still `ghcr.io/gopaytech/pergent:v0.15.0` and `jobs.security_image` is still `ghcr.io/gopaytech/pergent-security:v0.15.0`.
 
 **Security scan models, at the admin, team and repository level.** See [Security scan models](concepts/security-scan.md#security-scan-models).
 
