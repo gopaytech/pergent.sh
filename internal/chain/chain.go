@@ -60,6 +60,7 @@ type Input struct {
 	Scope               string // store.ScopeGlobal, ScopeTeam or ScopeRepo
 	Refs                []store.EntryRef
 	SavedByAdmin        bool
+	ScanLevel           string // ScanLevelRepo, Team, Global or Review; set by LoadScan only
 	Entries             map[store.EntryRef]instances.Model
 	OwnerTeam           int64
 	Marks               map[store.EntryRef]store.Mark

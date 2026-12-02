@@ -36,21 +36,70 @@ func Load(ctx context.Context, st *store.Store, reg *instances.Registry, now tim
 	return in, nil
 }
 
+// The levels a security scan's model list comes from. ScanLevelReview is
+// no scan list at all: the scan uses the chain a review uses.
+const (
+	ScanLevelRepo   = "repo"
+	ScanLevelTeam   = "team"
+	ScanLevelGlobal = "global"
+	ScanLevelReview = "review"
+)
+
+// ScanList is the first scan list with entries: the repository's own (only
+// when instance is set), then team owner's (only when owner is not 0), then
+// the global one. A list saved with no entries counts as none. When no list
+// has entries, level is ScanLevelReview and c is zero.
+func ScanList(ctx context.Context, st *store.Store, owner int64, instance, project string) (c store.Chain, level string, err error) {
+	if instance != "" {
+		c, found, err := st.ChainOf(ctx, store.ChainScan, store.ScopeRepo, 0, instance, project)
+		if err != nil {
+			return store.Chain{}, "", fmt.Errorf("read the repository's scan list: %w", err)
+		}
+		if found && len(c.Entries) > 0 {
+			return c, ScanLevelRepo, nil
+		}
+	}
+	if owner != 0 {
+		c, found, err := st.ChainOf(ctx, store.ChainScan, store.ScopeTeam, owner, "", "")
+		if err != nil {
+			return store.Chain{}, "", fmt.Errorf("read the owner team's scan list: %w", err)
+		}
+		if found && len(c.Entries) > 0 {
+			return c, ScanLevelTeam, nil
+		}
+	}
+	c, found, err := st.ChainOf(ctx, store.ChainScan, store.ScopeGlobal, 0, "", "")
+	if err != nil {
+		return store.Chain{}, "", fmt.Errorf("read the global scan list: %w", err)
+	}
+	if found && len(c.Entries) > 0 {
+		return c, ScanLevelGlobal, nil
+	}
+	return store.Chain{}, ScanLevelReview, nil
+}
+
 // LoadScan is Load for a security scan: the input of a review with no run,
-// except that the chain is the repository's own scan chain when it has one
-// with entries (scope repo, as saved by an admin or not). Otherwise it is the
-// chain in effect for the repository (chain A), as the review uses it.
+// except that the chain is the first scan list with entries (ScanList: the
+// repository's, its owner team's, the global one). With none, it is the chain
+// in effect for the repository (chain A), as the review uses it. A global
+// list counts as saved by an admin.
 func LoadScan(ctx context.Context, st *store.Store, reg *instances.Registry, now time.Time, repo settings.Effective) (Input, error) {
 	in, err := Load(ctx, st, reg, now, store.Run{}, repo)
 	if err != nil {
 		return Input{}, err
 	}
-	c, found, err := st.ChainOf(ctx, store.ChainScan, store.ScopeRepo, 0, repo.Instance, repo.Project)
+	c, level, err := ScanList(ctx, st, in.OwnerTeam, repo.Instance, repo.Project)
 	if err != nil {
-		return Input{}, fmt.Errorf("read the repository's scan chain: %w", err)
+		return Input{}, err
 	}
-	if found && len(c.Entries) > 0 {
+	in.ScanLevel = level
+	switch level {
+	case ScanLevelRepo:
 		in.Scope, in.Refs, in.SavedByAdmin = store.ScopeRepo, c.Entries, c.SavedByAdmin
+	case ScanLevelTeam:
+		in.Scope, in.Refs, in.SavedByAdmin = store.ScopeTeam, c.Entries, c.SavedByAdmin
+	case ScanLevelGlobal:
+		in.Scope, in.Refs, in.SavedByAdmin = store.ScopeGlobal, c.Entries, true
 	}
 	return in, nil
 }
