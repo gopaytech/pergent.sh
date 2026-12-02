@@ -1343,7 +1343,7 @@ func TestOperatorAPINeverReturnsSecrets(t *testing.T) {
 	e.conn.checkErr = func(_ instances.Instance, s instances.Secrets) error { return errors.New("rejected " + s.ApproveToken) }
 	e.sendJSON(c, "PUT", "/api/admin/instances/lab", map[string]any{"secrets": map[string]string{"approve_token": "bad-token-SECRET-000"}})
 	e.conn.checkErr = nil
-	for _, target := range []string{"/api/admin/instances", "/api/admin/models", "/api/admin/defaults", "/api/admin/settings",
+	for _, target := range []string{"/api/admin/instances", "/api/admin/models", "/api/admin/defaults", "/api/admin/settings", "/api/admin/security-scans",
 		"/api/me", "/api/sign-in-options", "/api/audit"} {
 		e.get(c, target)
 	}

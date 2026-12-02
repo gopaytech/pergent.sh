@@ -5392,6 +5392,52 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/security-scans:
+    get:
+      operationId: getSecurityScansSwitch
+      tags: [Instances and settings]
+      summary: Whether security scans may start
+      description: Admins only.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: The switch.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SecurityScansSwitchView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    put:
+      operationId: putSecurityScansSwitch
+      tags: [Instances and settings]
+      summary: Turn security scans on or off for every repository
+      description: |
+        Admins only. Turning them off fails every queued scan; running scans
+        end by themselves. A change is in the audit log with the number of
+        queued scans it failed. Setting the value it already has changes
+        nothing.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PutSecurityScansSwitchRequest'}
+      responses:
+        '200':
+          description: Saved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SecurityScansSwitchView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/admin/defaults:
     get:
       operationId: getDefaults
@@ -7031,6 +7077,14 @@ components:
           type: string
           maxLength: 200
           description: The text. Empty goes back to the built-in text.
+    PutSecurityScansSwitchRequest:
+      type: object
+      required: [enabled]
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+          description: false turns security scans off for every repository.
     DefaultsRequest:
       type: object
       description: |
@@ -7388,6 +7442,14 @@ components:
         default:
           type: string
           description: The built-in text.
+    SecurityScansSwitchView:
+      type: object
+      required: [enabled]
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+          description: Whether security scans may start.
     DefaultsView:
       description: The settings a repository gets when it sets none.
       type: object

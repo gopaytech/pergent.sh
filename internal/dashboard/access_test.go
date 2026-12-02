@@ -55,7 +55,7 @@ func TestAdminSeesEverything(t *testing.T) {
 	if v := getJSON[RepositoryDetailView](e, c, "/api/repositories/gh/acme/widgets"); v.Role != "admin" {
 		t.Errorf("role on gh/acme/widgets = %q, want admin", v.Role)
 	}
-	for _, target := range []string{"/api/users", "/api/teams", "/api/audit", "/api/admin/settings", "/api/admin/instances"} {
+	for _, target := range []string{"/api/users", "/api/teams", "/api/audit", "/api/admin/settings", "/api/admin/instances", "/api/admin/security-scans"} {
 		e.wantStatus(c, target, http.StatusOK)
 	}
 }
@@ -104,7 +104,7 @@ func TestUserSeesOnlyTeamRepos(t *testing.T) {
 		t.Errorf("session = %+v; want a viewer on acme/widgets, ignoring case", se)
 	}
 	// What a user may not do: an admin page's data is not found.
-	for _, target := range []string{"/api/users", "/api/teams", "/api/audit", "/api/admin/settings"} {
+	for _, target := range []string{"/api/users", "/api/teams", "/api/audit", "/api/admin/settings", "/api/admin/security-scans"} {
 		e.wantStatus(c, target, http.StatusNotFound)
 	}
 }
