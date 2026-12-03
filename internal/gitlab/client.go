@@ -844,14 +844,25 @@ func (c *Client) UserByUsername(ctx context.Context, username string) (User, err
 	return User{}, fmt.Errorf("user %q: %w", username, ErrNotFound)
 }
 
-// SetCommitStatus sets the "pergent" status on sha. The description is cut to
-// 255 bytes on a UTF-8 boundary.
+// SetCommitStatus sets the "pergent" status on sha, in the pipeline GitLab
+// picks: the newest one of sha. The description is cut to 255 bytes on a
+// UTF-8 boundary.
 func (c *Client) SetCommitStatus(ctx context.Context, projectID int64, sha string, state StatusState, description string) error {
-	_, err := c.do(ctx, http.MethodPost, projPath(projectID)+"/statuses/"+seg(sha), nil, map[string]string{
+	return c.SetCommitStatusOn(ctx, projectID, sha, 0, state, description)
+}
+
+// SetCommitStatusOn is SetCommitStatus in pipeline pipelineID, which must run
+// on sha; 0 lets GitLab pick.
+func (c *Client) SetCommitStatusOn(ctx context.Context, projectID int64, sha string, pipelineID int64, state StatusState, description string) error {
+	body := map[string]string{
 		"state":       string(state),
 		"name":        statusName,
 		"description": truncateUTF8(description, maxDescription),
-	})
+	}
+	if pipelineID > 0 {
+		body["pipeline_id"] = strconv.FormatInt(pipelineID, 10)
+	}
+	_, err := c.do(ctx, http.MethodPost, projPath(projectID)+"/statuses/"+seg(sha), nil, body)
 	return err
 }
 

@@ -266,6 +266,9 @@ func (e *Engine) auditMark(ctx context.Context, run store.Run, entryName, class 
 func (e *Engine) setStatus(ctx context.Context, plat Platform, run store.Run, s forge.StatusState, description string) error {
 	su, ok := plat.Forge.(forge.StatusUpdater)
 	if !ok {
+		if cs, ok := plat.Forge.(forge.ChangeStatusSetter); ok {
+			return cs.SetChangeStatus(ctx, run.MR.ProjectID, run.MR.IID, run.HeadSHA, s, description)
+		}
 		return plat.Forge.SetStatus(ctx, run.MR.ProjectID, run.HeadSHA, s, description)
 	}
 	ref, err := su.SetStatusRef(ctx, run.MR.ProjectID, run.HeadSHA, run.StatusRef, s, description)

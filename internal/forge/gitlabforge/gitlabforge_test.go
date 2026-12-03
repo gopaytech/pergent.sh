@@ -269,6 +269,95 @@ func TestSetStatus(t *testing.T) {
 	}
 }
 
+// statusPosts are the status requests f saw, in order.
+func statusPosts(f *fake) []request {
+	var out []request
+	for _, r := range f.requests() {
+		if r.Method == http.MethodPost && r.Path == "/projects/7/statuses/abc" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// A merge request with a pipeline on its own head shows that pipeline, so
+// the status goes there, not to whatever pipeline of the commit is newest
+// (a branch pipeline the merge request never shows).
+func TestSetChangeStatusPinsHeadPipeline(t *testing.T) {
+	f := newFake(t)
+	f.on(http.MethodGet, mr, http.StatusOK, map[string]any{"iid": 3, "state": "opened", "sha": "abc",
+		"head_pipeline": map[string]any{"id": 42, "sha": "abc", "project_id": 7}})
+	f.on(http.MethodPost, "/projects/7/statuses/abc", http.StatusCreated, map[string]any{"id": 1})
+	if err := f.forge().SetChangeStatus(context.Background(), 7, 3, "abc", forge.StatusSuccess, "No blocking issues"); err != nil {
+		t.Fatal(err)
+	}
+	posts := statusPosts(f)
+	if len(posts) != 1 {
+		t.Fatalf("status requests = %d", len(posts))
+	}
+	if b := posts[0].Body; b["pipeline_id"] != "42" || b["state"] != "success" || b["name"] != "pergent" {
+		t.Errorf("body = %v, want pipeline_id 42", b)
+	}
+}
+
+// Without a head pipeline of this commit in this project, the status is set
+// as before: GitLab picks the pipeline.
+func TestSetChangeStatusLeavesPipelineToGitLab(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		mr     map[string]any
+	}{
+		{"no head pipeline", http.StatusOK, map[string]any{"iid": 3, "sha": "abc"}},
+		{"merged results pipeline", http.StatusOK, map[string]any{"iid": 3, "sha": "abc",
+			"head_pipeline": map[string]any{"id": 42, "sha": "merge", "project_id": 7}}},
+		{"fork pipeline", http.StatusOK, map[string]any{"iid": 3, "sha": "abc",
+			"head_pipeline": map[string]any{"id": 42, "sha": "abc", "project_id": 8}}},
+		{"head moved", http.StatusOK, map[string]any{"iid": 3, "sha": "new",
+			"head_pipeline": map[string]any{"id": 42, "sha": "new", "project_id": 7}}},
+		{"merge request unreadable", http.StatusNotFound, map[string]any{"message": "404 Not Found"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			f.on(http.MethodGet, mr, tc.status, tc.mr)
+			f.on(http.MethodPost, "/projects/7/statuses/abc", http.StatusCreated, map[string]any{"id": 1})
+			if err := f.forge().SetChangeStatus(context.Background(), 7, 3, "abc", forge.StatusRunning, "pergent review running"); err != nil {
+				t.Fatal(err)
+			}
+			posts := statusPosts(f)
+			if len(posts) != 1 {
+				t.Fatalf("status requests = %d", len(posts))
+			}
+			if _, ok := posts[0].Body["pipeline_id"]; ok {
+				t.Errorf("body = %v, want no pipeline_id", posts[0].Body)
+			}
+		})
+	}
+}
+
+// A pipeline GitLab refuses (deleted, or not one it takes a status on) must
+// not lose the status: it is set again without the pipeline.
+func TestSetChangeStatusRetriesWithoutPipeline(t *testing.T) {
+	f := newFake(t)
+	f.on(http.MethodGet, mr, http.StatusOK, map[string]any{"iid": 3, "sha": "abc",
+		"head_pipeline": map[string]any{"id": 42, "sha": "abc", "project_id": 7}})
+	f.on(http.MethodPost, "/projects/7/statuses/abc", http.StatusBadRequest, map[string]any{"message": "400 Bad request"})
+	err := f.forge().SetChangeStatus(context.Background(), 7, 3, "abc", forge.StatusFailed, "Blocking issues")
+	if err == nil {
+		t.Fatal("err = nil, want the second refusal")
+	}
+	posts := statusPosts(f)
+	if len(posts) != 2 {
+		t.Fatalf("status requests = %d, want 2", len(posts))
+	}
+	if posts[0].Body["pipeline_id"] != "42" {
+		t.Errorf("first body = %v, want pipeline_id 42", posts[0].Body)
+	}
+	if _, ok := posts[1].Body["pipeline_id"]; ok {
+		t.Errorf("second body = %v, want no pipeline_id", posts[1].Body)
+	}
+}
+
 func TestFindCommentOwnOnly(t *testing.T) {
 	f := newFake(t)
 	f.on(http.MethodGet, mr+"/notes", http.StatusOK, []map[string]any{

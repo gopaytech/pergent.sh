@@ -201,6 +201,14 @@ type StatusUpdater interface {
 	SetStatusRef(ctx context.Context, projectID int64, sha string, ref int64, s StatusState, description string) (int64, error)
 }
 
+// ChangeStatusSetter is a Forge where a commit can have its status in more
+// than one pipeline (GitLab: a merge request pipeline and a branch pipeline
+// on the same commit). It sets the status in the one change number shows, so
+// the review's result is the one people see there.
+type ChangeStatusSetter interface {
+	SetChangeStatus(ctx context.Context, projectID, number int64, sha string, s StatusState, description string) error
+}
+
 // MaxSourceFile is the most a SourceReader reads of one file: 900 KiB, the
 // same as inputs.ConfigMapLimit (a test keeps the two equal; forge can't
 // import inputs). Nothing a review reads can be larger, and a repository is

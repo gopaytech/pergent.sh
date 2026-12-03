@@ -1638,3 +1638,28 @@ func TestDispatchPassesChangeDescription(t *testing.T) {
 		t.Errorf("change-description.md = %q, want %q", got, want)
 	}
 }
+
+// The status goes to the pipeline the merge request shows. A push to the
+// branch adds a branch pipeline on the same commit a moment later; left to
+// pick, GitLab puts later statuses there and the merge request's own
+// pipeline keeps "running".
+func TestDispatchPinsStatusToHeadPipeline(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	head := sha('a')
+	env.Enqueue(3, head)
+	mr := openMR(3, head)
+	mr.HeadPipeline = &gitlab.Pipeline{ID: 99, SHA: head, ProjectID: testProjectID}
+	env.GitLab.SetMR(mr)
+	env.GitLab.Reply(http.MethodPost, statusPath(head), http.StatusCreated, `{}`)
+
+	dispatch(t, env)
+
+	statuses := env.GitLab.Requests(http.MethodPost, statusPath(head))
+	if len(statuses) != 1 {
+		t.Fatalf("status requests = %d", len(statuses))
+	}
+	if st := statuses[0].JSON(t); st["pipeline_id"] != "99" || st["state"] != "running" {
+		t.Errorf("status body = %v, want pipeline_id 99", st)
+	}
+}

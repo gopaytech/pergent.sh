@@ -1,5 +1,9 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+**On GitLab, the `pergent` commit status now goes to the merge request's pipeline.** Before, GitLab put it on the newest pipeline of the commit. A project that runs a merge request pipeline and a branch pipeline on the same commit got the first status (`running`) on the merge request pipeline and every later one on the branch pipeline, so the merge request showed `pergent` as running forever. Now every status of a review goes to the merge request's head pipeline when it runs on the reviewed commit in the same project. Otherwise (no pipeline yet, a merged results pipeline, a fork's pipeline) GitLab picks as before. Each status costs one more read of the merge request. No migration, and no config change.
+
 ## Upgrading to 0.32.0
 
 - **Two migrations,** `0058` and `0059`. Both run at start. Rolling back to 0.31.0 is safe.
