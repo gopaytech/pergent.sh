@@ -7,17 +7,13 @@ import { api, type ChainEntryView, type ChainRef, type ChainView } from "./api";
 import ChainEditor from "./ChainEditor";
 import { FoldCard } from "./Fold";
 import { useWrite } from "./layout/write";
-import { chainSource, modelHelp, modelNames } from "./modelSummary";
+import { chainSource, modelHelp, modelNames, ownSource } from "./modelSummary";
 import { useClearMark } from "./ReviewersCard";
 import SourceBadge from "./SourceBadge";
 import { ErrorBox, Loading } from "./ui";
 
 const title = "Security scan";
 const help = `${modelHelp} A scan uses only the first usable one.`;
-
-// ownSource is the source a list has when it is the list of its own level:
-// the repository's, the team's, or the global one.
-const ownSource = { repo: "repository", team: "team", global: "global" } as const;
 
 // SecurityScanCard is the one Security scan card of a settings page: the
 // global, a team's or a repository's. It holds the models a security scan
@@ -26,7 +22,8 @@ const ownSource = { repo: "repository", team: "team", global: "global" } as cons
 // above the models (the global switch), after below them (the repository's
 // limits). The server says who edits the models (readOnly). Without
 // resetPath, the models are cleared by saving none (global and team); with
-// it, by POST resetPath (repository).
+// it, by POST resetPath (repository). afterClear is what Clear's confirm says
+// scans use next, which is the next level of this page.
 export default function SecurityScanCard({
   path,
   resetPath,
@@ -36,6 +33,7 @@ export default function SecurityScanCard({
   before,
   after,
   summaryPrefix,
+  afterClear,
 }: {
   path: string;
   resetPath?: string;
@@ -48,6 +46,7 @@ export default function SecurityScanCard({
   before?: ReactNode;
   after?: ReactNode;
   summaryPrefix?: string;
+  afterClear: string;
 }) {
   const client = useQueryClient();
   const write = useWrite();
@@ -124,7 +123,7 @@ export default function SecurityScanCard({
                 aria-label="Clear scan models"
                 disabled={busy}
                 onClick={() => {
-                  if (window.confirm("Clear these scan models? Scans then use the next level, or the review models.")) clearList.mutate();
+                  if (window.confirm(`Clear these scan models? ${afterClear}`)) clearList.mutate();
                 }}
               >
                 Clear

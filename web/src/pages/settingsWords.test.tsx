@@ -115,10 +115,6 @@ const order = [
   "Remove repository",
 ];
 
-// A card whose aria-label is not its title: the repository Reviews card is
-// labelled "Review settings", and other tests find it by that name.
-const alias: Record<string, string> = { "Review settings": "Reviews" };
-
 // subsequence says whether every item of small is in big, in the same order.
 function subsequence(small: string[], big: string[]) {
   let at = 0;
@@ -152,10 +148,7 @@ describe.each(pages)("settings words: $name", (p) => {
 
   it("the cards come in one order", async () => {
     await open(p);
-    const labels = [...document.querySelectorAll("[data-fold-card]")].map((e) => {
-      const l = e.getAttribute("aria-label") ?? "";
-      return alias[l] ?? l;
-    });
+    const labels = [...document.querySelectorAll("[data-fold-card]")].map((e) => e.getAttribute("aria-label") ?? "");
     expect(labels.length).toBeGreaterThan(0);
     expect(subsequence(labels, order), labels.join(" > ")).toBe(true);
   });

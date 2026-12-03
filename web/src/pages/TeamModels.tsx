@@ -40,6 +40,7 @@ export default function TeamModelsTab({ team }: { team: number }) {
         path={paths.apiTeamSecurityChain(team)}
         queryKey={["team-security-chain", team]}
         invalidate={[["team-security-chain", team], ["team-models", team], ["security-chain"], ["admin-security-chain"], ["security"]]}
+        afterClear="Scans then use the global security scan models, or the review models."
       />
     </>
   );

@@ -62,8 +62,7 @@ describe("SecurityScanCard on the team page", () => {
   });
 
   it.each([
-    ["repository", "set here"],
-    ["team", "team Payments"],
+    ["team", "set here"],
     ["global", "global"],
     ["chain", "same as review models"],
   ] as const)("shows the badge for source %s", async (source, badge) => {
@@ -95,10 +94,12 @@ describe("SecurityScanCard on the team page", () => {
 
   it("Clear without a reset path sends PUT with no entries", async () => {
     const fake = fakeApi({ ...teamRoutes(ownTeam), [`PUT ${teamPath}`]: { body: view("chain", { entries: [] }) } });
-    vi.stubGlobal("confirm", () => true);
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
     renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
     await userEvent.click(await within(box).findByRole("button", { name: "Clear scan models" }));
+    expect(confirm).toHaveBeenCalledWith("Clear these scan models? Scans then use the global security scan models, or the review models.");
     await vi.waitFor(() => expect(fake.find("PUT", teamPath)).toHaveLength(1));
     expect(fake.find("PUT", teamPath)[0].body).toEqual({ entries: [] });
     expect(await within(box).findByText("same as review models")).toBeInTheDocument();
@@ -119,7 +120,7 @@ describe("SecurityScanCard on the team page", () => {
     fakeApi(teamRoutes(view("team", { readOnly: true, choices: [] })));
     renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
-    expect(await within(box).findByText("team Payments")).toBeInTheDocument();
+    expect(await within(box).findByText("set here")).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Edit scan models" })).not.toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Clear scan models" })).not.toBeInTheDocument();
   });
@@ -143,15 +144,29 @@ describe("SecurityScanCard on the repository Settings tab", () => {
   const repoCard = () => screen.findByRole("region", { name: title });
 
   it("clears with POST reset and shows the list it falls back to", async () => {
-    const fake = fakeApi({ ...routes(chainRepoCustom), [`POST ${scan}/reset`]: { body: inherited } });
-    vi.stubGlobal("confirm", () => true);
+    const owned = { ...repoDetail(repoPayments), ownerTeam: repoPayments.ownerTeam };
+    const fake = fakeApi({ ...routes(chainRepoCustom), [`GET ${payments}`]: { body: owned }, [`POST ${scan}/reset`]: { body: inherited } });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
     expect(await within(box).findByText("set here")).toBeInTheDocument();
     await userEvent.click(within(box).getByRole("button", { name: "Clear scan models" }));
+    expect(confirm).toHaveBeenCalledWith("Clear these scan models? Scans then use the team's security scan models, or the global ones, or the review models.");
     await vi.waitFor(() => expect(fake.find("POST", `${scan}/reset`)).toHaveLength(1));
     expect(fake.find("PUT", scan)).toHaveLength(0);
     expect(await within(box).findByText("team Payments")).toBeInTheDocument();
+  });
+
+  it("a repository with no owner team clears to the global scan models", async () => {
+    fakeApi({ ...routes(chainRepoCustom), [`POST ${scan}/reset`]: { body: { ...inherited, source: "global", team: "" } } });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    const box = await repoCard();
+    await userEvent.click(await within(box).findByRole("button", { name: "Clear scan models" }));
+    expect(confirm).toHaveBeenCalledWith("Clear these scan models? Scans then use the global security scan models, or the review models.");
+    expect(await within(box).findByText("global")).toBeInTheDocument();
   });
 
   it("Edit starts from the list shown, and Save sends PUT on the repository path", async () => {

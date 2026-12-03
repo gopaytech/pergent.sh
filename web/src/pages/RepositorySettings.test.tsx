@@ -489,8 +489,8 @@ describe("RepositorySettings: folded cards", () => {
     fakeApi(base);
     renderApp("/repos/main/acme/payments?tab=settings");
     expect(await screen.findByRole("switch", { name: "Approve clean reviews" })).toBeVisible();
-    expect(fold("Review settings")).toHaveAttribute("aria-expanded", "true");
-    expect(fold("Review settings")).toHaveTextContent(/blocking issues: (failed|neutral)/);
+    expect(fold("Reviews")).toHaveAttribute("aria-expanded", "true");
+    expect(fold("Reviews")).toHaveTextContent(/blocking issues: (failed|neutral)/);
     for (const card of ["CI jobs", "Comment layout", "Skills", "Built-in rules", "Review Job"]) {
       expect(fold(card)).toHaveAttribute("aria-expanded", "false");
     }
@@ -808,7 +808,7 @@ describe("RepositorySettings: words", () => {
     fakeApi(base);
     await open("/repos/main/acme/widgets?tab=settings");
     // The form's cards; the model lists below it have their own sources.
-    const cards = ["Review settings", "CI jobs", "Linked repositories", "Comment layout", "Skills", "Rule sets", "Built-in rules", "Review Job"];
+    const cards = ["Reviews", "CI jobs", "Linked repositories", "Comment layout", "Skills", "Rule sets", "Built-in rules", "Review Job"];
     let seen = 0;
     for (const name of cards) {
       for (const badge of Array.from(screen.getByRole("region", { name }).querySelectorAll(".badge.source"))) {

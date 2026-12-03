@@ -12,16 +12,24 @@ export function modelNames(c: ChainView | undefined): string {
   return c.entries.map((e) => e.name).join(" → ");
 }
 
-// chainSource says where a list in effect comes from, as a badge source.
+// ownSource is the source a list has when it is the list of its own level:
+// the repository's, the team's, or the global one.
+export const ownSource = { repo: "repository", team: "team", global: "global" } as const;
+
+// chainSource says where a list in effect comes from, as a badge source. A
+// list of the level that shows it is "here": a repository's own list on the
+// repository page, a team's own list on the team page, the global list on
+// the global page. A team's list seen from a repository names the team, the
+// global list seen from below is "global", and a scan list with none of its
+// own anywhere shows the review models ("review").
 export function chainSource(c: ChainView): Source {
+  if (c.source === ownSource[c.scope]) return "here";
   switch (c.source) {
-    case "repository":
-      return "here";
     case "team":
       return { team: c.team };
-    case "global":
-      return "global";
     case "chain":
       return "review";
+    default:
+      return "global";
   }
 }

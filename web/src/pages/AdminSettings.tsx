@@ -153,6 +153,7 @@ function GlobalScan() {
       queryKey={scanKey}
       invalidate={[scanKey, modelsKey, ["security-chain"], ["team-security-chain"], ["security"]]}
       summaryPrefix={scans.isSuccess ? (scans.data.enabled ? "On" : "Off") : undefined}
+      afterClear="Scans then use the review models."
       before={
         <>
           {scans.isPending && <Loading />}
@@ -335,7 +336,7 @@ function Defaults({ v }: { v: DefaultsView }) {
   });
   return (
     // Save is the save bar's button: Enter in a field saves nothing.
-    <form ref={formRef} aria-label="Repository settings" noValidate onSubmit={(e) => e.preventDefault()}>
+    <form ref={formRef} aria-label="Global settings form" noValidate onSubmit={(e) => e.preventDefault()}>
       <DefaultsForm
         key={`${saves}:${formKey}`}
         v={v}
@@ -583,7 +584,6 @@ function DefaultsForm({
         <div className={muted}>
           The blocks of the review comment, in order. A block that is not shown is left out. Quiet reviews and the size limit can
           still cut what a block shows.
-          {says("commentLayout", "Comment layout", "the built-in layout", () => set("commentLayout", null))}
         </div>
         <CommentLayoutEditor value={d.commentLayout} defaults={cfg.commentLayout} disabled={busy} onChange={(x) => set("commentLayout", x)} />
       </FoldCard>

@@ -209,6 +209,11 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
         invalidate={[["security-chain", repo.instance, repo.project], ["security", repo.instance, repo.project], ["team-security-chain"], ["admin-security-chain"]]}
         paused={repo.paused}
         after={<ScanLimits instance={repo.instance} project={repo.project} paused={repo.paused} />}
+        afterClear={
+          view.ownerTeam !== null
+            ? "Scans then use the team's security scan models, or the global ones, or the review models."
+            : "Scans then use the global security scan models, or the review models."
+        }
       />
       {/* Which teams cover a repository is an admin's to say, also for a
           repository the config sets up: it is not one of its settings. */}
@@ -741,7 +746,7 @@ function Form({
   return (
     <Locked.Provider value={locked}>
       <FoldCard
-        label="Review settings"
+        label="Reviews"
         title="Reviews"
         summary={reviewsSummary(d)}
         defaultOpen
@@ -1004,7 +1009,7 @@ function Form({
       <FoldCard
         label="Comment layout"
         title={<>Comment layout <SetBadge overridden={settings.commentLayout.overridden} /></>}
-        summary={d.commentLayout === null ? "the default blocks" : countText(d.commentLayout.length, "block") + " shown"}
+        summary={d.commentLayout === null ? "the built-in blocks" : countText(d.commentLayout.length, "block") + " shown"}
       >
                 <div className={muted}>
           The blocks of the review comment, in order. A block that is not shown is left out. Quiet reviews and the size limit

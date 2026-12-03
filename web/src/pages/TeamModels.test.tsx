@@ -87,11 +87,12 @@ describe("TeamModels", () => {
     expect(screen.queryByRole("form", { name: "Add a model" })).not.toBeInTheDocument();
   });
 
-  it("shows the source badge of Review models: team name when own", async () => {
+  it("shows the source badge of Review models: set here when own", async () => {
     fakeApi(routes());
     renderApp("/teams/2?tab=models", { unfolded: true });
     const own = await screen.findByRole("region", { name: "Review models" });
-    expect(await within(own).findByText("team Payments")).toBeInTheDocument();
+    expect(await within(own).findByText("set here")).toBeInTheDocument();
+    expect(within(own).queryByText(/^team /)).toBeNull();
   });
 
   it("shows the global badge while the team has no models of its own", async () => {

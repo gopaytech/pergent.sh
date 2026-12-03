@@ -53,7 +53,7 @@ async function openSettings() {
 }
 
 // settingsForm is the form of the repository settings' cards.
-const settingsForm = () => screen.findByRole("form", { name: "Repository settings" });
+const settingsForm = () => screen.findByRole("form", { name: "Global settings form" });
 
 // save presses Save in the save bar.
 const save = () => userEvent.click(within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("button", { name: "Save" }));
@@ -599,7 +599,9 @@ describe("AdminSettings repository settings", () => {
     await openSettings();
     const card = screen.getByRole("region", { name: "Comment layout" });
     expect(within(card).getAllByRole("heading")[0]).toHaveTextContent("set here");
-    expect(card).toHaveTextContent("The config file says the built-in layout.");
+    // The config file has no layout, so the card shows no config file value.
+    expect(card).not.toHaveTextContent("The config file says");
+    expect(within(card).queryByRole("button", { name: /^Use config file value/ })).not.toBeInTheDocument();
     expect(within(card).getAllByRole("listitem").map((r) => within(r).getByRole("combobox").getAttribute("aria-label"))).toEqual([
       "Findings state",
       "Summary state",
@@ -1757,7 +1759,13 @@ describe("AdminSettings security scan models", () => {
         { source: "global", id: "m-sonnet" },
         { source: "global", id: "m-opus" },
       ],
-    });
+    });    // The global page's own scan list is set here.
+    expect(await within(card).findByText("set here")).toBeInTheDocument();
+    // Clear's confirm names the next step: there is no level above global.
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    await userEvent.click(within(card).getByRole("button", { name: "Clear scan models" }));
+    expect(confirm).toHaveBeenCalledWith("Clear these scan models? Scans then use the review models.");
   });
 
   it("holds a config file model like any other: it is sent, not pinned or dropped", async () => {
