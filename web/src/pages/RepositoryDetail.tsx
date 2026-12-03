@@ -79,7 +79,7 @@ export default function RepositoryDetail() {
           [
             ["platform", platformName(repo.platform)],
             ["instance", repo.instance],
-            ["state", repo.source === "config" ? "managed by config" : repo.paused ? "paused in the dashboard" : "switched on in the dashboard"],
+            ["state", repo.source === "config" ? "config file" : repo.paused ? "paused in the dashboard" : "switched on in the dashboard"],
             [
               "owner",
               view.ownerTeam ? (
