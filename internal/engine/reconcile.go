@@ -507,7 +507,17 @@ func (e *Engine) reconcileGitHubRepo(ctx context.Context, repo settings.Effectiv
 		return gr.ID, nil
 	}
 	e.clearAttention(ctx, instance, repo.Project, attApproverUnreachable)
-	n, err := gitHubRequiredApprovals(ctx, app.Client(installation), owner, name, gr.DefaultBranch)
+	c := app.Client(installation)
+	n, err := gitHubRequiredApprovals(ctx, c, owner, name, gr.DefaultBranch)
+	if errors.Is(err, errClassicProtection) {
+		// The classic rule can't be read. If the branch has no protection at
+		// all, no approval is needed: that is known, and it is 0. Only this
+		// case reads the branch, as only here the answer can change. If the
+		// read fails, the first error stands.
+		if b, berr := c.Branch(ctx, owner, name, gr.DefaultBranch); berr == nil && !b.Protected {
+			n, err = 0, nil
+		}
+	}
 	e.checkRequiredApprovals(ctx, instance, repo.Project, gr.DefaultBranch, n, err)
 	return gr.ID, nil
 }
@@ -615,7 +625,8 @@ func wildcardMatch(pattern, name string) bool {
 // the rulesets that apply to it and from its classic protection rule, which
 // GitHub both enforces. The classic rule needs the Administration
 // permission to read; when it can't be read, the rulesets' count stands, and
-// with no ruleset count either, the check fails.
+// with no ruleset count either, the check fails with errClassicProtection.
+// The caller may then read the branch: one with no protection needs 0.
 func gitHubRequiredApprovals(ctx context.Context, c *github.Client, owner, name, branch string) (int, error) {
 	if branch == "" {
 		return 0, errors.New("GitHub returned no default branch")
