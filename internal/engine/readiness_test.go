@@ -1013,3 +1013,82 @@ func TestCleanJobResultBuiltInRules(t *testing.T) {
 		t.Errorf("built-in rules = %+v, %v; want %+v", got.BuiltInRules, ok, want)
 	}
 }
+
+// scanApprovalKey is the single_approval item of acme/widgets.
+const scanApprovalKey = testInstance + "|" + testProjectPath + "|single_approval"
+
+// runScan queues a scan of acme/widgets and runs it to the end of its pod part.
+func runScan(t *testing.T, env *testEnv) store.ReadinessScan {
+	t.Helper()
+	sc := queueScan(t, env, testInstance, testProjectPath, "tester")
+	env.Engine.launchScans(env.ctx)
+	return scanOf(t, env, sc.ID)
+}
+
+// A scan that reads one approval raises single_approval, with no reconcile.
+func TestScanRaisesSingleApprovalGitLab(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	env.SeedProject(nil)
+	serveGitLabApprovals(env, 1)
+	if got := attention(t, env); len(got) != 0 {
+		t.Fatalf("attention before the scan = %v; want none", got)
+	}
+
+	runScan(t, env)
+	if got := attention(t, env); got[scanApprovalKey] != wantSingleApproval || len(got) != 1 {
+		t.Fatalf("attention after the scan = %v; want only single_approval", got)
+	}
+}
+
+// A scan that reads 2 approvals clears a single_approval that reconcile raised.
+func TestScanClearsSingleApprovalGitLab(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	serveGitLabApprovals(env, 1)
+	reconcile(t, env)
+	if got := attention(t, env); got[scanApprovalKey] != wantSingleApproval {
+		t.Fatalf("attention after reconcile = %v; want single_approval", got)
+	}
+
+	serveGitLabApprovals(env, 2)
+	runScan(t, env)
+	if got := attention(t, env); len(got) != 0 {
+		t.Fatalf("attention after the scan = %v; want none", got)
+	}
+}
+
+// A scan that can't read the approvals leaves the item as it was.
+func TestScanFailedApprovalReadKeepsItem(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	serveGitLabApprovals(env, 1)
+	reconcile(t, env)
+
+	env.GitLab.Reply(http.MethodGet, glRulesAPI, http.StatusForbidden, `{"message":"403 Forbidden"}`)
+	runScan(t, env)
+	if got := attention(t, env); got[scanApprovalKey] != wantSingleApproval || len(got) != 1 {
+		t.Fatalf("attention after a failed read = %v; want it unchanged", got)
+	}
+}
+
+// A scan that stops at the missing clone token still records what it read.
+func TestScanStoppedAtCloneTokenStillWrites(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	serveGitLabApprovals(env, 1)
+	reconcile(t, env)
+	if got := attention(t, env); got[scanApprovalKey] != wantSingleApproval {
+		t.Fatalf("attention after reconcile = %v; want single_approval", got)
+	}
+
+	env.SeedProject(func(p *store.Project) { p.DeployTokenSealed = nil })
+	serveGitLabApprovals(env, 2)
+	got := runScan(t, env)
+	if got.State != store.ScanFailed || got.Error != reasonNoCloneToken {
+		t.Fatalf("scan = %s %q; want failed with %q", got.State, got.Error, reasonNoCloneToken)
+	}
+	if a := attention(t, env); len(a) != 0 {
+		t.Fatalf("attention after the scan = %v; want none", a)
+	}
+}

@@ -64,12 +64,22 @@ type scanTarget struct {
 	Branch, Commit, RepoURL, GitUser string
 	GitToken                         []byte
 	Pod                              readiness.PodResult
+	// ProjectID is the stored project's id (for the narrow store write).
+	ProjectID int64
+	// ApprovalsRead is true when Approvals is a known count. On GitHub only
+	// with a fresh reachable answer.
+	ApprovalsRead bool
+	Approvals     int
+	// Reach is the fresh approve-side answer (GitHub). nil: GitLab, no
+	// approve side, or the check failed.
+	Reach *bool
 }
 
 // scanSettings resolves the default branch of instance's repository project
 // to a commit and reads the 3 settings items with the review bot (GitLab) or
 // the review App (GitHub): approvals needed to merge, branch protection and
-// required checks. It writes nothing. Pod is filled as far as it was read,
+// required checks. It writes nothing: the caller records the approval items
+// (recordScanApprovals) from what the target says was read. Pod is filled as far as it was read,
 // also with an error, so settings read before a missing clone token are kept.
 // The error is one of errNoDefaultBranch, errNotSetUp, errNoCloneToken and
 // errDefaultBranch; what the platform answered is logged (redacted), never
@@ -107,6 +117,7 @@ func (e *Engine) scanGitLabSettings(ctx context.Context, gl *gitlab.Client, p st
 		return t, err
 	}
 	t.Branch, t.Commit = gp.DefaultBranch, commit
+	t.ProjectID = p.ProjectID
 
 	n, err := gitLabRequiredApprovals(ctx, gl, p.ProjectID, t.Branch)
 	if err != nil {
@@ -114,6 +125,7 @@ func (e *Engine) scanGitLabSettings(ctx context.Context, gl *gitlab.Client, p st
 		t.Pod.Approvals = unknownItem(cantReadGitLabApprovals)
 	} else {
 		t.Pod.Approvals = approvalsItem(n)
+		t.ApprovalsRead, t.Approvals = true, n
 	}
 
 	rules, err := gitLabProtection(ctx, gl, p.ProjectID, t.Branch)
