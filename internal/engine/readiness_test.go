@@ -1017,12 +1017,23 @@ func TestCleanJobResultBuiltInRules(t *testing.T) {
 // scanApprovalKey is the single_approval item of acme/widgets.
 const scanApprovalKey = testInstance + "|" + testProjectPath + "|single_approval"
 
-// runScan queues a scan of acme/widgets and runs it to the end of its pod part.
+// runScan runs a scan of acme/widgets to the end of its pod part and returns
+// it. With scans on, a reconcile pass has already queued one on switch-on:
+// that scan is the one run. Only with no queued scan is a new one queued.
 func runScan(t *testing.T, env *testEnv) store.ReadinessScan {
 	t.Helper()
-	sc := queueScan(t, env, testInstance, testProjectPath, "tester")
+	_, active, err := env.Store.ReadinessScans(env.ctx, testInstance, testProjectPath)
+	if err != nil {
+		t.Fatalf("ReadinessScans: %v", err)
+	}
+	var id string
+	if active != nil {
+		id = active.ID
+	} else {
+		id = queueScan(t, env, testInstance, testProjectPath, "tester").ID
+	}
 	env.Engine.launchScans(env.ctx)
-	return scanOf(t, env, sc.ID)
+	return scanOf(t, env, id)
 }
 
 // A scan that reads one approval raises single_approval, with no reconcile.
