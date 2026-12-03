@@ -201,7 +201,7 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
       )}
       {/* The model chain is not a setting: it has its own routes, and the
           config does not set it, so it is there for every repository. */}
-      <RepoModelChain instance={repo.instance} project={repo.project} defaultOpen={false} />
+      <RepoModelChain instance={repo.instance} project={repo.project} ownerTeam={view.ownerTeam !== null} defaultOpen={false} />
       <SecurityScanCard
         path={paths.apiRepoSecurityChain(repo.instance, repo.project)}
         resetPath={paths.apiRepoSecurityChainReset(repo.instance, repo.project)}

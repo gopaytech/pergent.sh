@@ -142,7 +142,7 @@ describe("RepositorySettings: Teams", () => {
   });
 });
 
-describe("RepositorySettings: reviewer 1, the model chain", () => {
+describe("RepositorySettings: reviewer 1, the review models", () => {
   const payments = "/api/repositories/main/acme/payments";
   const chainPath = `${payments}/chain`;
   const routes = (detail: RepositoryDetailView, me = ssoAdmin, chain: ChainView = chainRepoInherit) => ({
@@ -158,7 +158,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
   // edit opens reviewer 1's editor.
   const edit = async (box: HTMLElement) => userEvent.click(await within(box).findByRole("button", { name: "Edit reviewer 1" }));
   const names = (box: HTMLElement) =>
-    within(within(box).getByRole("list", { name: "Reviewer 1 chain" }))
+    within(within(box).getByRole("list", { name: "Reviewer 1 models" }))
       .getAllByRole("listitem")
       .map((r) => r.querySelector("b")?.textContent);
 
@@ -171,7 +171,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     expect(fake.find("PUT", `${payments}/settings`)[0].body).toEqual({ quietReviews: true });
   });
 
-  it("shows the chain the repository inherits and where it comes from", async () => {
+  it("shows the models the repository inherits and where they come from", async () => {
     fakeApi(routes(repoDetail(repoPayments)));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
@@ -181,19 +181,19 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     expect(within(box).getByRole("button", { name: "Edit reviewer 1" })).toBeInTheDocument();
   });
 
-  it("says when the repository inherits the global chain", async () => {
+  it("says when the repository inherits the global review models", async () => {
     fakeApi(routes(repoDetail(repoPayments), ssoAdmin, { ...chainRepoInherit, source: "global", team: "" }));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     expect(await within(await card()).findByText("global")).toBeInTheDocument();
   });
 
-  it("gives the repository its own chain, starting from the one in effect, with a PUT of the entries", async () => {
+  it("gives the repository its own models, starting from the ones in effect, with a PUT of the entries", async () => {
     const fake = fakeApi({ ...routes(repoDetail(repoPayments)), [`PUT ${chainPath}`]: { body: chainRepoCustom } });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
     await edit(box);
     await userEvent.click(within(box).getByRole("button", { name: "Remove Claude Sonnet" }));
-    await userEvent.selectOptions(within(box).getByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
+    await userEvent.selectOptions(within(box).getByRole("combobox", { name: "Choose a model to add" }), "Claude Opus (global)");
     await userEvent.click(within(box).getByRole("button", { name: "Add" }));
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     const [put] = fake.find("PUT", chainPath);
@@ -207,25 +207,53 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     expect(await within(box).findByText("set here")).toBeInTheDocument();
   });
 
-  it("puts a repository's own chain back to inherit with a POST, after a confirmation", async () => {
-    const confirm = vi.fn(() => true);
-    vi.stubGlobal("confirm", confirm);
+  it("repository: Clear resets reviewer 1 only, with a POST after a confirmation", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const owned = { ...repoDetail(repoPayments), ownerTeam: repoPayments.ownerTeam };
     const fake = fakeApi({
-      ...routes(repoDetail(repoPayments), ssoAdmin, chainRepoCustom),
+      ...routes(owned, ssoAdmin, chainRepoCustom),
       [`POST ${chainPath}/reset`]: { body: chainRepoInherit },
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
     expect(await within(box).findByText("set here")).toBeInTheDocument();
-    await edit(box);
-    await userEvent.click(within(box).getByRole("button", { name: "Inherit again" }));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("owner team's models, or the default"));
+    await userEvent.click(within(box).getByRole("button", { name: "Clear" }));
+    expect(confirm).toHaveBeenCalledWith("Reviewer 1 then uses the team's models. Reviewers 2 to 5 and the judge stay.");
+    confirm.mockRestore();
     const [post] = fake.find("POST", `${chainPath}/reset`);
     expect(post.headers.get("X-CSRF-Token")).toBe("csrf-123");
+    // Only reviewer 1's route is called: reviewers 2 to 5 and the judge stay.
+    expect(fake.find("PUT", `${payments}/reviewers`)).toHaveLength(0);
     expect(await within(box).findByText("team Payments")).toBeInTheDocument();
+    expect(within(box).getByRole("status")).toHaveTextContent("Cleared.");
+    // Inherited models have nothing to clear.
+    expect(within(box).queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Inherit again" })).not.toBeInTheDocument();
   });
 
-  it("keeps a config file's entry movable in a repository's chain, and sends it", async () => {
+  it("repository: Clear names the global review models when no team owns it", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const fake = fakeApi(routes({ ...repoDetail(repoPayments), ownerTeam: null }, ssoAdmin, chainRepoCustom));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    const box = await card();
+    await userEvent.click(await within(box).findByRole("button", { name: "Clear" }));
+    expect(confirm).toHaveBeenCalledWith("Reviewer 1 then uses the global review models. Reviewers 2 to 5 and the judge stay.");
+    confirm.mockRestore();
+    // Told no, nothing is sent.
+    expect(fake.find("POST", `${chainPath}/reset`)).toHaveLength(0);
+  });
+
+  it("offers no Clear while editing, nor for models the repository inherits", async () => {
+    fakeApi(routes(repoDetail(repoPayments), ssoAdmin, chainRepoCustom));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    const box = await card();
+    expect(await within(box).findByRole("button", { name: "Clear" })).toBeInTheDocument();
+    await edit(box);
+    expect(within(box).queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
+    expect(within(box).queryByRole("button", { name: "Inherit again" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a config file's model movable in a repository's models, and sends it", async () => {
     const config = { ...entryConfig, position: 2 };
     const chain: ChainView = { ...chainRepoCustom, entries: [{ ...entryOpus, position: 1 }, config], choices: [choice(entryOpus), choice(entryConfig)] };
     const fake = fakeApi({ ...routes(repoDetail(repoPayments), ssoAdmin, chain), [`PUT ${chainPath}`]: { body: chain } });
@@ -247,13 +275,13 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     fakeApi(routes(repoDetail(repoPayments, "maintainer"), viewer, chain));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("An admin saved this list.")).toBeInTheDocument();
+    expect(await within(box).findByText("An admin saved these models.")).toBeInTheDocument();
     await edit(box);
-    expect(within(box).getByText("You can't keep this entry here. Remove it to save.")).toBeInTheDocument();
+    expect(within(box).getByText("You can't keep this model here. Remove it to save.")).toBeInTheDocument();
     expect(within(box).getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
-  it("shows a maintainer of another team the chain with no button that changes it", async () => {
+  it("shows a maintainer of another team the models with no button that changes them", async () => {
     // The server says read-only: the session doesn't maintain the owner team.
     fakeApi({
       ...routes(repoDetail(repoPayments, "maintainer"), viewer, { ...chainRepoCustom, readOnly: true, choices: [] }),
@@ -270,7 +298,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     expect(changes(reviewers)).toHaveLength(0);
   });
 
-  it("shows a viewer the chain, read-only, on the Skills & instructions tab", async () => {
+  it("shows a viewer the models, read-only, on the Skills & instructions tab", async () => {
     fakeApi({
       ...routes(repoDetail(repoPayments, "viewer"), viewer, { ...chainRepoInherit, readOnly: true, choices: [] }),
     });
@@ -304,7 +332,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     await vi.waitFor(() => expect(fake.find("DELETE", "/api/teams/2/models/t-qwen/mark")).toHaveLength(1));
   });
 
-  it("says in a maintainer's reset confirmation that the chain stays", async () => {
+  it("says in a maintainer's reset confirmation that the models stay", async () => {
     fakeApi(routes(repoDetail(repoPayments, "maintainer"), viewer));
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });

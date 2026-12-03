@@ -11,22 +11,43 @@ import { useWrite } from "../layout/write";
 import ReviewersCard, { repoChainQuery, useClearMark } from "../ReviewersCard";
 import { ErrorBox, Loading } from "../ui";
 
-// RepoModelChain is a repository's Reviewers card. Reviewer 1 is its model
-// chain: the entries its reviews try in order. It inherits its owner team's
-// chain, else the global one, until it is given its own. Reviewers 2 to 5
-// and the judge are the card's (ReviewersCard). Everyone who sees the
-// repository sees it; an admin and a maintainer of its owner team change it
-// (the server says which: readOnly).
-export default function RepoModelChain({ instance, project, defaultOpen }: { instance: string; project: string; defaultOpen?: boolean }) {
+// RepoModelChain is a repository's Review models card. Reviewer 1 is its
+// models: the ones its reviews try in order. It uses its owner team's
+// models, else the global review models, until it is given its own.
+// Reviewers 2 to 5 and the judge are the card's (ReviewersCard). Everyone
+// who sees the repository sees it; an admin and a maintainer of its owner
+// team change it (the server says which: readOnly). ownerTeam says whether
+// the repository has an owner team, for the words of Clear.
+export default function RepoModelChain({
+  instance,
+  project,
+  ownerTeam,
+  defaultOpen,
+}: {
+  instance: string;
+  project: string;
+  ownerTeam: boolean;
+  defaultOpen?: boolean;
+}) {
   return (
-    <ReviewersCard instance={instance} project={project} defaultOpen={defaultOpen} first={<ReviewerOne instance={instance} project={project} />} />
+    <ReviewersCard
+      instance={instance}
+      project={project}
+      defaultOpen={defaultOpen}
+      first={<ReviewerOne instance={instance} project={project} ownerTeam={ownerTeam} />}
+    />
   );
 }
 
-// ReviewerOne is reviewer 1: the model chain in effect, with Edit. Editing
-// an inherited chain gives the repository its own, starting from it; Inherit
-// again drops the repository's own chain.
-function ReviewerOne({ instance, project }: { instance: string; project: string }) {
+// clearText is the question Clear asks: it resets reviewer 1 only.
+const clearText = (ownerTeam: boolean) =>
+  `Reviewer 1 then uses ${ownerTeam ? "the team's models" : "the global review models"}. Reviewers 2 to 5 and the judge stay.`;
+
+// ReviewerOne is reviewer 1: the models in effect, with Edit and, while the
+// repository has its own, Clear. Editing inherited models gives the
+// repository its own, starting from them; Clear drops them (POST
+// .../chain/reset), and leaves reviewers 2 to 5 and the judge as they are.
+function ReviewerOne({ instance, project, ownerTeam }: { instance: string; project: string; ownerTeam: boolean }) {
   const client = useQueryClient();
   const write = useWrite();
   const query = repoChainQuery(instance, project);
@@ -53,15 +74,17 @@ function ReviewerOne({ instance, project }: { instance: string; project: string 
   const reset = useMutation({
     mutationFn: () => write<ChainView>("POST", paths.apiRepoChainReset(instance, project), {}),
     onMutate: () => setNote(""),
-    onSuccess: (next) => done(next, "It inherits its models again."),
+    onSuccess: (next) => done(next, "Cleared."),
   });
   const clear = useClearMark();
   const busy = save.isPending || reset.isPending;
+  const can = chain.isSuccess && !chain.data.readOnly;
+  const own = chain.isSuccess && chain.data.source === "repository";
   return (
     <div role="group" aria-label="Reviewer 1" className="border-b">
       <div className="flex items-center gap-2 px-4 py-3 text-sm">
         <b className="min-w-0 grow font-semibold">Reviewer 1</b>
-        {chain.isSuccess && !chain.data.readOnly && !editing && (
+        {can && !editing && (
           <Button
             type="button"
             variant="outline"
@@ -74,6 +97,19 @@ function ReviewerOne({ instance, project }: { instance: string; project: string 
             }}
           >
             Edit
+          </Button>
+        )}
+        {can && own && !editing && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm(clearText(ownerTeam))) reset.mutate();
+            }}
+          >
+            Clear
           </Button>
         )}
       </div>
@@ -90,11 +126,6 @@ function ReviewerOne({ instance, project }: { instance: string; project: string 
           busy={busy}
           onSave={(entries) => save.mutate(entries)}
           onCancel={() => setEditing(false)}
-          onReset={() => {
-            if (window.confirm("Drop this repository's own models? Its reviews then use its owner team's models, or the default.")) {
-              reset.mutate();
-            }
-          }}
           onClear={(e) => clear.mutate(e)}
         />
       )}
@@ -128,7 +159,6 @@ function ChainBody({
   busy,
   onSave,
   onCancel,
-  onReset,
   onClear,
 }: {
   chain: ChainView;
@@ -136,7 +166,6 @@ function ChainBody({
   busy: boolean;
   onSave: (entries: ChainRef[]) => void;
   onCancel: () => void;
-  onReset: () => void;
   onClear: (e: ChainEntryView) => void;
 }) {
   const own = chain.source === "repository";
@@ -148,11 +177,11 @@ function ChainBody({
       <div className="text-muted-foreground px-4 pb-3 text-sm">
         <SourceBadge source={chainSource(chain)} />
       </div>
-      {own && chain.savedByAdmin && <div className="text-muted-foreground px-4 pb-3 text-sm">An admin saved this list.</div>}
+      {own && chain.savedByAdmin && <div className="text-muted-foreground px-4 pb-3 text-sm">An admin saved these models.</div>}
       <ChainEditor
         // A new answer from the server, or the start of an edit, starts the editor again.
         key={`${JSON.stringify(chain)}:${editing}`}
-        label="Reviewer 1 chain"
+        label="Reviewer 1 models"
         value={chain}
         choices={editing ? chain.choices : []}
         readOnly={!editing}
@@ -165,11 +194,6 @@ function ChainBody({
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
-          {own && (
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onReset}>
-              Inherit again
-            </Button>
-          )}
         </div>
       )}
     </>

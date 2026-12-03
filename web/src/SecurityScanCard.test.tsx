@@ -79,7 +79,7 @@ describe("SecurityScanCard on the team page", () => {
     renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
     await userEvent.click(await within(box).findByRole("button", { name: "Edit scan models" }));
-    await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
+    await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Choose a model to add" }), "Claude Opus (global)");
     await userEvent.click(within(box).getByRole("button", { name: "Add" }));
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", teamPath)).toHaveLength(1));
@@ -159,7 +159,7 @@ describe("SecurityScanCard on the repository Settings tab", () => {
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
     await userEvent.click(await within(box).findByRole("button", { name: "Edit scan models" }));
-    await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
+    await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Choose a model to add" }), "Claude Opus (global)");
     await userEvent.click(within(box).getByRole("button", { name: "Add" }));
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", scan)).toHaveLength(1));

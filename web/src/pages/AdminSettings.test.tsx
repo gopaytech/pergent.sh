@@ -1336,7 +1336,7 @@ describe("AdminSettings models", () => {
     expect(within(row).getByRole("button", { name: "Edit Claude Sonnet" })).toBeInTheDocument();
   });
 
-  it("removes a model after a confirmation that names the chains it leaves, and reads the list again", async () => {
+  it("removes a model after a confirmation that names the models it leaves, and reads the list again", async () => {
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     let removed = false;
@@ -1352,19 +1352,19 @@ describe("AdminSettings models", () => {
     const row = await entry("Claude Opus");
     await userEvent.click(within(row).getByRole("button", { name: "Remove Claude Opus" }));
     expect(confirm).toHaveBeenCalledWith(
-      "Remove Claude Opus from the list? Its key is deleted. These lists name it and will skip it: main/acme/payments.",
+      "Remove Claude Opus? Its key is deleted. Reviews will skip it in: main/acme/payments.",
     );
     expect(fake.find("DELETE", "/api/admin/models/m-opus")[0].headers.get("X-CSRF-Token")).toBe("csrf-123");
     await vi.waitFor(() => expect(screen.queryByRole("group", { name: "Claude Opus" })).not.toBeInTheDocument());
   });
 
-  it("names no chains in the confirmation of an entry no chain names", async () => {
+  it("names nothing more in the confirmation of a model nothing uses", async () => {
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
     fakeApi(listed({ models: [modelSonnet, { ...modelOpus, usedIn: [] }] }));
     await openSettings();
     await userEvent.click(within(await entry("Claude Opus")).getByRole("button", { name: "Remove Claude Opus" }));
-    expect(confirm).toHaveBeenCalledWith("Remove Claude Opus from the list? Its key is deleted.");
+    expect(confirm).toHaveBeenCalledWith("Remove Claude Opus? Its key is deleted.");
   });
 
   it("shows the server's text when a removal is refused", async () => {
@@ -1381,7 +1381,8 @@ describe("AdminSettings models", () => {
     fakeApi(listed({ canSetDefault: false, models: [config, { ...modelOpus, default: false }] }));
     await openSettings();
     const row = await entry("anthropic/claude-sonnet");
-    expect(row).toHaveTextContent("from the config file");
+    expect(within(row).getByText("config file")).toHaveClass("badge", "cfg");
+    expect(row).not.toHaveTextContent("from the config file");
     // Only its limits can be changed here: the model limit and the team limits. The row's own fold button opens it.
     const controls = within(row)
       .getAllByRole("button")
@@ -1414,20 +1415,29 @@ describe("AdminSettings models", () => {
       },
     });
     await openSettings();
-    const banner = await screen.findByRole("note", { name: "Marked entries" });
+    const banner = await screen.findByRole("note", { name: "Marked models" });
     expect(banner).toHaveTextContent("Claude Opus: out of quota until 2026-11-21 14:00 UTC");
     const row = await entry("Claude Opus");
     expect(row).toHaveTextContent("Marked: out of quota until 2026-11-21 14:00 UTC");
     expect(within(await entry("Claude Sonnet")).queryByRole("button", { name: /Clear mark/ })).not.toBeInTheDocument();
     await userEvent.click(within(row).getByRole("button", { name: "Clear mark of Claude Opus" }));
     expect(fake.find("DELETE", "/api/admin/models/m-opus/mark")[0].headers.get("X-CSRF-Token")).toBe("csrf-123");
-    await vi.waitFor(() => expect(screen.queryByRole("note", { name: "Marked entries" })).not.toBeInTheDocument());
+    await vi.waitFor(() => expect(screen.queryByRole("note", { name: "Marked models" })).not.toBeInTheDocument());
   });
 
   it("says so when the list is empty", async () => {
     fakeApi(listed({ models: [], followingDefault: 0 }));
     await openSettings();
-    expect(await screen.findByText(/No model yet/)).toBeInTheDocument();
+    const list = await screen.findByRole("region", { name: "Model list" });
+    expect(await within(list).findByText("No models yet. Add one with Add model; the first is the default.")).toBeInTheDocument();
+  });
+
+  it("explains which models teams may use", async () => {
+    fakeApi(listed());
+    await openSettings();
+    const list = await screen.findByRole("region", { name: "Model list" });
+    expect(list).toHaveTextContent("Teams can use only the models where Teams may use it is on.");
+    expect(list).not.toHaveTextContent("teams may use on");
   });
 
   it("shows the error when the list can't be read", async () => {
@@ -1531,20 +1541,31 @@ describe("AdminSettings review models", () => {
     }
   });
 
-  it("shows the global chain with the config file's entry in front", async () => {
+  it("shows the global review models with the config file's model in front", async () => {
     fakeApi({ ...routes(operator), "GET /api/admin/chain": { body: chain } });
     await openSettings();
     const card = await screen.findByRole("region", { name: "Review models" });
-    const list = await within(card).findByRole("list", { name: "Model chain" });
+    const list = await within(card).findByRole("list", { name: "Review models" });
     expect(within(list).getAllByRole("listitem").map((r) => r.querySelector("b")?.textContent)).toEqual(["openai/gpt-5", "Claude Sonnet"]);
+    expect(within(within(list).getAllByRole("listitem")[0]).getByText("config file")).toHaveClass("badge", "cfg");
   });
 
-  it("saves the chain with a PUT of its entries, and shows the answer", async () => {
+  it("global: Review models has no Clear", async () => {
+    fakeApi({ ...routes(operator), "GET /api/admin/chain": { body: chain } });
+    await openSettings();
+    const card = await screen.findByRole("region", { name: "Review models" });
+    expect(await within(card).findByRole("list", { name: "Review models" })).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: /^Clear$|Inherit again/ })).not.toBeInTheDocument();
+    const labels = [...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label") ?? "");
+    expect(labels.filter((l) => /chain/i.test(l))).toEqual([]);
+  });
+
+  it("saves the review models with a PUT of their entries, and shows the answer", async () => {
     const saved: ChainView = { ...chain, entries: [entryConfig, { ...entrySonnet, position: 2 }, { ...entryOpus, position: 3 }] };
     const fake = fakeApi({ ...routes(operator), "GET /api/admin/chain": { body: chain }, "PUT /api/admin/chain": { body: saved } });
     await openSettings();
     const card = await screen.findByRole("region", { name: "Review models" });
-    await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
+    await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Choose a model to add" }), "Claude Opus (global)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
     await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     const [put] = fake.find("PUT", "/api/admin/chain");
@@ -1570,7 +1591,7 @@ describe("AdminSettings review models", () => {
     expect(await within(card).findByRole("alert")).toHaveTextContent("a model list holds at most 5 models");
   });
 
-  it("clears a mark from the chain with the admin route", async () => {
+  it("clears a mark from the review models with the admin route", async () => {
     const marked = { ...entrySonnet, state: "exhausted" as const, class: "quota" as const, until: "2026-11-21T14:00:00Z", canClear: true };
     const fake = fakeApi({
       ...routes(operator),
@@ -1727,7 +1748,7 @@ describe("AdminSettings security scan models", () => {
     const card = await scanCard();
     expect(await within(card).findByText("same as review models")).toBeInTheDocument();
     await userEvent.click(within(card).getByRole("button", { name: "Edit scan models" }));
-    await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
+    await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Choose a model to add" }), "Claude Opus (global)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
     await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security/chain")).toHaveLength(1));
@@ -1748,7 +1769,7 @@ describe("AdminSettings security scan models", () => {
     await openSettings();
     const card = await scanCard();
     await userEvent.click(await within(card).findByRole("button", { name: "Edit scan models" }));
-    await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "openai/gpt-5 (global)");
+    await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Choose a model to add" }), "openai/gpt-5 (global)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
     await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security/chain")).toHaveLength(1));

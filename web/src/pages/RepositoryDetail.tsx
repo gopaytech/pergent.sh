@@ -152,7 +152,7 @@ export default function RepositoryDetail() {
         {tab === "inputs" && <Inputs instance={repo.instance} project={repo.project} builtInsOff={view.builtInRulesOff} />}
         {/* A viewer has no Settings tab, where the model chain is: it is
             shown here, with what else a review would get. */}
-        {tab === "inputs" && view.role === "viewer" && <RepoModelChain instance={repo.instance} project={repo.project} />}
+        {tab === "inputs" && view.role === "viewer" && <RepoModelChain instance={repo.instance} project={repo.project} ownerTeam={view.ownerTeam !== null} />}
         {tab === "readiness" && <Readiness instance={repo.instance} project={repo.project} paused={repo.paused} />}
         {tab === "setup" && (
           <Card role="region" aria-label="Setup checks" className={cardClass}>

@@ -865,8 +865,8 @@ function Models({ v }: { v: ModelsAdminView }) {
       >
         <MarkBanner entries={v.models} />
         <div className={cardText}>
-          Review models below are the default for every repository, unless its team or the repository has its own. A
-          team may use only the models with teams may use on.
+          Review models below apply to every repository, unless its team or the repository has its own. Teams can use only
+          the models where <b className="font-semibold">Teams may use it</b> is on.
         </div>
         {!v.canSetDefault && (
           <div className={cardText}>
@@ -874,7 +874,7 @@ function Models({ v }: { v: ModelsAdminView }) {
             changed and removed.
           </div>
         )}
-        {v.models.length === 0 && <div className={cardText}>No model yet. Add one with Add model; the first is the default.</div>}
+        {v.models.length === 0 && <div className={cardText}>No models yet. Add one with Add model; the first is the default.</div>}
         {v.models.map((m) => (
           <ModelRow key={m.id} m={m} canSetDefault={v.canSetDefault} following={v.followingDefault} windowOff={v.windowOff} />
         ))}
@@ -969,8 +969,8 @@ function ModelRow({
   const fromConfig = m.source === "config";
   const busy = makeDefault.isPending || remove.isPending || forTeams.isPending;
   const confirmRemove = () => {
-    const chains = m.usedIn.length > 0 ? ` These lists name it and will skip it: ${m.usedIn.join(", ")}.` : "";
-    if (window.confirm(`Remove ${m.name} from the list? Its key is deleted.${chains}`)) remove.mutate();
+    const chains = m.usedIn.length > 0 ? ` Reviews will skip it in: ${m.usedIn.join(", ")}.` : "";
+    if (window.confirm(`Remove ${m.name}? Its key is deleted.${chains}`)) remove.mutate();
   };
   return (
     <div className="border-t" role="group" aria-label={m.name}>
@@ -978,7 +978,7 @@ function ModelRow({
       <button type="button" className="fold items-center text-sm font-normal" aria-expanded={open} data-fold="" onClick={() => setOpen(!open)}>
         <b className="font-semibold">{m.name}</b>
         {m.default && <Badge variant="run">default</Badge>}
-        {fromConfig && <Badge variant="grey">from the config file</Badge>}
+        {fromConfig && <SourceBadge source="config" />}
         {m.mark?.live && <Badge variant="warn">marked</Badge>}
         <span className="text-muted-foreground min-w-0 grow truncate font-mono text-xs">
           {m.provider} / {m.model}
@@ -1196,9 +1196,11 @@ function AddTeamLimit({ m, onAdded }: { m: ModelAdminView; onAdded: () => void }
   );
 }
 
-// GlobalChain is the chain reviews use when neither a repository nor its
-// owner team has one: the config file's entries in front, then the
-// dashboard's in the order the admin puts them. Position 1 is the default.
+// GlobalChain is the global Review models: the models reviews use when
+// neither a repository nor its owner team has its own. The config file's
+// models come first, then the dashboard's in the order the admin puts them.
+// Position 1 is the default. It has no Clear: no level is above it, and no
+// models would stop every review.
 function GlobalChain() {
   const client = useQueryClient();
   const write = useWrite();
@@ -1240,6 +1242,7 @@ function GlobalChain() {
         <ChainEditor
           // A new answer from the server starts the editor again from it.
           key={JSON.stringify(chain.data)}
+          label="Review models"
           value={chain.data}
           choices={chain.data.choices}
           readOnly={chain.data.readOnly}

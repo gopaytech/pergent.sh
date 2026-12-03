@@ -7,7 +7,7 @@ import ChainEditor, { entryStateText } from "./ChainEditor";
 import MarkBanner from "./MarkBanner";
 import { chainGlobal, chainTeam, choice, entryConfig, entryOpus, entrySonnet, entryTeamQwen } from "./test/fixtures";
 
-const rows = () => within(screen.getByRole("list", { name: "Model chain" })).queryAllByRole("listitem");
+const rows = () => within(screen.getByRole("list", { name: "Models" })).queryAllByRole("listitem");
 const rowOf = (name: string) => rows().find((r) => within(r).queryByText(name)) as HTMLElement;
 const names = () => rows().map((r) => r.querySelector("b")?.textContent);
 
@@ -24,7 +24,30 @@ describe("ChainEditor", () => {
     expect(names()).toEqual(["openai/gpt-5", "Claude Sonnet", "qwen3.5"]);
     expect(rowOf("Claude Sonnet")).toHaveTextContent("anthropic / claude-sonnet · global");
     expect(rowOf("qwen3.5")).toHaveTextContent("openrouter / qwen/qwen3.5 · team Payments");
-    expect(rowOf("openai/gpt-5")).toHaveTextContent("from the config file");
+  });
+
+  it("marks a config file model", () => {
+    setup({ ...chainGlobal, entries: [entryConfig, entrySonnet] });
+    expect(within(rowOf("openai/gpt-5")).getByText("config file")).toHaveClass("badge", "cfg");
+    expect(rowOf("openai/gpt-5")).not.toHaveTextContent("from the");
+    expect(within(rowOf("Claude Sonnet")).queryByText("config file")).not.toBeInTheDocument();
+  });
+
+  it("says models, not entries", async () => {
+    const one: ChainView = { ...chainGlobal, entries: [entrySonnet], choices: [choice(entrySonnet), choice(entryOpus)] };
+    render(<ChainEditor value={one} choices={one.choices} readOnly={false} allowEmpty onSave={vi.fn()} onClear={vi.fn()} />);
+    const pick = screen.getByRole("combobox", { name: "Choose a model to add" });
+    expect(within(pick).getAllByRole("option")[0]).toHaveTextContent("Choose a model to add");
+    await userEvent.click(screen.getByRole("button", { name: "Remove Claude Sonnet" }));
+    expect(screen.getByText("No models yet.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/\bentr(y|ies)\b|\bchain\b/i);
+  });
+
+  it("names its list by what it holds", () => {
+    render(<ChainEditor label="Judge models" value={chainGlobal} choices={[]} readOnly onSave={vi.fn()} onClear={vi.fn()} />);
+    expect(screen.getByRole("list", { name: "Judge models" })).toBeInTheDocument();
+    const labels = [...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label"));
+    expect(labels.filter((l) => /chain/i.test(l ?? ""))).toEqual([]);
   });
 
   it("moves an entry and saves the new order, without the config file's entries", async () => {
@@ -58,7 +81,7 @@ describe("ChainEditor", () => {
       choices: [choice(entrySonnet), choice(entryConfig)],
     };
     const { onSave } = setup(repo);
-    expect(rowOf("openai/gpt-5")).not.toHaveTextContent("from the config file");
+    expect(rowOf("openai/gpt-5")).not.toHaveTextContent("config file");
     await userEvent.click(screen.getByRole("button", { name: "Move openai/gpt-5 up" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onSave).toHaveBeenCalledWith([
@@ -69,7 +92,7 @@ describe("ChainEditor", () => {
 
   it("adds a choice at the end and removes an entry", async () => {
     const { onSave } = setup();
-    const pick = screen.getByRole("combobox", { name: "Entry to add" });
+    const pick = screen.getByRole("combobox", { name: "Choose a model to add" });
     // An entry in the chain is not offered again.
     expect(within(pick).queryByRole("option", { name: /Claude Sonnet/ })).not.toBeInTheDocument();
     await userEvent.selectOptions(pick, "Claude Opus (global)");
@@ -86,11 +109,11 @@ describe("ChainEditor", () => {
     setup(chain);
     // 5 entries: Save works.
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Entry to add" }), "Claude Sonnet (global)");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Choose a model to add" }), "Claude Sonnet (global)");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(rows()).toHaveLength(6);
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-    expect(screen.getByText("A list holds at most 5 models. Remove one to save.")).toBeInTheDocument();
+    expect(screen.getByText("You can have at most 5 models. Remove one to save.")).toBeInTheDocument();
   });
 
   it("says what reviews do with each entry now", () => {
@@ -140,7 +163,7 @@ describe("ChainEditor", () => {
     setup({ ...chainGlobal, readOnly: true, choices: [] });
     expect(names()).toEqual(["openai/gpt-5", "Claude Sonnet"]);
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Entry to add" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Choose a model to add" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Move|^Remove/ })).not.toBeInTheDocument();
   });
 
@@ -158,7 +181,7 @@ describe("ChainEditor", () => {
       choices: [choice(entryTeamQwen)],
     };
     const { onSave } = setup(chain);
-    expect(rowOf("Claude Opus")).toHaveTextContent("You can't keep this entry here. Remove it to save.");
+    expect(rowOf("Claude Opus")).toHaveTextContent("You can't keep this model here. Remove it to save.");
     expect(rowOf("qwen3.5")).not.toHaveTextContent("You can't keep");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Remove Claude Opus" }));
@@ -171,7 +194,7 @@ describe("ChainEditor", () => {
     const first = render(<ChainEditor value={one} choices={one.choices} readOnly={false} onSave={vi.fn()} onClear={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Remove Claude Sonnet" }));
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-    expect(screen.getByText("No entries.")).toBeInTheDocument();
+    expect(screen.getByText("No models yet.")).toBeInTheDocument();
     first.unmount();
 
     const onSave = vi.fn();
@@ -201,8 +224,8 @@ describe("MarkBanner", () => {
         ]}
       />,
     );
-    const banner = screen.getByRole("note", { name: "Marked entries" });
-    expect(banner).toHaveTextContent("Reviews skip these entries until the mark ends or someone clears it.");
+    const banner = screen.getByRole("note", { name: "Marked models" });
+    expect(banner).toHaveTextContent("Reviews skip these models until the mark ends or someone clears it.");
     expect(banner).toHaveTextContent("Claude Opus: out of quota until 2026-11-21 14:00 UTC");
     expect(banner).toHaveTextContent("Billing: out of credit until 2026-11-21 14:00 UTC");
     expect(banner).toHaveTextContent("Auth: the key was rejected, until someone changes the key");
