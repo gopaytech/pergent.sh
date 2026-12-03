@@ -28,7 +28,7 @@ import { renderApp } from "./test/render";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const title = "Security scan models";
+const title = "Security scan";
 const help = "Tried in order. If one fails or hits its limit, the next one is used. A scan uses only the first usable one.";
 const teamPath = "/api/teams/2/security/chain";
 
@@ -48,13 +48,13 @@ const teamRoutes = (scan: ChainView) => ({
 
 const teamCard = () => screen.findByRole("region", { name: title });
 
-describe("ScanModelsCard on the team page", () => {
+describe("SecurityScanCard on the team page", () => {
   it("shows the title, the help line, and the names in order", async () => {
     fakeApi(teamRoutes(ownTeam));
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
     expect(box).toHaveTextContent(help);
-    expect(await within(box).findByRole("list", { name: "Scan models" })).toBeInTheDocument();
+    expect(await within(box).findByRole("list", { name: "Security scan models" })).toBeInTheDocument();
     expect(within(box).getAllByRole("listitem").map((i) => i.textContent)).toEqual([
       expect.stringContaining("qwen3.5"),
       expect.stringContaining("Claude Sonnet"),
@@ -62,13 +62,12 @@ describe("ScanModelsCard on the team page", () => {
   });
 
   it.each([
-    ["repository", "overridden here"],
-    ["team", "team Payments"],
-    ["global", "default"],
+    ["team", "set here"],
+    ["global", "global"],
     ["chain", "same as review models"],
   ] as const)("shows the badge for source %s", async (source, badge) => {
     fakeApi(teamRoutes(view(source, { team: "Payments" })));
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
     expect(await within(box).findByText(badge)).toBeInTheDocument();
   });
@@ -76,10 +75,10 @@ describe("ScanModelsCard on the team page", () => {
   it("Save sends PUT with the entries", async () => {
     const choices = [choice(entryTeamQwen), choice(entrySonnet), choice(entryOpus)];
     const fake = fakeApi({ ...teamRoutes(view("team", { choices })), [`PUT ${teamPath}`]: { body: view("team", { choices }) } });
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
     await userEvent.click(await within(box).findByRole("button", { name: "Edit scan models" }));
-    await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
+    await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Choose a model to add" }), "Claude Opus (global)");
     await userEvent.click(within(box).getByRole("button", { name: "Add" }));
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", teamPath)).toHaveLength(1));
@@ -95,26 +94,39 @@ describe("ScanModelsCard on the team page", () => {
 
   it("Clear without a reset path sends PUT with no entries", async () => {
     const fake = fakeApi({ ...teamRoutes(ownTeam), [`PUT ${teamPath}`]: { body: view("chain", { entries: [] }) } });
-    vi.stubGlobal("confirm", () => true);
-    renderApp("/teams/2?tab=models");
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
     await userEvent.click(await within(box).findByRole("button", { name: "Clear scan models" }));
+    expect(confirm).toHaveBeenCalledWith("Clear these scan models? Scans then use the global security scan models, or the review models.");
     await vi.waitFor(() => expect(fake.find("PUT", teamPath)).toHaveLength(1));
     expect(fake.find("PUT", teamPath)[0].body).toEqual({ entries: [] });
     expect(await within(box).findByText("same as review models")).toBeInTheDocument();
   });
 
+  it("team: the card holds the models only", async () => {
+    fakeApi(teamRoutes(ownTeam));
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const box = await teamCard();
+    expect(screen.getAllByRole("region", { name: /^Security scan/ })).toEqual([box]);
+    expect(await within(box).findByRole("list", { name: "Security scan models" })).toBeInTheDocument();
+    expect(within(box).queryByRole("switch")).not.toBeInTheDocument();
+    expect(within(box).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(within(box).queryByRole("button", { name: "Save scan settings" })).not.toBeInTheDocument();
+  });
+
   it("a read-only list shows no Edit and no Clear", async () => {
     fakeApi(teamRoutes(view("team", { readOnly: true, choices: [] })));
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
-    expect(await within(box).findByText("team Payments")).toBeInTheDocument();
+    expect(await within(box).findByText("set here")).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Edit scan models" })).not.toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Clear scan models" })).not.toBeInTheDocument();
   });
 });
 
-describe("ScanModelsCard on the repository Settings tab", () => {
+describe("SecurityScanCard on the repository Settings tab", () => {
   const payments = "/api/repositories/main/acme/payments";
   const scan = `${payments}/security/chain`;
   const inherited: ChainView = { ...chainRepoInherit, source: "team" };
@@ -132,15 +144,29 @@ describe("ScanModelsCard on the repository Settings tab", () => {
   const repoCard = () => screen.findByRole("region", { name: title });
 
   it("clears with POST reset and shows the list it falls back to", async () => {
-    const fake = fakeApi({ ...routes(chainRepoCustom), [`POST ${scan}/reset`]: { body: inherited } });
-    vi.stubGlobal("confirm", () => true);
+    const owned = { ...repoDetail(repoPayments), ownerTeam: repoPayments.ownerTeam };
+    const fake = fakeApi({ ...routes(chainRepoCustom), [`GET ${payments}`]: { body: owned }, [`POST ${scan}/reset`]: { body: inherited } });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
-    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
+    expect(await within(box).findByText("set here")).toBeInTheDocument();
     await userEvent.click(within(box).getByRole("button", { name: "Clear scan models" }));
+    expect(confirm).toHaveBeenCalledWith("Clear these scan models? Scans then use the team's security scan models, or the global ones, or the review models.");
     await vi.waitFor(() => expect(fake.find("POST", `${scan}/reset`)).toHaveLength(1));
     expect(fake.find("PUT", scan)).toHaveLength(0);
     expect(await within(box).findByText("team Payments")).toBeInTheDocument();
+  });
+
+  it("a repository with no owner team clears to the global scan models", async () => {
+    fakeApi({ ...routes(chainRepoCustom), [`POST ${scan}/reset`]: { body: { ...inherited, source: "global", team: "" } } });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    const box = await repoCard();
+    await userEvent.click(await within(box).findByRole("button", { name: "Clear scan models" }));
+    expect(confirm).toHaveBeenCalledWith("Clear these scan models? Scans then use the global security scan models, or the review models.");
+    expect(await within(box).findByText("global")).toBeInTheDocument();
   });
 
   it("Edit starts from the list shown, and Save sends PUT on the repository path", async () => {
@@ -148,7 +174,7 @@ describe("ScanModelsCard on the repository Settings tab", () => {
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
     await userEvent.click(await within(box).findByRole("button", { name: "Edit scan models" }));
-    await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
+    await userEvent.selectOptions(await within(box).findByRole("combobox", { name: "Choose a model to add" }), "Claude Opus (global)");
     await userEvent.click(within(box).getByRole("button", { name: "Add" }));
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", scan)).toHaveLength(1));
@@ -166,27 +192,34 @@ describe("ScanModelsCard on the repository Settings tab", () => {
     fakeApi({ ...routes(chainRepoCustom), [`GET ${payments}`]: { body: paused } });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
-    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
+    expect(await within(box).findByText("set here")).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Edit scan models" })).not.toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Clear scan models" })).not.toBeInTheDocument();
   });
 
-  it("is the card right after Review models, and the Security scan card has no model row", async () => {
+  it("repository: the limits sit under the models", async () => {
     fakeApi(routes(chainRepoCustom));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
     expect(box.previousElementSibling).toBe(screen.getByRole("region", { name: "Review models" }));
-    const scanCard = screen.getByRole("region", { name: "Security scan" });
-    expect(within(scanCard).queryByText("Scan model")).not.toBeInTheDocument();
-    const head = within(scanCard).getByRole("button", { name: /^Security scan/ });
-    expect(head).toHaveTextContent("limits, findings in reviews");
-    expect(head).not.toHaveTextContent(/model/i);
+    expect(screen.getAllByRole("region", { name: /^Security scan/ })).toEqual([box]);
+    const list = await within(box).findByRole("list", { name: "Security scan models" });
+    const names = await within(box).findAllByText(/^(Max steps, main agent|Max steps, each sub-agent|Timeout \(minutes\)|Use security findings in reviews)$/);
+    expect(names.map((n) => n.textContent)).toEqual([
+      "Max steps, main agent",
+      "Max steps, each sub-agent",
+      "Timeout (minutes)",
+      "Use security findings in reviews",
+    ]);
+    // Each limit comes after the models in the page.
+    for (const n of names) expect(list.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(box).getByRole("button", { name: "Save scan settings" })).toBeInTheDocument();
   });
 
   it("folds to the names in order", async () => {
     fakeApi(routes(chainRepoCustom));
     renderApp("/repos/main/acme/payments?tab=settings");
-    const head = await screen.findByRole("button", { name: /^Security scan models/ });
+    const head = within(await repoCard()).getByRole("button", { name: /^Security scan/ });
     await vi.waitFor(() => expect(head).toHaveTextContent("Claude Opus"));
   });
 });

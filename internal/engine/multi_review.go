@@ -705,7 +705,7 @@ const reasonNoJudgeImage = "a multi review needs pergent.sh's own image (PERGENT
 
 // Why a judge Job runs --no-judge (review_judges.no_judge_reason).
 const (
-	noJudgeChain    = "no judge chain"
+	noJudgeChain    = "no judge models"
 	noJudgeFailed   = "the judge Job failed"
 	noJudgeRepo     = "the repository's token quota is used up"
 	noJudgeInstance = "the instance's token quota is used up"

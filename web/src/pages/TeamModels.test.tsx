@@ -51,26 +51,83 @@ describe("MyTeams", () => {
 describe("TeamModels", () => {
   it("names the cards Model list and Review models, with the help line", async () => {
     fakeApi(routes());
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const list = await screen.findByRole("region", { name: "Model list" });
     const review = await screen.findByRole("region", { name: "Review models" });
     expect(review).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used.");
     expect(list).not.toHaveTextContent("Tried in order");
   });
 
-  it("puts Security scan models right after Review models, with the scan help line", async () => {
+  it("folds its cards in order: Model list open, Review models and Security scan folded", async () => {
     fakeApi(routes());
     renderApp("/teams/2?tab=models");
+    const list = await screen.findByRole("region", { name: "Model list" });
     const review = await screen.findByRole("region", { name: "Review models" });
-    const scan = await screen.findByRole("region", { name: "Security scan models" });
+    const scan = await screen.findByRole("region", { name: "Security scan" });
+    expect(list.nextElementSibling).toBe(review);
+    expect(review.nextElementSibling).toBe(scan);
+    const listHead = within(list).getByRole("button", { name: /Model list/ });
+    const reviewHead = within(review).getByRole("button", { name: /Review models/ });
+    expect(listHead).toHaveAttribute("aria-expanded", "true");
+    expect(reviewHead).toHaveAttribute("aria-expanded", "false");
+    expect(within(scan).getByRole("button", { name: /Security scan/ })).toHaveAttribute("aria-expanded", "false");
+    expect(listHead).toHaveTextContent("1 model");
+    await vi.waitFor(() => expect(reviewHead).toHaveTextContent("qwen3.5 → Claude Sonnet"));
+  });
+
+  it("adds a model inside the Model list, with no card Add a model", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2?tab=models");
+    const list = await screen.findByRole("region", { name: "Model list" });
+    expect(screen.queryByRole("form", { name: "Add a model" })).not.toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: "Add model" }));
+    const form = within(screen.getByRole("region", { name: "Model list" })).getByRole("form", { name: "Add a model" });
+    expect(screen.queryByRole("region", { name: "Add a model" })).toBeNull();
+    await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form", { name: "Add a model" })).not.toBeInTheDocument();
+  });
+
+  it("shows the source badge of Review models: set here when own", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const own = await screen.findByRole("region", { name: "Review models" });
+    expect(await within(own).findByText("set here")).toBeInTheDocument();
+    expect(within(own).queryByText(/^team /)).toBeNull();
+  });
+
+  it("shows the global badge while the team has no models of its own", async () => {
+    const none: ChainView = { ...chainGlobal, scope: "team", entries: [entryConfig, entrySonnet], choices: [] };
+    fakeApi(routes(maintainer, teamModelsPayments, none));
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const card = await screen.findByRole("region", { name: "Review models" });
+    expect(await within(card).findByText("global")).toBeInTheDocument();
+    expect(within(card).queryByText(/^team /)).toBeNull();
+  });
+
+  it("hides changes from a member who is not a maintainer", async () => {
+    const none: ChainView = { ...chainGlobal, scope: "team", readOnly: true, choices: [] };
+    fakeApi(routes(viewer, asViewer, none));
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const review = await screen.findByRole("region", { name: "Review models" });
+    await within(review).findByText("This team has no models of its own: its repositories use the global review models.");
+    expect(screen.queryByRole("button", { name: "Add model" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Set team models" })).not.toBeInTheDocument();
+  });
+
+  it("puts Security scan right after Review models, with the scan help line", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const review = await screen.findByRole("region", { name: "Review models" });
+    const scan = await screen.findByRole("region", { name: "Security scan" });
     expect(review.nextElementSibling).toBe(scan);
     expect(scan).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used. A scan uses only the first usable one.");
     expect(await within(scan).findByText("same as review models")).toBeInTheDocument();
   });
 
-  it("shows a viewer the entries and their states with no button that changes them", async () => {
+  it("shows a viewer the models and their states with no button that changes them", async () => {
     fakeApi(routes(viewer, asViewer, readOnlyChain));
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     expect(await screen.findByRole("heading", { name: "Payments" })).toBeInTheDocument();
     const qwen = await entry("qwen3.5");
     expect(qwen).toHaveTextContent("openrouter / qwen/qwen3.5");
@@ -79,15 +136,19 @@ describe("TeamModels", () => {
     expect(qwen).not.toHaveTextContent("Base URL");
     expect(within(qwen).queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByRole("form", { name: "Add a model" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add model" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Set team models" })).not.toBeInTheDocument();
     const chain = await screen.findByRole("region", { name: "Review models" });
-    expect(within(await within(chain).findByRole("list", { name: "Model chain" })).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(await within(chain).findByRole("list", { name: "Review models" })).getAllByRole("listitem")).toHaveLength(2);
     expect(within(chain).getByText("qwen3.5")).toBeInTheDocument();
     expect(within(chain).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    expect(within(chain).queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
   });
 
   it("lets a maintainer add an entry with a write-only key, and forgets the key", async () => {
     const fake = fakeApi({ ...routes(), "POST /api/teams/2/models": { status: 201, body: { ...teamModelQwen, id: "t-new", name: "Mistral" } } });
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    await userEvent.click(await screen.findByRole("button", { name: "Add model" }));
     const form = await screen.findByRole("form", { name: "Add a model" });
     // Only an admin says which global entries teams may use.
     expect(within(form).queryByRole("switch")).not.toBeInTheDocument();
@@ -112,8 +173,9 @@ describe("TeamModels", () => {
       ...routes(maintainer, { ...teamModelsPayments, models: [{ ...teamModelQwen, contextWindow: 128_000, maxOutput: null }] }),
       "POST /api/teams/2/models": { status: 201, body: { ...teamModelQwen, id: "t-new", name: "Mistral" } },
     });
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     expect(await entry("qwen3.5")).toHaveTextContent("128k / –");
+    await userEvent.click(await screen.findByRole("button", { name: "Add model" }));
     const form = await screen.findByRole("form", { name: "Add a model" });
     await userEvent.type(within(form).getByLabelText("Name"), "Mistral");
     await userEvent.selectOptions(within(form).getByLabelText("Provider"), "mistral");
@@ -135,7 +197,7 @@ describe("TeamModels", () => {
 
   it("changes an entry's name and base URL with a PUT to the team's route", async () => {
     const fake = fakeApi({ ...routes(), "PUT /api/teams/2/models/t-qwen": { body: teamModelQwen } });
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     await userEvent.click(within(await entry("qwen3.5")).getByRole("button", { name: "Edit qwen3.5" }));
     const form = screen.getByRole("form", { name: "Edit qwen3.5" });
     await userEvent.clear(within(form).getByLabelText("Name"));
@@ -144,14 +206,14 @@ describe("TeamModels", () => {
     expect(fake.find("PUT", "/api/teams/2/models/t-qwen")[0].body).toEqual({ name: "qwen main", baseURL: "https://router.example.com/v1" });
   });
 
-  it("asks before a removal, naming the chains the entry is taken out of", async () => {
+  it("asks before a removal, naming the models it is removed from", async () => {
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
     const fake = fakeApi({ ...routes(), "DELETE /api/teams/2/models/t-qwen": { status: 204 } });
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     await userEvent.click(within(await entry("qwen3.5")).getByRole("button", { name: "Remove qwen3.5" }));
     expect(confirm).toHaveBeenCalledWith(
-      "Remove qwen3.5? Its key is deleted, and it is taken out of these lists: team Payments, main/acme/payments.",
+      "Remove qwen3.5? Its key is deleted, and it is removed from: team Payments, main/acme/payments.",
     );
     expect(fake.find("DELETE", "/api/teams/2/models/t-qwen")[0].headers.get("X-CSRF-Token")).toBe("csrf-maint");
   });
@@ -159,19 +221,19 @@ describe("TeamModels", () => {
   it("removes nothing when the confirmation is refused", async () => {
     vi.stubGlobal("confirm", vi.fn(() => false));
     const fake = fakeApi(routes());
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     await userEvent.click(within(await entry("qwen3.5")).getByRole("button", { name: "Remove qwen3.5" }));
     expect(fake.find("DELETE", "/api/teams/2/models/t-qwen")).toHaveLength(0);
   });
 
-  it("offers the team's entries and the global entries teams may use in the picker, and saves the chain", async () => {
+  it("offers the team's models and the global models teams may use in the picker, and saves them", async () => {
     const opusForTeams = { ...entrySonnet, id: "m-opus", name: "Claude Opus", model: "claude-opus" };
     const chain: ChainView = { ...chainTeam, choices: [choice(entryTeamQwen), choice(entrySonnet), choice(opusForTeams)] };
     const fake = fakeApi({ ...routes(maintainer, teamModelsPayments, chain), "PUT /api/teams/2/chain": { body: chain } });
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const card = await screen.findByRole("region", { name: "Review models" });
-    const pick = await within(card).findByRole("combobox", { name: "Entry to add" });
-    expect(within(pick).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose an entry to add", "Claude Opus (global)"]);
+    const pick = await within(card).findByRole("combobox", { name: "Choose a model to add" });
+    expect(within(pick).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a model to add", "Claude Opus (global)"]);
     await userEvent.selectOptions(pick, "Claude Opus (global)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
     await userEvent.click(within(card).getByRole("button", { name: "Move Claude Opus up" }));
@@ -188,46 +250,88 @@ describe("TeamModels", () => {
     expect(await within(card).findByRole("status")).toHaveTextContent("Saved.");
   });
 
-  it("shows the global chain while the team has none, and starts a team chain from empty", async () => {
-    // The server shows the global chain the team's repositories use.
+  it("shows the global review models while the team has none, and Set team models starts from none", async () => {
+    // The server shows the global review models the team's repositories use.
     const none: ChainView = { ...chainGlobal, scope: "team", entries: [entryConfig, entrySonnet], choices: [choice(entryTeamQwen), choice(entrySonnet)] };
     const fake = fakeApi({ ...routes(maintainer, teamModelsPayments, none), "PUT /api/teams/2/chain": { body: chainTeam } });
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const card = await screen.findByRole("region", { name: "Review models" });
-    expect(await within(card).findByText("This team has no models of its own: its repositories use the default.")).toBeInTheDocument();
+    expect(await within(card).findByText("This team has no models of its own: its repositories use the global review models.")).toBeInTheDocument();
     expect(within(card).getByText("openai/gpt-5")).toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
-    await userEvent.click(within(card).getByRole("button", { name: "Make a team list" }));
-    expect(within(card).getByText("No entries.")).toBeInTheDocument();
-    await userEvent.selectOptions(within(card).getByRole("combobox", { name: "Entry to add" }), "qwen3.5 (team Payments)");
+    // No models of its own: nothing to clear.
+    expect(within(card).queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Make a team list" })).not.toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "Set team models" }));
+    expect(within(card).getByText("No models yet.")).toBeInTheDocument();
+    await userEvent.selectOptions(within(card).getByRole("combobox", { name: "Choose a model to add" }), "qwen3.5 (team Payments)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));
     await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", "/api/teams/2/chain")[0].body).toEqual({ entries: [{ source: "team", id: "t-qwen" }] });
   });
 
-  it("shows a banner while an entry has a mark, and clears it with the team's route", async () => {
+  it("shows a banner while a model has a mark, and clears it with the team's route", async () => {
     const until = "2026-11-21T14:00:00Z";
     const marked = { ...teamModelQwen, mark: { class: "billing" as const, until, setAt: until, live: true } };
     const fake = fakeApi({
       ...routes(maintainer, { ...teamModelsPayments, models: [marked] }),
       "DELETE /api/teams/2/models/t-qwen/mark": { status: 204 },
     });
-    renderApp("/teams/2?tab=models");
-    expect(await screen.findByRole("note", { name: "Marked entries" })).toHaveTextContent("qwen3.5: out of credit until 2026-11-21 14:00 UTC");
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    expect(await screen.findByRole("note", { name: "Marked models" })).toHaveTextContent("qwen3.5: out of credit until 2026-11-21 14:00 UTC");
     await userEvent.click(within(await entry("qwen3.5")).getByRole("button", { name: "Clear mark of qwen3.5" }));
     expect(fake.find("DELETE", "/api/teams/2/models/t-qwen/mark")[0].headers.get("X-CSRF-Token")).toBe("csrf-maint");
   });
 
-  it("clears a team entry's mark from the chain with the team's route", async () => {
+  it("clears a team model's mark from the review models with the team's route", async () => {
     const marked = { ...entryTeamQwen, position: 1, state: "exhausted" as const, class: "quota" as const, until: "2026-11-21T14:00:00Z", canClear: true };
     const fake = fakeApi({
       ...routes(maintainer, teamModelsPayments, { ...chainTeam, entries: [marked, { ...entrySonnet, position: 2 }] }),
       "DELETE /api/teams/2/models/t-qwen/mark": { status: 204 },
     });
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const card = await screen.findByRole("region", { name: "Review models" });
     await userEvent.click(await within(card).findByRole("button", { name: "Clear mark of qwen3.5" }));
     expect(fake.find("DELETE", "/api/teams/2/models/t-qwen/mark")).toHaveLength(1);
+  });
+
+  it("team: Clear goes back to the global models", async () => {
+    const back: ChainView = { ...chainGlobal, scope: "team", entries: [entryConfig, entrySonnet], choices: chainTeam.choices };
+    const fake = fakeApi({ ...routes(), "PUT /api/teams/2/chain": { body: back } });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const card = await screen.findByRole("region", { name: "Review models" });
+    expect(within(card).queryByText(/Save it with no entries/)).not.toBeInTheDocument();
+    await userEvent.click(await within(card).findByRole("button", { name: "Clear" }));
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("the global review models"));
+    // Told no, nothing is sent.
+    expect(fake.find("PUT", "/api/teams/2/chain")).toHaveLength(0);
+    await userEvent.click(within(card).getByRole("button", { name: "Clear" }));
+    confirm.mockRestore();
+    const [put] = fake.find("PUT", "/api/teams/2/chain");
+    expect(put.headers.get("X-CSRF-Token")).toBe("csrf-maint");
+    expect(put.body).toEqual({ entries: [] });
+    expect(await within(card).findByRole("status")).toHaveTextContent("Cleared.");
+    expect(within(card).getByText("This team has no models of its own: its repositories use the global review models.")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Set team models" })).toBeInTheDocument();
+  });
+
+  it("lists are labelled by what they hold, and none says chain", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const card = await screen.findByRole("region", { name: "Review models" });
+    expect(await within(card).findByRole("list", { name: "Review models" })).toBeInTheDocument();
+    await screen.findByRole("region", { name: "Security scan" });
+    const labels = [...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label") ?? "");
+    expect(labels.filter((l) => /chain/i.test(l))).toEqual([]);
+    expect(screen.getByRole("main")).not.toHaveTextContent(/\bchain\b/i);
+  });
+
+  it("says No models yet when the team has no model of its own", async () => {
+    fakeApi(routes(maintainer, { ...teamModelsPayments, models: [] }));
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const list = await screen.findByRole("region", { name: "Model list" });
+    expect(await within(list).findByText("No models yet.")).toBeInTheDocument();
   });
 
   it("shows not found for a team the session doesn't see", async () => {
@@ -238,7 +342,7 @@ describe("TeamModels", () => {
 
   it("shows a model's name as text, never as HTML", async () => {
     fakeApi(routes(maintainer, { ...teamModelsPayments, models: [{ ...teamModelQwen, name: "<b>x</b>" }] }));
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     expect(await entry("<b>x</b>")).toBeInTheDocument();
     expect(document.querySelector("main b b")).toBeNull();
   });
@@ -247,7 +351,7 @@ describe("TeamModels", () => {
 describe("TeamModels: no chain B", () => {
   it("has no chain B card, and asks for no panel chain", async () => {
     const fake = fakeApi(routes());
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const card = await screen.findByRole("region", { name: "Review models" });
     expect(await within(card).findByText("Claude Sonnet")).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/\bchain B\b/i);

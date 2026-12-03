@@ -49,7 +49,7 @@ const (
 
 	// msgNoLLM is logged while no LLM is set and runs wait for one.
 	unconnectedMsg = "queued reviews wait: pergent.sh isn't connected to their instance; an operator fixes it on Admin → Integrations"
-	msgNoLLM       = "no LLM is set: an operator sets it on Admin → Settings"
+	msgNoLLM       = "no LLM is set: an operator sets it on Admin → Global settings"
 
 	// reasonNoSkills is why a run is skipped and what "Needs attention" says.
 	reasonNoSkills = "this repository has no skills"

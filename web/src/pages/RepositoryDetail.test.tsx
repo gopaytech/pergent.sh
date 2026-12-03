@@ -159,29 +159,29 @@ describe("RepositoryDetail", () => {
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
   });
 
-  it("shows each setting as overridden here or default", async () => {
+  it("shows each setting as set here or global", async () => {
     renderAt("/repos/main/acme/payments?tab=settings", base);
     const approve = (await screen.findByRole("switch", { name: "Approve clean reviews" })).closest(".set") as HTMLElement;
-    expect(within(approve).getByText("overridden here")).toHaveClass("badge");
+    expect(within(approve).getByText("set here")).toHaveClass("badge");
     expect(within(approve).getByRole("switch")).toBeChecked();
     const drafts = screen.getByRole("switch", { name: "Review drafts" }).closest(".set") as HTMLElement;
-    expect(within(drafts).getByText("default")).toHaveClass("badge", "cfg");
+    expect(within(drafts).getByText("global")).toHaveClass("badge", "cfg");
     expect(screen.getByRole("combobox", { name: "Status when a review can't run" })).toHaveValue("failed");
     expect(screen.getByRole("textbox", { name: "Timeout (seconds)" })).toHaveValue("600");
     const memory = screen.getByRole("textbox", { name: "Memory limit" });
     expect(memory).toHaveValue("6Gi");
-    expect(within(memory.closest(".set") as HTMLElement).getByText("overridden here")).toBeInTheDocument();
+    expect(within(memory.closest(".set") as HTMLElement).getByText("set here")).toBeInTheDocument();
     // skills null: the default list, no switches to choose with.
-    expect(await screen.findByRole("radio", { name: "Use the default skills (code-review)" })).toBeChecked();
+    expect(await screen.findByRole("radio", { name: "Use the global skills (code-review)" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Choose skills" })).not.toBeChecked();
     expect(screen.queryByRole("switch", { name: "Skill code-review" })).not.toBeInTheDocument();
-    expect(screen.queryByText("managed by config")).not.toBeInTheDocument();
+    expect(screen.queryByText("config file")).not.toBeInTheDocument();
   });
 
   it("disables a config-managed repository's settings", async () => {
     const fake = fakeApi(base);
     renderApp("/repos/main/acme/widgets?tab=settings", { unfolded: true });
-    expect(await screen.findAllByText("managed by config")).not.toHaveLength(0);
+    expect(await screen.findAllByText("config file")).not.toHaveLength(0);
     // A config repository can't choose, but its skills are shown.
     await screen.findByRole("switch", { name: "Skill code-review" });
     for (const el of [
@@ -194,12 +194,12 @@ describe("RepositoryDetail", () => {
       screen.getByRole("textbox", { name: "Memory limit" }),
       screen.getByRole("switch", { name: "Skill code-review" }),
       screen.getByRole("radio", { name: "Choose skills" }),
-      screen.getByRole("radio", { name: /Use the default skills/ }),
+      screen.getByRole("radio", { name: /Use the global skills/ }),
     ]) {
       expect(el).toBeDisabled();
     }
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Reset to defaults" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear all settings" })).not.toBeInTheDocument();
     expect(fake.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
   });
 
@@ -228,7 +228,7 @@ describe("RepositoryDetail", () => {
     expect(put.body).toEqual({ approve: false, jobTimeoutSeconds: 900, skills: ["code-review", "security-review"] });
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     const timeoutRow = screen.getByRole("textbox", { name: "Timeout (seconds)" }).closest(".set") as HTMLElement;
-    expect(within(timeoutRow).getByText("overridden here")).toBeInTheDocument();
+    expect(within(timeoutRow).getByText("set here")).toBeInTheDocument();
   });
 
   it("shows Max steps with its help text and whether it is overridden", async () => {
@@ -237,9 +237,9 @@ describe("RepositoryDetail", () => {
     const steps = await screen.findByRole("textbox", { name: "Max steps" });
     expect(steps).toHaveValue("40");
     const row = steps.closest(".set") as HTMLElement;
-    expect(within(row).getByText("default")).toHaveClass("badge", "cfg");
+    expect(within(row).getByText("global")).toHaveClass("badge", "cfg");
     expect(
-      within(row).getByText("Steps each review run may take before pergent stops it; each step can call several tools."),
+      within(row).getByText("Steps each review run may take before pergent stops it; each step can call several tools. Empty: the global value."),
     ).toBeInTheDocument();
   });
 
@@ -254,7 +254,7 @@ describe("RepositoryDetail", () => {
     expect(fake.find("PUT", "/api/repositories/main/acme/payments/settings")[0].body).toEqual({ maxTurns: 120 });
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     const row = screen.getByRole("textbox", { name: "Max steps" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText("overridden here")).toBeInTheDocument();
+    expect(within(row).getByText("set here")).toBeInTheDocument();
   });
 
   it("sends an emptied Max steps as null, the default", async () => {
@@ -304,7 +304,7 @@ describe("RepositoryDetail", () => {
     const perRepo = screen.getByRole("spinbutton", { name: "Re-run cap per repository (per day)" });
     expect(perMR).toHaveValue(10);
     expect(perRepo).toHaveValue(50);
-    expect(within(perMR.closest(".set") as HTMLElement).getByText("default")).toBeInTheDocument();
+    expect(within(perMR.closest(".set") as HTMLElement).getByText("global")).toBeInTheDocument();
     expect(perMR).not.toHaveAttribute("readonly");
     expect(perMR).toBeEnabled();
     expect(perRepo).not.toHaveAttribute("readonly");
@@ -327,7 +327,7 @@ describe("RepositoryDetail", () => {
     expect(put.body).toEqual({ rerunLimitPerRepo: 200 });
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     const row = screen.getByRole("spinbutton", { name: "Re-run cap per repository (per day)" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText("overridden here")).toBeInTheDocument();
+    expect(within(row).getByText("set here")).toBeInTheDocument();
     expect(screen.getByRole("spinbutton", { name: "Re-run cap per repository (per day)" })).toHaveValue(200);
   });
 
@@ -485,7 +485,7 @@ describe("RepositoryDetail", () => {
     expect(fake.find("PUT", "/api/repositories/main/acme/payments/settings")[0].body).toEqual({ quietReviews: true });
   });
 
-  it("sends null for the layout once Reset to default is pressed on a repository that sets one", async () => {
+  it("sends null for the layout once Use the built-in layout is pressed on a repository that sets one", async () => {
     const own = repoDetail(repoPayments);
     own.settings.commentLayout = { value: ["findings:open", "files:open"], overridden: true };
     const fake = fakeApi({
@@ -496,7 +496,7 @@ describe("RepositoryDetail", () => {
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const section = await screen.findByRole("region", { name: "Comment layout" });
     expect(within(section).getAllByRole("listitem")).toHaveLength(5);
-    await userEvent.click(within(section).getByRole("button", { name: "Reset to default" }));
+    await userEvent.click(within(section).getByRole("button", { name: "Use the built-in layout" }));
     expect(within(section).getByText(/Will follow the default layout once you save/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", "/api/repositories/main/acme/payments/settings")[0].body).toEqual({ commentLayout: null });
@@ -529,7 +529,7 @@ describe("RepositoryDetail", () => {
     fakeApi({ ...base, "GET /api/repositories/main/acme/payments": { body: asMaintainer } });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Clear all settings" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("The re-run caps stay as they are"));
     confirm.mockRestore();
   });
@@ -538,15 +538,15 @@ describe("RepositoryDetail", () => {
     fakeApi(base);
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }));
-    expect(confirm).toHaveBeenCalledWith("Put every setting of this repository back to its default? The review models and the security scan models stay as they are.");
+    await userEvent.click(await screen.findByRole("button", { name: "Clear all settings" }));
+    expect(confirm).toHaveBeenCalledWith("Put every setting of this repository back to the global value? The review models and the security scan models stay as they are.");
     confirm.mockRestore();
   });
 
   it("disables the re-run caps of a config-managed repository", async () => {
     fakeApi(base);
     renderApp("/repos/main/acme/widgets?tab=settings", { unfolded: true });
-    await screen.findAllByText("managed by config");
+    await screen.findAllByText("config file");
     expect(screen.getByRole("spinbutton", { name: "Re-run cap per MR/PR (per day)" })).toBeDisabled();
     expect(screen.getByRole("spinbutton", { name: "Re-run cap per repository (per day)" })).toBeDisabled();
   });
@@ -571,7 +571,7 @@ describe("RepositoryDetail", () => {
       "POST /api/repositories/main/acme/payments/settings/reset": { body: payments },
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Clear all settings" }));
     const [post] = fake.find("POST", "/api/repositories/main/acme/payments/settings/reset");
     expect(post.headers.get("X-CSRF-Token")).toBe("csrf-123");
   });
@@ -587,8 +587,8 @@ describe("RepositoryDetail", () => {
       },
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    const skills = await screen.findByRole("region", { name: "Skills used for this repository" });
-    const defaultsRadio = within(skills).getByRole("radio", { name: "Use the default skills (code-review)" });
+    const skills = await screen.findByRole("region", { name: "Skills" });
+    const defaultsRadio = within(skills).getByRole("radio", { name: "Use the global skills (code-review)" });
     expect(defaultsRadio).toBeChecked();
     expect(within(skills).getByText("Total 52 B of 900 KiB")).toBeInTheDocument();
 
@@ -616,7 +616,7 @@ describe("RepositoryDetail", () => {
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     expect(await screen.findByRole("radio", { name: "Choose skills" })).toBeChecked();
-    await userEvent.click(screen.getByRole("radio", { name: /Use the default skills/ }));
+    await userEvent.click(screen.getByRole("radio", { name: /Use the global skills/ }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", "/api/repositories/main/acme/payments/settings")[0].body).toEqual({ skills: null });
   });
@@ -627,8 +627,8 @@ describe("RepositoryDetail", () => {
       "GET /api/skills": { body: librarySkills.map((s) => ({ ...s, inDefaults: false })) },
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    expect(await screen.findByRole("radio", { name: "Use the default skills (none)" })).toBeChecked();
-    expect(screen.getByText(/no default skills/i)).toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: "Use the global skills (none)" })).toBeChecked();
+    expect(screen.getByText(/no global skills/i)).toBeInTheDocument();
   });
 
   it("shows the detected skills with switches, off at first, and .pergent/skills as always on", async () => {
@@ -868,12 +868,12 @@ describe("RepositoryDetail", () => {
     });
     renderApp("/repos/main/ACME/Payments?tab=settings", { unfolded: true });
     const drafts = await screen.findByRole("switch", { name: "Review drafts" });
-    expect(within(drafts.closest(".set") as HTMLElement).getByText("default")).toBeInTheDocument();
+    expect(within(drafts.closest(".set") as HTMLElement).getByText("global")).toBeInTheDocument();
     await userEvent.click(drafts);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", "/api/repositories/main/acme/payments/settings")).toHaveLength(1);
     const row = (await screen.findByText("Saved.")) && screen.getByRole("switch", { name: "Review drafts" }).closest(".set");
-    expect(within(row as HTMLElement).getByText("overridden here")).toBeInTheDocument();
+    expect(within(row as HTMLElement).getByText("set here")).toBeInTheDocument();
   });
 
   it("drops skills no longer in the library when saving the skills", async () => {
@@ -1345,7 +1345,7 @@ describe("RepositorySettings: Linked repositories", () => {
     fakeApi({ ...routes, "GET /api/repositories/hub/acme/gadgets": { body: repoDetail(repoGadgets, "maintainer") } });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderApp("/repos/hub/acme/gadgets?tab=settings", { unfolded: true });
-    await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Clear all settings" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("linked repositories"));
     confirm.mockRestore();
   });

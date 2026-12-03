@@ -24,8 +24,8 @@ export default function MarkBanner({ entries }: { entries: { name: string; mark:
   const marked = entries.filter((e) => e.mark?.live);
   if (marked.length === 0) return null;
   return (
-    <Alert variant="warn" role="note" aria-label="Marked entries">
-      <AlertTitle className="line-clamp-none">Reviews skip these entries until the mark ends or someone clears it.</AlertTitle>
+    <Alert variant="warn" role="note" aria-label="Marked models">
+      <AlertTitle className="line-clamp-none">Reviews skip these models until the mark ends or someone clears it.</AlertTitle>
       <AlertDescription>
         <ul className="prose list-disc pl-5">
           {marked.map((e) => (

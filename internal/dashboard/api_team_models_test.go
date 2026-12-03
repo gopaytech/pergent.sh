@@ -371,8 +371,8 @@ func TestDeleteTeamModelAuditNamesReviewerChains(t *testing.T) {
 	wantCode(t, te.send(te.maintainer, "DELETE", teamURL(te.payments, "/models/"+two.ID), ""), "remove two", http.StatusNoContent)
 	got := auditDetails(te.env, "team_model_removed")
 	if want := []string{
-		"Payments: one (openai / gpt-one), removed from team Payments, removed from reviewer chains: main/acme/payments",
-		"Payments: two (openai / gpt-two), removed from team Payments, removed from reviewer chains: main/acme/payments",
+		"Payments: one (openai / gpt-one), removed from team Payments, removed from reviewers: main/acme/payments",
+		"Payments: two (openai / gpt-two), removed from team Payments, removed from reviewers: main/acme/payments",
 	}; !slices.Equal(got, want) {
 		t.Errorf("team_model_removed = %q; want %q", got, want)
 	}

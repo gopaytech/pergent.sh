@@ -49,7 +49,7 @@ describe("Token quota: repository settings", () => {
     const fake = fakeApi(settingsRoutes(repoDetail(repoPayments)));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const input = await screen.findByLabelText("Monthly token quota");
-    expect(screen.getByText("Tokens per calendar month (UTC): input, cache read, cache write, output and reasoning. Empty: limited only by the instance's quota.")).toBeInTheDocument();
+    expect(screen.getByText("Tokens per calendar month (UTC): input, cache read, cache write, output and reasoning. Empty: only the instance's quota applies.")).toBeInTheDocument();
     await userEvent.type(input, "5,000,000");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     const [put] = fake.find("PUT", "/api/repositories/main/acme/payments/settings");
@@ -165,7 +165,7 @@ describe("Token quota: waiting changes", () => {
   };
   const untrusted: WaitingView = { ...held, number: 14, head: "c".repeat(40), author: "stranger", reason: "untrusted_author" };
   const limited: WaitingView = { ...held, number: 13, head: "b".repeat(40), reason: "limit_used_up" };
-  const teamLimitText = "every model of the chain is at the team's own limit: a maintainer of Payments can raise it on the team page";
+  const teamLimitText = "every model is at the team's own limit: a maintainer of Payments can raise it on the team page";
 
   it("says no model has room on a limit-held change, and offers Start to admins only", async () => {
     const fake = fakeApi({
@@ -174,7 +174,7 @@ describe("Token quota: waiting changes", () => {
     });
     const first = renderApp("/repos/main/acme/payments");
     const box = await screen.findByRole("region", { name: "Waiting for a start" });
-    expect(box).toHaveTextContent("No model in the chain has room this month.");
+    expect(box).toHaveTextContent("No review model has room this month.");
     expect(box).not.toHaveTextContent("Monthly token quota used up.");
     await userEvent.click(within(box).getByRole("button", { name: "Start review of !13" }));
     expect(fake.find("POST", "/api/reviews/main/acme/payments/13/start")[0].body).toEqual({ head: "b".repeat(40) });
@@ -187,7 +187,7 @@ describe("Token quota: waiting changes", () => {
     });
     renderApp("/repos/main/acme/payments");
     const seen = await screen.findByRole("region", { name: "Waiting for a start" });
-    expect(seen).toHaveTextContent("No model in the chain has room this month.");
+    expect(seen).toHaveTextContent("No review model has room this month.");
     expect(within(seen).queryByRole("button")).not.toBeInTheDocument();
   });
 

@@ -17,7 +17,7 @@ func TestStartErrorTexts(t *testing.T) {
 		{ErrPaused, "the repository is paused"},
 		{ErrQuota, "the monthly token quota is used up"},
 		{&TeamLimitError{Team: "Payments"},
-			"every model of the chain is at the team's own limit: a maintainer of Payments can raise it on the team page"},
+			"every model is at the team's own limit: a maintainer of Payments can raise it on the team page"},
 		{&RefusedError{Reason: "couldn't read the default branch"}, "couldn't read the default branch"},
 	}
 	for _, c := range cases {

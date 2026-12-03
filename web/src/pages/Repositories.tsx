@@ -198,7 +198,7 @@ function Row({ repo, admin, removing }: { repo: RepositoryView; admin: boolean; 
         </Link>
         {config && (
           <Badge variant="grey" className="ml-2">
-            managed by config
+            config file
           </Badge>
         )}
         {toggle.isError && (

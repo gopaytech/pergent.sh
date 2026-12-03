@@ -13,7 +13,7 @@ pergent.sh posts each finding of a review as a thread on its lines, next to the 
 - **When the target branch requires resolved threads, only blocking findings go inline.** On GitHub that is a ruleset's "Require conversation resolution" or the classic protection's rule; on GitLab it is "All threads must be resolved". The non-blocking findings stay in the comment, so they leave no open thread to hold up a merge.
 - **Very large changes get no threads.** At 3000 changed files or more on GitHub, or when GitLab's diff passes its limits, that review posts no inline threads and every finding stays in the comment.
 
-**Turning it off.** Inline findings are on by default. The switch is **Inline findings** in a repository's Settings, the default under **Admin → Settings**, or `repositories[].inline_findings` in the config ([Config reference](../reference/configuration.md)). With it off, every finding stays in the review comment, as before 0.6.0.
+**Turning it off.** Inline findings are on by default. The switch is **Inline findings** in a repository's Settings, the default under **Global settings** in the admin area, or `repositories[].inline_findings` in the config ([Config reference](../reference/configuration.md)). With it off, every finding stays in the review comment, as before 0.6.0.
 
 **GitHub setup.**
 

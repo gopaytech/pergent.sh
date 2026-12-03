@@ -5,7 +5,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 import { api, paths, type SecuritySettingsRequest, type SecuritySettingsView } from "../api";
-import { FoldCard } from "../Fold";
 import { useWrite } from "../layout/write";
 import { ErrorBox, Loading, Switch } from "../ui";
 
@@ -37,12 +36,12 @@ const minutesText = (seconds: number | null) => (seconds === null ? "" : String(
 
 const settingsKey = (instance: string, project: string) => ["security-settings", instance, project];
 
-// SecurityScanSettings is a repository's Security scan card: the scan's step
-// limits and timeout, and whether reviews get the open findings. The scan's
-// models are in the Security scan models card. Everyone who sees the
-// repository sees it; the server says who edits (canEdit). On a paused
-// repository nothing is edited, and that is not an error.
-export default function SecurityScanSettings({ instance, project, paused }: { instance: string; project: string; paused: boolean }) {
+// ScanLimits is the part of a repository's Security scan card under the
+// models: the scan's step limits and timeout, and whether reviews get the
+// open findings. It has its own Save. Everyone who sees the repository sees
+// it; the server says who edits (canEdit). On a paused repository nothing is
+// edited, and that is not an error.
+export default function ScanLimits({ instance, project, paused }: { instance: string; project: string; paused: boolean }) {
   const settings = useQuery({
     queryKey: settingsKey(instance, project),
     queryFn: () => api.get<SecuritySettingsView>(paths.apiRepoSecuritySettings(instance, project)),
@@ -50,7 +49,7 @@ export default function SecurityScanSettings({ instance, project, paused }: { in
   // Kept here: a saved answer remounts the form, which would lose it.
   const [note, setNote] = useState("");
   return (
-    <FoldCard label="Security scan" title="Security scan" summary="limits, findings in reviews">
+    <div className="border-t">
       {settings.isPending && <Loading />}
       {settings.isError && (
         <div className="px-4 py-3">
@@ -61,7 +60,7 @@ export default function SecurityScanSettings({ instance, project, paused }: { in
         // A new answer from the server starts the form again.
         <Limits key={JSON.stringify(settings.data)} instance={instance} project={project} view={settings.data} paused={paused} note={note} setNote={setNote} />
       )}
-    </FoldCard>
+    </div>
   );
 }
 
@@ -118,7 +117,7 @@ function Limits({
     const t = minutes.trim() === minutesText(view.timeoutSeconds) ? "same" : whole(minutes, timeoutRange.min, timeoutRange.max);
     if (m === undefined) return setProblem(`Max steps for the main agent: a whole number from ${mainRange.min} to ${mainRange.max}, or empty.`);
     if (s === undefined) return setProblem(`Max steps for each sub-agent: a whole number from ${subRange.min} to ${subRange.max}, or empty.`);
-    if (t === undefined) return setProblem(`Scan timeout: a whole number of minutes from ${timeoutRange.min} to ${timeoutRange.max}, or empty.`);
+    if (t === undefined) return setProblem(`Timeout: a whole number of minutes from ${timeoutRange.min} to ${timeoutRange.max}, or empty.`);
     setProblem("");
     // The API replaces all 4 fields: a field left out would reset.
     save.mutate({
@@ -135,7 +134,7 @@ function Limits({
       <>
         <Row name="Max steps, main agent">{view.maxSteps ?? `from the skill (${d.maxSteps})`}</Row>
         <Row name="Max steps, each sub-agent">{view.subagentMaxSteps ?? `from the skill (${d.subagentMaxSteps})`}</Row>
-        <Row name="Scan timeout">{view.timeoutSeconds === null ? longText(d.timeoutSeconds) : longText(view.timeoutSeconds)}</Row>
+        <Row name="Timeout (minutes)">{view.timeoutSeconds === null ? longText(d.timeoutSeconds) : longText(view.timeoutSeconds)}</Row>
         <Row name="Use security findings in reviews" help={findingsHelp}>
           <span>{view.findingsInReviews ? "On" : "Off"}</span>
         </Row>
@@ -165,11 +164,11 @@ function Limits({
           onChange={(e) => setSub(e.target.value)}
         />
       </Row>
-      <Row name="Scan timeout" help={`In minutes, ${timeoutRange.min} to ${timeoutRange.max}. Empty: ${longText(d.timeoutSeconds)}.`}>
+      <Row name="Timeout (minutes)" help={`${timeoutRange.min} to ${timeoutRange.max}. Empty: ${longText(d.timeoutSeconds)}.`}>
         <Input
           type="text"
           inputMode="numeric"
-          aria-label="Scan timeout (minutes)"
+          aria-label="Timeout (minutes)"
           placeholder={longText(d.timeoutSeconds)}
           value={minutes}
           onChange={(e) => setMinutes(e.target.value)}

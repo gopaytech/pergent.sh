@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 
 import { TriangleAlert } from "lucide-react";
@@ -40,12 +40,14 @@ import LinkedReposEditor, { tidyLinks, type LinkableState } from "../LinkedRepos
 import { useWrite } from "../layout/write";
 import { parseQuota, quotaProblem, quotaText } from "../quota";
 import RuleSetPicker from "../RuleSetPicker";
+import SaveBar from "../SaveBar";
+import SourceBadge from "../SourceBadge";
 import { blockingHelp, blockingLabel, failureHelp, failureLabel, notUsedNote } from "../statusSettings";
 import { ErrorBox, Loading, Switch, bytesText } from "../ui";
 import { useUnsavedGuard } from "../unsaved";
 import RepoModelChain from "./RepoModelChain";
-import ScanModelsCard from "../ScanModelsCard";
-import SecurityScanSettings from "./SecurityScanSettings";
+import SecurityScanCard from "../SecurityScanCard";
+import ScanLimits from "./SecurityScanSettings";
 
 // SettingsTab edits a repository's settings (maintainers and admins only;
 // the page hides the tab from others). A config-managed repository's are
@@ -120,7 +122,7 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
   const reset = useMutation({
     mutationFn: () => write<RepositoryDetailView>("POST", paths.apiRepoReset(repo.instance, repo.project), {}),
     onMutate: () => setNote(""),
-    onSuccess: (d) => done(d, "Every setting is back to its default."),
+    onSuccess: (d) => done(d, "Every setting is back to the global value."),
   });
 
   if (library.isPending) return <Loading />;
@@ -179,7 +181,7 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
             view.role === "admin"
               ? ""
               : " The re-run caps stay as they are; only an admin of this repository resets them. So do the linked repositories, who is trusted, the token quota and the status settings.";
-          if (window.confirm(`Put every setting of this repository back to its default?${caps} The review models and the security scan models stay as they are.`)) reset.mutate();
+          if (window.confirm(`Put every setting of this repository back to the global value?${caps} The review models and the security scan models stay as they are.`)) reset.mutate();
         }}
       />
       {note && (
@@ -199,15 +201,20 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
       )}
       {/* The model chain is not a setting: it has its own routes, and the
           config does not set it, so it is there for every repository. */}
-      <RepoModelChain instance={repo.instance} project={repo.project} defaultOpen={false} />
-      <ScanModelsCard
+      <RepoModelChain instance={repo.instance} project={repo.project} ownerTeam={view.ownerTeam !== null} defaultOpen={false} />
+      <SecurityScanCard
         path={paths.apiRepoSecurityChain(repo.instance, repo.project)}
         resetPath={paths.apiRepoSecurityChainReset(repo.instance, repo.project)}
         queryKey={["security-chain", repo.instance, repo.project]}
         invalidate={[["security-chain", repo.instance, repo.project], ["security", repo.instance, repo.project], ["team-security-chain"], ["admin-security-chain"]]}
         paused={repo.paused}
+        after={<ScanLimits instance={repo.instance} project={repo.project} paused={repo.paused} />}
+        afterClear={
+          view.ownerTeam !== null
+            ? "Scans then use the team's security scan models, or the global ones, or the review models."
+            : "Scans then use the global security scan models, or the review models."
+        }
       />
-      <SecurityScanSettings instance={repo.instance} project={repo.project} paused={repo.paused} />
       {/* Which teams cover a repository is an admin's to say, also for a
           repository the config sets up: it is not one of its settings. */}
       {view.role === "admin" && <RepoTeams instance={repo.instance} project={repo.project} />}
@@ -686,7 +693,7 @@ function Form({
       // The order matters: the first entry that matches a file wins.
       const kept = ruleLibrary === null ? d.ruleSets : d.ruleSets.filter((n) => ruleLibrary.some((x) => x.name === n));
       if (kept.length === 0) {
-        refuse("Choose at least one rule set, or use the default rule sets.");
+        refuse("Choose at least one rule set, or use the global rule sets.");
         return;
       }
       body.ruleSets = kept;
@@ -736,16 +743,11 @@ function Form({
     onSave(body);
   };
 
-  const managed = locked && (
-    <Badge variant="grey" className="badge cfg ml-0">
-      managed by config
-    </Badge>
-  );
   return (
-    <>
+    <Locked.Provider value={locked}>
       <FoldCard
-        label="Review settings"
-        title={<>Reviews {managed}</>}
+        label="Reviews"
+        title="Reviews"
         summary={reviewsSummary(d)}
         defaultOpen
       >
@@ -845,7 +847,7 @@ function Form({
           <Setting
             name="Monthly token quota"
             overridden={settings.monthlyTokenQuota.overridden}
-            help="Tokens per calendar month (UTC): input, cache read, cache write, output and reasoning. Empty: limited only by the instance's quota."
+            help="Tokens per calendar month (UTC): input, cache read, cache write, output and reasoning. Empty: only the instance's quota applies."
           >
             <Input
               type="text"
@@ -971,7 +973,7 @@ function Form({
 
       <FoldCard
         label="CI jobs"
-        title={<>CI jobs <SetBadge overridden={settings.ciJobs.overridden} /> {managed}</>}
+        title={<>CI jobs <SetBadge overridden={settings.ciJobs.overridden} /></>}
         summary={ciSummary(d.ciJobs)}
       >
                 <div className={muted}>
@@ -984,7 +986,7 @@ function Form({
       {canSetLinks && (
         <FoldCard
         label="Linked repositories"
-        title={<>Linked repositories <SetBadge overridden={settings.linkedReposEnabled.overridden || settings.linkedRepos.overridden} /> {managed}</>}
+        title={<>Linked repositories <SetBadge overridden={settings.linkedReposEnabled.overridden || settings.linkedRepos.overridden} /></>}
         summary={platform === "github" ? linksSummary(d) : "GitHub only"}
       >
                     {platform === "github" ? (
@@ -1006,8 +1008,8 @@ function Form({
 
       <FoldCard
         label="Comment layout"
-        title={<>Comment layout <SetBadge overridden={settings.commentLayout.overridden} /> {managed}</>}
-        summary={d.commentLayout === null ? "the default blocks" : countText(d.commentLayout.length, "block") + " shown"}
+        title={<>Comment layout <SetBadge overridden={settings.commentLayout.overridden} /></>}
+        summary={d.commentLayout === null ? "the built-in blocks" : countText(d.commentLayout.length, "block") + " shown"}
       >
                 <div className={muted}>
           The blocks of the review comment, in order. A block that is not shown is left out. Quiet reviews and the size limit
@@ -1023,9 +1025,9 @@ function Form({
       </FoldCard>
 
       <FoldCard
-        label="Skills used for this repository"
-        title={<>Skills used for this repository <SetBadge overridden={settings.skills.overridden} /> {managed}</>}
-        summary={d.skillsMode === "default" ? `the default skills (${defaultSkills.length})` : countText(d.skills.length, "skill") + " chosen"}
+        label="Skills"
+        title={<>Skills <SetBadge overridden={settings.skills.overridden} /></>}
+        summary={d.skillsMode === "default" ? `the global skills (${defaultSkills.length})` : countText(d.skills.length, "skill") + " chosen"}
       >
         <div className={skillRow}>
           <Label className="grow font-normal">
@@ -1037,7 +1039,7 @@ function Form({
               disabled={disabled}
               onChange={() => set("skillsMode", "default")}
             />{" "}
-            Use the default skills ({defaultSkills.length > 0 ? defaultSkills.join(", ") : "none"})
+            Use the global skills ({defaultSkills.length > 0 ? defaultSkills.join(", ") : "none"})
           </Label>
         </div>
         <div className={skillRow}>
@@ -1055,7 +1057,7 @@ function Form({
         </div>
         {d.skillsMode === "default" && defaultSkills.length === 0 && (
           <div className={muted}>
-            There are no default skills, so this repository gets no skills from the library. Without skills of its own it is
+            There are no global skills, so this repository gets no skills from the library. Without skills of its own it is
             not reviewed.
           </div>
         )}
@@ -1085,9 +1087,9 @@ function Form({
       </FoldCard>
 
       <FoldCard
-        label="Rule sets used for this repository"
-        title={<>Rule sets used for this repository <SetBadge overridden={settings.ruleSets?.overridden ?? false} /> {managed}</>}
-        summary={d.ruleSetsMode === "default" ? `the default rule sets (${defaultRuleSets.length})` : countText(d.ruleSets.length, "rule set") + " chosen"}
+        label="Rule sets"
+        title={<>Rule sets <SetBadge overridden={settings.ruleSets?.overridden ?? false} /></>}
+        summary={d.ruleSetsMode === "default" ? `the global rule sets (${defaultRuleSets.length})` : countText(d.ruleSets.length, "rule set") + " chosen"}
       >
         <div className={skillRow}>
           <Label className="grow font-normal">
@@ -1099,7 +1101,7 @@ function Form({
               disabled={disabled}
               onChange={() => set("ruleSetsMode", "default")}
             />{" "}
-            Use the default rule sets ({defaultRuleSets.length > 0 ? defaultRuleSets.join(", ") : "none"})
+            Use the global rule sets ({defaultRuleSets.length > 0 ? defaultRuleSets.join(", ") : "none"})
           </Label>
         </div>
         <div className={skillRow}>
@@ -1135,7 +1137,7 @@ function Form({
 
       <FoldCard
         label="Built-in rules"
-        title={<>Built-in rules <SetBadge overridden={settings.builtInRules?.overridden ?? false} /> {managed}</>}
+        title={<>Built-in rules <SetBadge overridden={settings.builtInRules?.overridden ?? false} /></>}
         summary={d.builtInRules.length === 0 ? "none enabled" : `${d.builtInRules.length} enabled: ${d.builtInRules.join(", ")}`}
       >
                 <div className={muted}>
@@ -1158,7 +1160,7 @@ function Form({
 
       <FoldCard
         label="Skills in the repository"
-        title={<>Skills in the repository {managed}</>}
+        title="Skills in the repository"
         summary={d.repoSkills.length === 0 ? ".pergent/skills only" : `.pergent/skills and ${countText(d.repoSkills.length, "skill")} turned on`}
       >
         <div className={skillRow}>
@@ -1212,13 +1214,13 @@ function Form({
 
       <FoldCard
         label="Review Job"
-        title={<>Review Job {managed}</>}
+        title="Review Job"
         summary={jobSummary(d)}
       >
                 <Setting
-          name="Timeout"
+          name="Timeout (seconds)"
           overridden={settings.jobTimeoutSeconds.overridden}
-          help="How long one review may run, in seconds (60 to 7200)."
+          help="How long one review may run, 60 to 7200. Empty: the global value."
         >
           <Input
             type="text"
@@ -1232,7 +1234,7 @@ function Form({
         <Setting
           name="Max steps"
           overridden={settings.maxTurns.overridden}
-          help="Steps each review run may take before pergent stops it; each step can call several tools."
+          help="Steps each review run may take before pergent stops it; each step can call several tools. Empty: the global value."
         >
           <Input
             type="text"
@@ -1246,7 +1248,7 @@ function Form({
         <Setting
           name="Memory limit"
           overridden={settings.jobMemory.overridden}
-          help="Raise it if reviews run out of memory, for example 6Gi. Empty means the default."
+          help="Raise it if reviews run out of memory, for example 6Gi. Empty: the global value."
         >
           <Input
             type="text"
@@ -1260,7 +1262,7 @@ function Form({
         <Setting
           name="Re-run cap per MR/PR"
           overridden={settings.rerunLimitPerMR.overridden}
-          help="The most re-runs (buttons and comments) of one merge request or pull request in a UTC day, 1 to 1000. Pushes always run."
+          help="The most re-runs (buttons and comments) of one merge request or pull request in a UTC day, 1 to 1000. Pushes always run. Empty: the global value."
         >
           <Input
             type="number"
@@ -1277,7 +1279,7 @@ function Form({
         <Setting
           name="Re-run cap per repository"
           overridden={settings.rerunLimitPerRepo.overridden}
-          help="The most re-runs across the whole repository in a UTC day, 1 to 1000."
+          help="The most re-runs across the whole repository in a UTC day, 1 to 1000. Empty: the global value."
         >
           <Input
             type="number"
@@ -1297,7 +1299,7 @@ function Form({
         {!locked && (
           <div className={footClass}>
             <Button type="button" variant="destructive-outline" size="sm" disabled={busy} onClick={onReset}>
-              Reset to defaults
+              Clear all settings
             </Button>
             {!dirty && !problem && <span className="text-muted-foreground text-sm">All changes are saved.</span>}
           </div>
@@ -1309,40 +1311,20 @@ function Form({
         )}
       </FoldCard>
       {/* Save sits in a bar that stays at the bottom of the window while the
-          draft differs from what is saved, so it is never 4000px away. It
-          covers the cards above; the model chain, Reviewers and Teams below
-          save on their own. */}
+          draft differs from what is saved. It covers the cards above; the
+          model lists, Reviewers and Teams below save on their own. */}
       {!locked && (dirty || problem !== "") && (
-        <div
-          className="border-primary bg-card sticky bottom-4 z-5 my-4 flex items-center gap-2 rounded-xl border py-2.5 pr-3 pl-4 text-sm shadow-lg"
-          role="region"
-          aria-label="Unsaved changes"
-        >
-          {problem ? (
-            <span className="text-bad min-w-0 grow" role="alert">
-              {problem}
-            </span>
-          ) : (
-            <span className="min-w-0 grow">You have unsaved changes to the settings above.</span>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              setD(initial);
-              setProblem("");
-            }}
-          >
-            Discard
-          </Button>
-          <Button type="button" size="sm" disabled={busy} onClick={submit}>
-            Save
-          </Button>
-        </div>
+        <SaveBar
+          problem={problem}
+          busy={busy}
+          onDiscard={() => {
+            setD(initial);
+            setProblem("");
+          }}
+          onSave={submit}
+        />
       )}
-    </>
+    </Locked.Provider>
   );
 }
 
@@ -1356,16 +1338,15 @@ const muted = "text-muted-foreground border-b px-4 py-3 text-sm last:border-b-0"
 const footClass = "bg-muted/40 flex items-center gap-3 border-t px-4 py-3";
 const radio = "accent-primary size-4";
 
-// SetBadge says whether a setting is the repository's own or the default.
-// "badge" and "cfg" stay as names the tests read.
+// Locked is true inside the form of a repository the config file sets up:
+// every badge there says "config file".
+const Locked = createContext(false);
+
+// SetBadge says whether a setting is set on this repository, comes from the
+// global level, or comes from the config file.
 function SetBadge({ overridden }: { overridden: boolean }) {
-  return overridden ? (
-    <Badge className="badge bg-primary/10 text-primary ml-0">overridden here</Badge>
-  ) : (
-    <Badge variant="grey" className="badge cfg ml-0">
-      default
-    </Badge>
-  );
+  const locked = useContext(Locked);
+  return <SourceBadge source={locked ? "config" : overridden ? "here" : "global"} />;
 }
 
 // Src is where a skill comes from, as a quiet badge. "src" stays as a name

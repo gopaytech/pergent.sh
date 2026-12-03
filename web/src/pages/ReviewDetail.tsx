@@ -394,7 +394,7 @@ function Facts({ run }: { run: RunDetailView }) {
           {run.run.outcome === "fell_back" && (
             <div>
               <OutcomePill outcome="fell_back" /> The provider refused this model ({reasonText(run.run.outcome, run.run.reason)}),
-              so the review started again on the next model of the chain.
+              so the review started again on the next review model.
             </div>
           )}
           {run.incrementalNote && <div>{run.incrementalNote.replaceAll("`", "")}</div>}
@@ -410,7 +410,7 @@ function Facts({ run }: { run: RunDetailView }) {
         <Fact k="Model">
           <span className="font-mono text-xs">{modelText(run.provider, run.model)}</span>
         </Fact>
-        {run.entry && <Fact k="Chain">{entryText(run.entry)}</Fact>}
+        {run.entry && <Fact k="Review models">{entryText(run.entry)}</Fact>}
         {run.attempts.length > 0 && (
           <Fact k="Attempts">
             <Attempts run={run} />

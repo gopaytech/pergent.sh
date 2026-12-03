@@ -40,7 +40,7 @@ Deciding a review again on the same head (a restored finding, a re-run, a draft 
 
 ## Blocking status
 
-`blocking_status` picks whether pergent's status can block a merge. It is `failed` (the default) or `neutral`. It is set in the config (`repositories[].blocking_status`), as an admin default on the admin **Settings** page, or on a repository's **Settings** tab, as **Status when a review finds blocking issues**. Only an admin changes it.
+`blocking_status` picks whether pergent's status can block a merge. It is `failed` (the default) or `neutral`. It is set in the config (`repositories[].blocking_status`), as an admin default on the admin **Global settings** page, or on a repository's **Settings** tab, as **Status when a review finds blocking issues**. Only an admin changes it.
 
 | What happened | `blocking_status: failed` | `blocking_status: neutral` |
 | --- | --- | --- |

@@ -345,18 +345,18 @@ describe("ReviewDetail", () => {
     expect(await screen.findByText("fatal: could not read")).toBeInTheDocument();
   });
 
-  it("names the chain entry the run ran on and its place in the chain", async () => {
+  it("names the review model the run ran on and its place in the review models", async () => {
     renderAndWait({ ...runDetail, entry: { name: "qwen3.5", position: 2, length: 3, source: "team", team: "Payments" } });
     const run = await screen.findByRole("region", { name: "This run" });
     expect(await within(run).findByText("v0.1.0")).toBeInTheDocument();
-    expect(fact(run, "Chain")).toHaveTextContent("qwen3.5 · entry 2 of 3 · team Payments");
+    expect(fact(run, "Review models")).toHaveTextContent("qwen3.5 · entry 2 of 3 · team Payments");
   });
 
-  it("says nothing of a chain or attempts for a run that recorded no entry", async () => {
+  it("says nothing of review models or attempts for a run that recorded no entry", async () => {
     renderAndWait();
     const run = await screen.findByRole("region", { name: "This run" });
     expect(await within(run).findByText("v0.1.0")).toBeInTheDocument();
-    expect(within(run).queryByText("Chain", { selector: "dt" })).not.toBeInTheDocument();
+    expect(within(run).queryByText("Review models", { selector: "dt" })).not.toBeInTheDocument();
     expect(within(run).queryByRole("list", { name: "Attempts" })).not.toBeInTheDocument();
   });
 
@@ -378,7 +378,7 @@ describe("ReviewDetail", () => {
     expect(within(items[0]).getByRole("link", { name: /Attempt 1/ })).toHaveAttribute("href", `/reviews/main/acme/payments/77?run=${dropped}`);
     expect(items[1]).toHaveTextContent("Attempt 2: qwen3.5 (entry 2) · this run");
     expect(within(items[1]).queryByRole("link")).not.toBeInTheDocument();
-    expect(fact(run, "Chain")).toHaveTextContent("qwen3.5 · entry 2 of 2 · global");
+    expect(fact(run, "Review models")).toHaveTextContent("qwen3.5 · entry 2 of 2 · global");
   });
 
   it("opens a dropped attempt, which the history leaves out", async () => {
@@ -591,7 +591,7 @@ describe("ReviewDetail buttons", () => {
   });
 
   it("shows an admin's refusal at a team's own limit as text", async () => {
-    const text = "every model of the chain is at the team's own limit: a maintainer of Payments can raise it on the team page";
+    const text = "every model is at the team's own limit: a maintainer of Payments can raise it on the team page";
     fakeApi({ ...base(allCan), ["POST " + rerunUrl]: { status: 409, body: { error: text } } });
     renderAppAt();
     await userEvent.click(await screen.findByRole("button", { name: "Re-run review" }));

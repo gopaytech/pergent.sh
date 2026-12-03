@@ -1254,7 +1254,7 @@ export type ModelAdminView = {
   teamsMayUse: boolean;
   key: SecretView;
   repositories: RepoRef[];
-  // usedIn labels every chain that names it ("global chain", "team
+  // usedIn labels every model list that names it ("global review models", "team
   // Payments", "main/acme/payments").
   usedIn: string[];
   mark: MarkView | null;
