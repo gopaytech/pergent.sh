@@ -165,7 +165,7 @@ describe("Token quota: waiting changes", () => {
   };
   const untrusted: WaitingView = { ...held, number: 14, head: "c".repeat(40), author: "stranger", reason: "untrusted_author" };
   const limited: WaitingView = { ...held, number: 13, head: "b".repeat(40), reason: "limit_used_up" };
-  const teamLimitText = "every security scan model is at the team's own limit: a maintainer of Payments can raise it on the team page";
+  const teamLimitText = "every model is at the team's own limit: a maintainer of Payments can raise it on the team page";
 
   it("says no model has room on a limit-held change, and offers Start to admins only", async () => {
     const fake = fakeApi({

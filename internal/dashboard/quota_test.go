@@ -431,7 +431,7 @@ func TestStartAtTeamOwnLimit(t *testing.T) {
 
 	rec := te.send(te.admin, "POST", buttonURL("start"), `{"head":"`+head('1')+`"}`)
 	wantCode(t, rec, "admin start", http.StatusConflict)
-	if got := errorOf(t, rec); got != "every security scan model is at the team's own limit: a maintainer of Widgets can raise it on the team page" {
+	if got := errorOf(t, rec); got != "every model is at the team's own limit: a maintainer of Widgets can raise it on the team page" {
 		t.Errorf("error = %q", got)
 	}
 	rec = te.send(te.otherMaintainer, "POST", buttonURL("start"), `{"head":"`+head('1')+`"}`)

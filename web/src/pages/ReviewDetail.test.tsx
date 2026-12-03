@@ -591,7 +591,7 @@ describe("ReviewDetail buttons", () => {
   });
 
   it("shows an admin's refusal at a team's own limit as text", async () => {
-    const text = "every security scan model is at the team's own limit: a maintainer of Payments can raise it on the team page";
+    const text = "every model is at the team's own limit: a maintainer of Payments can raise it on the team page";
     fakeApi({ ...base(allCan), ["POST " + rerunUrl]: { status: 409, body: { error: text } } });
     renderAppAt();
     await userEvent.click(await screen.findByRole("button", { name: "Re-run review" }));
