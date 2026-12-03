@@ -25,12 +25,12 @@ const (
 	msgBadModelName     = "name must be 1 to 64 characters: letters, digits, spaces and . _ : / + -, starting with a letter or digit"
 	msgNameTaken        = "an entry with this name exists already"
 	msgBadChainBody     = `the body must be {"entries": [{"source": "global" or "team", "id": ...}, ...]}`
-	msgChainTooLong     = "the chain has more than 5 entries"
-	msgEntryTwice       = "an entry is in the chain twice"
+	msgChainTooLong     = "a model list holds at most 5 models"
+	msgEntryTwice       = "a model is in the list twice"
 	msgUnknownEntry     = "every entry must be an entry of the list"
-	msgGlobalOnly       = "the global chain holds global entries only"
-	msgConfigFirst      = "the config file's entries stay at the front of the global chain, in their order"
-	msgForeignTeamEntry = "a team's entry can be in its own team's chain and in the chains of repositories the team owns, nowhere else"
+	msgGlobalOnly       = "the global review models hold global models only"
+	msgConfigFirst      = "the config file's models stay at the front of the global review models, in their order"
+	msgForeignTeamEntry = "a team's model can be in its own team's models and in those of the repositories the team owns, nowhere else"
 	msgNotTeamsMayUse   = "teams may not use this global entry: an admin can turn on teams may use"
 )
 
@@ -71,7 +71,7 @@ func entryName(name string) (string, bool) {
 func chainLabel(c store.Chain, teams map[int64]string) string {
 	switch c.Scope {
 	case store.ScopeGlobal:
-		return "global chain"
+		return "global review models"
 	case store.ScopeTeam:
 		return "team " + teams[c.TeamID]
 	}
@@ -487,9 +487,9 @@ func (d *Dashboard) clearMark(w http.ResponseWriter, r *http.Request, se Session
 // --- a repository's chain ---
 
 const (
-	msgRepoChainWrite   = "only admins and maintainers of the repository's owner team change its model chain"
-	msgRepoChainNoOwner = "only admins change the model chain of a repository with no owner team"
-	msgEmptyRepoChain   = "a repository's chain needs an entry: reset it to inherit its owner team's or the global chain"
+	msgRepoChainWrite   = "only admins and maintainers of the repository's owner team change its review models"
+	msgRepoChainNoOwner = "only admins change the review models of a repository with no owner team"
+	msgEmptyRepoChain   = "a repository's review models need a model: clear them to use its owner team's or the global review models"
 )
 
 // repoShown is the chain in effect for repo, as the resolver reads it

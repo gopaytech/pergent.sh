@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	msgTeamWrite        = "only maintainers of this team change its models and chain"
+	msgTeamWrite        = "only maintainers of this team change its models"
 	msgBadTeamModelBody = `the body must be {"name": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ..., "contextWindow": ..., "maxOutput": ...}`
 	msgBadTeamModelEdit = `the body must be {"name": ..., "baseURL": ..., "apiKey": ..., "contextWindow": ..., "maxOutput": ...}, each optional: an entry's provider and model never change`
 )
@@ -514,7 +514,7 @@ func (d *Dashboard) deleteTeamModel(w http.ResponseWriter, r *http.Request) {
 		// Only when a reviewer chain named it, so the line is as before
 		// otherwise.
 		if len(changedR) > 0 {
-			detail += ", removed from reviewer chains: " + labels(changedR)
+			detail += ", removed from reviewers: " + labels(changedR)
 		}
 	}
 	args := []any{"team", t.ID, "model_id", id, "chains", len(changed)}

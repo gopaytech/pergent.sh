@@ -1495,12 +1495,12 @@ describe("AdminSettings review models", () => {
     fakeApi({
       ...routes(operator),
       "GET /api/admin/chain": { body: chain },
-      "PUT /api/admin/chain": { status: 400, body: { error: "the chain has more than 5 entries" } },
+      "PUT /api/admin/chain": { status: 400, body: { error: "a model list holds at most 5 models" } },
     });
     await openSettings();
     const card = await screen.findByRole("region", { name: "Review models" });
     await userEvent.click(await within(card).findByRole("button", { name: "Save" }));
-    expect(await within(card).findByRole("alert")).toHaveTextContent("the chain has more than 5 entries");
+    expect(await within(card).findByRole("alert")).toHaveTextContent("a model list holds at most 5 models");
   });
 
   it("clears a mark from the chain with the admin route", async () => {

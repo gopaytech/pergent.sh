@@ -510,7 +510,7 @@ func TestSecurityStartAnswers(t *testing.T) {
 		"disabled":   {security.ErrDisabled, security.ErrDisabled.Error()},
 		"not on":     {security.ErrNotOn, security.ErrNotOn.Error()},
 		"quota":      {security.ErrQuota, security.ErrQuota.Error()},
-		"team limit": {&security.TeamLimitError{Team: "Payments"}, "every model of the chain is at the team's own limit: a maintainer of Payments can raise it on the team page"},
+		"team limit": {&security.TeamLimitError{Team: "Payments"}, "every security scan model is at the team's own limit: a maintainer of Payments can raise it on the team page"},
 		"refused":    {&security.RefusedError{Reason: "the platform did not give the default branch"}, "the platform did not give the default branch"},
 	} {
 		f.set(tc.fail, "")

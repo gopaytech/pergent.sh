@@ -213,7 +213,7 @@ func TestRemoveModelInUseWarns(t *testing.T) {
 		Entries: []store.EntryRef{{Source: store.SourceGlobal, ID: two.ID}}}, e.clock.now()); err != nil {
 		t.Fatal(err)
 	}
-	if got := modelNamed(t, getJSON[ModelsAdminView](e, c, modelsURL), two.ID).UsedIn; !slices.Equal(got, []string{"global chain", "main/acme/gadgets"}) {
+	if got := modelNamed(t, getJSON[ModelsAdminView](e, c, modelsURL), two.ID).UsedIn; !slices.Equal(got, []string{"global review models", "main/acme/gadgets"}) {
 		t.Errorf("usedIn = %q", got)
 	}
 	wantCode(t, e.send(c, "DELETE", modelsURL+"/"+two.ID, ""), "DELETE in use", http.StatusNoContent)
@@ -628,7 +628,7 @@ func TestSetDefaultMovesAdminChain(t *testing.T) {
 	}
 	decode[ChainView](t, e.sendJSON(c, "PUT", adminChainURL, entryBody(full...)), "PUT full", http.StatusOK)
 	rec := e.send(c, "POST", "/api/admin/models/"+ids[5]+"/default", "")
-	if rec.Code != http.StatusConflict || !strings.Contains(errorOf(t, rec), "global chain has 5 entries") {
+	if rec.Code != http.StatusConflict || !strings.Contains(errorOf(t, rec), "the global review models hold 5 models") {
 		t.Errorf("default m6 with a full chain = %d %s; want 409", rec.Code, rec.Body)
 	}
 	if got := chainRefs(getJSON[ChainView](e, c, adminChainURL)); !slices.Equal(got, full) {

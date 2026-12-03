@@ -621,7 +621,7 @@ export const modelSonnet: ModelAdminView = {
   teamsMayUse: false,
   key: modelKey,
   repositories: [],
-  usedIn: ["global chain"],
+  usedIn: ["global review models"],
   mark: null,
   limit: null,
   used: 0,
