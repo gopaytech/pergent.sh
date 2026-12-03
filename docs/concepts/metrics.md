@@ -67,7 +67,7 @@ rate(pergent_tokens_total{repository!="(switched off)"}[5m])
 
 ## Grafana dashboard
 
-[`docs/grafana/pergent-sh.json`](../grafana/pergent-sh.json) is an example dashboard in seven rows: Overview, Reviews, Tokens, Skills and findings, **API clients** (API reviews by result, API tokens by client, API callbacks by outcome), the row `Model chains` (fallbacks by class, entries skipped now) and **Security scans** (scans by status, open findings by severity, scan tokens by kind). In Grafana, open **Dashboards**, then **New**, then **Import**, and pick your Prometheus data source at the top. The Instance, Repository, Skill and Model filters fill in from the metrics. They do not apply to the API clients row, whose metrics have a `client` label and none of those, or to the Model chains row.
+[`docs/grafana/pergent-sh.json`](../grafana/pergent-sh.json) is an example dashboard in seven rows: Overview, Reviews, Tokens, Skills and findings, **API clients** (API reviews by result, API tokens by client, API callbacks by outcome), the row `Model chains` (fallbacks by class, entries skipped now) and **Security scans** (scans by status, open findings by severity, scan tokens by kind). In Grafana, open **Dashboards**, then **New**, then **Import**, and pick your Prometheus data source at the top. The Instance, Repository, Skill and Model filters fill in from the metrics. They do not apply to the API clients row, whose metrics have a `client` label and none of those, or to the `Model chains` row.
 
 Its other panels leave out `(switched off)`. Reviews are rare next to a scrape, so its charts show bars of at least an hour.
 

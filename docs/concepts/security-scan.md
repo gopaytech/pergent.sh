@@ -124,7 +124,7 @@ Every scan has a mode. **Fresh** scans from the start. **Continue** builds on an
 | The prior file holds | That scan's state, the findings of the last complete full scan, and the dismissed findings. No `continue` key. | The dismissed findings, the base scan's state, its skill commit and `changed_files`. |
 | Needs | Nothing. | A base scan, and a scan image of v0.15.0 or newer. |
 
-A Continue may build on a scan that was itself a Continue, with no limit on the chain. Each run's state holds everything before it. Both modes can have categories.
+A Continue may build on a scan that was itself a Continue, with no limit on how many times you continue. Each run's state holds everything before it. Both modes can have categories.
 
 **The merge.** A partial scan writes to `findings.json` only the findings it finished checking, so it may not list a finding the last complete scan had. A scoped scan may list only the findings of its categories. A later scan with no fingerprint for a finding would mark it fixed and open a copy. To stop this, the findings of earlier scans are merged into the prior `findings.json`, matched by fingerprint:
 
@@ -255,9 +255,9 @@ A list with entries wins, even when no entry in it can run. The scan then fails 
 
 | Badge | Meaning |
 | --- | --- |
-| `set here` | This level has its own scan models. |
-| `team <name>` | The list is the owner team's. |
-| `global` | The list is the admin's. |
+| `set here` | The list is the one of the page's own level: the repository's own list on the repository page, the team's own list on the team page, the global list on the global page. |
+| `team <name>` | On the repository page: the list is the owner team's. |
+| `global` | On the team or repository page: the list is the global one. |
 | `same as review models` | No level has scan models, so the review models are used. |
 
 A level with no list of its own shows the list it uses. **Edit** on such a level starts from the list shown, as it does on the **Review models** card.
@@ -270,7 +270,7 @@ A level with no list of its own shows the list it uses. **Edit** on such a level
 | Team | The maintainers of the team, and admins | The team's own models, and the global models that teams may use. |
 | Repository | The maintainers of the owner team, and admins | The same as for the review models of the repository. |
 
-Everyone who can see the level can read its list. To clear a list, press **Clear** at any of the 3 levels. A confirm says what applies next: `Scans then use the next level, or the review models.` The level then uses the next step of the order. Scan models are set only on the dashboard. The Helm config has no `llm:` entry for them.
+Everyone who can see the level can read its list. To clear a list, press **Clear** at any of the 3 levels. A confirm says what applies next. On the repository page it is `Scans then use the team's security scan models, or the global ones, or the review models.` (or, with no owner team, `Scans then use the global security scan models, or the review models.`). On the team page it is `Scans then use the global security scan models, or the review models.` On the global page it is `Scans then use the review models.` The level then uses the next step of the order. Scan models are set only on the dashboard. The Helm config has no `llm:` entry for them.
 
 ## Cancel
 

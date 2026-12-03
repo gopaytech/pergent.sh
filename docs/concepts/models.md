@@ -53,7 +53,7 @@ These 2 optional fields tell a Job how big the model is. They are on global entr
 
 ## The config file
 
-An `llm:` block in the config file adds one read-only global entry, `config`. `llm.fallbacks` adds up to 4 more after it, `config-1` to `config-4`. Each is named `provider/model` and shown as "from the config file". Change them in the file.
+An `llm:` block in the config file adds one read-only global entry, `config`. `llm.fallbacks` adds up to 4 more after it, `config-1` to `config-4`. Each is named `provider/model` and shows the badge `config file`. Change them in the file.
 
 - They are first in the global review models, in the file's order, and can't be moved there. Entries an admin adds to the global review models come after them.
 - `config` is the default while it exists, so **Set as default** is unavailable. The dashboard's own default is on hold meanwhile, so that entry can be removed.
