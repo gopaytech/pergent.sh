@@ -41,14 +41,28 @@ async function unfold() {
   }
 }
 
-// openSettings renders the page, waits for what it reads, and unfolds it all.
+// openSettings renders the page with its cards open, waits for what it
+// reads, and unfolds the rest (the model rows), as an admin reading the whole
+// page would.
 async function openSettings() {
-  const r = renderApp("/admin/settings");
-  await screen.findByRole("heading", { name: "Settings", level: 1 });
+  const r = renderApp("/admin/settings", { unfolded: true });
+  await screen.findByRole("heading", { name: "Global settings", level: 1 });
   await waitFor(() => expect(screen.queryByText("Loading…")).not.toBeInTheDocument());
   await unfold();
   return r;
 }
+
+// settingsForm is the form of the repository settings' cards.
+const settingsForm = () => screen.findByRole("form", { name: "Repository settings" });
+
+// save presses Save in the save bar.
+const save = () => userEvent.click(within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("button", { name: "Save" }));
+
+// rowOf is the row ("set") that holds a field.
+const rowOf = (el: HTMLElement) => el.closest(".set") as HTMLElement;
+
+// expectChecked says a switch is on or off.
+const expectChecked = (el: HTMLElement, on: boolean) => (on ? expect(el).toBeChecked() : expect(el).not.toBeChecked());
 
 // openAddModel opens the Add a model form inside the Model list card.
 async function openAddModel() {
@@ -153,11 +167,139 @@ describe("AdminSettings security scans", () => {
   });
 });
 
-describe("AdminSettings defaults", () => {
-  it("sets the blocking status default, and says failure status is not used while it is neutral", async () => {
+describe("AdminSettings global page", () => {
+  it("is called Global settings", async () => {
+    fakeApi(routes());
+    await openSettings();
+    expect(screen.getByRole("heading", { name: "Global settings", level: 1 })).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    expect(within(nav).getByRole("link", { name: "Global settings" })).toHaveAttribute("href", "/admin/settings");
+    expect(screen.queryByRole("region", { name: "Repository defaults" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save defaults" })).not.toBeInTheDocument();
+  });
+
+  it("shows the repository cards in order", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const labels = [...document.querySelectorAll("[data-fold-card]")].map((c) => c.getAttribute("aria-label"));
+    const wanted = ["Reviews", "Linked repositories", "Comment layout", "Skills", "Rule sets", "Review Job", "Comment footer", "Model list", "Review models"];
+    // The listed cards come in this order; other cards may sit between or after them.
+    let at = 0;
+    for (const label of labels) if (label === wanted[at]) at++;
+    expect(at).toBe(wanted.length);
+  });
+
+  it("says config file or set here on each row", async () => {
+    const fake = fakeApi({
+      ...routes(),
+      "GET /api/admin/defaults": { body: { ...defaults, config: { ...defaults.config, maxTurns: 30 }, pinned: { maxTurns: true } } },
+      "PUT /api/admin/defaults": { body: defaults },
+    });
+    await openSettings();
+    const form = await settingsForm();
+    const steps = rowOf(within(form).getByLabelText("Max steps"));
+    expect(within(steps).getByText("set here")).toHaveClass("badge", "source");
+    expect(within(steps).getByText("The config file says 30.")).toBeInTheDocument();
+    const timeout = rowOf(within(form).getByLabelText("Timeout (seconds)"));
+    expect(within(timeout).getByText("config file")).toHaveClass("badge", "cfg");
+    expect(within(timeout).queryByRole("button", { name: /^Use config file value/ })).not.toBeInTheDocument();
+    expect(within(form).getAllByRole("button", { name: /^Use config file value/ })).toHaveLength(1);
+    expect(form).not.toHaveTextContent("From config");
+    expect(form).not.toHaveTextContent("the config says");
+    await userEvent.click(within(steps).getByRole("button", { name: "Use config file value for Max steps" }));
+    expect(within(form).getByLabelText("Max steps")).toHaveValue("30");
+    await save();
+    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ maxTurns: null });
+  });
+
+  it("says config file on every row that follows the config", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const form = await settingsForm();
+    const rows = [...form.querySelectorAll(".set .name")];
+    expect(rows.length).toBeGreaterThan(10);
+    for (const name of rows) expect(within(name as HTMLElement).getByText("config file")).toHaveClass("badge", "cfg");
+    for (const card of ["Linked repositories", "Comment layout"]) {
+      expect(within(screen.getByRole("region", { name: card })).getAllByRole("heading")[0]).toHaveTextContent("config file");
+    }
+    expect(within(form).queryByRole("button", { name: /^Use config file value/ })).not.toBeInTheDocument();
+  });
+
+  it("saves all cards from one bar", async () => {
+    const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: { ...defaults, approve: false, maxTurns: 90 } } });
+    await openSettings();
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+    const reviews = screen.getByRole("region", { name: "Reviews" });
+    await userEvent.click(within(reviews).getByRole("switch", { name: "Approve clean reviews" }));
+    expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeInTheDocument();
+    const job = screen.getByRole("region", { name: "Review Job" });
+    await userEvent.clear(within(job).getByLabelText("Max steps"));
+    await userEvent.type(within(job).getByLabelText("Max steps"), "90");
+    await save();
+    await waitFor(() => expect(fake.find("PUT", "/api/admin/defaults")).toHaveLength(1));
+    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ approve: false, maxTurns: 90 });
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+  });
+
+  it("opens a folded card to show a problem", async () => {
+    const fake = fakeApi(routes());
+    renderApp("/admin/settings");
+    await screen.findByRole("heading", { name: "Global settings", level: 1 });
+    const job = await screen.findByRole("region", { name: "Review Job" });
+    const fold = within(job).getAllByRole("button")[0];
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(fold);
+    const timeout = within(job).getByLabelText("Timeout (seconds)");
+    await userEvent.clear(timeout);
+    await userEvent.type(timeout, "5");
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    await save();
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("alert")).toHaveTextContent(
+      "The timeout is a whole number of seconds, from 60 to 7200.",
+    );
+    expect(fake.find("PUT", "/api/admin/defaults")).toHaveLength(0);
+  });
+
+  it("discards every card", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const reviews = screen.getByRole("region", { name: "Reviews" });
+    const skills = screen.getByRole("region", { name: "Skills" });
+    await userEvent.click(within(reviews).getByRole("switch", { name: "Quiet reviews" }));
+    await userEvent.click(within(skills).getByRole("switch", { name: "Skill security-review" }));
+    // Fold Skills: Discard puts back a folded card too.
+    await userEvent.click(within(skills).getAllByRole("button")[0]);
+    const bar = screen.getByRole("region", { name: "Unsaved changes" });
+    expect(bar).toHaveTextContent("You have unsaved changes to the settings above.");
+    await userEvent.click(within(bar).getByRole("button", { name: "Discard" }));
+    expect(within(reviews).getByRole("switch", { name: "Quiet reviews" })).not.toBeChecked();
+    await userEvent.click(within(skills).getAllByRole("button")[0]);
+    expect(within(skills).getByRole("switch", { name: "Skill security-review" })).not.toBeChecked();
+    expect(within(skills).getByRole("switch", { name: "Skill code-review" })).toBeChecked();
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+  });
+
+  it("asks before leaving with unsaved changes", async () => {
+    fakeApi({ ...routes(), "GET /api/users": { body: [] } });
+    const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+    await openSettings();
+    await userEvent.click(screen.getByRole("switch", { name: "Approve clean reviews" }));
+    await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: /^Users/ }));
+    expect(ask).toHaveBeenCalledWith("You have unsaved changes. Leave and lose them?");
+    expect(screen.getByTestId("location")).toHaveTextContent("/admin/settings");
+    expect(screen.getByRole("switch", { name: "Approve clean reviews" })).not.toBeChecked();
+    ask.mockRestore();
+  });
+});
+
+describe("AdminSettings repository settings", () => {
+  it("sets the blocking status, and says failure status is not used while it is neutral", async () => {
     const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: { ...defaults, blockingStatus: "neutral" } } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     const blocking = within(form).getByLabelText("Status when a review finds blocking issues");
     expect(blocking).toHaveValue("failed");
     expect(within(form).queryByText("Not used: the blocking status is neutral")).not.toBeInTheDocument();
@@ -165,27 +307,26 @@ describe("AdminSettings defaults", () => {
     expect(within(form).getByText("Not used: the blocking status is neutral")).toBeInTheDocument();
     // The failure status stays changeable, so it can be set before going back to failed.
     expect(within(form).getByLabelText("Status when a review can't run")).toBeEnabled();
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ blockingStatus: "neutral", failureStatus: null });
   });
 
-  it("puts a saved blocking status back on the config value", async () => {
+  it("puts a saved blocking status back on the config file value", async () => {
     const saved = { ...defaults, blockingStatus: "neutral", pinned: { blockingStatus: true } };
     const fake = fakeApi({ ...routes(), "GET /api/admin/defaults": { body: saved }, "PUT /api/admin/defaults": { body: defaults } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     expect(within(form).getByText("Not used: the blocking status is neutral")).toBeInTheDocument();
-    await userEvent.click(within(form).getByRole("button", { name: "Use config value for Status when a review finds blocking issues" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Use config file value for Status when a review finds blocking issues" }));
     expect(within(form).getByLabelText("Status when a review finds blocking issues")).toHaveValue("failed");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ blockingStatus: null });
   });
 
-  it("shows the defaults in a form an admin can change", async () => {
+  it("shows the settings in a form an admin can change", async () => {
     fakeApi(routes());
     await openSettings();
-    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     expect(within(form).getByRole("switch", { name: "Approve clean reviews" })).toBeChecked();
     expect(within(form).getByRole("switch", { name: "Review drafts" })).toBeChecked();
     expect(within(form).getByLabelText("Status when a review can't run")).toHaveValue("failed");
@@ -199,18 +340,29 @@ describe("AdminSettings defaults", () => {
     expect(within(form).getByLabelText("Re-run cap per repository (per day)")).toHaveValue(50);
   });
 
-  it("sends every default with a PUT, with the CSRF token", async () => {
+  it("names the rows as the repository page does, with the config file as the empty value", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const form = await settingsForm();
+    expect(rowOf(within(form).getByLabelText("Timeout (seconds)")).querySelector(".name")).toHaveTextContent(/^Timeout \(seconds\)/);
+    for (const field of ["Memory limit", "Re-run cap per MR/PR (per day)", "Re-run cap per repository (per day)"]) {
+      expect(rowOf(within(form).getByLabelText(field))).toHaveTextContent(/Empty: the config file value\./);
+    }
+    expect(form).not.toHaveTextContent(/the global value/);
+  });
+
+  it("sends every value with a PUT, with the CSRF token", async () => {
     const fake = fakeApi({
       ...routes(),
       "PUT /api/admin/defaults": { body: { ...defaults, approve: false, jobTimeoutSeconds: 900, jobMemory: "6Gi" } },
     });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     await userEvent.click(within(form).getByRole("switch", { name: "Approve clean reviews" }));
     await userEvent.clear(within(form).getByLabelText("Timeout (seconds)"));
     await userEvent.type(within(form).getByLabelText("Timeout (seconds)"), "900");
     await userEvent.type(within(form).getByLabelText("Memory limit"), "6Gi");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     const [put] = fake.find("PUT", "/api/admin/defaults");
     expect(put.headers.get("X-CSRF-Token")).toBe("csrf-123");
     expect(put.body).toEqual({
@@ -231,183 +383,110 @@ describe("AdminSettings defaults", () => {
       jobMemory: "6Gi",
       rerunLimitPerMR: null,
       rerunLimitPerRepo: null,
-      // Untouched too: the default skills are sent as they are.
+      // Untouched too: the global skills are sent as they are.
       skills: ["code-review"],
       ruleSets: [],
     });
-    const saved = await screen.findByText("Defaults saved.");
+    const saved = await within(form).findByText("Saved.");
     expect(saved).not.toHaveClass("problem");
   });
 
-  it("shows Inline findings after Review drafts and sends a change with the other defaults", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "PUT /api/admin/defaults": { body: { ...defaults, inlineFindings: false } },
-    });
+  it("puts the Reviews rows in the repository page's order", async () => {
+    fakeApi(routes());
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    expect(
-      within(form).getByText(
-        "Post each finding as a comment on its lines, with a one-click fix when it is small. Off keeps every finding in the review comment.",
-      ),
-    ).toBeInTheDocument();
-    const names = within(form)
-      .getAllByRole("switch")
-      .map((el) => el.getAttribute("aria-label") ?? el.textContent);
-    expect(names.indexOf("Inline findings")).toBe(names.indexOf("Review drafts") + 1);
-    const toggle = within(form).getByRole("switch", { name: "Inline findings" });
-    expect(toggle).toBeChecked();
-    await userEvent.click(toggle);
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ reviewDrafts: null, inlineFindings: false });
-    expect(await screen.findByText("Defaults saved.")).toBeInTheDocument();
-    expect(within(form).getByRole("switch", { name: "Inline findings" })).not.toBeChecked();
+    const reviews = screen.getByRole("region", { name: "Reviews" });
+    expect([...reviews.querySelectorAll(".set .name")].map((n) => n.firstChild?.textContent?.trim())).toEqual([
+      "Approve clean reviews",
+      "Status when a review finds blocking issues",
+      "Status when a review can't run",
+      "Review drafts",
+      "Inline findings",
+      "Only the author and maintainers use commands",
+      "Incremental reviews",
+      "Learn from dismissals",
+      "Quiet reviews",
+    ]);
   });
 
-  it("shows the commands switch after Inline findings, sends a change and nulls it when it equals the config", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "PUT /api/admin/defaults": { body: { ...defaults, commandsAuthorAndMaintainersOnly: false } },
-    });
+  it.each([
+    ["Inline findings", "inlineFindings", "Post each finding as a comment on its lines, with a one-click fix when it is small. Off keeps every finding in the review comment."],
+    [
+      "Only the author and maintainers use commands",
+      "commandsAuthorAndMaintainersOnly",
+      "When on, only the author of a change and the repository's maintainers and owners can use pergent commands on it. When off, anyone with write access can.",
+    ],
+    ["Incremental reviews", "incrementalReviews", "After a push, review only the files changed since the last review."],
+    ["Learn from dismissals", "learnFromDismissals", "Later reviews are told what people with write access rejected, and why."],
+    ["Quiet reviews", "quietReviews", "Fewer nitpicks, no suggestion threads and a shorter comment. Blocking findings, failures and approval stay the same."],
+  ] as const)("shows %s with its help, and sends a change with the other values", async (name, key, help) => {
+    const was = defaults[key];
+    const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: { ...defaults, [key]: !was, pinned: { [key]: true } } } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    expect(within(form).getByText(/When on, only the author of a change and the repository's maintainers and owners can use pergent commands on it. When off, anyone with write access can./)).toBeInTheDocument();
-    const names = within(form)
-      .getAllByRole("switch")
-      .map((el) => el.getAttribute("aria-label") ?? el.textContent);
-    expect(names.indexOf("Only the author and maintainers use commands")).toBe(names.indexOf("Inline findings") + 1);
-    const toggle = within(form).getByRole("switch", { name: "Only the author and maintainers use commands" });
-    expect(toggle).toBeChecked();
+    const form = await settingsForm();
+    expect(within(form).getByText(help)).toBeInTheDocument();
+    const toggle = within(form).getByRole("switch", { name });
+    expectChecked(toggle, was);
     await userEvent.click(toggle);
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ commandsAuthorAndMaintainersOnly: false });
-    expect(await screen.findByText("Defaults saved.")).toBeInTheDocument();
-    expect(within(form).getByRole("switch", { name: "Only the author and maintainers use commands" })).not.toBeChecked();
+    await save();
+    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ [key]: !was, approve: null });
+    expect(await within(form).findByText("Saved.")).toBeInTheDocument();
+    const after = within(form).getByRole("switch", { name });
+    expectChecked(after, !was);
+    expect(within(rowOf(after)).getByText("set here")).toHaveClass("badge");
   });
 
-  it("shows the incremental reviews switch after the commands switch, sends a change and nulls it when it equals the config", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "PUT /api/admin/defaults": { body: { ...defaults, incrementalReviews: false } },
-    });
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    expect(within(form).getByText(/After a push, review only the files changed since the last review./)).toBeInTheDocument();
-    const names = within(form)
-      .getAllByRole("switch")
-      .map((el) => el.getAttribute("aria-label") ?? el.textContent);
-    expect(names.indexOf("Incremental reviews")).toBe(names.indexOf("Only the author and maintainers use commands") + 1);
-    const toggle = within(form).getByRole("switch", { name: "Incremental reviews" });
-    expect(toggle).toBeChecked();
-    await userEvent.click(toggle);
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ incrementalReviews: false, commandsAuthorAndMaintainersOnly: null });
-    expect(await screen.findByText("Defaults saved.")).toBeInTheDocument();
-    expect(within(form).getByRole("switch", { name: "Incremental reviews" })).not.toBeChecked();
-  });
-
-  it("shows the learn from dismissals switch after the incremental reviews switch, sends a change and nulls it when it equals the config", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "PUT /api/admin/defaults": { body: { ...defaults, learnFromDismissals: false } },
-    });
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    expect(within(form).getByText(/Later reviews are told what people with write access rejected, and why./)).toBeInTheDocument();
-    const names = within(form)
-      .getAllByRole("switch")
-      .map((el) => el.getAttribute("aria-label") ?? el.textContent);
-    expect(names.indexOf("Learn from dismissals")).toBe(names.indexOf("Incremental reviews") + 1);
-    const toggle = within(form).getByRole("switch", { name: "Learn from dismissals" });
-    expect(toggle).toBeChecked();
-    await userEvent.click(toggle);
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ learnFromDismissals: false, incrementalReviews: null });
-    expect(await screen.findByText("Defaults saved.")).toBeInTheDocument();
-    expect(within(form).getByRole("switch", { name: "Learn from dismissals" })).not.toBeChecked();
-  });
-
-  it("shows the quiet reviews switch after the learn from dismissals switch, sends a change and nulls it when it equals the config", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "PUT /api/admin/defaults": { body: { ...defaults, quietReviews: true } },
-    });
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    expect(
-      within(form).getByText(/Fewer nitpicks, no suggestion threads and a shorter comment. Blocking findings, failures and approval stay the same./),
-    ).toBeInTheDocument();
-    const names = within(form)
-      .getAllByRole("switch")
-      .map((el) => el.getAttribute("aria-label") ?? el.textContent);
-    expect(names.indexOf("Quiet reviews")).toBe(names.indexOf("Learn from dismissals") + 1);
-    const toggle = within(form).getByRole("switch", { name: "Quiet reviews" });
-    expect(toggle).not.toBeChecked();
-    await userEvent.click(toggle);
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ quietReviews: true, learnFromDismissals: null });
-    expect(await screen.findByText("Defaults saved.")).toBeInTheDocument();
-    expect(within(form).getByRole("switch", { name: "Quiet reviews" })).toBeChecked();
-  });
-
-  it("shows the linked repositories switch, off by default, and sends only the on/off default", async () => {
+  it("shows the linked repositories switch, off, and sends only the on/off value", async () => {
     const fake = fakeApi({
       ...routes(),
       "PUT /api/admin/defaults": { body: { ...defaults, linkedReposEnabled: true, pinned: { linkedReposEnabled: true } } },
     });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = within(form).getByText("Linked repositories", { selector: ".name" }).closest(".set") as HTMLElement;
-    expect(row).toHaveTextContent("Off by default");
-    // The links are not a default.
-    expect(row).toHaveTextContent("set on each repository's page");
-    expect(within(row).queryByRole("textbox")).not.toBeInTheDocument();
-    const toggle = within(row).getByRole("switch", { name: "Linked repositories" });
+    const card = screen.getByRole("region", { name: "Linked repositories" });
+    const toggle = within(card).getByRole("switch", { name: "Linked repositories" });
+    // The links are not a global value.
+    expect(card).toHaveTextContent("set on each repository's page");
+    expect(within(card).queryByRole("textbox")).not.toBeInTheDocument();
     expect(toggle).not.toBeChecked();
     await userEvent.click(toggle);
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     const body = fake.find("PUT", "/api/admin/defaults")[0].body as Record<string, unknown>;
     expect(body).toMatchObject({ linkedReposEnabled: true });
     expect(body).not.toHaveProperty("linkedRepos");
-    expect(await screen.findByText("Defaults saved.")).toBeInTheDocument();
-    expect(within(form).getByRole("switch", { name: "Linked repositories" })).toBeChecked();
-    expect(within(form).getByRole("switch", { name: "Linked repositories" }).closest(".set")).toHaveTextContent("Saved here");
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    const after = screen.getByRole("region", { name: "Linked repositories" });
+    expect(within(after).getByRole("switch", { name: "Linked repositories" })).toBeChecked();
+    expect(within(after).getAllByRole("heading")[0]).toHaveTextContent("set here");
+    expect(after).toHaveTextContent("The config file says off.");
   });
 
-  it("shows the comment layout after the quiet reviews switch and sends a changed list with the other defaults", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "PUT /api/admin/defaults": { body: defaults },
-    });
+  it("sends a changed comment layout with the other values", async () => {
+    const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: defaults } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = within(form).getByText("Comment layout", { selector: ".name" }).closest(".set") as HTMLElement;
-    expect(within(form).getByText("Quiet reviews", { selector: ".name" }).closest(".set")?.nextElementSibling).toBe(row);
-    const names = within(row).getAllByRole("listitem").map((r) => within(r).getByRole("combobox").getAttribute("aria-label"));
+    const card = screen.getByRole("region", { name: "Comment layout" });
+    const names = within(card).getAllByRole("listitem").map((r) => within(r).getByRole("combobox").getAttribute("aria-label"));
     expect(names).toEqual(["Summary state", "Findings state", "Dismissed state", "Checks state", "Files state"]);
-    await userEvent.click(within(row).getByRole("button", { name: "Move Files up" }));
-    await userEvent.click(within(row).getByRole("checkbox", { name: "Show Dismissed" }));
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Move Files up" }));
+    await userEvent.click(within(card).getByRole("checkbox", { name: "Show Dismissed" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({
       commentLayout: ["summary:open", "findings:collapsed", "files:collapsed", "checks:open"],
     });
   });
 
-  it("sends null for a layout moved back to the built-in one", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "PUT /api/admin/defaults": { body: defaults },
-    });
+  it("counts a layout moved back to the built-in one as no change, and sends null for it", async () => {
+    const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: defaults } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = within(form).getByText("Comment layout", { selector: ".name" }).closest(".set") as HTMLElement;
-    await userEvent.click(within(row).getByRole("button", { name: "Move Files up" }));
-    await userEvent.click(within(row).getByRole("button", { name: "Move Files down" }));
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    const card = screen.getByRole("region", { name: "Comment layout" });
+    await userEvent.click(within(card).getByRole("button", { name: "Move Files up" }));
+    expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "Move Files down" }));
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("switch", { name: "Approve clean reviews" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ commentLayout: null });
   });
 
-  it("shows a saved layout as saved here, and sends null for Reset to default", async () => {
+  it("shows a saved layout as set here, and sends null for Reset to default", async () => {
     const fake = fakeApi({
       ...routes(),
       "GET /api/admin/defaults": {
@@ -416,18 +495,18 @@ describe("AdminSettings defaults", () => {
       "PUT /api/admin/defaults": { body: defaults },
     });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = within(form).getByText("Comment layout", { selector: ".name" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText(/Saved here: repositories switched on in the dashboard start with this layout./)).toBeInTheDocument();
-    expect(within(row).getAllByRole("listitem").map((r) => within(r).getByRole("combobox").getAttribute("aria-label"))).toEqual([
+    const card = screen.getByRole("region", { name: "Comment layout" });
+    expect(within(card).getAllByRole("heading")[0]).toHaveTextContent("set here");
+    expect(card).toHaveTextContent("The config file says the built-in layout.");
+    expect(within(card).getAllByRole("listitem").map((r) => within(r).getByRole("combobox").getAttribute("aria-label"))).toEqual([
       "Findings state",
       "Summary state",
       "Dismissed state",
       "Checks state",
       "Files state",
     ]);
-    await userEvent.click(within(row).getByRole("button", { name: "Reset to default" }));
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Reset to default" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ commentLayout: null });
   });
 
@@ -437,84 +516,34 @@ describe("AdminSettings defaults", () => {
       "PUT /api/admin/defaults": { body: { ...defaults, rerunLimitPerMR: 3, rerunLimitPerRepo: 120 } },
     });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     const perMR = within(form).getByLabelText("Re-run cap per MR/PR (per day)");
     const perRepo = within(form).getByLabelText("Re-run cap per repository (per day)");
     await userEvent.clear(perMR);
     await userEvent.type(perMR, "3");
     await userEvent.clear(perRepo);
     await userEvent.type(perRepo, "120");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ rerunLimitPerMR: 3, rerunLimitPerRepo: 120 });
-    expect(await screen.findByText("Defaults saved.")).toBeInTheDocument();
+    expect(await within(form).findByText("Saved.")).toBeInTheDocument();
     // The saved answer is what the form shows.
     expect(within(form).getByLabelText("Re-run cap per MR/PR (per day)")).toHaveValue(3);
     expect(within(form).getByLabelText("Re-run cap per repository (per day)")).toHaveValue(120);
   });
 
-  it("saving untouched defaults sends null for values equal to the config", async () => {
+  it("sets the global rule sets in order, with no Built-in rules", async () => {
     const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: defaults } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toEqual({
-      approve: null,
-      reviewDrafts: null,
-      inlineFindings: null,
-      commandsAuthorAndMaintainersOnly: null,
-      incrementalReviews: null,
-      learnFromDismissals: null,
-      quietReviews: null,
-      linkedReposEnabled: null,
-      commentLayout: null,
-      failureStatus: null,
-      blockingStatus: null,
-      jobTimeoutSeconds: null,
-      maxTurns: null,
-      jobMemory: null,
-      rerunLimitPerMR: null,
-      rerunLimitPerRepo: null,
-      skills: ["code-review"],
-      ruleSets: [],
-    });
-  });
-
-  it("sets the default rule sets in order, with no Built-in rules default", async () => {
-    const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: defaults } });
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    // Built-in rules are chosen per repository: there is no default to set.
+    const form = await settingsForm();
+    // Built-in rules are chosen per repository: there is no global value to set.
     expect(within(form).queryByRole("switch", { name: "Built-in rules" })).not.toBeInTheDocument();
     expect(within(form).queryByText("Built-in rules")).not.toBeInTheDocument();
-    await userEvent.selectOptions(await within(form).findByRole("combobox", { name: "Add a rule set" }), "go-api");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    const card = screen.getByRole("region", { name: "Rule sets" });
+    await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Add a rule set" }), "go-api");
+    await save();
     const body = fake.find("PUT", "/api/admin/defaults")[0].body as Record<string, unknown>;
     expect(body).toMatchObject({ ruleSets: ["go-api"] });
     expect(body).not.toHaveProperty("builtInRules");
-  });
-
-  it("says under each default what the config gives", async () => {
-    fakeApi(routes());
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = (name: string) => within(form).getByText(name, { selector: ".name" }).closest(".set") as HTMLElement;
-    expect(row("Approve clean reviews")).toHaveTextContent("From config: on");
-    expect(row("Review drafts")).toHaveTextContent("From config: on");
-    expect(row("Inline findings")).toHaveTextContent("From config: on");
-    expect(row("Only the author and maintainers use commands")).toHaveTextContent("From config: on");
-    expect(row("Incremental reviews")).toHaveTextContent("From config: on");
-    expect(row("Learn from dismissals")).toHaveTextContent("From config: on");
-    expect(row("Quiet reviews")).toHaveTextContent("From config: off");
-    expect(row("Linked repositories")).toHaveTextContent("From config: off");
-    expect(row("Comment layout")).toHaveTextContent("Not saved here: repositories switched on in the dashboard start with the built-in layout.");
-    expect(row("Status when a review can't run")).toHaveTextContent("From config: failed (blocks merge)");
-    expect(row("Status when a review finds blocking issues")).toHaveTextContent("From config: failed (blocks merge)");
-    expect(row("Timeout")).toHaveTextContent("From config: 600");
-    expect(row("Max steps")).toHaveTextContent("From config: 40");
-    expect(row("Memory limit")).toHaveTextContent("From config: none");
-    expect(row("Re-run cap per MR/PR")).toHaveTextContent("From config: 10");
-    expect(row("Re-run cap per repository")).toHaveTextContent("From config: 50");
-    expect(within(form).queryByRole("button", { name: /^Use config value/ })).not.toBeInTheDocument();
   });
 
   const pinnedTimeout = {
@@ -524,99 +553,45 @@ describe("AdminSettings defaults", () => {
     pinned: { jobTimeoutSeconds: true },
   };
 
-  it("shows a pinned default against the config's value, and Use config value sends null for it", async () => {
+  it("shows a pinned value against the config file's, and Use config file value sends null for it", async () => {
     const fake = fakeApi({
       ...routes(),
       "GET /api/admin/defaults": { body: pinnedTimeout },
       "PUT /api/admin/defaults": { body: defaults },
     });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = within(form).getByText("Timeout", { selector: ".name" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText("Saved here; the config says 1800.")).toBeInTheDocument();
-    expect(row).not.toHaveTextContent("From config");
-    expect(within(form).getAllByRole("button", { name: /^Use config value/ })).toHaveLength(1);
+    const form = await settingsForm();
+    const row = rowOf(within(form).getByLabelText("Timeout (seconds)"));
+    expect(within(row).getByText("The config file says 1800.")).toBeInTheDocument();
+    expect(within(row).getByText("set here")).toHaveClass("badge");
+    expect(within(form).getAllByRole("button", { name: /^Use config file value/ })).toHaveLength(1);
     expect(within(form).getByLabelText("Timeout (seconds)")).toHaveValue("600");
-    await userEvent.click(within(row).getByRole("button", { name: /^Use config value/ }));
+    await userEvent.click(within(row).getByRole("button", { name: "Use config file value for Timeout (seconds)" }));
     expect(within(form).getByLabelText("Timeout (seconds)")).toHaveValue("1800");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ jobTimeoutSeconds: null });
   });
 
-  it("shows a pinned commands switch against the config, and Use config value sends null for it", async () => {
+  it.each([
+    ["Only the author and maintainers use commands", "commandsAuthorAndMaintainersOnly", "on"],
+    ["Incremental reviews", "incrementalReviews", "on"],
+    ["Learn from dismissals", "learnFromDismissals", "on"],
+    ["Quiet reviews", "quietReviews", "off"],
+  ] as const)("shows a pinned %s switch against the config file, and Use config file value sends null for it", async (name, key, says) => {
     const fake = fakeApi({
       ...routes(),
-      "GET /api/admin/defaults": {
-        body: { ...defaults, commandsAuthorAndMaintainersOnly: false, pinned: { commandsAuthorAndMaintainersOnly: true } },
-      },
+      "GET /api/admin/defaults": { body: { ...defaults, [key]: !defaults[key], pinned: { [key]: true } } },
       "PUT /api/admin/defaults": { body: defaults },
     });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = within(form).getByText("Only the author and maintainers use commands", { selector: ".name" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText("Saved here; the config says on.")).toBeInTheDocument();
-    expect(within(row).getByRole("switch", { name: "Only the author and maintainers use commands" })).not.toBeChecked();
-    await userEvent.click(within(row).getByRole("button", { name: /^Use config value/ }));
-    expect(within(row).getByRole("switch", { name: "Only the author and maintainers use commands" })).toBeChecked();
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ commandsAuthorAndMaintainersOnly: null });
-  });
-
-  it("shows a pinned incremental reviews switch against the config, and Use config value sends null for it", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "GET /api/admin/defaults": {
-        body: { ...defaults, incrementalReviews: false, pinned: { incrementalReviews: true } },
-      },
-      "PUT /api/admin/defaults": { body: defaults },
-    });
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = within(form).getByText("Incremental reviews", { selector: ".name" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText("Saved here; the config says on.")).toBeInTheDocument();
-    expect(within(row).getByRole("switch", { name: "Incremental reviews" })).not.toBeChecked();
-    await userEvent.click(within(row).getByRole("button", { name: /^Use config value/ }));
-    expect(within(row).getByRole("switch", { name: "Incremental reviews" })).toBeChecked();
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ incrementalReviews: null });
-  });
-
-  it("shows a pinned learn from dismissals switch against the config, and Use config value sends null for it", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "GET /api/admin/defaults": {
-        body: { ...defaults, learnFromDismissals: false, pinned: { learnFromDismissals: true } },
-      },
-      "PUT /api/admin/defaults": { body: defaults },
-    });
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = within(form).getByText("Learn from dismissals", { selector: ".name" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText("Saved here; the config says on.")).toBeInTheDocument();
-    expect(within(row).getByRole("switch", { name: "Learn from dismissals" })).not.toBeChecked();
-    await userEvent.click(within(row).getByRole("button", { name: /^Use config value/ }));
-    expect(within(row).getByRole("switch", { name: "Learn from dismissals" })).toBeChecked();
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ learnFromDismissals: null });
-  });
-
-  it("shows a pinned quiet reviews switch against the config, and Use config value sends null for it", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "GET /api/admin/defaults": {
-        body: { ...defaults, quietReviews: true, pinned: { quietReviews: true } },
-      },
-      "PUT /api/admin/defaults": { body: defaults },
-    });
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    const row = within(form).getByText("Quiet reviews", { selector: ".name" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText("Saved here; the config says off.")).toBeInTheDocument();
-    expect(within(row).getByRole("switch", { name: "Quiet reviews" })).toBeChecked();
-    await userEvent.click(within(row).getByRole("button", { name: /^Use config value/ }));
-    expect(within(row).getByRole("switch", { name: "Quiet reviews" })).not.toBeChecked();
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ quietReviews: null });
+    const form = await settingsForm();
+    const row = rowOf(within(form).getByRole("switch", { name }));
+    expect(within(row).getByText(`The config file says ${says}.`)).toBeInTheDocument();
+    expectChecked(within(row).getByRole("switch", { name }), !defaults[key]);
+    await userEvent.click(within(row).getByRole("button", { name: `Use config file value for ${name}` }));
+    expectChecked(within(row).getByRole("switch", { name }), defaults[key]);
+    await save();
+    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ [key]: null });
   });
 
   it("keeps a pinned value that differs from the config when saving", async () => {
@@ -626,8 +601,9 @@ describe("AdminSettings defaults", () => {
       "PUT /api/admin/defaults": { body: pinnedTimeout },
     });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    const form = await settingsForm();
+    await userEvent.click(within(form).getByRole("switch", { name: "Approve clean reviews" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ jobTimeoutSeconds: 600, maxTurns: null });
   });
 
@@ -635,142 +611,127 @@ describe("AdminSettings defaults", () => {
     const long = { ...defaults, jobTimeoutSeconds: 10800, config: { ...defaults.config, jobTimeoutSeconds: 10800 } };
     const fake = fakeApi({ ...routes(), "GET /api/admin/defaults": { body: long }, "PUT /api/admin/defaults": { body: long } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    const form = await settingsForm();
+    await userEvent.click(within(form).getByRole("switch", { name: "Approve clean reviews" }));
+    await save();
     await waitFor(() => expect(fake.find("PUT", "/api/admin/defaults")).toHaveLength(1));
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ jobTimeoutSeconds: null });
     await userEvent.clear(within(form).getByLabelText("Timeout (seconds)"));
     await userEvent.type(within(form).getByLabelText("Timeout (seconds)"), "10800");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await userEvent.click(within(form).getByRole("switch", { name: "Approve clean reviews" }));
+    await save();
     await waitFor(() => expect(fake.find("PUT", "/api/admin/defaults")).toHaveLength(2));
     expect(fake.find("PUT", "/api/admin/defaults")[1].body).toMatchObject({ jobTimeoutSeconds: null });
-  });
-
-  it("still refuses a timeout over 7200 that differs from the config", async () => {
-    const fake = fakeApi(routes());
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    await userEvent.clear(within(form).getByLabelText("Timeout (seconds)"));
-    await userEvent.type(within(form).getByLabelText("Timeout (seconds)"), "7201");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(within(form).getByText(/from 60 to 7200/)).toBeInTheDocument();
-    expect(fake.calls.filter((c) => c.method === "PUT")).toHaveLength(0);
   });
 
   it("sends a changed value as it is", async () => {
     const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: { ...defaults, jobTimeoutSeconds: 900 } } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     await userEvent.clear(within(form).getByLabelText("Timeout (seconds)"));
     await userEvent.type(within(form).getByLabelText("Timeout (seconds)"), "900");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ jobTimeoutSeconds: 900, maxTurns: null });
   });
 
-  it("sends an emptied re-run cap as null, the built-in default", async () => {
+  it("sends an emptied re-run cap as null, the config file value", async () => {
     const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: defaults } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     await userEvent.clear(within(form).getByLabelText("Re-run cap per repository (per day)"));
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ rerunLimitPerMR: null, rerunLimitPerRepo: null });
   });
 
   it.each(["0", "1001", "1.5"])("refuses the re-run cap %s without asking the server", async (value) => {
     const fake = fakeApi(routes());
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     const perMR = within(form).getByLabelText("Re-run cap per MR/PR (per day)");
     await userEvent.clear(perMR);
     await userEvent.type(perMR, value);
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(within(form).getByText("The re-run caps are whole numbers from 1 to 1000.")).toBeInTheDocument();
     expect(fake.calls.filter((c) => c.method === "PUT")).toHaveLength(0);
   });
 
-  it("sends an empty memory limit as null, the built-in default", async () => {
-    const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: defaults } });
+  it("sends an emptied memory limit as null, the config file value", async () => {
+    const pinnedMemory = { ...defaults, jobMemory: "6Gi", pinned: { jobMemory: true } };
+    const fake = fakeApi({ ...routes(), "GET /api/admin/defaults": { body: pinnedMemory }, "PUT /api/admin/defaults": { body: defaults } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    const form = await settingsForm();
+    expect(within(rowOf(within(form).getByLabelText("Memory limit"))).getByText("The config file says none.")).toBeInTheDocument();
+    await userEvent.clear(within(form).getByLabelText("Memory limit"));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ jobMemory: null });
   });
 
-  it.each(["abc", "59", "7201"])("refuses a timeout of %s without asking the server", async (text) => {
+  it.each(["abc", "59", "7201", ""])("refuses a timeout of %j without asking the server", async (text) => {
     const fake = fakeApi(routes());
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     await userEvent.clear(within(form).getByLabelText("Timeout (seconds)"));
-    await userEvent.type(within(form).getByLabelText("Timeout (seconds)"), text);
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    if (text !== "") await userEvent.type(within(form).getByLabelText("Timeout (seconds)"), text);
+    await save();
     expect(within(form).getByText("The timeout is a whole number of seconds, from 60 to 7200.")).toBeInTheDocument();
+    expect(within(form).getByLabelText("Timeout (seconds)")).toHaveFocus();
     expect(fake.calls.filter((c) => c.method === "PUT")).toHaveLength(0);
   });
 
-  it("refuses a timeout that isn't a whole number without asking the server", async () => {
-    const fake = fakeApi(routes());
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
-    await userEvent.clear(within(form).getByLabelText("Timeout (seconds)"));
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
-    expect(within(form).getByText(/whole number of seconds/)).toBeInTheDocument();
-    expect(fake.calls.filter((c) => c.method === "PUT")).toHaveLength(0);
-  });
-
-  it("sends a changed Max steps with the other defaults", async () => {
+  it("sends a changed Max steps with the other values", async () => {
     const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: { ...defaults, maxTurns: 90 } } });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     await userEvent.clear(within(form).getByLabelText("Max steps"));
     await userEvent.type(within(form).getByLabelText("Max steps"), "90");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ maxTurns: 90, jobTimeoutSeconds: null });
   });
 
   it.each(["4", "201", ""])("refuses Max steps %j without asking the server", async (text) => {
     const fake = fakeApi(routes());
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     await userEvent.clear(within(form).getByLabelText("Max steps"));
     if (text !== "") await userEvent.type(within(form).getByLabelText("Max steps"), text);
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(within(form).getByText("Max steps is a whole number from 5 to 200.")).toBeInTheDocument();
     expect(fake.calls.filter((c) => c.method === "PUT")).toHaveLength(0);
   });
 
-  it("shows the server's text when the defaults are refused", async () => {
+  it("shows the server's text when the save is refused", async () => {
     fakeApi({
       ...routes(),
       "PUT /api/admin/defaults": { status: 400, body: { error: "jobMemory must be between 256Mi and 32Gi" } },
     });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     await userEvent.type(within(form).getByLabelText("Memory limit"), "1Mi");
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(await screen.findByRole("alert")).toHaveTextContent("jobMemory must be between 256Mi and 32Gi");
   });
 });
 
-describe("AdminSettings default skills", () => {
+describe("AdminSettings global skills", () => {
   it("shows a running total against 900 KiB, and sends the ticked skills", async () => {
     const fake = fakeApi({
       ...routes(),
       "PUT /api/admin/defaults": { body: { ...defaults, skills: ["code-review", "security-review"] } },
     });
     await openSettings();
-    const picker = await screen.findByRole("group", { name: "Default skills" });
-    expect(within(picker).getByRole("switch", { name: "Default skill code-review" })).toBeChecked();
-    expect(within(picker).getByRole("switch", { name: "Default skill security-review" })).not.toBeChecked();
+    const picker = await screen.findByRole("group", { name: "Global skills" });
+    expect(within(picker).getByRole("switch", { name: "Skill code-review" })).toBeChecked();
+    expect(within(picker).getByRole("switch", { name: "Skill security-review" })).not.toBeChecked();
     expect(within(picker).getByText("Total 52 B of 900 KiB")).toBeInTheDocument();
 
-    await userEvent.click(within(picker).getByRole("switch", { name: "Default skill security-review" }));
+    await userEvent.click(within(picker).getByRole("switch", { name: "Skill security-review" }));
     expect(within(picker).getByText("Total 113 B of 900 KiB")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ skills: ["code-review", "security-review"] });
-    expect(await screen.findByText("Defaults saved.")).toBeInTheDocument();
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
   });
 
-  it("refetches the library after a save, so default marks and warnings aren't stale", async () => {
+  it("refetches the library after a save, so global marks and warnings aren't stale", async () => {
     let skillReads = 0;
     const fake = fakeApi({
       ...routes(),
@@ -778,28 +739,30 @@ describe("AdminSettings default skills", () => {
       "PUT /api/admin/defaults": { body: { ...defaults, skills: ["code-review", "security-review"] } },
     });
     await openSettings();
-    const picker = await screen.findByRole("group", { name: "Default skills" });
-    await userEvent.click(within(picker).getByRole("switch", { name: "Default skill security-review" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save defaults" }));
-    expect(await screen.findByText("Defaults saved.")).toBeInTheDocument();
+    const picker = await screen.findByRole("group", { name: "Global skills" });
+    await userEvent.click(within(picker).getByRole("switch", { name: "Skill security-review" }));
+    await save();
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
     await waitFor(() => expect(fake.find("GET", "/api/skills")).toHaveLength(2));
   });
 
-  it("shows a stored default the library no longer has, and drops it on save", async () => {
+  it("shows a stored skill the library no longer has, and drops it on save", async () => {
     const fake = fakeApi({
       ...routes(),
       "GET /api/admin/defaults": { body: { ...defaults, skills: ["code-review", "old-skill"] } },
       "PUT /api/admin/defaults": { body: { ...defaults, skills: ["code-review"] } },
     });
     await openSettings();
-    const picker = await screen.findByRole("group", { name: "Default skills" });
-    const old = within(picker).getByRole("switch", { name: "Default skill old-skill" });
+    const picker = await screen.findByRole("group", { name: "Global skills" });
+    const old = within(picker).getByRole("switch", { name: "Skill old-skill" });
     expect(old).toBeChecked();
     expect(old.closest(".skill")).toHaveTextContent("not in the library");
     expect(picker).toHaveTextContent("old-skill is no longer in the library");
+    expect(picker).toHaveTextContent("Saving removes it from the global skills.");
     // It counts for nothing in the total.
     expect(within(picker).getByText("Total 52 B of 900 KiB")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Save defaults" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Approve clean reviews" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ skills: ["code-review"] });
   });
 
@@ -818,35 +781,37 @@ describe("AdminSettings default skills", () => {
       },
     });
     await openSettings();
-    const picker = await screen.findByRole("group", { name: "Default skills" });
+    const picker = await screen.findByRole("group", { name: "Global skills" });
     const total = within(picker).getByText("Total 1000 KiB of 900 KiB");
     expect(total).toHaveClass("problem");
-    await userEvent.click(screen.getByRole("button", { name: "Save defaults" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Approve clean reviews" }));
+    await save();
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "the library skills come to 1000 KiB; a review takes at most 900 KiB",
     );
   });
 
-  it("can save an empty default list, and says what that means", async () => {
+  it("can save an empty list, and says what that means", async () => {
     const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: { ...defaults, skills: [] } } });
     await openSettings();
-    const picker = await screen.findByRole("group", { name: "Default skills" });
-    await userEvent.click(within(picker).getByRole("switch", { name: "Default skill code-review" }));
+    const picker = await screen.findByRole("group", { name: "Global skills" });
+    await userEvent.click(within(picker).getByRole("switch", { name: "Skill code-review" }));
     expect(within(picker).getByText(/gets no skills/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Save defaults" }));
+    await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ skills: [] });
   });
 
-  it("leaves the default list out of the save when the library can't be read", async () => {
+  it("leaves the skills out of the save when the library can't be read", async () => {
     const fake = fakeApi({
       ...routes(),
       "GET /api/skills": { status: 500, body: { error: "boom" } },
       "PUT /api/admin/defaults": { body: defaults },
     });
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Repository defaults" });
+    const form = await settingsForm();
     expect(await within(form).findByText("boom")).toBeInTheDocument();
-    await userEvent.click(within(form).getByRole("button", { name: "Save defaults" }));
+    await userEvent.click(within(form).getByRole("switch", { name: "Approve clean reviews" }));
+    await save();
     // Left out, the API keeps the stored list.
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).not.toHaveProperty("skills");
   });
@@ -1543,18 +1508,27 @@ describe("AdminSettings folding", () => {
   // render waits for the page with every card still folded.
   const render = async () => {
     const r = renderApp("/admin/settings");
-    await screen.findByRole("heading", { name: "Settings", level: 1 });
+    await screen.findByRole("heading", { name: "Global settings", level: 1 });
     await waitFor(() => expect(screen.queryByText("Loading…")).not.toBeInTheDocument());
     return r;
   };
   const title = (name: RegExp) => screen.getByRole("button", { name });
 
-  it("starts with Repository defaults open and the other cards folded, each with a one-line summary", async () => {
+  it("starts with Reviews open and the other cards folded, each with a one-line summary", async () => {
     fakeApi(routes(operator));
     await render();
-    expect(title(/^Repository defaults/)).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Save defaults" })).toBeInTheDocument();
-    expect(title(/^Repository defaults/)).toHaveTextContent("All follow the config · 1 default skill · 0 default rule sets");
+    expect(title(/^Reviews/)).toHaveAttribute("aria-expanded", "true");
+    expect(title(/^Reviews/)).toHaveTextContent("approves clean reviews · blocking issues: failed");
+    // Nothing changed yet: no save bar.
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+    for (const card of ["Linked repositories", "Comment layout", "Skills", "Rule sets", "Review Job", "Review models"]) {
+      expect(title(new RegExp(`^${card}`))).toHaveAttribute("aria-expanded", "false");
+    }
+    expect(title(/^Linked repositories/)).toHaveTextContent("off");
+    expect(title(/^Comment layout/)).toHaveTextContent("the built-in blocks");
+    expect(title(/^Skills/)).toHaveTextContent("1 skill");
+    expect(title(/^Rule sets/)).toHaveTextContent("0 rule sets");
+    expect(title(/^Review Job/)).toHaveTextContent("timeout 600s · 40 steps");
     expect(title(/^Comment footer/)).toHaveAttribute("aria-expanded", "false");
     expect(title(/^Model list/)).toHaveAttribute("aria-expanded", "false");
     expect(title(/^Comment footer/)).toHaveTextContent("The default text");
@@ -1632,7 +1606,7 @@ describe("AdminSettings security scan models", () => {
   it("puts Security scan models right after Review models, folded to the names in order", async () => {
     fakeApi({ ...routes(operator), "GET /api/admin/security/chain": { body: scan } });
     renderApp("/admin/settings");
-    await screen.findByRole("heading", { name: "Settings", level: 1 });
+    await screen.findByRole("heading", { name: "Global settings", level: 1 });
     const head = await screen.findByRole("button", { name: /^Security scan models/ });
     await vi.waitFor(() => expect(head).toHaveTextContent("Claude Sonnet → Claude Opus"));
     const review = await screen.findByRole("region", { name: "Review models" });
