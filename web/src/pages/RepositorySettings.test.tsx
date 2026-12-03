@@ -184,7 +184,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
   it("says when the repository inherits the global chain", async () => {
     fakeApi(routes(repoDetail(repoPayments), ssoAdmin, { ...chainRepoInherit, source: "global", team: "" }));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    expect(await within(await card()).findByText("default")).toBeInTheDocument();
+    expect(await within(await card()).findByText("global")).toBeInTheDocument();
   });
 
   it("gives the repository its own chain, starting from the one in effect, with a PUT of the entries", async () => {
@@ -204,7 +204,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
         { source: "global", id: "m-opus" },
       ],
     });
-    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
+    expect(await within(box).findByText("set here")).toBeInTheDocument();
   });
 
   it("puts a repository's own chain back to inherit with a POST, after a confirmation", async () => {
@@ -216,7 +216,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
+    expect(await within(box).findByText("set here")).toBeInTheDocument();
     await edit(box);
     await userEvent.click(within(box).getByRole("button", { name: "Inherit again" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("owner team's models, or the default"));
@@ -261,7 +261,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
+    expect(await within(box).findByText("set here")).toBeInTheDocument();
     // The only button is the card's fold.
     const changes = (el: HTMLElement) => within(el).queryAllByRole("button").filter((b) => !b.hasAttribute("data-fold"));
     expect(changes(box)).toHaveLength(0);
@@ -308,7 +308,7 @@ describe("RepositorySettings: reviewer 1, the model chain", () => {
     fakeApi(routes(repoDetail(repoPayments, "maintainer"), viewer));
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Clear all settings" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("who is trusted, the token quota and the status settings"));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("The review models and the security scan models stay as they are."));
     confirm.mockRestore();
@@ -361,7 +361,7 @@ describe("RepositorySettings: the status settings", () => {
     fakeApi(routes(repoDetail(repoPayments, "maintainer"), viewer));
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Clear all settings" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("the status settings"));
     confirm.mockRestore();
   });
@@ -463,7 +463,7 @@ describe("RepositorySettings: folded cards", () => {
     expect(await screen.findByRole("switch", { name: "Approve clean reviews" })).toBeVisible();
     expect(fold("Review settings")).toHaveAttribute("aria-expanded", "true");
     expect(fold("Review settings")).toHaveTextContent(/blocking issues: (failed|neutral)/);
-    for (const card of ["CI jobs", "Comment layout", "Skills used for this repository", "Built-in rules", "Review Job"]) {
+    for (const card of ["CI jobs", "Comment layout", "Skills", "Built-in rules", "Review Job"]) {
       expect(fold(card)).toHaveAttribute("aria-expanded", "false");
     }
     expect(fold("CI jobs")).toHaveTextContent("none chosen");
@@ -517,7 +517,7 @@ describe("RepositorySettings: CI jobs", () => {
     const box = await card();
     expect(within(box).getByRole("textbox", { name: "How long to wait for CI" })).toHaveValue("30m");
     expect(within(box).getByText("No CI job yet.")).toBeInTheDocument();
-    expect(within(box).getByText("default")).toBeInTheDocument();
+    expect(within(box).getByText("global")).toBeInTheDocument();
   });
 
   it("suggests the names the server lists, and takes free text", async () => {
@@ -584,7 +584,7 @@ describe("RepositorySettings: CI jobs", () => {
     const fake = fakeApi(routes(own));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(within(box).getByText("overridden here")).toBeInTheDocument();
+    expect(within(box).getByText("set here")).toBeInTheDocument();
     expect(within(box).getByRole("textbox", { name: "How long to wait for CI" })).toHaveValue("45m");
     // Nothing changed: there is nothing to save, so no Save is offered.
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
@@ -614,7 +614,7 @@ describe("RepositorySettings: CI jobs", () => {
     const fake = fakeApi({ ...base, "GET /api/repositories/main/acme/widgets": { body: widgets } });
     renderApp("/repos/main/acme/widgets?tab=settings", { unfolded: true });
     const box = await card();
-    expect(within(box).getByText("managed by config")).toBeInTheDocument();
+    expect(within(box).getByText("config file")).toBeInTheDocument();
     expect(within(box).getByRole("textbox", { name: "How long to wait for CI" })).toBeDisabled();
     expect(within(box).getByRole("combobox", { name: "Job name" })).toBeDisabled();
     expect(within(box).getByRole("button", { name: "Add a job" })).toBeDisabled();
@@ -629,7 +629,7 @@ describe("RepositorySettings: path rules", () => {
   it("chooses rule sets in order and sends them", async () => {
     const fake = fakeApi({ ...base, "GET /api/rule-sets": { body: ruleSets }, [`PUT ${settingsPath}`]: { body: repoDetail(repoPayments) } });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    const card = await screen.findByRole("region", { name: "Rule sets used for this repository" });
+    const card = await screen.findByRole("region", { name: "Rule sets" });
     await userEvent.click(within(card).getByRole("radio", { name: "Choose rule sets" }));
     await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Add a rule set" }), "go-api");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -646,11 +646,11 @@ describe("RepositorySettings: path rules", () => {
       [`PUT ${settingsPath}`]: { body: repoDetail(repoPayments) },
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    const card = await screen.findByRole("region", { name: "Rule sets used for this repository" });
+    const card = await screen.findByRole("region", { name: "Rule sets" });
     await userEvent.click(await within(card).findByRole("button", { name: "Remove go-api" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("Choose at least one rule set, or use the default rule sets.")).toBeInTheDocument();
-    await userEvent.click(within(card).getByRole("radio", { name: /Use the default rule sets/ }));
+    expect(await screen.findByText("Choose at least one rule set, or use the global rule sets.")).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("radio", { name: /Use the global rule sets/ }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", settingsPath)[0].body).toEqual({ ruleSets: null });
   });
@@ -686,7 +686,7 @@ describe("RepositorySettings: path rules", () => {
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const card = await screen.findByRole("region", { name: "Built-in rules" });
     expect(await within(card).findByRole("checkbox", { name: "Built-in rule ts_js" })).toBeChecked();
-    expect(within(card).getByText("overridden here")).toBeInTheDocument();
+    expect(within(card).getByText("set here")).toBeInTheDocument();
     await userEvent.click(within(card).getByRole("button", { name: "Select none" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", settingsPath)[0].body).toEqual({ builtInRules: null });
@@ -753,5 +753,79 @@ describe("RepositorySettings: Security scan", () => {
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await screen.findByRole("region", { name: "Security scan" });
     expect(await within(box).findByRole("switch", { name: "Use security findings in reviews" })).toBeInTheDocument();
+  });
+});
+
+describe("RepositorySettings: words", () => {
+  const payments = "/api/repositories/main/acme/payments";
+  const open = async (path = "/repos/main/acme/payments?tab=settings") => {
+    renderApp(path, { unfolded: true });
+    return screen.findByRole("switch", { name: "Approve clean reviews" });
+  };
+  const rowOf = (el: HTMLElement) => el.closest(".set") as HTMLElement;
+
+  it("says set here or global on each row", async () => {
+    const detail = repoDetail(repoPayments);
+    detail.settings.approve = { ...detail.settings.approve, overridden: true };
+    detail.settings.reviewDrafts = { ...detail.settings.reviewDrafts, overridden: false };
+    fakeApi({ ...base, [`GET ${payments}`]: { body: detail } });
+    const approve = rowOf(await open());
+    expect(within(approve).getByText("set here")).toHaveClass("badge");
+    expect(within(approve).queryByText("global")).not.toBeInTheDocument();
+    const drafts = rowOf(screen.getByRole("switch", { name: "Review drafts" }));
+    expect(within(drafts).getByText("global")).toHaveClass("badge", "cfg");
+  });
+
+  it("says config file on every row of a config repository", async () => {
+    fakeApi(base);
+    await open("/repos/main/acme/widgets?tab=settings");
+    // The form's cards; the model lists below it have their own sources.
+    const cards = ["Review settings", "CI jobs", "Linked repositories", "Comment layout", "Skills", "Rule sets", "Built-in rules", "Review Job"];
+    let seen = 0;
+    for (const name of cards) {
+      for (const badge of Array.from(screen.getByRole("region", { name }).querySelectorAll(".badge.source"))) {
+        expect(badge).toHaveTextContent("config file");
+        seen++;
+      }
+    }
+    expect(seen).toBeGreaterThan(5);
+    expect(screen.queryByText("managed by config")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear all settings" })).not.toBeInTheDocument();
+  });
+
+  it("names the cards as on the global page", async () => {
+    fakeApi(base);
+    await open();
+    expect(screen.getByRole("region", { name: "Skills" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Rule sets" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Skills used for this repository" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Rule sets used for this repository" })).not.toBeInTheDocument();
+  });
+
+  it("clears all settings", async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const fake = fakeApi({ ...base, [`POST ${payments}/settings/reset`]: { body: repoDetail(repoPayments) } });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Clear all settings" }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Put every setting of this repository back to the global value?"));
+    expect(fake.find("POST", `${payments}/settings/reset`)).toHaveLength(1);
+    expect(await screen.findByText("Every setting is back to the global value.")).toBeInTheDocument();
+  });
+
+  it("keeps the token quota words", async () => {
+    fakeApi(base);
+    await open();
+    const quota = screen.getByRole("textbox", { name: "Monthly token quota" });
+    expect(quota).toHaveAttribute("placeholder", "no quota");
+    const row = rowOf(quota);
+    expect(within(row).getByText("Monthly token quota", { selector: ".name" })).toBeInTheDocument();
+    expect(within(row).getByText(/Empty: only the instance's quota applies\.$/)).toBeInTheDocument();
+  });
+
+  it("states the timeout unit", async () => {
+    fakeApi(base);
+    await open();
+    expect(rowOf(screen.getByRole("textbox", { name: "Timeout (seconds)" })).querySelector(".name")).toHaveTextContent(/^Timeout \(seconds\)/);
   });
 });

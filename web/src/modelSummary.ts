@@ -1,4 +1,5 @@
 import type { ChainView } from "./api";
+import type { Source } from "./SourceBadge";
 
 // modelHelp is the help line every model card starts with.
 export const modelHelp = "Tried in order. If one fails or hits its limit, the next one is used.";
@@ -11,16 +12,16 @@ export function modelNames(c: ChainView | undefined): string {
   return c.entries.map((e) => e.name).join(" → ");
 }
 
-// sourceBadge says where a list in effect comes from.
-export function sourceBadge(c: ChainView): string {
+// chainSource says where a list in effect comes from, as a badge source.
+export function chainSource(c: ChainView): Source {
   switch (c.source) {
     case "repository":
-      return "overridden here";
+      return "here";
     case "team":
-      return `team ${c.team}`;
+      return { team: c.team };
     case "global":
-      return "default";
+      return "global";
     case "chain":
-      return "same as review models";
+      return "review";
   }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ChainEntryView, ChainView } from "./api";
-import { modelNames, sourceBadge } from "./modelSummary";
+import { chainSource, modelNames } from "./modelSummary";
 
 const entry = (name: string) => ({ name }) as ChainEntryView;
 const view = (source: ChainView["source"], names: string[] = [], team = ""): ChainView => ({
@@ -26,11 +26,11 @@ describe("modelNames", () => {
   });
 });
 
-describe("sourceBadge", () => {
+describe("chainSource", () => {
   it("names each source", () => {
-    expect(sourceBadge(view("repository"))).toBe("overridden here");
-    expect(sourceBadge(view("team", [], "Payments"))).toBe("team Payments");
-    expect(sourceBadge(view("global"))).toBe("default");
-    expect(sourceBadge(view("chain"))).toBe("same as review models");
+    expect(chainSource(view("repository"))).toBe("here");
+    expect(chainSource(view("team", [], "Payments"))).toEqual({ team: "Payments" });
+    expect(chainSource(view("global"))).toBe("global");
+    expect(chainSource(view("chain"))).toBe("review");
   });
 });

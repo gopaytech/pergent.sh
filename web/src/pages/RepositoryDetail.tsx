@@ -317,7 +317,7 @@ function Waiting({
             {w.title && <span className="text-muted-foreground"> · {w.title}</span>}
             {w.reason === "trust_check_failed" && <div className="text-muted-foreground text-xs">Couldn't check the author's access.</div>}
             {w.reason === "quota_used_up" && <div className="text-muted-foreground text-xs">Monthly token quota used up.</div>}
-            {w.reason === "limit_used_up" && <div className="text-muted-foreground text-xs">No model in the chain has room this month.</div>}
+            {w.reason === "limit_used_up" && <div className="text-muted-foreground text-xs">No review model has room this month.</div>}
           </div>
           {!paused && (role === "admin" || (role === "maintainer" && !heldForTokens(w))) && (
             <Button

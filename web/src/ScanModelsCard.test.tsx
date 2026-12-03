@@ -62,9 +62,9 @@ describe("ScanModelsCard on the team page", () => {
   });
 
   it.each([
-    ["repository", "overridden here"],
+    ["repository", "set here"],
     ["team", "team Payments"],
-    ["global", "default"],
+    ["global", "global"],
     ["chain", "same as review models"],
   ] as const)("shows the badge for source %s", async (source, badge) => {
     fakeApi(teamRoutes(view(source, { team: "Payments" })));
@@ -136,7 +136,7 @@ describe("ScanModelsCard on the repository Settings tab", () => {
     vi.stubGlobal("confirm", () => true);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
-    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
+    expect(await within(box).findByText("set here")).toBeInTheDocument();
     await userEvent.click(within(box).getByRole("button", { name: "Clear scan models" }));
     await vi.waitFor(() => expect(fake.find("POST", `${scan}/reset`)).toHaveLength(1));
     expect(fake.find("PUT", scan)).toHaveLength(0);
@@ -166,7 +166,7 @@ describe("ScanModelsCard on the repository Settings tab", () => {
     fakeApi({ ...routes(chainRepoCustom), [`GET ${payments}`]: { body: paused } });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
-    expect(await within(box).findByText("overridden here")).toBeInTheDocument();
+    expect(await within(box).findByText("set here")).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Edit scan models" })).not.toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Clear scan models" })).not.toBeInTheDocument();
   });

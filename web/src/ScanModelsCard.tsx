@@ -8,8 +8,9 @@ import { api, type ChainEntryView, type ChainRef, type ChainView } from "./api";
 import ChainEditor from "./ChainEditor";
 import { FoldCard } from "./Fold";
 import { useWrite } from "./layout/write";
-import { modelHelp, modelNames, sourceBadge } from "./modelSummary";
+import { chainSource, modelHelp, modelNames } from "./modelSummary";
 import { useClearMark } from "./ReviewersCard";
+import SourceBadge from "./SourceBadge";
 import { ErrorBox, Loading } from "./ui";
 
 const title = "Security scan models";
@@ -92,7 +93,9 @@ export default function ScanModelsCard({
       {c && (
         <>
           <div className="text-muted-foreground flex flex-wrap items-center gap-2 px-4 py-3 text-sm">
-            <span className="min-w-0 grow">{sourceBadge(c)}</span>
+            <span className="min-w-0 grow">
+              <SourceBadge source={chainSource(c)} />
+            </span>
             {can && !editing && (
               <Button
                 type="button"
