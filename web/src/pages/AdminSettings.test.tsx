@@ -242,6 +242,61 @@ describe("AdminSettings global page", () => {
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
   });
 
+  it("starts the form again after a save whose answer is what was saved before", async () => {
+    // The server answers with the same view the page read: nothing in it changed.
+    const fake = fakeApi({ ...routes(), "PUT /api/admin/defaults": { body: defaults } });
+    await openSettings();
+    const approve = () => screen.getByRole("switch", { name: "Approve clean reviews" });
+    await userEvent.click(approve());
+    expect(approve()).not.toBeChecked();
+    await save();
+    await waitFor(() => expect(fake.find("PUT", "/api/admin/defaults")).toHaveLength(1));
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    // The draft is the answer again: clean, no bar, and the guard lets the page go.
+    expect(approve()).toBeChecked();
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+    await userEvent.click(approve());
+    expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeInTheDocument();
+  });
+
+  it("takes the person to the form's own field, not another with the same label", async () => {
+    fakeApi(routes());
+    await openSettings();
+    // Another card of the page may name a field the same way.
+    const other = document.createElement("input");
+    other.setAttribute("aria-label", "Max steps");
+    document.body.prepend(other);
+    try {
+      const form = await settingsForm();
+      const steps = within(form).getByLabelText("Max steps");
+      await userEvent.clear(steps);
+      await userEvent.type(steps, "999");
+      await save();
+      expect(steps).toHaveFocus();
+      expect(other).not.toHaveFocus();
+    } finally {
+      other.remove();
+    }
+  });
+
+  it("shows a built-in re-run cap empty, so it does not block a save", async () => {
+    const builtIn = {
+      ...defaults,
+      rerunLimitPerMR: 0,
+      rerunLimitPerRepo: 0,
+      config: { ...defaults.config, rerunLimitPerMR: 0, rerunLimitPerRepo: 0 },
+    };
+    const fake = fakeApi({ ...routes(), "GET /api/admin/defaults": { body: builtIn }, "PUT /api/admin/defaults": { body: builtIn } });
+    await openSettings();
+    const form = await settingsForm();
+    expect(within(form).getByLabelText("Re-run cap per MR/PR (per day)")).toHaveValue(null);
+    expect(within(form).getByLabelText("Re-run cap per repository (per day)")).toHaveValue(null);
+    await userEvent.click(within(form).getByRole("switch", { name: "Approve clean reviews" }));
+    await save();
+    await waitFor(() => expect(fake.find("PUT", "/api/admin/defaults")).toHaveLength(1));
+    expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ approve: false, rerunLimitPerMR: null, rerunLimitPerRepo: null });
+  });
+
   it("opens a folded card to show a problem", async () => {
     const fake = fakeApi(routes());
     renderApp("/admin/settings");

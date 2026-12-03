@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -256,8 +256,9 @@ const draftOf = (v: DefaultsView): Draft => ({
   jobTimeoutSeconds: String(v.jobTimeoutSeconds),
   maxTurns: String(v.maxTurns),
   jobMemory: v.jobMemory,
-  rerunLimitPerMR: String(v.rerunLimitPerMR),
-  rerunLimitPerRepo: String(v.rerunLimitPerRepo),
+  // A cap of 0 is the built-in one: the field shows it empty.
+  rerunLimitPerMR: capValue(v.rerunLimitPerMR),
+  rerunLimitPerRepo: capValue(v.rerunLimitPerRepo),
   skills: v.skills,
   ruleSets: v.ruleSets ?? [],
 });
@@ -288,7 +289,8 @@ const capProblem = "The re-run caps are whole numbers from 1 to 1000.";
 // Defaults is the repository settings every repository starts with until it
 // sets its own, drawn as the repository page's cards in one form, with one
 // save bar. A new answer from the server starts the form again from it, once
-// nothing is left unsaved.
+// nothing is left unsaved; every save does too, even when the answer is the
+// same as before.
 function Defaults({ v }: { v: DefaultsView }) {
   const client = useQueryClient();
   const write = useWrite();
@@ -297,6 +299,13 @@ function Defaults({ v }: { v: DefaultsView }) {
   useUnsavedGuard(dirty);
   const savedKey = JSON.stringify(v);
   const [formKey, setFormKey] = useState(savedKey);
+  // saves counts the saves, so each one starts the form again: an answer
+  // equal to the last one leaves formKey as it was.
+  const [saves, setSaves] = useState(0);
+  const formRef = useRef<HTMLFormElement>(null);
+  // find is a field of this form by its label; the page's other cards may
+  // use the same label.
+  const find = (field: string) => formRef.current?.querySelector<HTMLElement>(`[aria-label="${field}"]`) ?? null;
   useEffect(() => {
     if (!dirty) setFormKey(savedKey);
   }, [savedKey, dirty]);
@@ -308,6 +317,7 @@ function Defaults({ v }: { v: DefaultsView }) {
       // Saved: the form starts again from the answer.
       setDirty(false);
       setFormKey(JSON.stringify(saved));
+      setSaves((n) => n + 1);
       // The library's global marks and the repository pages' global list
       // come from /api/skills, and the rule library's from /api/rule-sets.
       client.invalidateQueries({ queryKey: ["skills"] });
@@ -317,8 +327,15 @@ function Defaults({ v }: { v: DefaultsView }) {
   });
   return (
     // Save is the save bar's button: Enter in a field saves nothing.
-    <form aria-label="Repository settings" noValidate onSubmit={(e) => e.preventDefault()}>
-      <DefaultsForm key={formKey} v={v} busy={save.isPending} onDirty={setDirty} onSave={(body) => save.mutate(body)} />
+    <form ref={formRef} aria-label="Repository settings" noValidate onSubmit={(e) => e.preventDefault()}>
+      <DefaultsForm
+        key={`${saves}:${formKey}`}
+        v={v}
+        busy={save.isPending}
+        find={find}
+        onDirty={setDirty}
+        onSave={(body) => save.mutate(body)}
+      />
       {note && (
         <div className="text-ok mb-4 text-sm" role="status">
           {note}
@@ -336,11 +353,14 @@ function Defaults({ v }: { v: DefaultsView }) {
 function DefaultsForm({
   v,
   busy,
+  find,
   onDirty,
   onSave,
 }: {
   v: DefaultsView;
   busy: boolean;
+  // find is a field of the form by its label.
+  find: (field: string) => HTMLElement | null;
   // onDirty hears whether the draft differs from what is saved.
   onDirty: (dirty: boolean) => void;
   onSave: (body: Record<string, unknown>) => void;
@@ -364,7 +384,7 @@ function DefaultsForm({
   // field it is about: the save bar is far from most of them.
   const refuse = (text: string, field: string) => {
     setProblem(text);
-    const el = document.querySelector<HTMLElement>(`[aria-label="${field}"]`);
+    const el = find(field);
     const show = () => {
       el?.scrollIntoView?.({ block: "center" });
       el?.focus();
