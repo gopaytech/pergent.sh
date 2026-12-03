@@ -29,7 +29,8 @@ const routes = (set: SecuritySettingsView = securitySettings, chain: ChainView =
 
 const card = () => screen.findByRole("region", { name: "Security scan" });
 
-describe("SecurityScanSettings", () => {
+// ScanLimits is drawn in the repository's Security scan card, under the models.
+describe("ScanLimits", () => {
   it("shows the defaults when nothing is set", async () => {
     fakeApi(routes());
     renderApp(open, { unfolded: true });
@@ -39,7 +40,7 @@ describe("SecurityScanSettings", () => {
     expect(within(box).getByLabelText("Max steps, main agent")).toHaveValue("");
     expect(within(box).getByLabelText("Max steps, main agent")).toHaveAttribute("placeholder", "from the skill (600)");
     expect(within(box).getByLabelText("Max steps, each sub-agent")).toHaveAttribute("placeholder", "from the skill (100)");
-    expect(within(box).getByLabelText("Scan timeout (minutes)")).toHaveAttribute("placeholder", "3 h");
+    expect(within(box).getByLabelText("Timeout (minutes)")).toHaveAttribute("placeholder", "3 h");
     expect(within(box).getByRole("switch", { name: "Use security findings in reviews" })).not.toBeChecked();
     expect(box).toHaveTextContent("They never block a merge.");
   });
@@ -54,9 +55,9 @@ describe("SecurityScanSettings", () => {
     expect(within(box).getByText("Max steps for the main agent: a whole number from 5 to 1000, or empty.")).toBeInTheDocument();
     expect(fake.find("PUT", `${payments}/security/settings`)).toHaveLength(0);
     await userEvent.clear(main);
-    await userEvent.type(within(box).getByLabelText("Scan timeout (minutes)"), "5");
+    await userEvent.type(within(box).getByLabelText("Timeout (minutes)"), "5");
     await userEvent.click(within(box).getByRole("button", { name: "Save scan settings" }));
-    expect(within(box).getByText("Scan timeout: a whole number of minutes from 10 to 360, or empty.")).toBeInTheDocument();
+    expect(within(box).getByText("Timeout: a whole number of minutes from 10 to 360, or empty.")).toBeInTheDocument();
     expect(fake.find("PUT", `${payments}/security/settings`)).toHaveLength(0);
   });
 
@@ -65,7 +66,7 @@ describe("SecurityScanSettings", () => {
     const fake = fakeApi({ ...routes(set), [`PUT ${payments}/security/settings`]: { body: { ...set, timeoutSeconds: 1800 } } });
     renderApp(open, { unfolded: true });
     const box = await card();
-    await userEvent.type(await within(box).findByLabelText("Scan timeout (minutes)"), "30");
+    await userEvent.type(await within(box).findByLabelText("Timeout (minutes)"), "30");
     await userEvent.click(within(box).getByRole("button", { name: "Save scan settings" }));
     await vi.waitFor(() => expect(fake.find("PUT", `${payments}/security/settings`)).toHaveLength(1));
     expect(await within(box).findByText("Saved.")).toBeInTheDocument();
@@ -102,7 +103,7 @@ describe("SecurityScanSettings", () => {
     expect(within(box).queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("a maintainer who is not of the owner team edits the limits but not the chain", async () => {
+  it("a maintainer who is not of the owner team edits the limits but not the models", async () => {
     fakeApi(routes(securitySettings, { ...inherited, readOnly: true }));
     renderApp(open, { unfolded: true });
     const box = await card();

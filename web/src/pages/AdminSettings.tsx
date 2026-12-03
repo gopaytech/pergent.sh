@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -28,28 +27,25 @@ import {
   type TeamView,
 } from "../api";
 import ChainEditor from "../ChainEditor";
-import ScanModelsCard from "../ScanModelsCard";
 import { modelHelp, modelNames } from "../modelSummary";
 import LimitField from "../LimitField";
 import CommentLayoutEditor from "../CommentLayoutEditor";
-import { FoldCard, FoldHead, countText, openFoldOf } from "../Fold";
+import { FoldCard, countText, openFoldOf } from "../Fold";
 import { useWrite } from "../layout/write";
 import RuleSetPicker from "../RuleSetPicker";
 import MarkBanner, { markText } from "../MarkBanner";
 import { AddModelForm, EditModelForm, windowText } from "../ModelForms";
 import { QuotaLine, parseQuota, quotaMax } from "../quota";
 import SaveBar from "../SaveBar";
+import SecurityScanCard from "../SecurityScanCard";
 import SourceBadge from "../SourceBadge";
 import { blockingHelp, blockingLabel, failureHelp, failureLabel, notUsedNote } from "../statusSettings";
 import { ErrorBox, Loading, PageHeader, Switch, bytesText, noFill, secretText } from "../ui";
 import { useUnsavedGuard } from "../unsaved";
 
-// The looks this page repeats. The security scan switch's card keeps
-// "card" and "folded": FoldHead's title is drawn by them, and "folded" says
-// the card is shut.
-const foldCard = (open: boolean) => cn("card mb-4 gap-0 overflow-hidden py-0", !open && "folded");
-// A setting is a row: its name and help on the left, its control on the
-// right. "set" and "name" mark them for the tests.
+// The looks this page repeats. A setting is a row: its name and help on
+// the left, its control on the right. "set" and "name" mark them for the
+// tests.
 const setRow = "set grid grid-cols-1 items-center gap-4 border-b px-4 py-3.5 last:border-b-0 md:grid-cols-[1fr_280px]";
 const setName = "name flex flex-wrap items-center gap-1.5 text-sm font-semibold";
 const setHelp = "text-muted-foreground mt-0.5 text-sm";
@@ -62,18 +58,17 @@ const hint = "text-muted-foreground text-sm";
 
 // AdminSettings is the global settings, what an admin sets for the whole of
 // pergent.sh: the settings a repository starts with until it sets its own,
-// the comment footer, and the models reviews run on. The cards come in the
-// order every settings page uses.
+// the comment footer, the models reviews run on, and security scans. The
+// cards come in the order every settings page uses.
 export default function AdminSettings() {
   const defaults = useQuery({ queryKey: ["admin-defaults"], queryFn: () => api.get<DefaultsView>("/api/admin/defaults") });
   const footer = useQuery({ queryKey: ["admin-comment-footer"], queryFn: () => api.get<CommentFooterView>("/api/admin/comment-footer") });
-  const scans = useQuery({ queryKey: ["admin-security-scans"], queryFn: () => api.get<SecurityScansSwitchView>("/api/admin/security-scans") });
   const models = useQuery({ queryKey: modelsKey, queryFn: () => api.get<ModelsAdminView>("/api/admin/models") });
   return (
     <div className="max-w-[1100px]">
       <PageHeader
         title="Global settings"
-        description="What a repository starts with until it sets its own, the review comment's footer, the models reviews run on, and the security scan switch."
+        description="What a repository starts with until it sets its own, the review comment's footer, the models reviews run on, and security scans."
       />
       {defaults.isPending && <Loading />}
       {defaults.isError && <ErrorBox error={defaults.error} />}
@@ -84,9 +79,7 @@ export default function AdminSettings() {
       {models.isPending && <Loading />}
       {models.isError && <ErrorBox error={models.error} />}
       {models.isSuccess && <Models v={models.data} />}
-      {scans.isPending && <Loading />}
-      {scans.isError && <ErrorBox error={scans.error} />}
-      {scans.isSuccess && <SecurityScansCard v={scans.data} />}
+      <GlobalScan />
     </div>
   );
 }
@@ -146,63 +139,78 @@ function CommentFooter({ v }: { v: CommentFooterView }) {
   );
 }
 
-// --- the security scan switch ---
+// --- the security scan card ---
 
-function SecurityScansCard({ v }: { v: SecurityScansSwitchView }) {
+const scansKey = ["admin-security-scans"];
+
+// GlobalScan is the global Security scan card: the switch that lets scans
+// start, then the scan models. It folds to On or Off and the model names.
+function GlobalScan() {
+  const scans = useQuery({ queryKey: scansKey, queryFn: () => api.get<SecurityScansSwitchView>("/api/admin/security-scans") });
+  return (
+    <SecurityScanCard
+      path={paths.apiAdminSecurityChain()}
+      queryKey={scanKey}
+      invalidate={[scanKey, modelsKey, ["security-chain"], ["team-security-chain"], ["security"]]}
+      summaryPrefix={scans.isSuccess ? (scans.data.enabled ? "On" : "Off") : undefined}
+      before={
+        <>
+          {scans.isPending && <Loading />}
+          {scans.isError && (
+            <div className="border-b px-4 py-3">
+              <ErrorBox error={scans.error} onRetry={() => void scans.refetch()} />
+            </div>
+          )}
+          {scans.isSuccess && <ScanSwitch v={scans.data} />}
+        </>
+      }
+    />
+  );
+}
+
+// ScanSwitch is the Allow scans row. A click saves at once. Turning scans
+// off asks first, because it fails the queued scans; turning them on does
+// not ask.
+function ScanSwitch({ v }: { v: SecurityScansSwitchView }) {
   const client = useQueryClient();
   const write = useWrite();
-  const [open, setOpen] = useState(false);
-  const [on, setOn] = useState(v.enabled);
   const [note, setNote] = useState("");
   const save = useMutation({
     mutationFn: (next: boolean) => write<SecurityScansSwitchView>("PUT", "/api/admin/security-scans", { enabled: next }),
     onMutate: () => setNote(""),
     onSuccess: (saved) => {
-      client.setQueryData(["admin-security-scans"], saved);
-      setOn(saved.enabled);
-      setNote("Security scans saved.");
+      client.setQueryData(scansKey, saved);
+      setNote(saved.enabled ? "Scans are on." : "Scans are off.");
     },
   });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    save.mutate(on);
+  const change = (next: boolean) => {
+    if (!next && !window.confirm("Turn off security scans? This fails the queued scans. Running scans finish.")) return;
+    save.mutate(next);
   };
+  // While a save runs, the switch shows the value it sends.
+  const on = save.isPending && save.variables !== undefined ? save.variables : v.enabled;
   return (
-    <form aria-label="Security scans" onSubmit={submit}>
-      <Card className={foldCard(open)}>
-        <FoldHead title="Security scans" summary={v.enabled ? "On" : "Off"} open={open} onToggle={() => setOpen(!open)} />
-        <div hidden={!open}>
-          <div className={setRow}>
-            <div>
-              <div className={setName}>Security scans</div>
-              <div className={setHelp}>
-                Let maintainers and admins start security scans.
-                <br />
-                Turning this off fails the queued scans; running scans finish.
-              </div>
-            </div>
-            <div>
-              <Switch label="Security scans" checked={on} disabled={save.isPending} onChange={setOn} />
-            </div>
-          </div>
-          {save.isError && (
-            <div className="p-4">
-              <ErrorBox error={save.error} />
-            </div>
-          )}
-          <div className={foot}>
-            {note && (
-              <span className="text-muted-foreground min-w-0 flex-1 text-sm" role="status">
-                {note}
-              </span>
-            )}
-            <Button type="submit" size="sm" disabled={save.isPending || on === v.enabled}>
-              Save
-            </Button>
-          </div>
+    <div className="border-b">
+      <div className={setRow}>
+        <div>
+          <div className={setName}>Allow scans</div>
+          <div className={setHelp}>Let maintainers and admins start security scans. Turning this off fails the queued scans; running scans finish.</div>
         </div>
-      </Card>
-    </form>
+        <div className="flex items-center gap-3">
+          <Switch label="Allow scans" checked={on} disabled={save.isPending} onChange={change} />
+          {note && (
+            <span className="text-muted-foreground text-sm" role="status">
+              {note}
+            </span>
+          )}
+        </div>
+      </div>
+      {save.isError && (
+        <div className="px-4 pb-3">
+          <ErrorBox error={save.error} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -887,11 +895,6 @@ function Models({ v }: { v: ModelsAdminView }) {
         )}
       </FoldCard>
       <GlobalChain />
-      <ScanModelsCard
-        path={paths.apiAdminSecurityChain()}
-        queryKey={scanKey}
-        invalidate={[scanKey, modelsKey, ["security-chain"], ["team-security-chain"], ["security"]]}
-      />
     </>
   );
 }

@@ -1,8 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 import { api, type ChainEntryView, type ChainRef, type ChainView } from "./api";
 import ChainEditor from "./ChainEditor";
@@ -13,36 +12,42 @@ import { useClearMark } from "./ReviewersCard";
 import SourceBadge from "./SourceBadge";
 import { ErrorBox, Loading } from "./ui";
 
-const title = "Security scan models";
+const title = "Security scan";
 const help = `${modelHelp} A scan uses only the first usable one.`;
 
 // ownSource is the source a list has when it is the list of its own level:
-// the repository's, the team's, or the admin's.
+// the repository's, the team's, or the global one.
 const ownSource = { repo: "repository", team: "team", global: "global" } as const;
 
-// ScanModelsCard is the list of models a security scan uses at one level:
-// the admin's, a team's or a repository's. It folds to the model names in
-// order and shows where the list in effect comes from. The server says who
-// edits (readOnly). Without resetPath, the list is cleared by saving it with
-// no entries (admin and team); with it, by POST resetPath (repository).
-// plain draws a Card, as the team's Models tab does; the default folds.
-export default function ScanModelsCard({
+// SecurityScanCard is the one Security scan card of a settings page: the
+// global, a team's or a repository's. It holds the models a security scan
+// uses at that level, and folds to their names in order (after
+// summaryPrefix, such as the global switch's On or Off). before is drawn
+// above the models (the global switch), after below them (the repository's
+// limits). The server says who edits the models (readOnly). Without
+// resetPath, the models are cleared by saving none (global and team); with
+// it, by POST resetPath (repository).
+export default function SecurityScanCard({
   path,
   resetPath,
   queryKey,
   invalidate,
-  plain,
   paused,
+  before,
+  after,
+  summaryPrefix,
 }: {
   path: string;
   resetPath?: string;
   queryKey: unknown[];
   // invalidate lists the query keys to read again after a change: every
-  // page that shows a scan list. queryKey itself is never read again.
+  // page that shows scan models. queryKey itself is never read again.
   invalidate: unknown[][];
-  plain?: boolean;
   // paused is a paused repository: nothing there is edited.
   paused?: boolean;
+  before?: ReactNode;
+  after?: ReactNode;
+  summaryPrefix?: string;
 }) {
   const client = useQueryClient();
   const write = useWrite();
@@ -129,7 +134,7 @@ export default function ScanModelsCard({
           <ChainEditor
             // A new answer from the server, or the start of an edit, starts the editor again.
             key={`${JSON.stringify(c)}:${shown}`}
-            label="Scan models"
+            label="Security scan models"
             value={view ?? c}
             choices={shown && view ? view.choices : []}
             readOnly={!shown}
@@ -158,21 +163,14 @@ export default function ScanModelsCard({
       )}
     </>
   );
-  if (plain) {
-    return (
-      <Card role="region" aria-label={title} className="gap-0 py-0">
-        <CardHeader className="border-b py-4">
-          <CardTitle>{title}</CardTitle>
-          <CardDescription>{help}</CardDescription>
-        </CardHeader>
-        {body}
-      </Card>
-    );
-  }
+  const names = modelNames(c);
+  const summary = summaryPrefix ? [summaryPrefix, names].filter((p) => p !== "").join(" · ") : names;
   return (
-    <FoldCard label={title} title={title} summary={modelNames(c)}>
+    <FoldCard label={title} title={title} summary={summary}>
+      {before}
       <div className="text-muted-foreground border-b px-4 py-3 text-sm">{help}</div>
       {body}
+      {after}
     </FoldCard>
   );
 }

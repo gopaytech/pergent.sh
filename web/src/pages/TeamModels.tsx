@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 
 import { api, paths, type ChainEntryView, type ChainRef, type ChainView, type TeamModelsView, type TeamModelView } from "../api";
 import ChainEditor from "../ChainEditor";
-import ScanModelsCard from "../ScanModelsCard";
+import SecurityScanCard from "../SecurityScanCard";
 import { modelHelp } from "../modelSummary";
 import { useWrite } from "../layout/write";
 import MarkBanner, { markText } from "../MarkBanner";
@@ -47,8 +47,7 @@ export default function TeamModelsTab({ team }: { team: number }) {
         ))}
       </Card>
       <TeamChain team={team} />
-      <ScanModelsCard
-        plain
+      <SecurityScanCard
         path={paths.apiTeamSecurityChain(team)}
         queryKey={["team-security-chain", team]}
         invalidate={[["team-security-chain", team], ["team-models", team], ["security-chain"], ["admin-security-chain"], ["security"]]}

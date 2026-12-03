@@ -130,40 +130,85 @@ describe("AdminSettings comment footer", () => {
   });
 });
 
-describe("AdminSettings security scans", () => {
-  it("shows the switch on", async () => {
-    fakeApi(routes());
-    await openSettings();
-    const form = await screen.findByRole("form", { name: "Security scans" });
-    expect(within(form).getByRole("heading", { name: /^Security scans/ })).toBeInTheDocument();
-    expect(within(form).getByText(/Let maintainers and admins start security scans\./)).toBeInTheDocument();
-    expect(within(form).getByRole("switch", { name: "Security scans" })).toBeChecked();
+describe("AdminSettings security scan", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const scanCard = () => screen.findByRole("region", { name: "Security scan" });
+  const scanSwitch = async () => within(await scanCard()).findByRole("switch", { name: "Allow scans" });
+
+  it("admin: one Security scan card holds the switch and the models", async () => {
+    fakeApi({ ...routes(), "GET /api/admin/security/chain": { body: { ...chainGlobal, source: "global", entries: [entrySonnet, entryOpus] } } });
+    renderApp("/admin/settings");
+    const card = await scanCard();
+    const head = within(card).getByRole("button", { name: /^Security scan/ });
+    await vi.waitFor(() => expect(head).toHaveTextContent("On · Claude Sonnet → Claude Opus"));
+    expect(screen.queryByRole("region", { name: "Security scans" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Security scan models" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Security scans" })).not.toBeInTheDocument();
+    await userEvent.click(head);
+    const on = await within(card).findByRole("switch", { name: "Allow scans" });
+    expect(on).toBeChecked();
+    expect(card).toHaveTextContent("Let maintainers and admins start security scans. Turning this off fails the queued scans; running scans finish.");
+    // The switch comes first, then the models.
+    const list = within(card).getByRole("list", { name: "Security scan models" });
+    expect(on.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The switch saves on click: it has no Save of its own.
+    expect(within(card).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
   });
 
-  it("turning scans off saves enabled false", async () => {
+  it("admin: turning the switch off asks, then saves", async () => {
+    const fake = fakeApi({ ...routes(), "PUT /api/admin/security-scans": { body: { enabled: false } } });
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await openSettings();
+    await userEvent.click(await scanSwitch());
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining("fails the queued scans"));
+    await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security-scans")).toHaveLength(1));
+    expect(fake.find("PUT", "/api/admin/security-scans")[0].body).toEqual({ enabled: false });
+    const card = await scanCard();
+    expect(await within(card).findByRole("status")).toHaveTextContent("Scans are off.");
+    expect(within(card).getByRole("switch", { name: "Allow scans" })).not.toBeChecked();
+    expect(within(card).getByRole("button", { name: /^Security scan/ })).toHaveTextContent(/Security scan\s*Off/);
+    ask.mockRestore();
+  });
+
+  it("admin: cancelling the confirm keeps scans on", async () => {
+    const fake = fakeApi(routes());
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await openSettings();
+    const on = await scanSwitch();
+    await userEvent.click(on);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(fake.find("PUT", "/api/admin/security-scans")).toHaveLength(0);
+    expect(on).toBeChecked();
+    ask.mockRestore();
+  });
+
+  it("admin: turning the switch on saves with no question", async () => {
     const fake = fakeApi({
       ...routes(),
-      "PUT /api/admin/security-scans": { body: { enabled: false } },
+      "GET /api/admin/security-scans": { body: { enabled: false } },
+      "PUT /api/admin/security-scans": { body: { enabled: true } },
     });
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Security scans" });
-    await userEvent.click(within(form).getByRole("switch", { name: "Security scans" }));
-    await userEvent.click(within(form).getByRole("button", { name: "Save" }));
-    expect(await within(form).findByRole("status")).toHaveTextContent("Security scans saved.");
-    expect(fake.find("PUT", "/api/admin/security-scans")[0].body).toEqual({ enabled: false });
-    expect(within(form).getByRole("switch", { name: "Security scans" })).not.toBeChecked();
+    const off = await scanSwitch();
+    expect(off).not.toBeChecked();
+    await userEvent.click(off);
+    await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security-scans")).toHaveLength(1));
+    expect(fake.find("PUT", "/api/admin/security-scans")[0].body).toEqual({ enabled: true });
+    expect(ask).not.toHaveBeenCalled();
+    expect(await within(await scanCard()).findByRole("status")).toHaveTextContent("Scans are on.");
+    expect(await scanSwitch()).toBeChecked();
+    ask.mockRestore();
   });
 
-  it("Save is off until the switch changes", async () => {
-    fakeApi(routes());
+  it("shows why the server refused the switch, and keeps it as it was", async () => {
+    fakeApi({ ...routes(), "PUT /api/admin/security-scans": { status: 400, body: { error: "the switch could not be saved" } } });
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
     await openSettings();
-    const form = await screen.findByRole("form", { name: "Security scans" });
-    const save = within(form).getByRole("button", { name: "Save" });
-    expect(save).toBeDisabled();
-    await userEvent.click(within(form).getByRole("switch", { name: "Security scans" }));
-    expect(save).toBeEnabled();
-    await userEvent.click(within(form).getByRole("switch", { name: "Security scans" }));
-    expect(save).toBeDisabled();
+    await userEvent.click(await scanSwitch());
+    expect(await within(await scanCard()).findByText("the switch could not be saved")).toBeInTheDocument();
+    expect(await scanSwitch()).toBeChecked();
+    ask.mockRestore();
   });
 });
 
@@ -182,11 +227,13 @@ describe("AdminSettings global page", () => {
     fakeApi(routes());
     await openSettings();
     const labels = [...document.querySelectorAll("[data-fold-card]")].map((c) => c.getAttribute("aria-label"));
-    const wanted = ["Reviews", "Linked repositories", "Comment layout", "Skills", "Rule sets", "Review Job", "Comment footer", "Model list", "Review models"];
+    const wanted = ["Reviews", "Linked repositories", "Comment layout", "Skills", "Rule sets", "Review Job", "Comment footer", "Model list", "Review models", "Security scan"];
     // The listed cards come in this order; other cards may sit between or after them.
     let at = 0;
     for (const label of labels) if (label === wanted[at]) at++;
     expect(at).toBe(wanted.length);
+    expect(labels[labels.length - 1]).toBe("Security scan");
+    expect(labels.filter((l) => l?.startsWith("Security scan"))).toEqual(["Security scan"]);
   });
 
   it("says config file or set here on each row", async () => {
@@ -1656,16 +1703,18 @@ describe("AdminSettings folding", () => {
 });
 
 describe("AdminSettings security scan models", () => {
+  const scanCard = () => screen.findByRole("region", { name: "Security scan" });
   const scan: ChainView = { ...chainGlobal, source: "global", entries: [entrySonnet, entryOpus], choices: [choice(entryConfig), choice(entrySonnet), choice(entryOpus)] };
 
-  it("puts Security scan models right after Review models, folded to the names in order", async () => {
+  it("puts Security scan right after Review models, folded to On and the names in order", async () => {
     fakeApi({ ...routes(operator), "GET /api/admin/security/chain": { body: scan } });
     renderApp("/admin/settings");
     await screen.findByRole("heading", { name: "Global settings", level: 1 });
-    const head = await screen.findByRole("button", { name: /^Security scan models/ });
-    await vi.waitFor(() => expect(head).toHaveTextContent("Claude Sonnet → Claude Opus"));
+    const card = await scanCard();
+    const head = within(card).getByRole("button", { name: /^Security scan/ });
+    await vi.waitFor(() => expect(head).toHaveTextContent("On · Claude Sonnet → Claude Opus"));
     const review = await screen.findByRole("region", { name: "Review models" });
-    expect(review.nextElementSibling).toBe(screen.getByRole("region", { name: "Security scan models" }));
+    expect(review.nextElementSibling).toBe(card);
   });
 
   it("shows same as review models with no list, and saves on the admin path", async () => {
@@ -1675,7 +1724,7 @@ describe("AdminSettings security scan models", () => {
       "PUT /api/admin/security/chain": { body: scan },
     });
     await openSettings();
-    const card = await screen.findByRole("region", { name: "Security scan models" });
+    const card = await scanCard();
     expect(await within(card).findByText("same as review models")).toBeInTheDocument();
     await userEvent.click(within(card).getByRole("button", { name: "Edit scan models" }));
     await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "Claude Opus (global)");
@@ -1697,7 +1746,7 @@ describe("AdminSettings security scan models", () => {
       "PUT /api/admin/security/chain": { body: scan },
     });
     await openSettings();
-    const card = await screen.findByRole("region", { name: "Security scan models" });
+    const card = await scanCard();
     await userEvent.click(await within(card).findByRole("button", { name: "Edit scan models" }));
     await userEvent.selectOptions(await within(card).findByRole("combobox", { name: "Entry to add" }), "openai/gpt-5 (global)");
     await userEvent.click(within(card).getByRole("button", { name: "Add" }));

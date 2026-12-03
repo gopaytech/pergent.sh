@@ -58,11 +58,11 @@ describe("TeamModels", () => {
     expect(list).not.toHaveTextContent("Tried in order");
   });
 
-  it("puts Security scan models right after Review models, with the scan help line", async () => {
+  it("puts Security scan right after Review models, with the scan help line", async () => {
     fakeApi(routes());
-    renderApp("/teams/2?tab=models");
+    renderApp("/teams/2?tab=models", { unfolded: true });
     const review = await screen.findByRole("region", { name: "Review models" });
-    const scan = await screen.findByRole("region", { name: "Security scan models" });
+    const scan = await screen.findByRole("region", { name: "Security scan" });
     expect(review.nextElementSibling).toBe(scan);
     expect(scan).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used. A scan uses only the first usable one.");
     expect(await within(scan).findByText("same as review models")).toBeInTheDocument();
