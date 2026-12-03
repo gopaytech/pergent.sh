@@ -49,6 +49,9 @@ type MergeRequest struct {
 	// ChangesCount is how many files the merge request changes: "" while
 	// GitLab hasn't counted and "1000+" when it stops counting.
 	ChangesCount ChangesCount `json:"changes_count"`
+	// HeadPipeline is the pipeline the merge request shows, nil for none.
+	// It can be on another commit (a merged results pipeline) or in a fork.
+	HeadPipeline *Pipeline `json:"head_pipeline"`
 }
 
 // ChangesCount is a merge request's changes_count as text. GitLab sends a

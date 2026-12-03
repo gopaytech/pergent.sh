@@ -191,6 +191,43 @@ func (f *Forge) SetStatus(ctx context.Context, projectID int64, sha string, s fo
 	return mapErr(f.c.SetCommitStatus(ctx, projectID, sha, State(s), description))
 }
 
+var _ forge.ChangeStatusSetter = (*Forge)(nil)
+
+// SetChangeStatus sets the "pergent" commit status on sha in the merge
+// request's head pipeline: the one the merge request shows and its "pipeline
+// must succeed" check reads. Left to pick, GitLab takes the newest pipeline
+// of sha, which can be a branch pipeline the merge request never shows, and
+// the status there is never seen. When there is no head pipeline of sha in
+// this project (none yet, a merged results pipeline, a fork's, a moved head),
+// or it can't be read, GitLab picks as before. A pipeline GitLab refuses is
+// tried once more without it, so the status is never lost.
+func (f *Forge) SetChangeStatus(ctx context.Context, projectID, iid int64, sha string, s forge.StatusState, description string) error {
+	pipeline := f.headPipeline(ctx, projectID, iid, sha)
+	if pipeline == 0 {
+		return f.SetStatus(ctx, projectID, sha, s, description)
+	}
+	err := f.c.SetCommitStatusOn(ctx, projectID, sha, pipeline, State(s), description)
+	var ae *gitlab.APIError
+	if errors.As(err, &ae) && (ae.Status == http.StatusBadRequest || ae.Status == http.StatusNotFound || ae.Status == http.StatusUnprocessableEntity) {
+		return f.SetStatus(ctx, projectID, sha, s, description)
+	}
+	return mapErr(err)
+}
+
+// headPipeline is the ID of merge request iid's head pipeline when it runs on
+// sha in projectID, 0 otherwise.
+func (f *Forge) headPipeline(ctx context.Context, projectID, iid int64, sha string) int64 {
+	mr, err := f.c.GetMergeRequest(ctx, projectID, iid)
+	if err != nil || mr.HeadPipeline == nil {
+		return 0
+	}
+	p := mr.HeadPipeline
+	if p.SHA != sha || p.ProjectID != projectID {
+		return 0
+	}
+	return p.ID
+}
+
 // State maps a status onto GitLab's commit status states. GitLab has no
 // neutral state, so neutral is "success": the review is never approved and
 // its comment and description still say it failed, but the status doesn't

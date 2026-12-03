@@ -14,6 +14,9 @@ type Pipeline struct {
 	SHA    string `json:"sha"`
 	Ref    string `json:"ref"`
 	Status string `json:"status"`
+	// ProjectID is the project the pipeline runs in (a fork's for some
+	// merge request pipelines). Only a merge request's head_pipeline has it.
+	ProjectID int64 `json:"project_id"`
 }
 
 // CIJob is a job or a bridge (a trigger job) of a pipeline.

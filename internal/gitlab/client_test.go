@@ -326,6 +326,20 @@ func TestSetCommitStatus(t *testing.T) {
 	}
 }
 
+func TestSetCommitStatusOnPipeline(t *testing.T) {
+	c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(201); _, _ = w.Write([]byte(`{}`)) })
+	if err := c.SetCommitStatusOn(context.Background(), 7, "abc123", 42, StatusRunning, "running"); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]string
+	if err := json.Unmarshal([]byte((*reqs)[0].Body), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["pipeline_id"] != "42" || body["state"] != "running" || body["name"] != "pergent" {
+		t.Fatalf("body = %v", body)
+	}
+}
+
 func TestSetCommitStatusTruncatesOnRuneBoundary(t *testing.T) {
 	c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(201); _, _ = w.Write([]byte(`{}`)) })
 	// 254 ASCII bytes then a 3-byte rune: byte 255 would split the rune.
