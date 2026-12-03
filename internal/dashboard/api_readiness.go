@@ -20,10 +20,10 @@ const (
 	// msgScanResultUnreadable stands for a stored file result that can't be
 	// decoded: the checklist says "couldn't scan files: " and this.
 	msgScanResultUnreadable = "the stored scan result can't be read; scan again"
-	// kindSingleApproval is the hourly check's Needs attention item for a
-	// repository where one approval is enough to merge (engine
-	// attSingleApproval). It is newer than any scan, so it decides the
-	// approvals row.
+	// kindSingleApproval is the Needs attention item for a repository where
+	// one approval is enough to merge (engine attSingleApproval). The hourly
+	// check and a scan both raise and clear it, so it is the newest read and
+	// decides the approvals row.
 	kindSingleApproval = "single_approval"
 )
 

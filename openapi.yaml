@@ -1854,7 +1854,7 @@ paths:
     get:
       operationId: getRepositoryReadiness
       tags: [Repositories]
-      summary: The Readiness tab
+      summary: The Setup tab
       description: |
         For anyone who can see the repository. `checklist` is built now from
         the latest finished scan's stored results and the skills turned on
@@ -8594,7 +8594,7 @@ components:
         number: {type: integer}
         fingerprint: {type: string}
     ReadinessView:
-      description: The Readiness tab.
+      description: The Setup tab.
       type: object
       required: [latest, active, checklist, canScan, configRepo, followsDefaults, applyBase, applyBuiltInBase]
       properties:
@@ -10513,7 +10513,7 @@ components:
           items: {type: string}
           description: The instances the session may onboard repositories on from the picker, sorted. An admin gets every instance not being removed; a maintainer of some team gets those that let teams onboard; anyone else gets [].
     readiness.Checklist:
-      description: The Readiness tab.
+      description: The Setup tab.
       type: object
       required: [sections, suggested, budget, suggestedBuiltInRules]
       properties:

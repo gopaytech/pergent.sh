@@ -365,8 +365,8 @@ func podItem(key string, pod *PodResult, pick func(*PodResult) PodItem, why, fix
 func approvalsItem(in ChecklistInput) Item {
 	it := Item{Key: "approvals"}
 	if in.SingleApproval {
-		// The hourly check is newer than the scan and wins.
-		return it.with(Warning, "one approval is enough to merge (found by the hourly check)", whyApprovals, fixApprovals)
+		// The item is the newest read, from the hourly check or a scan, and wins.
+		return it.with(Warning, "one approval is enough to merge (found by the latest check)", whyApprovals, fixApprovals)
 	}
 	if in.Pod == nil {
 		return it.with(Unknown, noSettings, "", "")
