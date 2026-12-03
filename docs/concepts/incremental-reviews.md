@@ -21,4 +21,4 @@ A file is carried over, per skill, only when that skill reviewed it last time, t
 - An edit to one file can break another file that didn't change. That goes unnoticed until a full review (`@<bot> review`). The model can read the other file, but nothing sends it there.
 - Teams that amend or rebase get no speed-up yet: those pushes are full reviews.
 
-**Turning it off.** The switch is **Incremental reviews** in a repository's Settings, the default on the admin **Settings** page, or `repositories[].incremental_reviews` in the config ([Config reference](../reference/configuration.md)). With it off, every push is a full review.
+**Turning it off.** The switch is **Incremental reviews** in a repository's Settings, the default on the admin **Global settings** page, or `repositories[].incremental_reviews` in the config ([Config reference](../reference/configuration.md)). With it off, every push is a full review.

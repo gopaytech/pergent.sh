@@ -466,7 +466,7 @@ Wait the `Retry-After` seconds after a `429`, then try again; do not retry at on
 ## How a review runs
 
 - It is a Kubernetes Job, like a merge request's review. Both share `jobs.max_running`, first in, first out. A client's **Max in flight** holds its own reviews back too.
-- It uses the client's skills and model, read when the Job starts. The Job's timeout, memory and Max steps are the defaults on **Admin → Settings**.
+- It uses the client's skills and model, read when the Job starts. The Job's timeout, memory and Max steps are the defaults on **Global settings** in the admin area.
 - The files reach the Job in a Secret of their own, which only its checkout container reads. The watcher tries to delete it the first time it sees the checkout done, and again before it reports a stuck, vanished or finished Job. A delete that fails is logged and not tried again at that step: the Secret then goes with the failure report, or with the Job, an hour after it ends. If the result arrives before a watcher pass sees the checkout done, the Secret stays until the Job is deleted, an hour after it ends. The stored copy is deleted once the Job has started.
 - Nothing is posted to GitLab or GitHub.
 - **Never a multi review.** An API review always runs as one review, on the client's model. Its `usage` is the tokens of that one review.
