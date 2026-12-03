@@ -8,7 +8,7 @@ its own card order, its own card style and its own words, so nobody can see that
 setting at 3 levels. Examples from the pages:
 
 - The top level is called `global`, `default`, `instance` and `Settings`.
-- The token limit is `Monthly token limit` on admin and team, `Monthly token quota` on a repository.
+- The word `default` means 3 different things: a value not set here, the default model, and the top level.
 - Going back to the level above is `Clear`, `Inherit again`, or "save it with no entries".
 - Security scan settings are split: a card that holds only the admin switch, a `Security scan` card
   with the repository limits, and `Security scan models` on every page.
@@ -51,14 +51,14 @@ settings, **the same cards on admin and repository** was picked over one admin c
 
 | Concept | Word |
 |---|---|
-| The top level | **global**. The admin page title becomes **Global settings**. `instance` stays only where it means one GitLab or GitHub instance (its trust mode, its token limit). |
+| The top level | **global**. The admin page title, the sidebar item and the admin home tile become **Global settings**; the URL `/admin/settings` stays. `instance` stays only where it means one GitLab or GitHub instance (its trust mode, its token limit). |
 | Where a value comes from | One badge per **setting**: `set here`, `team <name>`, `global` or `config file`. It replaces `default`, `overridden here`, `from the config file`, `managed by config`, `From config:` and `the config says`. See Badges. |
 | `default` | Only the default model (`Set as default`, the `default` badge in Model list). |
 | Model cards | **Model list** (the models and keys), **Review models**, **Security scan** (with its models inside). |
 | Items of a model card | **models**, never list, entry or chain, also in screen-reader labels. `Make a team list` becomes `Set team models`. |
 | Back to the level above | **Clear** on the team and repository model cards and on the global scan models, with a confirm that names what applies next. The team's Review models get the Clear button they lack. `Inherit again` goes. The global Review models have no Clear: nothing is above them, and an empty list stops reviews. A global value saved over the config file: `Use config file value` per row. The repository's `Reset to defaults` becomes **Clear all settings**, in the same place; the global page has none. |
-| Tokens | **Monthly token limit**, placeholder `no limit`, on every level. `quota` goes. The re-run caps keep their name: they count runs, not tokens. |
-| Steps and time | `Timeout (seconds)` and `Max steps` in Review Job; `Timeout (minutes)`, `Max steps, main agent` and `Max steps, each sub-agent` in Security scan. Stored values do not change. |
+| Tokens | 2 words for 2 things. **Quota** is the monthly budget of a repository or an instance (the config key `monthly_token_quota`): the repository field stays `Monthly token quota`, placeholder `no quota`, help "Empty: only the instance's quota applies." **Limit** is the monthly cap on a model or a team: `Monthly token limit`, placeholder `no limit`. The re-run caps keep their name: they count runs, not tokens. |
+| Steps and time | `Timeout (seconds)` and `Max steps` in Review Job; `Timeout (minutes)`, `Max steps, main agent` and `Max steps, each sub-agent` in Security scan. Each keeps its unit and its stored values. |
 | Empty field help | "Empty: the global value." On the global page: "Empty: the config file value." |
 | Shared card names | **Skills** and **Rule sets** on both admin and repository (not `Default skills`, not `Skills used for this repository`). |
 
@@ -86,8 +86,9 @@ Every text the server sends that the dashboard, a review comment or a commit sta
 people drops "chain": the `usedIn` labels ("global chain" becomes "global review models"), the
 error messages (`msgGlobalChainFull`, `msgChainTooLong`, `msgEmptyRepoChain`, `msgModelInChain`,
 `msgTeamWrite`, the scan `TeamLimitFormat` and the "no model of the chain" failures) and the audit
-details. Paths (`.../chain`), JSON fields, the `source` value `chain`, metric help, logs and Go
-names keep the word. The Go tests that match these texts change with them.
+details. Paths (`.../chain`), JSON fields, the `source` value `chain`, the audit action ID
+`chain_changed`, metric help, logs, Go names and the API reference (`openapi.yaml`,
+`docs/reference/http-routes.md`) keep the word. The Go tests that match these texts change with them.
 
 ## Layout
 
@@ -130,12 +131,13 @@ same setting on the repository page, with the same row name and help:
 **Saving:**
 
 - The repository setting cards (Reviews to Review Job) share the sticky Save / Discard bar, on the
-  global page as on the repository page. `Save defaults` goes.
+  global page as on the repository page, and both pages ask before you leave with unsaved changes
+  (`useUnsavedGuard`). `Save defaults` goes.
 - Each model card keeps its own Save, and its Clear where it has one.
 - The repository Review models Clear resets reviewer 1 only, as today. Its confirm names what
   stays: "Reviewer 1 then uses the team's models. Reviewers 2 to 5 and the judge stay." 
 - The global scan switch saves on click. Turning it off asks first, because it fails the queued
-  scans. The repository scan limits keep their own Save inside the card.
+  scans; turning it on does not ask. The repository scan limits keep their own Save inside the card.
 
 **Adding a model:** on the global and team pages, **Add model** in the Model list header opens the
 form inside the card. The team's separate "Add a model" card goes.
@@ -151,6 +153,7 @@ form inside the card. The team's separate "Add a model" card goes.
 
 ## Docs
 
+The docs drop "chain" from their text; a heading that other pages link to keeps its anchor ID.
 `docs/concepts/dashboard.md` (card names, order and badges), `docs/concepts/security-scan.md` (one
 Security scan card), `docs/concepts/models.md` where it names cards, and an `## Unreleased` note in
 `docs/upgrading.md`: page and card names changed and where each old card went; no API or data
@@ -170,14 +173,19 @@ change.
 - The top level is **global**.
 - The server's texts drop "chain" too (Go strings and their tests change).
 - The repository Review models Clear resets reviewer 1 only; reviewers 2 to 5 and the judge stay.
+- Quota (repository or instance budget) and limit (model or team cap) stay 2 words.
+- Inherited repository values read `global`; no Clear on the global Review models; `Clear all
+  settings` replaces `Reset to defaults`, and the global page has none.
+- The global page gets the sticky Save / Discard bar and the unsaved changes guard.
+- Timeouts keep their units. The team tab stays **Models**.
+- The audit action ID `chain_changed` and the API reference keep "chain"; the docs text drops it.
+- One PR from small reviewed tasks; a minor release only when the owner asks.
 
-## Calls made in the design (check these)
+## Calls made in the design
 
-- Badges per setting, not per card; inherited repository values read `global`.
+- Badges per setting, not per card.
 - `same as review models` stays for the scan fallback.
-- No Clear on the global Review models.
 - Config file models keep a `config file` badge inside a list.
-- `Reset to defaults` becomes `Clear all settings`; the global page has none.
 
 ## Left to the builder
 
