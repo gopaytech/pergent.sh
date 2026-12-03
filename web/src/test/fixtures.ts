@@ -135,7 +135,7 @@ export const overview: OverviewView = {
   setup: null,
 };
 
-// paymentsAttention is acme/payments' setup problem, under its Setup checks.
+// paymentsAttention is acme/payments' setup problem, under its Setup tab.
 export const paymentsAttention: AttentionView = {
   instance: "main",
   project: "acme/payments",

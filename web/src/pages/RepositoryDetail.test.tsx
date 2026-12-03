@@ -125,7 +125,7 @@ describe("RepositoryDetail", () => {
     expect(await screen.findByRole("heading", { name: "acme/payments" })).toBeInTheDocument();
     expect(screen.getByText((_, el) => el?.classList.contains("sub") === true && /GitLab · main · switched on in the dashboard/.test(el.textContent ?? ""))).toBeInTheDocument();
     const tabs = screen.getByRole("tablist");
-    for (const name of ["Reviews", "Settings", "Skills & instructions", "Setup checks (1)"]) {
+    for (const name of ["Reviews", "Settings", "Skills & instructions", "Setup (1)"]) {
       expect(within(tabs).getByRole("tab", { name })).toBeInTheDocument();
     }
     expect(within(tabs).getByRole("tab", { name: "Reviews" })).toHaveAttribute("aria-selected", "true");
@@ -849,9 +849,30 @@ describe("RepositoryDetail", () => {
     expect(await screen.findByText(/hasn't set this repository up yet/)).toBeInTheDocument();
   });
 
-  it("lists the setup checks", async () => {
-    renderAt("/repos/main/acme/payments?tab=setup", base);
+  it("lists the setup checks, above the Scan card", async () => {
+    const readiness = { latest: null, active: null, checklist: null, canScan: true, configRepo: false, followsDefaults: false, applyBase: [], applyBuiltInBase: [] };
+    renderAt("/repos/main/acme/payments?tab=setup", { ...base, "GET /api/repositories/main/acme/payments/readiness": { body: readiness } });
     expect(await screen.findByText(/One approval is enough/)).toBeInTheDocument();
+    const needs = screen.getByRole("region", { name: "Needs attention" });
+    const scan = await screen.findByRole("region", { name: "Scan" });
+    expect(needs.compareDocumentPosition(scan) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("reads the old ?tab=readiness address as the Setup tab", async () => {
+    renderAt("/repos/main/acme/payments?tab=readiness", base);
+    expect(await screen.findByRole("tab", { name: "Setup (1)" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("tells a viewer that a maintainer or an admin can scan, and a maintainer on a paused repository not", async () => {
+    const asViewer = { ...base, "GET /api/repositories/main/acme/payments": { body: repoDetail(repoPayments, "viewer") } };
+    const { unmount } = renderAt("/repos/main/acme/payments?tab=setup", asViewer);
+    const line = await screen.findByText(/Checked again every hour/);
+    expect(line).toHaveTextContent("Checked again every hour, or when the repository is scanned. A maintainer or an admin can scan.");
+    unmount();
+    const paused = { ...base, "GET /api/repositories/main/acme/payments": { body: { ...repoDetail({ ...repoPayments, paused: true }, "maintainer"), attention: payments.attention } } };
+    renderAt("/repos/main/acme/payments?tab=setup", paused);
+    expect(await screen.findByText("Checked again every hour, or when the repository is scanned.")).toBeInTheDocument();
+    expect(screen.queryByText(/A maintainer or an admin can scan/)).not.toBeInTheDocument();
   });
 
   it("shows not found for a repository the user can't see", async () => {
@@ -1524,7 +1545,7 @@ describe("RepositoryDetail: tabs in the address", () => {
     renderAt("/repos/main/acme/payments", base);
     await userEvent.click(await screen.findByRole("tab", { name: "Skills & instructions" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/repos/main/acme/payments?tab=inputs");
-    await userEvent.click(screen.getByRole("tab", { name: "Setup checks (1)" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Setup (1)" }));
     expect(screen.getByTestId("location")).toHaveTextContent("?tab=setup");
   });
 });
@@ -1599,7 +1620,7 @@ describe("RepositoryDetail: the Security tab", () => {
   it("the Security tab comes right after Reviews", async () => {
     renderAt("/repos/main/acme/payments", { ...base, "GET /api/repositories/main/acme/payments": { body: repoDetail(repoPayments, "viewer") } });
     await screen.findByRole("heading", { name: "acme/payments" });
-    expect(names()).toEqual(["Reviews", "Security", "Skill results", "Skills & instructions", "Readiness", "Setup checks (1)"]);
+    expect(names()).toEqual(["Reviews", "Security", "Skill results", "Skills & instructions", "Setup (1)"]);
     cleanup();
     renderAt("/repos/main/acme/payments", { ...base, "GET /api/repositories/main/acme/payments": { body: repoDetail(repoPayments, "maintainer") } });
     await screen.findByRole("heading", { name: "acme/payments" });

@@ -92,7 +92,7 @@ export default function Readiness({ instance, project, paused = false }: { insta
   });
   const [note, setNote] = useState("");
 
-  // What a scan or a save changes elsewhere: the setup checks and the
+  // What a scan or a save changes elsewhere: the Setup tab's needs-attention rows and the
   // repositories' health.
   const refreshAround = useCallback(() => {
     client.invalidateQueries({ queryKey: ["repo", instance] });

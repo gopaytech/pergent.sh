@@ -31,10 +31,10 @@ const headClass = "border-b py-3 [.border-b]:pb-3";
 const rowClass = "flex items-center gap-3 border-b px-4 py-3 text-sm last:border-b-0";
 const muted = "text-muted-foreground border-b px-4 py-3 text-sm last:border-b-0";
 
-type Tab = "reviews" | "security" | "skill-results" | "settings" | "past-dismissals" | "inputs" | "readiness" | "setup";
+type Tab = "reviews" | "security" | "skill-results" | "settings" | "past-dismissals" | "inputs" | "setup";
 
 // RepositoryDetail is one repository: its reviews, skill results, settings and past dismissals
-// (maintainers and admins), resolved skills and instructions, readiness scan, and setup checks. The tab is in the
+// (maintainers and admins), resolved skills and instructions, and setup (what needs attention, then the readiness scan). The tab is in the
 // address (?tab=), so the project path, which has slashes, stays whole.
 export default function RepositoryDetail() {
   const params = useParams();
@@ -59,8 +59,10 @@ export default function RepositoryDetail() {
     ["skill-results", "Skill results"],
   ];
   if (view.role === "admin" || view.role === "maintainer") tabs.push(["settings", "Settings"], ["past-dismissals", "Past dismissals"]);
-  tabs.push(["inputs", "Skills & instructions"], ["readiness", "Readiness"], ["setup", `Setup checks (${view.attention.length})`]);
-  const asked = search.get("tab") as Tab | null;
+  tabs.push(["inputs", "Skills & instructions"], ["setup", `Setup (${view.attention.length})`]);
+  // The old Readiness address still works: it is the Setup tab now.
+  const raw = search.get("tab");
+  const asked = (raw === "readiness" ? "setup" : raw) as Tab | null;
   const tab: Tab = tabs.some(([t]) => t === asked) ? (asked as Tab) : "reviews";
 
   return (
@@ -153,14 +155,16 @@ export default function RepositoryDetail() {
         {/* A viewer has no Settings tab, where the model chain is: it is
             shown here, with what else a review would get. */}
         {tab === "inputs" && view.role === "viewer" && <RepoModelChain instance={repo.instance} project={repo.project} />}
-        {tab === "readiness" && <Readiness instance={repo.instance} project={repo.project} paused={repo.paused} />}
         {tab === "setup" && (
-          <Card role="region" aria-label="Setup checks" className={cardClass}>
-            <CardHeader className={headClass}>
-              <CardTitle>Setup checks</CardTitle>
-            </CardHeader>
-            <AttentionRows items={view.attention} />
-          </Card>
+          <>
+            <Card role="region" aria-label="Needs attention" className={cardClass}>
+              <CardHeader className={headClass}>
+                <CardTitle>Needs attention</CardTitle>
+              </CardHeader>
+              <AttentionRows items={view.attention} viewer={view.role === "viewer"} />
+            </Card>
+            <Readiness instance={repo.instance} project={repo.project} paused={repo.paused} />
+          </>
         )}
       </div>
     </div>
