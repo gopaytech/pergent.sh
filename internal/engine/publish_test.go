@@ -617,8 +617,11 @@ func TestPublishUnusableResult(t *testing.T) {
 			}
 			wantStatus(t, env, head, gitlab.StatusFailed, "pergent couldn't review this MR")
 			wantPublished(t, env, id)
-			if n := len(env.GitLab.Requests(http.MethodGet, mrPath(1))); n != 0 {
-				t.Errorf("looked up the MR %d times for an unusable result, want 0", n)
+			// The MR is read only to find the pipeline each status goes to,
+			// never for the approval check an unusable result must not reach.
+			statuses := len(env.GitLab.Requests(http.MethodPost, statusPath(head)))
+			if n := len(env.GitLab.Requests(http.MethodGet, mrPath(1))); n != statuses {
+				t.Errorf("looked up the MR %d times for an unusable result, want %d (one per status)", n, statuses)
 			}
 			wantNoApproval(t, env, 1)
 		})
