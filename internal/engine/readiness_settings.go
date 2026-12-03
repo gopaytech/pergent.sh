@@ -97,7 +97,7 @@ func (e *Engine) scanSettings(ctx context.Context, instance, project string) (sc
 	plat, ok := e.Platforms.Get(instance)
 	switch {
 	case ok && plat.isGitHub() && plat.GitHub != nil && plat.GitHub.App != nil:
-		return e.scanGitHubSettings(ctx, instance, plat.GitHub.App, p)
+		return e.scanGitHubSettings(ctx, instance, plat.GitHub.App, plat.GitHub.Approve, p)
 	case ok && !plat.isGitHub() && plat.GitLab != nil:
 		return e.scanGitLabSettings(ctx, plat.GitLab, p)
 	}
@@ -179,8 +179,11 @@ func developersPush(r gitlab.ProtectedBranch) bool {
 
 // scanGitHubSettings is scanSettings on GitHub, read through the review App's
 // installation (Contents and Metadata read). Classic branch protection rows
-// need the optional Administration: Read; without it they say so.
-func (e *Engine) scanGitHubSettings(ctx context.Context, instance string, app *github.App, p store.Project) (scanTarget, error) {
+// need the optional Administration: Read; without it they say so. approve,
+// when not nil, is asked again whether the approve side reaches the
+// repository, as the hourly sync does; nil means there is no approve side.
+func (e *Engine) scanGitHubSettings(ctx context.Context, instance string, app *github.App, approve ApproveReach,
+	p store.Project) (scanTarget, error) {
 	log := e.log().With("instance", p.Instance, "project", p.Path, "project_id", p.ProjectID)
 	t := scanTarget{RepoURL: p.HTTPURLToRepo, GitUser: gitHubCloneUser,
 		Pod: readiness.PodResult{Version: podResultVersion}}
@@ -196,14 +199,28 @@ func (e *Engine) scanGitHubSettings(ctx context.Context, instance string, app *g
 		return t, err
 	}
 	t.Branch, t.Commit = defaultBranch, branch.Commit
+	t.ProjectID = p.ProjectID
 
 	types, rulesErr := c.BranchRuleTypes(ctx, owner, name, t.Branch)
 	if rulesErr != nil {
 		log.Info("readiness scan: couldn't read the branch's rules", "error", e.redact(rulesErr.Error()))
 	}
 
+	// A fresh answer replaces the stored one, so the report and the items
+	// agree. When the check fails, the stored answer stays for the report.
+	available := p.ApproveAvailable
+	if approve != nil {
+		reach, err := approve.CanReach(ctx, owner, name)
+		if err != nil {
+			log.Info("readiness scan: couldn't check whether the approve side reaches the repository",
+				"error", e.redact(err.Error()))
+		} else {
+			t.Reach, available = &reach, reach
+		}
+	}
+
 	switch {
-	case !p.ApproveAvailable:
+	case !available:
 		// Nothing is approved here, so the count isn't what decides.
 		t.Pod.Approvals = unknownItem(e.approverUnreachableNote(instance))
 	default:
@@ -215,14 +232,19 @@ func (e *Engine) scanGitHubSettings(ctx context.Context, instance string, app *g
 			// No ruleset requires reviews and the branch has no classic
 			// protection: none is needed, which is known.
 			t.Pod.Approvals = approvalsItem(0)
-			err = nil
+			n, err = 0, nil
 		case errors.Is(err, errClassicProtection):
 			t.Pod.Approvals = unknownItem(cantReadGitHubClassic)
 		default:
 			t.Pod.Approvals = unknownItem(cantReadGitHubRules)
 		}
-		if err != nil {
+		switch {
+		case err != nil:
 			log.Info("readiness scan: couldn't read the approvals needed", "error", e.redact(err.Error()))
+		case t.Reach != nil && *t.Reach:
+			// The items change only with a fresh answer that the approve
+			// side reaches the repository.
+			t.ApprovalsRead, t.Approvals = true, n
 		}
 	}
 

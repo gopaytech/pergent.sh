@@ -225,12 +225,21 @@ func TestSettingsGitHub(t *testing.T) {
 	if p.Approvals.State != readiness.Passed || p.Approvals.Count != 2 {
 		t.Errorf("approvals = %+v; want passed, 2", p.Approvals)
 	}
+	if target.Reach == nil || !*target.Reach || !target.ApprovalsRead || target.Approvals != 2 || target.ProjectID != ghRepoID {
+		t.Errorf("target = reach %v, read %v, %d, project %d; want a fresh reach, 2 read, project %d",
+			target.Reach, target.ApprovalsRead, target.Approvals, target.ProjectID, ghRepoID)
+	}
 	checkItem(t, "protected", p.Protected, readiness.Passed, "main is protected")
 	checkItem(t, "required checks", p.RequiredChecks, readiness.Passed, "a ruleset requires status checks")
 	for _, r := range gh.Writes() {
 		t.Errorf("the scan wrote to GitHub: %s %s", r.Method, r.Path)
 	}
 	for _, r := range gh.Requests(http.MethodGet, "") {
+		// The approve App's own installation lookup is the reach check, made
+		// with its JWT; every read of the repository is the review App's.
+		if r.App == ghApproveApp && r.Path == ghRepoAPI+"/installation" {
+			continue
+		}
 		if r.Token != ghReviewToken {
 			t.Errorf("%s read with %q; want the review installation's token", r.Path, r.Token)
 		}
@@ -535,6 +544,10 @@ func TestSettingsRefusedIsUnknown(t *testing.T) {
 			checkItem(t, "approvals", target.Pod.Approvals, tc.state, tc.reason)
 			if target.Pod.Approvals.Count != tc.count {
 				t.Errorf("approvals count = %d; want %d", target.Pod.Approvals.Count, tc.count)
+			}
+			// The report comes from the fresh reach answer.
+			if target.Reach == nil || *target.Reach != tc.available || target.ApprovalsRead != tc.available {
+				t.Errorf("target = reach %v, read %v; want both %v", target.Reach, target.ApprovalsRead, tc.available)
 			}
 			checkItem(t, "protected", target.Pod.Protected, readiness.Passed, "main is protected")
 		})
