@@ -240,7 +240,7 @@ A scan's tokens count like a review's: in the [Usage](usage.md) pages (skill `se
 
 ## Security scan models
 
-A scan can use many tokens, so it can run on cheaper models than reviews. The card **Security scan models** holds these lists. It is on the admin **Settings** page, on the **Models** tab of a team and on the **Settings** tab of a repository, always right after **Review models**. The words under the title are: `Tried in order. If one fails or hits its limit, the next one is used. A scan uses only the first usable one.`
+A scan can use many tokens, so it can run on cheaper models than reviews. The **Security scan** card holds these models. It is on the admin **Global settings** page, on the **Models** tab of a team and on the **Settings** tab of a repository, always right after **Review models**. The words under the title are: `Tried in order. If one fails or hits its limit, the next one is used. A scan uses only the first usable one.` On the global page the card also has the switch ([The switch for all scans](#the-switch-for-all-scans)). On the repository page it also has the scan limits ([Settings](#settings)).
 
 **The order a scan uses.** A scan takes the first of these that has entries:
 
@@ -251,13 +251,13 @@ A scan can use many tokens, so it can run on cheaper models than reviews. The ca
 
 A list with entries wins, even when no entry in it can run. The scan then fails and does not try the next level. The failure message names the list ([Why a scan ends partial or failed](#why-a-scan-ends-partial-or-failed)). Step 4 is why an upgrade changes nothing: until someone saves scan models, scans use the review models, as before.
 
-**What the card shows.** Folded, it shows the model names in order, joined by ` → `, or `No models`. A badge says where the list in effect comes from:
+**What the card shows.** Folded, it shows the model names in order, joined by ` → `, or `No models`. On the global page it starts with `On` or `Off`, such as `On · qwen3.5`. A badge says where the list in effect comes from:
 
 | Badge | Meaning |
 | --- | --- |
-| `overridden here` | The repository has its own scan models. |
+| `set here` | This level has its own scan models. |
 | `team <name>` | The list is the owner team's. |
-| `default` | The list is the admin's. |
+| `global` | The list is the admin's. |
 | `same as review models` | No level has scan models, so the review models are used. |
 
 A level with no list of its own shows the list it uses. **Edit** on such a level starts from the list shown, as it does on the **Review models** card.
@@ -270,7 +270,7 @@ A level with no list of its own shows the list it uses. **Edit** on such a level
 | Team | The maintainers of the team, and admins | The team's own models, and the global models that teams may use. |
 | Repository | The maintainers of the owner team, and admins | The same as for the review models of the repository. |
 
-Everyone who can see the level can read its list. To clear a list, press **Clear** at any of the 3 levels. The level then uses the next step of the order. Scan models are set only on the dashboard. The Helm config has no `llm:` entry for them.
+Everyone who can see the level can read its list. To clear a list, press **Clear** at any of the 3 levels. A confirm says what applies next: `Scans then use the next level, or the review models.` The level then uses the next step of the order. Scan models are set only on the dashboard. The Helm config has no `llm:` entry for them.
 
 ## Cancel
 
@@ -278,13 +278,13 @@ A maintainer or an admin can press **Cancel** on the tab for a queued or running
 
 ## Settings
 
-A **Security scan** card on the repository's **Settings** tab. Only maintainers and admins see that tab. A paused repository shows the values and no **Save**. The models of a scan are in the separate **Security scan models** card ([Security scan models](#security-scan-models)).
+The **Security scan** card on the repository's **Settings** tab holds the scan models first ([Security scan models](#security-scan-models)), then these settings. Only maintainers and admins see that tab. A paused repository shows the values and no **Save**. The settings have their own **Save** inside the card.
 
 | Setting | Default | Range |
 | --- | --- | --- |
 | Max steps, main agent | 600 | 5 to 1000 |
 | Max steps, each sub-agent | 100 | 5 to 300 |
-| Scan timeout | 3 hours | 10 minutes to 6 hours |
+| Timeout (minutes) | 3 hours | 10 minutes to 6 hours |
 | Use security findings in reviews | Off | On or off |
 
 An admin's **Remove** of the repository drops these settings and its own scan models, so a repository added again starts from the defaults. Its scans and findings stay.
@@ -293,7 +293,7 @@ Instance level: `security.max_running` (default 1, up to 20) keeps scans from ta
 
 ## The switch for all scans
 
-An admin can turn security scans off for every repository. The **Security scans** card is on the admin **Settings** page. Scans are on until an admin turns them off, so an upgrade keeps them on.
+An admin can turn security scans off for every repository. The switch is the row **Allow scans** at the top of the **Security scan** card on the admin **Global settings** page. It saves when you click it. Turning it off asks first, because it fails the queued scans. Turning it on does not ask. Scans are on until an admin turns them off, so an upgrade keeps them on.
 
 While the switch is off:
 
