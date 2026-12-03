@@ -105,7 +105,7 @@ function CommentFooter({ v }: { v: CommentFooterView }) {
     save.mutate(text.trim());
   };
   return (
-    <FoldCard label="Comment footer" title="Comment footer" summary={v.note === "" ? "The default text" : v.note}>
+    <FoldCard label="Comment footer" title="Comment footer" summary={v.note === "" ? "The built-in text" : v.note}>
       <form aria-label="Comment footer" onSubmit={submit}>
         <div className="grid gap-2 p-4">
           <Label htmlFor="comment-footer-note">Text</Label>
@@ -120,7 +120,7 @@ function CommentFooter({ v }: { v: CommentFooterView }) {
           />
           <div className={hint}>
             One line at the bottom of every review comment, from the next comment on. Markdown links work. An @ shows as plain text and
-            notifies nobody. Empty uses the default.
+            notifies nobody. Empty uses the built-in text.
           </div>
           {save.isError && <ErrorBox error={save.error} />}
         </div>

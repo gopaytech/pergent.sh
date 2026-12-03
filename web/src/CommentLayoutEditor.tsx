@@ -55,7 +55,7 @@ export default function CommentLayoutEditor({
   }
   const reset = (
     <Button type="button" variant="outline" size="sm" disabled={disabled || value === null} onClick={() => onChange(null)}>
-      Reset to default
+      Use the built-in layout
     </Button>
   );
   const entries = parse(list);

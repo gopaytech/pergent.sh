@@ -588,7 +588,7 @@ describe("AdminSettings repository settings", () => {
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ commentLayout: null });
   });
 
-  it("shows a saved layout as set here, and sends null for Reset to default", async () => {
+  it("shows a saved layout as set here, and sends null for Use the built-in layout", async () => {
     const fake = fakeApi({
       ...routes(),
       "GET /api/admin/defaults": {
@@ -607,7 +607,7 @@ describe("AdminSettings repository settings", () => {
       "Checks state",
       "Files state",
     ]);
-    await userEvent.click(within(card).getByRole("button", { name: "Reset to default" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Use the built-in layout" }));
     await save();
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ commentLayout: null });
   });
@@ -1654,7 +1654,7 @@ describe("AdminSettings folding", () => {
     expect(title(/^Review Job/)).toHaveTextContent("timeout 600s · 40 steps");
     expect(title(/^Comment footer/)).toHaveAttribute("aria-expanded", "false");
     expect(title(/^Model list/)).toHaveAttribute("aria-expanded", "false");
-    expect(title(/^Comment footer/)).toHaveTextContent("The default text");
+    expect(title(/^Comment footer/)).toHaveTextContent("The built-in text");
     expect(title(/^Model list/)).toHaveTextContent("2 models · default Claude Sonnet");
     expect(await screen.findByRole("button", { name: /^Review models/ })).toHaveTextContent("Claude Sonnet");
     // A folded card's fields are out of reach until it is opened.

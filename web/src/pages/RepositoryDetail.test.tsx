@@ -485,7 +485,7 @@ describe("RepositoryDetail", () => {
     expect(fake.find("PUT", "/api/repositories/main/acme/payments/settings")[0].body).toEqual({ quietReviews: true });
   });
 
-  it("sends null for the layout once Reset to default is pressed on a repository that sets one", async () => {
+  it("sends null for the layout once Use the built-in layout is pressed on a repository that sets one", async () => {
     const own = repoDetail(repoPayments);
     own.settings.commentLayout = { value: ["findings:open", "files:open"], overridden: true };
     const fake = fakeApi({
@@ -496,7 +496,7 @@ describe("RepositoryDetail", () => {
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const section = await screen.findByRole("region", { name: "Comment layout" });
     expect(within(section).getAllByRole("listitem")).toHaveLength(5);
-    await userEvent.click(within(section).getByRole("button", { name: "Reset to default" }));
+    await userEvent.click(within(section).getByRole("button", { name: "Use the built-in layout" }));
     expect(within(section).getByText(/Will follow the default layout once you save/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", "/api/repositories/main/acme/payments/settings")[0].body).toEqual({ commentLayout: null });

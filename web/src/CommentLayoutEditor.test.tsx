@@ -91,10 +91,10 @@ describe("CommentLayoutEditor", () => {
     expect(onChange).toHaveBeenLastCalledWith(["summary:open", "findings:open", "dismissed:collapsed", "checks:open", "files:collapsed"]);
   });
 
-  it("calls onChange(null) from Reset to default", async () => {
+  it("calls onChange(null) from Use the built-in layout", async () => {
     const onChange = vi.fn();
     render(<CommentLayoutEditor value={["findings:open"]} onChange={onChange} />);
-    await userEvent.click(screen.getByRole("button", { name: "Reset to default" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use the built-in layout" }));
     expect(onChange).toHaveBeenCalledWith(null);
   });
 
@@ -102,7 +102,7 @@ describe("CommentLayoutEditor", () => {
     const onChange = vi.fn();
     render(<CommentLayoutEditor value={null} defaults={layout} onChange={onChange} />);
     expect(rowNames()).toEqual(["Summary", "Findings", "Dismissed", "Checks", "Files"]);
-    expect(screen.getByRole("button", { name: "Reset to default" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Use the built-in layout" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Move Files up" }));
     expect(onChange).toHaveBeenCalledWith(["summary:open", "findings:collapsed", "dismissed:collapsed", "files:collapsed", "checks:open"]);
   });
@@ -118,6 +118,6 @@ describe("CommentLayoutEditor", () => {
     expect(screen.getByRole("checkbox", { name: "Show Summary" })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "Checks state" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Move Checks up" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Reset to default" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Use the built-in layout" })).toBeDisabled();
   });
 });
