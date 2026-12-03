@@ -2,13 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 import { api, paths, type ChainEntryView, type ChainRef, type ChainView, type TeamModelsView, type TeamModelView } from "../api";
 import ChainEditor from "../ChainEditor";
+import { FoldCard, countText, openFoldOf } from "../Fold";
 import SecurityScanCard from "../SecurityScanCard";
-import { modelHelp } from "../modelSummary";
+import SourceBadge from "../SourceBadge";
+import { chainSource, modelHelp, modelNames } from "../modelSummary";
 import { useWrite } from "../layout/write";
 import MarkBanner, { markText } from "../MarkBanner";
 import { AddModelForm, EditModelForm, windowText } from "../ModelForms";
@@ -33,27 +34,58 @@ export default function TeamModelsTab({ team }: { team: number }) {
   const v = models.data;
   return (
     <>
-      <Card role="region" aria-label="Model list" className="gap-0 py-0">
-        <CardHeader className="border-b py-4">
-          <CardTitle>Model list</CardTitle>
-          <CardDescription>
-            The team's own models and keys. They run only for repositories this team owns, and only where review models or security scan models name them.
-          </CardDescription>
-        </CardHeader>
-        <MarkBanner entries={v.models} />
-        {v.models.length === 0 && <div className="text-muted-foreground px-4 py-3 text-sm">No models yet.</div>}
-        {v.models.map((m) => (
-          <TeamModelRow key={m.id} team={team} m={m} canEdit={v.canEdit} windowOff={v.windowOff} />
-        ))}
-      </Card>
+      <ModelList team={team} v={v} />
       <TeamChain team={team} />
       <SecurityScanCard
         path={paths.apiTeamSecurityChain(team)}
         queryKey={["team-security-chain", team]}
         invalidate={[["team-security-chain", team], ["team-models", team], ["security-chain"], ["admin-security-chain"], ["security"]]}
       />
-      {v.canEdit && <AddTeamModel team={team} windowOff={v.windowOff} />}
     </>
+  );
+}
+
+// ModelList is the team's Model list: its models, and for a maintainer the
+// Add model button in the card's title, which opens the form inside the card.
+function ModelList({ team, v }: { team: number; v: TeamModelsView }) {
+  const [adding, setAdding] = useState(false);
+  const changed = useTeamChanged(team);
+  return (
+    <FoldCard
+      label="Model list"
+      title="Model list"
+      summary={countText(v.models.length, "model")}
+      defaultOpen
+      actions={
+        v.canEdit &&
+        !adding && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={(e) => {
+              // The form opens inside the card: a folded card opens first.
+              openFoldOf(e.currentTarget);
+              setAdding(true);
+            }}
+          >
+            Add model
+          </Button>
+        )
+      }
+    >
+      <div className={cn(pad, "text-muted-foreground text-sm")}>
+        The team's own models and keys. They run only for repositories this team owns, and only where review models or security scan models name them.
+      </div>
+      <MarkBanner entries={v.models} />
+      {v.models.length === 0 && <div className="text-muted-foreground px-4 py-3 text-sm">No models yet.</div>}
+      {v.models.map((m) => (
+        <TeamModelRow key={m.id} team={team} m={m} canEdit={v.canEdit} windowOff={v.windowOff} />
+      ))}
+      {v.canEdit && adding && (
+        <AddModelForm<TeamModelView> path={paths.apiTeamModels(team)} windowOff={v.windowOff} onCancel={() => setAdding(false)} onAdded={changed} />
+      )}
+    </FoldCard>
   );
 }
 
@@ -71,11 +103,6 @@ function useTeamChanged(team: number) {
     client.invalidateQueries({ queryKey: ["team-security-chain"] });
     client.invalidateQueries({ queryKey: ["admin-security-chain"] });
   };
-}
-
-function AddTeamModel({ team, windowOff }: { team: number; windowOff: string }) {
-  const changed = useTeamChanged(team);
-  return <AddModelForm<TeamModelView> path={paths.apiTeamModels(team)} windowOff={windowOff} onAdded={changed} />;
 }
 
 function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamModelView; canEdit: boolean; windowOff: string }) {
@@ -178,13 +205,19 @@ function TeamChain({ team }: { team: number }) {
   });
   const own = chain.data?.source === "team";
   return (
-    <Card role="region" aria-label="Review models" className="gap-0 py-0">
-      <CardHeader className="border-b py-4">
-        <CardTitle>Review models</CardTitle>
-        <CardDescription>
-          {modelHelp} They are used for the repositories this team owns, unless a repository has its own.
-        </CardDescription>
-      </CardHeader>
+    <FoldCard
+      label="Review models"
+      title="Review models"
+      summary={modelNames(chain.data)}
+    >
+      <div className={cn(pad, "text-muted-foreground text-sm")}>
+        {modelHelp} They are used for the repositories this team owns, unless a repository has its own.
+      </div>
+      {chain.isSuccess && (
+        <div className={cn(pad, "pt-0")}>
+          <SourceBadge source={chainSource(chain.data)} />
+        </div>
+      )}
       {chain.isPending && <Loading />}
       {chain.isError && (
         <div className={pad}>
@@ -279,6 +312,6 @@ function TeamChain({ team }: { team: number }) {
           <ErrorBox error={clear.error} />
         </div>
       )}
-    </Card>
+    </FoldCard>
   );
 }
