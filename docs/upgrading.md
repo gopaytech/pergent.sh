@@ -10,7 +10,7 @@
 - **Reset to defaults is now Clear all settings,** in the same place on the repository page. The global page has none.
 - **Inherit again is now Clear,** on the team's and the repository's **Review models**. A confirm says what applies next. The team's **Review models** have a **Clear** now too.
 - **Chain is gone from the pages and the messages.** The lists are **Review models** and **Security scan** models. **Make a team list** is **Set team models**. The word **default** now means only the default model. A team's **Add a model** card is now **Add model** in its **Model list**.
-- **Server messages changed,** for example `No review model has room this month.` A script that matches the old text must change. The audit action `chain_changed` and the API names keep the word.
+- **Server messages changed,** for example `the global review models hold 5 models and this model is not one of them: remove one first`. A script that matches the old text must change. The audit action `chain_changed` and the API names keep the word.
 
 No API shape or data change. Rolling back is safe.
 

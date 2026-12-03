@@ -43,10 +43,10 @@ Rules behind the table:
 | Instance owner | When a team owns the whole instance, only its maintainers onboard. The repository gets no owner tick of its own and inherits the instance owner. A maintainer of another team gets 403 `owned by <team>`. The release route does not clear an instance-level owner (409 for an admin, 403 for a maintainer): an admin clears it on the team page (`PUT /api/teams/{id}`). |
 | Taken repository | A claim of a repository that has an owner at either level is 409 `<repository> already has owner <team>`. This includes a claim by the team that owns it. A claim never overrides an instance owner. |
 | Config-file repository | Pause, resume and remove are 409: the config file manages it. Release is 409 too. An admin may claim it, a maintainer may not (409). |
-| Remove | Deletes the repository's row, its own chains and every team entry for its path, the owner tick included. Entries that cover the whole instance stay. After a remove, any maintainer may onboard it again. |
+| Remove | Deletes the repository's row, its own review models and every team entry for its path, the owner tick included. Entries that cover the whole instance stay. After a remove, any maintainer may onboard it again. |
 | Remove confirmation | Lists the teams with their own entry for the repository, which lose it. A team that covers the whole instance keeps access and is not listed. |
 | Onboard by an admin | As before: it resumes a paused repository. |
-| Picker | A maintainer sees the state and the owner team's name, as `owned by <team>`. Reviews, chains, members and usage stay hidden. |
+| Picker | A maintainer sees the state and the owner team's name, as `owned by <team>`. Reviews, review models, members and usage stay hidden. |
 | Count | No limit on repositories per team. The team's token limit is the guard. |
 
 Every one of these writes an [audit](dashboard.md#audit-log) entry: `repository_on`, `repository_paused`, `repository_resumed`, `repository_removed`, `repository_claimed`, `repository_released` (detail: the team name), and the owner changes (`owner_set`, `owner_cleared`). The switch is audited as `instance_updated` with `teams_may_onboard=on` or `off`.
@@ -58,11 +58,11 @@ Every one of these writes an [audit](dashboard.md#audit-log) entry: `repository_
 | Read reviews, runs, findings, files, logs and settings of the repositories a team covers (`GET /api/reviews`, `GET /api/runs/{id}`, `GET /api/repositories/{instance}/{project}`) | yes, all | yes | yes | no |
 | Re-run a review, dismiss a finding, restore it (`POST /api/reviews/{instance}/{project}/{number}/rerun`, `.../dismiss`, `.../restore`) | yes | yes | no, 403 | no |
 | Change settings and reset them (`PUT /api/repositories/{instance}/{project}/settings`, `POST .../settings/reset`) | yes | yes, except the re-run caps, the two status settings, linked repositories and the token quota. A reset leaves those | no, 403 | no |
-| Save a repository's model chain (`PUT /api/repositories/{instance}/{project}/chain`, `POST .../chain/reset`) | yes | maintainer of the owner team | no | no |
+| Save a repository's review models (`PUT /api/repositories/{instance}/{project}/chain`, `POST .../chain/reset`) | yes | maintainer of the owner team | no | no |
 | Save a repository's Reviewers card (`PUT /api/repositories/{instance}/{project}/reviewers`) | yes | maintainer of the owner team | no | no |
 | Turn the code graph on or off (`PUT /api/repositories/{instance}/{project}/graph`), scan now (`POST .../readiness/scan`) | yes | yes | no, 403 | no |
 | Set the teams that list a repository (`PUT /api/repositories/{instance}/{project}/teams`) | yes | no, 404 | no, 404 | no |
-| Change a team's models, keys, chain and marks (`/api/teams/{id}/models`, `/api/teams/{id}/chain`) | yes | maintainer of that team | no, 403 | no |
+| Change a team's models, keys, review models and marks (`/api/teams/{id}/models`, `/api/teams/{id}/chain`) | yes | maintainer of that team | no, 403 | no |
 | Read the skill library and rule sets (`GET /api/skills`, `GET /api/rule-sets`) | yes | yes | yes | no |
 
 ## Admin only
@@ -75,7 +75,7 @@ A maintainer gets 404 on all of these.
 | Repositories to add to a team | `GET /api/teams/{id}/repository-choices` |
 | Users and local admins | `GET /api/users`, `DELETE /api/users/{id}`, `POST /api/admin/users`, `PUT /api/admin/users/{id}/role`, `POST /api/admin/accounts` |
 | Instances and secrets | `/api/admin/instances`, `/api/admin/instances/{name}`, `.../trusted-authors`, `.../teams-onboard`, `.../token-quota`, `.../repositories` |
-| Global models and the global chain | `/api/admin/models`, `/api/admin/chain` |
+| Global models and the global review models | `/api/admin/models`, `/api/admin/chain` |
 | Defaults and settings | `/api/admin/defaults`, `/api/admin/settings`, `/api/admin/comment-footer` |
 | Skill library and rule sets: write, install, copy, delete | `/api/admin/skills`, `/api/admin/skill-fetches`, `/api/admin/rule-sets` |
 | Sign-in | `/api/admin/sign-in` |

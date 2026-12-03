@@ -87,6 +87,6 @@ There's one row per skill per review, oldest first:
 
 - **Switched-off repositories** keep their usage, marked "switched off". They have no page of their own, but their row links to a CSV.
 - **The review page** still shows a review's own tokens to anyone who can see that review. A `review failed` re-run shows only the skills it ran.
-- **Backup models.** A review attempt dropped for the next entry of its [model chain](models.md#attempts) keeps its tokens here, on the entry that used them. On these pages each attempt counts as a review of its own.
+- **Backup models.** A review attempt dropped for the next entry of its [review models](models.md#attempts) keeps its tokens here, on the entry that used them. On these pages each attempt counts as a review of its own.
 - **Global and team keys.** `GET /api/admin/usage` gives each repository's tokens (all 5 parts) on global keys as `globalTokens` and on teams' own keys as `teamTokens`, and a repository's usage route gives the same two. The instance's [token quota](token-quota.md) counts `globalTokens` only. The API clients have no split: their reviews always run on global keys.
 - **Usage is never pruned.**
