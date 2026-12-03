@@ -713,7 +713,7 @@ type DetectedSkillView struct {
 }
 
 // ReadinessView is GET /api/repositories/{instance}/{project...}/readiness:
-// the Readiness tab, for anyone who can see the repository. Checklist is
+// the Setup tab, for anyone who can see the repository. Checklist is
 // built now from the latest finished scan's stored results and the skills
 // turned on now; it is null until a scan has finished. An item's state is
 // "passed", "warning", "missing" or "unknown" (couldn't check: never shown

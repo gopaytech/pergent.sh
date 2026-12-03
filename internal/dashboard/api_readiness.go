@@ -39,7 +39,7 @@ func msgScanTooSoon(wait int) string {
 
 // --- GET /api/repositories/{instance}/{project...}/readiness ---
 
-// repositoryReadiness serves repo's Readiness tab: its scans and the
+// repositoryReadiness serves repo's Setup tab: its scans and the
 // checklist built now from the latest finished one. Nothing here asks the
 // platform or the cluster.
 func (d *Dashboard) repositoryReadiness(w http.ResponseWriter, r *http.Request, se Session, repo settings.Effective) {

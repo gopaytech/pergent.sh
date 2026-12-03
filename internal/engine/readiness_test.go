@@ -657,7 +657,7 @@ func TestScanAttention(t *testing.T) {
 			t.Errorf("item %s = %q; want %q", kind, got[kind], msg)
 		}
 	}
-	if noSkillCoverageNote != "No skill this repository uses matches its files, so its reviews check nothing useful. The Readiness tab suggests skills that fit." ||
+	if noSkillCoverageNote != "No skill this repository uses matches its files, so its reviews check nothing useful. The Setup tab suggests skills that fit." ||
 		noProjectContextNote != "The repository has no AGENTS.md, CLAUDE.md or README, so reviews don't know what the project is. Add one." {
 		t.Error("the notes changed")
 	}
