@@ -1,6 +1,9 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.33.0
+
+- **No migration and no config change.** Rolling back to 0.32.0 is safe.
+- **The default Job images do not change:** `jobs.image` is still `ghcr.io/gopaytech/pergent:v0.15.0` and `jobs.security_image` is still `ghcr.io/gopaytech/pergent-security:v0.15.0`.
 
 **The settings pages use the same cards and words.** See [Dashboard](concepts/dashboard.md). The admin, team and repository pages now show the same card for the same setting, with the same name, in the same order. One badge on each setting says where its value comes from: `set here`, `team <name>`, `global` or `config file`. The top level is now called **global**. Every card folds, and the first one starts open.
 
@@ -15,6 +18,8 @@
 No API shape or data change. Rolling back is safe.
 
 **On GitLab, the `pergent` commit status now goes to the merge request's pipeline.** Before, GitLab put it on the newest pipeline of the commit. A project that runs a merge request pipeline and a branch pipeline on the same commit got the first status (`running`) on the merge request pipeline and every later one on the branch pipeline, so the merge request showed `pergent` as running forever. Now every status of a review goes to the merge request's head pipeline when it runs on the reviewed commit in the same project. Otherwise (no pipeline yet, a merged results pipeline, a fork's pipeline) GitLab picks as before. Each status costs one more read of the merge request. No migration, and no config change.
+
+**One Setup tab, and a scan checks the approval rules again.** See [Readiness scan](concepts/dashboard.md#readiness-scan). A scan now raises or clears "one approval is enough to merge" (and, on GitHub, whether the approve side reaches the repository) as soon as it reads them, so a fix shows after **Scan now** and not after the next hourly sync.
 
 - The **Readiness** and **Setup checks** tabs are now one **Setup** tab; old links still work.
 - Some GitHub repositories may now show "one approval is enough to merge" in Needs attention, because their default branch has no protection and no ruleset. This was always true; the hourly sync now sees it.
