@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { ChainEntryView, ChainView } from "./api";
-import { modelNames, sourceBadge } from "./modelSummary";
+import { chainSource, modelNames } from "./modelSummary";
 
 const entry = (name: string) => ({ name }) as ChainEntryView;
-const view = (source: ChainView["source"], names: string[] = [], team = ""): ChainView => ({
-  scope: "repo",
+const view = (source: ChainView["source"], names: string[] = [], team = "", scope: ChainView["scope"] = "repo"): ChainView => ({
+  scope,
   source,
   team,
   readOnly: false,
@@ -26,11 +26,20 @@ describe("modelNames", () => {
   });
 });
 
-describe("sourceBadge", () => {
-  it("names each source", () => {
-    expect(sourceBadge(view("repository"))).toBe("overridden here");
-    expect(sourceBadge(view("team", [], "Payments"))).toBe("team Payments");
-    expect(sourceBadge(view("global"))).toBe("default");
-    expect(sourceBadge(view("chain"))).toBe("same as review models");
+describe("chainSource", () => {
+  it("is set here for the list of the level that shows it", () => {
+    expect(chainSource(view("repository"))).toBe("here");
+    expect(chainSource(view("team", [], "Payments", "team"))).toBe("here");
+    expect(chainSource(view("global", [], "", "global"))).toBe("here");
+  });
+  it("names the level a list comes from when it is not this one", () => {
+    expect(chainSource(view("team", [], "Payments"))).toEqual({ team: "Payments" });
+    expect(chainSource(view("global"))).toBe("global");
+    expect(chainSource(view("global", [], "", "team"))).toBe("global");
+  });
+  it("is the review models for a scan list with none of its own", () => {
+    expect(chainSource(view("chain"))).toBe("review");
+    expect(chainSource(view("chain", [], "", "team"))).toBe("review");
+    expect(chainSource(view("chain", [], "", "global"))).toBe("review");
   });
 });

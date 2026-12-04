@@ -64,7 +64,19 @@ describe("ReviewersCard", () => {
     expect(await card()).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used.");
   });
 
-  it("shows reviewer 1 as the chain in effect, and no judge and no cost with 1 reviewer", async () => {
+  it("lists are labelled by what they hold", async () => {
+    fakeApi(routes(two));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    const box = await card();
+    expect(await within(box).findByRole("list", { name: "Reviewer 1 models" })).toBeInTheDocument();
+    expect(await within(box).findByRole("list", { name: "Reviewer 2 models" })).toBeInTheDocument();
+    expect(within(box).getByRole("list", { name: "Judge models" })).toBeInTheDocument();
+    const labels = [...box.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label") ?? "");
+    expect(labels.filter((l) => /chain/i.test(l))).toEqual([]);
+    expect(box).not.toHaveTextContent(/\bchain\b/i);
+  });
+
+  it("shows reviewer 1 as the models in effect, and no judge and no cost with 1 reviewer", async () => {
     fakeApi(routes());
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
@@ -80,7 +92,7 @@ describe("ReviewersCard", () => {
     const box = await card();
     await userEvent.click(await within(box).findByRole("button", { name: "Add a reviewer" }));
     const r2 = await group(box, "Reviewer 2");
-    await userEvent.selectOptions(within(r2).getByRole("combobox", { name: "Entry to add" }), `global:${entryOpus.id}`);
+    await userEvent.selectOptions(within(r2).getByRole("combobox", { name: "Choose a model to add" }), `global:${entryOpus.id}`);
     await userEvent.click(within(r2).getByRole("button", { name: "Add" }));
     await userEvent.click(within(r2).getByRole("button", { name: "Save" }));
     const [put] = fake.find("PUT", reviewersPath);
@@ -98,7 +110,7 @@ describe("ReviewersCard", () => {
     const box = await card();
     await userEvent.click(await within(box).findByRole("button", { name: "Add a reviewer" }));
     const r3 = await group(box, "Reviewer 3");
-    await userEvent.selectOptions(within(r3).getByRole("combobox", { name: "Entry to add" }), `global:${entrySonnet.id}`);
+    await userEvent.selectOptions(within(r3).getByRole("combobox", { name: "Choose a model to add" }), `global:${entrySonnet.id}`);
     await userEvent.click(within(r3).getByRole("button", { name: "Add" }));
     await userEvent.click(within(r3).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", reviewersPath)[0].body).toEqual({ reviewers: [[ref(entryOpus)], [ref(entrySonnet)]], judge: [ref(entryOpus)] });
@@ -143,7 +155,7 @@ describe("ReviewersCard", () => {
     const box = await card();
     await userEvent.click(await within(box).findByRole("button", { name: "Edit reviewer 2" }));
     const r2 = await group(box, "Reviewer 2");
-    await userEvent.selectOptions(within(r2).getByRole("combobox", { name: "Entry to add" }), `global:${entrySonnet.id}`);
+    await userEvent.selectOptions(within(r2).getByRole("combobox", { name: "Choose a model to add" }), `global:${entrySonnet.id}`);
     await userEvent.click(within(r2).getByRole("button", { name: "Add" }));
     await userEvent.click(within(r2).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", reviewersPath)[0].body).toEqual({
@@ -159,7 +171,7 @@ describe("ReviewersCard", () => {
     await userEvent.click(await within(box).findByRole("button", { name: "Edit the judge" }));
     const judge = await group(box, "Judge");
     await userEvent.click(within(judge).getByRole("button", { name: `Remove ${entryOpus.name}` }));
-    await userEvent.selectOptions(within(judge).getByRole("combobox", { name: "Entry to add" }), `team:${entryTeamQwen.id}`);
+    await userEvent.selectOptions(within(judge).getByRole("combobox", { name: "Choose a model to add" }), `team:${entryTeamQwen.id}`);
     await userEvent.click(within(judge).getByRole("button", { name: "Add" }));
     await userEvent.click(within(judge).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", reviewersPath)[0].body).toEqual({ reviewers: [[ref(entryOpus)]], judge: [ref(entryTeamQwen)] });
@@ -174,7 +186,7 @@ describe("ReviewersCard", () => {
     const box = await card();
     await userEvent.click(await within(box).findByRole("button", { name: "Add a reviewer" }));
     const r3 = await group(box, "Reviewer 3");
-    await userEvent.selectOptions(within(r3).getByRole("combobox", { name: "Entry to add" }), `global:${entryOpus.id}`);
+    await userEvent.selectOptions(within(r3).getByRole("combobox", { name: "Choose a model to add" }), `global:${entryOpus.id}`);
     await userEvent.click(within(r3).getByRole("button", { name: "Add" }));
     await userEvent.click(within(r3).getByRole("button", { name: "Save" }));
     expect(await within(box).findByRole("alert")).toHaveTextContent("reviewer 3 starts with the same model as reviewer 2");
@@ -213,7 +225,7 @@ describe("ReviewersCard", () => {
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
     expect(await within(box).findByText("No judge: findings are merged without checking")).toBeInTheDocument();
-    expect(within(await group(box, "Judge")).getByText("No entries.")).toBeInTheDocument();
+    expect(within(await group(box, "Judge")).getByText("No models yet.")).toBeInTheDocument();
   });
 
   it("disables Add with the server's refusal as its title", async () => {

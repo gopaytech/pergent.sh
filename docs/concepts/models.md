@@ -1,8 +1,8 @@
 # Models
 
-Reviews run on a model from a **chain**: a list of up to 5 entries, tried in order. An entry is a model with the key it uses. When the provider says an entry is out of quota, out of credit, or rejects its key, the review starts again on the next entry. There are chains at 3 levels: global, a team's, and a repository's.
+Reviews run on a model from the **review models**: a list of up to 5 entries, tried in order. An entry is a model with the key it uses. When the provider says an entry is out of quota, out of credit, or rejects its key, the review starts again on the next entry. There are review models at 3 levels: global, a team's, and a repository's.
 
-Nothing changes on upgrade. Every review runs on the model it used before, and nothing falls back until someone puts a second entry in a chain.
+Nothing changes on upgrade. Every review runs on the model it used before, and nothing falls back until someone puts a second entry in the review models.
 
 ## Entries
 
@@ -18,18 +18,18 @@ There are 2 kinds of entries:
 
 | | Global entries | Team entries |
 | --- | --- | --- |
-| Where | **Model list**, on the admin **Settings** page | The **Models** tab of the team's page under **Teams** (`/teams/<id>?tab=models`) |
+| Where | **Model list**, on the admin **Global settings** page | The **Models** tab of the team's page under **Teams** (`/teams/<id>?tab=models`) |
 | Who adds, changes and removes them | Admins | Admins and the maintainers of the team |
-| Who sees them | Admins see the list. Others see an entry's name, provider and model in the chains they can see. | Every member of the team. A viewer sees no base URL. |
-| Chains that can name them | The global chain and any repository chain. A team chain only while **Teams may use it** is on. | The team's own chain, and the chains of the repositories the team owns |
+| Who sees them | Admins see the list. Others see an entry's name, provider and model in the review models they can see. | Every member of the team. A viewer sees no base URL. |
+| Review models that can name them | The global review models and the review models of any repository. A team's review models only while **Teams may use it** is on. | The team's own review models, and those of the repositories the team owns |
 
-**Teams may use it** is a switch on each global entry, off by default. With it on, a team's maintainers can put the entry in their chains, and its key pays for those reviews. Turning it off makes those chains skip the entry. The config file's entries are never for teams.
+**Teams may use it** is a switch on each global entry, off by default. With it on, a team's maintainers can put the entry in their review models, and its key pays for those reviews. Turning it off makes those review models skip the entry. The config file's entries are never for teams.
 
 | Removing | What happens |
 | --- | --- |
-| A global entry | Allowed while chains name it. The confirm lists those chains. They keep naming it, show it as `removed` and skip it. The default can't be removed: `this is the default model: make another one the default first`. |
-| A team entry | The confirm lists the chains it is in. It is taken out of them, and its key is deleted. |
-| A team | Its entries, its keys and its chain are deleted. Its repositories use the next chain in [Which chain a review uses](#which-chain-a-review-uses). |
+| A global entry | Allowed while review models name it. The confirm lists them. They keep naming it, show it as `removed` and skip it. The default can't be removed: `this is the default model: make another one the default first`. |
+| A team entry | The confirm lists the review models it is in. It is taken out of them, and its key is deleted. |
+| A team | Its entries, its keys and its review models are deleted. Its repositories use the next review models in [Which review models a review uses](#which-chain-a-review-uses). |
 
 ### Context window and max output
 
@@ -53,11 +53,11 @@ These 2 optional fields tell a Job how big the model is. They are on global entr
 
 ## The config file
 
-An `llm:` block in the config file adds one read-only global entry, `config`. `llm.fallbacks` adds up to 4 more after it, `config-1` to `config-4`. Each is named `provider/model` and shown as "from the config file". Change them in the file.
+An `llm:` block in the config file adds one read-only global entry, `config`. `llm.fallbacks` adds up to 4 more after it, `config-1` to `config-4`. Each is named `provider/model` and shows the badge `config file`. Change them in the file.
 
-- They are first in the global chain, in the file's order, and can't be moved there. Entries an admin adds to the global chain come after them.
+- They are first in the global review models, in the file's order, and can't be moved there. Entries an admin adds to the global review models come after them.
 - `config` is the default while it exists, so **Set as default** is unavailable. The dashboard's own default is on hold meanwhile, so that entry can be removed.
-- Without the dashboard, they are the whole global chain.
+- Without the dashboard, they are the whole global review models.
 
 ```yaml
 llm:
@@ -74,20 +74,20 @@ fallback:
 
 Each backup needs its own `api_key_env`, in the Secret like the main key. See [Config reference](../reference/configuration.md).
 
-## The global chain and the default
+## The global review models and the default
 
-Admins change the global chain on the admin **Settings** page, under **Review models**. It holds global entries only.
+Admins change the global review models on the admin **Global settings** page, under **Review models**. They hold global entries only.
 
-- Until an admin saves it, the global chain is the default entry alone, or the config file's entries when the file has an `llm:` block. The first entry added to the list becomes the default.
-- Saving the chain makes its first entry the default.
-- Once the chain is saved, the chain decides what reviews try first. **Set as default** then also moves the entry to position 1 of the chain, and the other entries move down in their order. An entry that is not in the chain is added at position 1. When the chain already has 5 entries and the entry is not one of them, the dashboard refuses with 409 `the global chain has 5 entries and this model is not one of them: remove one from the chain first`.
-- Saving it with no entries makes it the default entry alone again.
+- Until an admin saves them, the global review models are the default entry alone, or the config file's entries when the file has an `llm:` block. The first entry added to the list becomes the default.
+- Saving the review models makes the first entry the default.
+- Once they are saved, they decide what reviews try first. **Set as default** then also moves the entry to position 1, and the other entries move down in their order. An entry that is not in the review models is added at position 1. When they already have 5 entries and the entry is not one of them, the dashboard refuses with 409 `the global review models hold 5 models and this model is not one of them: remove one first`.
+- Saving them with no entries makes the default entry the only one again.
 
 ## Which chain a review uses
 
-1. The repository's own chain, if it has one.
-2. Else the chain of the repository's owner team, if that team has a chain.
-3. Else the global chain.
+1. The repository's own review models, if it has them.
+2. Else the review models of the repository's owner team, if that team has them.
+3. Else the global review models.
 
 ### The owner team
 
@@ -95,20 +95,20 @@ An admin ticks **owner** on a team's entry for a repository, or for a whole inst
 
 - Each level has one owner at most. A second one is refused: `payments/api already has owner Payments`, or `main (whole instance) already has owner Payments` for an instance.
 - The most specific owner wins: a repository's own entry, then its instance's.
-- A repository with no owner team uses the global chain. Only an admin can give it a chain of its own, from global entries.
-- When the owner changes, the repository uses the new owner's chain. A repository chain keeps the old team's entries and skips them, with the state `team no longer owns this repository`.
+- A repository with no owner team uses the global review models. Only an admin can give it review models of its own, from global entries.
+- When the owner changes, the repository uses the new owner's review models. A repository's own review models keep the old team's entries and skip them, with the state `team no longer owns this repository`.
 
-### A team chain
+### A team's review models
 
-On the **Models** tab of the team's page, under **Review models**. A maintainer of the team, or an admin, changes it. It can hold the team's own entries and the global entries teams may use, mixed, in any order.
+On the **Models** tab of the team's page, under **Review models**. A maintainer of the team, or an admin, changes them. They can hold the team's own entries and the global entries teams may use, mixed, in any order.
 
-A team with no list of its own shows the default list and says `This team has no models of its own: its repositories use the default.` **Make a team list** starts an empty one. Saving it with no entries goes back to the default list.
+A team with no models of its own shows the global review models and says `This team has no models of its own: its repositories use the global review models.` **Set team models** starts an empty list. **Clear** drops the team's models, after a confirm that says the repositories then use the global review models, unless a repository has its own.
 
-Security scans have their own lists, in the **Security scan models** card. It follows **Review models** on the admin **Settings** page, the team's **Models** tab and the repository's **Settings** tab. See [Security scans](security-scan.md).
+Security scans have their own models, in the **Security scan** card. It follows **Review models** on the admin **Global settings** page, the team's **Models** tab and the repository's **Settings** tab. See [Security scan](security-scan.md).
 
 ### A repository's own chain
 
-On the repository's **Settings** tab, under **Review models**, in the part **Reviewer 1**. A viewer has no Settings tab and sees the same card, read-only, on **Skills & instructions**. The card shows the chain in effect and where it comes from. **Edit** starts from the chain in effect. **Inherit again** drops the repository's own chain, after a confirm.
+On the repository's **Settings** tab, under **Review models**, in the part **Reviewer 1**. A viewer has no Settings tab and sees the same card, read-only, on **Skills & instructions**. The card shows the models in effect and a badge for where they come from: `set here`, `team <name>` or `global`. **Edit** starts from the models in effect. **Clear** drops the repository's own models, after a confirm. Reviewer 1 then uses the team's models, or the global review models when no team owns the repository. Reviewers 2 to 5 and the judge stay.
 
 | Who | May put in it |
 | --- | --- |
@@ -116,23 +116,23 @@ On the repository's **Settings** tab, under **Review models**, in the part **Rev
 | A maintainer of the owner team | The team's entries, and the global entries teams may use |
 | Anyone else | Nothing: the card is read-only |
 
-- **A chain an admin saved** keeps its global entries usable, even when a team owns the repository and **Teams may use it** is off for them. The card says `An admin saved this list.` A maintainer who saves it again can keep only what teams may use. The editor marks the other entries `You can't keep this entry here. Remove it to save.` After the save, it counts as a team's chain.
-- A repository in the config file can have its own chain too.
-- A repository's chain needs an entry: `a repository's chain needs an entry: reset it to inherit its owner team's or the global chain`.
-- **Reset to defaults** on Settings leaves the chain as it is.
-- The upgrade gives every repository that picked a model before a chain of that one entry, saved by an admin, so it runs as before.
+- **Models an admin saved** keep their global entries usable, even when a team owns the repository and **Teams may use it** is off for them. The card says `An admin saved these models.` A maintainer who saves them again can keep only what teams may use. The editor marks the other entries `You can't keep this entry here. Remove it to save.` After the save, they count as saved by the team.
+- A repository in the config file can have its own review models too.
+- A repository's review models need a model: `a repository's review models need a model: clear them to use its owner team's or the global review models`.
+- **Clear all settings** on Settings leaves the review models as they are.
+- The upgrade gives every repository that picked a model before review models of that one entry, saved by an admin, so it runs as before.
 
 ### What a chain may hold
 
-A save that breaks a rule is refused with 400 and the reason:
+A save that breaks a rule is refused with 400 and the reason. These are the rules for the review models at any level:
 
 | Rule | Refusal |
 | --- | --- |
-| At most 5 entries, the config file's included | `the chain has more than 5 entries` |
-| Each entry once | `an entry is in the chain twice` |
-| A team entry only in its own team's chain and in the chains of the repositories that team owns | `a team's entry can be in its own team's chain and in the chains of repositories the team owns, nowhere else` |
-| A global entry in a team's chain only when teams may use it | `teams may not use this global entry: an admin can turn on teams may use` |
-| The global chain holds global entries only | `the global chain holds global entries only` |
+| At most 5 entries, the config file's included | `a model list holds at most 5 models` |
+| Each entry once | `a model is in the list twice` |
+| A team entry only in its own team's models and in those of the repositories that team owns | `a team's model can be in its own team's models and in those of the repositories the team owns, nowhere else` |
+| A global entry in a team's models only when teams may use it | `teams may not use this global entry: an admin can turn on teams may use` |
+| The global review models hold global entries only | `the global review models hold global models only` |
 
 ## Fallback
 
@@ -145,10 +145,10 @@ When a review's Job ends, pergent.sh reads `provider_error` in pergent's result:
 | `auth` | The provider rejected the key | Marks the entry until someone enters a new key for it, closes this attempt and starts the next one |
 | `rate_limit`, or none | A plain rate limit, a server error, a timeout | As before: the review fails, with no fallback |
 
-- **A chain of 1 entry never falls back.** It runs on its entry and fails as before. It is never marked, and it ignores marks that other chains set.
-- **Each attempt reads the chain again** and takes the first entry that is not skipped and that this review has not tried. A chain edited during a fallback is used as it is now.
-- **When no entry is left**, the review fails with `all models exhausted:` and each entry with why it was skipped, such as `all models exhausted: main (out of quota), backup (key rejected)`. It is never approved and never `success`. A repository's chain of 1 entry still fails with `the model chosen for this repository can't be used: an admin can change it on the repository's Settings tab`.
-- **An empty chain** makes the review wait, as an empty list did before.
+- **A list of 1 entry never falls back.** It runs on its entry and fails as before. It is never marked, and it ignores marks that other lists set.
+- **Each attempt reads the review models again** and takes the first entry that is not skipped and that this review has not tried. A list edited during a fallback is used as it is now.
+- **When no entry is left**, the review fails with `all models exhausted:` and each entry with why it was skipped, such as `all models exhausted: main (out of quota), backup (key rejected)`. It is never approved and never `success`. A repository's own review models of 1 entry still fail with `the model chosen for this repository can't be used: an admin can change it on the repository's Settings tab`.
+- **An empty list** makes the review wait, as before.
 - **When only the token quotas and the model limits stop the entries this review has not tried**, the review is held as for a used-up quota ([Model and team limits](token-quota.md#model-and-team-limits)).
 - After a fallback to a different model, the review of the next push is a full review on the next push ([A change of model](#a-change-of-model)).
 
@@ -160,7 +160,7 @@ Fallback needs a pergent image that reports `provider_error` in its result. perg
 
 ### Marks
 
-A mark is on the entry, so every chain that names it skips it.
+A mark is on the entry, so every list that names it skips it.
 
 - A `quota` or `billing` mark ends after `fallback.quota_cooldown`. An `auth` mark ends when someone enters a new key for the entry.
 - **Clear mark** ends one now. An admin can clear any mark, and a maintainer of a team can clear the marks of the team's own entries.
@@ -168,7 +168,7 @@ A mark is on the entry, so every chain that names it skips it.
 - Setting a mark is audited as `model_marked`, by `pergent`, with the detail `model=<name> class=<class>`. Clearing one is `model_mark_cleared`.
 - Prometheus shows marked entries as `pergent_model_entry_exhausted` ([Metrics](metrics.md)).
 
-Each entry of a chain shows its state:
+Each entry of the review models shows its state:
 
 | State | Means |
 | --- | --- |
@@ -177,14 +177,14 @@ Each entry of a chain shows its state:
 | `key rejected (auth)` | Marked until its key is changed |
 | `removed` | An admin removed the entry |
 | `not allowed for teams any more` | A global entry teams may no longer use |
-| `team no longer owns this repository` | A team entry in the chain of a repository its team doesn't own now |
+| `team no longer owns this repository` | A team entry in the review models of a repository its team doesn't own now |
 | `key can't be read` | No key, or `PERGENT_SH_SECRET_KEY` changed. Enter the key again. |
 | `model limit used up` | Its model limit is used up this month ([Model and team limits](token-quota.md#model-and-team-limits)) |
-| `team limit used up` | The owner team's limit on it is used up this month. On a team's chain, it is that team's limit. |
+| `team limit used up` | The owner team's limit on it is used up this month. On a team's review models, it is that team's limit. |
 
 ### Review API
 
-An API review with a pinned model runs on that model, as before. One with no pinned model uses the global chain and skips marked entries when it starts. It does not fall back within the review. When the global chain has 2 or more entries and the provider gives a quota, billing or auth error, the entry is marked and the review fails.
+An API review with a pinned model runs on that model, as before. One with no pinned model uses the global review models and skips marked entries when it starts. It does not fall back within the review. When the global review models have 2 or more entries and the provider gives a quota, billing or auth error, the entry is marked and the review fails.
 
 ## Attempts
 
@@ -192,14 +192,14 @@ Each attempt is a run of its own, with its own Job, result, log and tokens.
 
 - An attempt that is dropped for the next entry ends as `fell_back`, shown as **Retried on backup**. It posts nothing: no comment, no threads, no approval and no final status.
 - All attempts of a review share one `pergent` status. While a backup runs, its text is `retrying on backup model (2 of 3)`. On GitHub the same Check Run is changed.
-- The review page shows the entry of the run, `Model chain: <name> · entry 2 of 3 · team <team>` (or `global`), and an **Attempts** list. It links each attempt and says why an earlier one was dropped, such as `out of quota, so the review started again on the next model`.
+- The review page shows the entry of the run, `<name> · entry 2 of 3 · team <team>` (or `global`), and an **Attempts** list. It links each attempt and says why an earlier one was dropped, such as `out of quota, so the review started again on the next model`.
 - The **Reviews** list and the overview's recent reviews show one row per change, for its newest review. When that review fell back, the row says how many attempts it took, such as `2 attempts`.
 - The tokens of a dropped attempt count in [Usage](usage.md) and in the [token quotas](token-quota.md), on the entry that used them. Dropped attempts are left out of the review counts in [Metrics](metrics.md).
 - An attempt doesn't count against the re-run caps. A push during a fallback replaces it as usual, and the new head starts again at the first entry. **Re-run** starts a new review from the first entry, and marks still apply.
 
 ## The comment
 
-The comment names the model only when the review used an entry that is not the first of its chain. A completed review then gets one footer line, `Reviewed with <name> (backup model, <reason>)`:
+The comment names the model only when the review used an entry that is not the first of the review models. A completed review then gets one footer line, `Reviewed with <name> (backup model, <reason>)`:
 
 | Why the first entry was not used | Reason |
 | --- | --- |
@@ -221,15 +221,15 @@ The first review after a change of model is a full review, not an incremental on
 | A different provider or model, also after a fallback to one | Yes |
 | Another entry of the same provider and model, with another key | No |
 | A new key or base URL | No |
-| The upgrade to the release with chains | No |
+| The upgrade to the release with fallback | No |
 
 A re-run of only the failed skills uses the model set at the time, so one published review can combine results from two models, and the review after it can carry files over from that combined result.
 
 ## Where you see the model
 
-- A review's page shows the provider and model it used, or the one it tried when it couldn't start, and its place in the chain.
+- A review's page shows the provider and model it used, or the one it tried when it couldn't start, and its place in the list.
 - [Usage](usage.md) shows the provider next to each model, and every model a merge request used.
-- The [audit log](dashboard.md#audit-log) records every change to entries, keys, chains, **Teams may use it** and owner ticks, and every mark set or cleared. It names the entry, never the key.
+- The [audit log](dashboard.md#audit-log) records every change to entries, keys, review models, **Teams may use it** and owner ticks, and every mark set or cleared. It names the entry, never the key.
 
 ## A new provider needs network access
 
@@ -239,8 +239,8 @@ pergent.sh can't check this for you. A review that can't connect fails, and its 
 
 ## Reviewers 2 to 5 and the judge
 
-A repository's model chain is **reviewer 1**. Reviewers 2 to 5 and a judge are more chains, for [multi review](multi-review.md). It is experimental, and it needs pergent v0.12.0 or newer in `jobs.image`, the default. They are on the repository's **Review models** card and follow the same rights as the model chain.
+A repository's review models are **reviewer 1**. Reviewers 2 to 5 and a judge have their own models, for [multi review](multi-review.md). It is experimental, and it needs pergent v0.12.0 or newer in `jobs.image`, the default. They are on the repository's **Review models** card and follow the same rights as reviewer 1.
 
 ## Rolling back
 
-See [Upgrading](../upgrading.md). Under the previous release, a repository whose chain starts with a team entry, and every repository that follows a team chain, runs on the global default.
+See [Upgrading](../upgrading.md). Under the previous release, a repository whose review models start with a team entry, and every repository that follows a team's review models, runs on the global default.

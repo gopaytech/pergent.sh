@@ -64,7 +64,7 @@ Rule sets are on the **Rules** page. Everyone signed in reads them; admins creat
 
 | Setting | Where | Default |
 |---|---|---|
-| **Rule sets used for this repository** | A repository's **Settings**, or `repositories[].rule_sets` | The default list: **Default rule sets** on the admin **Settings** page |
+| **Rule sets** | A repository's **Settings**, or `repositories[].rule_sets` | The global list: **Rule sets** on the admin **Global settings** page |
 | **Built-in rules** | A repository's **Settings**, or `repositories[].built_in_rules` | None |
 
 A skill with `rules: false` in its frontmatter gets no rules in any run ([Skills and instructions](skills.md)).

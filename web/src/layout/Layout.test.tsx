@@ -14,7 +14,7 @@ afterEach(() => {
 
 const users = [userDev];
 const base = { "GET /api/overview?days=7": { body: overview } };
-const adminPages = ["Users", "Teams", "Integrations", "Settings", "Usage", "Audit log"];
+const adminPages = ["Users", "Teams", "Integrations", "Global settings", "Usage", "Audit log"];
 const userPages = ["Overview", "Repositories", "Reviews", "Security scans", "Skills", "Rules", "Teams"];
 
 // expectAccount checks the menu's account block: the name on one line (the

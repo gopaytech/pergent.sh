@@ -12,7 +12,7 @@ Skills are not in the Helm values or the config file. The chart's `skills:` valu
 
 ## How a review picks its skills
 
-1. **Library skills.** The repository's `skills` list names them. A repository that sets none (`null`) uses the **default skill list**, which admins set under **Admin → Settings**. A repository's own list is never empty: it names at least one skill, or it is unset and uses the default list.
+1. **Library skills.** The repository's `skills` list names them. A repository that sets none (`null`) uses the global skills, which admins set under **Global settings** in the admin area. A repository's own list is never empty: it names at least one skill, or it is unset and uses the default list.
 2. **Repository skills.** pergent.sh reads `.pergent/skills/` from the target branch, and from `.agents/skills/`, `.claude/skills/` and `.github/skills/` only the skills the repository turned on (its `repoSkills` setting, or `repo_skills` in the config). A skill is a `*.md` file or a `<name>/SKILL.md` folder; of a folder only the `SKILL.md` text is used, and its other files are ignored.
 3. **One set.** The skills are merged by name. When a name is in several places, the first of these wins: `.pergent/skills`, `.agents/skills`, `.claude/skills`, `.github/skills`, then the library. A skill in one of the last three folders that is not turned on is ignored and replaces nothing, even when it is malformed.
 

@@ -19,13 +19,15 @@ const routes = {
 };
 
 describe("RepoModelChain: one Review models card", () => {
-  it("puts the model chain in the Review models card as reviewer 1, with no other chain card", async () => {
+  it("puts reviewer 1 in the Review models card, with no other model card and no aria-label that says chain", async () => {
     const fake = fakeApi(routes);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await screen.findByRole("region", { name: "Review models" });
     const one = await within(box).findByRole("group", { name: "Reviewer 1" });
     expect(await within(one).findByText("qwen3.5")).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Model chain" })).not.toBeInTheDocument();
+    expect(within(one).getByRole("list", { name: "Reviewer 1 models" })).toBeInTheDocument();
+    const labels = [...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label") ?? "");
+    expect(labels.filter((l) => /chain/i.test(l))).toEqual([]);
     expect(screen.queryByRole("region", { name: /\bchain B\b/i })).not.toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/\bchain B\b/i);
     expect(fake.calls.filter((c) => c.url.includes("panel-chain"))).toHaveLength(0);

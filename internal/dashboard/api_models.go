@@ -28,9 +28,9 @@ const (
 	msgModelIsDefault = "this is the default model: make another one the default first"
 	// The default goes to position 1 of a saved global chain, and a full
 	// chain has no room for an entry it does not hold.
-	msgGlobalChainFull = "the global chain has 5 entries and this model is not one of them: remove one from the chain first"
+	msgGlobalChainFull = "the global review models hold 5 models and this model is not one of them: remove one first"
 
-	msgModelInChain = "a repository's model is its model chain now: PUT .../chain, or POST .../chain/reset to inherit"
+	msgModelInChain = "a repository's model is its review models now: PUT .../chain, or POST .../chain/reset to clear them"
 	msgUnknownModel = "a model the repository names is not in the list"
 )
 

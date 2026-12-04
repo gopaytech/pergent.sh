@@ -2,13 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 import { api, paths, type ChainEntryView, type ChainRef, type ChainView, type TeamModelsView, type TeamModelView } from "../api";
 import ChainEditor from "../ChainEditor";
-import ScanModelsCard from "../ScanModelsCard";
-import { modelHelp } from "../modelSummary";
+import { FoldCard, countText, openFoldOf } from "../Fold";
+import SecurityScanCard from "../SecurityScanCard";
+import SourceBadge from "../SourceBadge";
+import { chainSource, modelHelp, modelNames } from "../modelSummary";
 import { useWrite } from "../layout/write";
 import MarkBanner, { markText } from "../MarkBanner";
 import { AddModelForm, EditModelForm, windowText } from "../ModelForms";
@@ -20,7 +21,7 @@ const muted = "text-muted-foreground text-xs";
 const pad = "px-4 py-3";
 
 // TeamModelsTab is the Models tab of a team's page: the team's own models
-// and keys, and its chain. Every member sees them (never a key, and a viewer
+// and keys, and its review models. Every member sees them (never a key, and a viewer
 // no base URL); a maintainer of the team, or an admin, changes them. The
 // team's entries run only for repositories the team owns.
 export default function TeamModelsTab({ team }: { team: number }) {
@@ -33,28 +34,59 @@ export default function TeamModelsTab({ team }: { team: number }) {
   const v = models.data;
   return (
     <>
-      <Card role="region" aria-label="Model list" className="gap-0 py-0">
-        <CardHeader className="border-b py-4">
-          <CardTitle>Model list</CardTitle>
-          <CardDescription>
-            The team's own models and keys. They run only for repositories this team owns, and only where a review list or a security scan list names them.
-          </CardDescription>
-        </CardHeader>
-        <MarkBanner entries={v.models} />
-        {v.models.length === 0 && <div className="text-muted-foreground px-4 py-3 text-sm">No model of the team's own yet.</div>}
-        {v.models.map((m) => (
-          <TeamModelRow key={m.id} team={team} m={m} canEdit={v.canEdit} windowOff={v.windowOff} />
-        ))}
-      </Card>
+      <ModelList team={team} v={v} />
       <TeamChain team={team} />
-      <ScanModelsCard
-        plain
+      <SecurityScanCard
         path={paths.apiTeamSecurityChain(team)}
         queryKey={["team-security-chain", team]}
         invalidate={[["team-security-chain", team], ["team-models", team], ["security-chain"], ["admin-security-chain"], ["security"]]}
+        afterClear="Scans then use the global security scan models, or the review models."
       />
-      {v.canEdit && <AddTeamModel team={team} windowOff={v.windowOff} />}
     </>
+  );
+}
+
+// ModelList is the team's Model list: its models, and for a maintainer the
+// Add model button in the card's title, which opens the form inside the card.
+function ModelList({ team, v }: { team: number; v: TeamModelsView }) {
+  const [adding, setAdding] = useState(false);
+  const changed = useTeamChanged(team);
+  return (
+    <FoldCard
+      label="Model list"
+      title="Model list"
+      summary={countText(v.models.length, "model")}
+      defaultOpen
+      actions={
+        v.canEdit &&
+        !adding && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={(e) => {
+              // The form opens inside the card: a folded card opens first.
+              openFoldOf(e.currentTarget);
+              setAdding(true);
+            }}
+          >
+            Add model
+          </Button>
+        )
+      }
+    >
+      <div className={cn(pad, "text-muted-foreground text-sm")}>
+        The team's own models and keys. They run only for repositories this team owns, and only where review models or security scan models name them.
+      </div>
+      <MarkBanner entries={v.models} />
+      {v.models.length === 0 && <div className="text-muted-foreground px-4 py-3 text-sm">No models yet.</div>}
+      {v.models.map((m) => (
+        <TeamModelRow key={m.id} team={team} m={m} canEdit={v.canEdit} windowOff={v.windowOff} />
+      ))}
+      {v.canEdit && adding && (
+        <AddModelForm<TeamModelView> path={paths.apiTeamModels(team)} windowOff={v.windowOff} onCancel={() => setAdding(false)} onAdded={changed} />
+      )}
+    </FoldCard>
   );
 }
 
@@ -74,11 +106,6 @@ function useTeamChanged(team: number) {
   };
 }
 
-function AddTeamModel({ team, windowOff }: { team: number; windowOff: string }) {
-  const changed = useTeamChanged(team);
-  return <AddModelForm<TeamModelView> path={paths.apiTeamModels(team)} windowOff={windowOff} onAdded={changed} />;
-}
-
 function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamModelView; canEdit: boolean; windowOff: string }) {
   const write = useWrite();
   const changed = useTeamChanged(team);
@@ -86,7 +113,7 @@ function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamMo
   const remove = useMutation({ mutationFn: () => write<void>("DELETE", paths.apiTeamModel(team, m.id)), onSuccess: changed });
   const clear = useMutation({ mutationFn: () => write<void>("DELETE", paths.apiTeamModelMark(team, m.id)), onSuccess: changed });
   const confirmRemove = () => {
-    const chains = m.usedIn.length > 0 ? `, and it is taken out of these lists: ${m.usedIn.join(", ")}` : "";
+    const chains = m.usedIn.length > 0 ? `, and it is removed from: ${m.usedIn.join(", ")}` : "";
     if (window.confirm(`Remove ${m.name}? Its key is deleted${chains}.`)) remove.mutate();
   };
   return (
@@ -130,9 +157,14 @@ function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamMo
   );
 }
 
-// TeamChain is the chain the team's repositories use, unless a repository
-// has its own. While the team has none, the server shows the global chain
-// they use instead; a team chain then starts from no entries.
+// clearTeamText is the question the team's Clear asks.
+const clearTeamText = "Clear the team's models? Its repositories then use the global review models, unless a repository has its own.";
+
+// TeamChain is the team's Review models: the models the team's repositories
+// use, unless a repository has its own. While the team has none, the server
+// shows the global review models they use instead; Set team models then
+// starts from none. Clear goes back to the global review models: it saves
+// no models (PUT with no entries), which the server takes as none of its own.
 function TeamChain({ team }: { team: number }) {
   const client = useQueryClient();
   const write = useWrite();
@@ -140,21 +172,29 @@ function TeamChain({ team }: { team: number }) {
   const chain = useQuery({ queryKey: key, queryFn: () => api.get<ChainView>(paths.apiTeamChain(team)) });
   const [starting, setStarting] = useState(false);
   const [note, setNote] = useState("");
+  const put = (entries: ChainRef[]) => write<ChainView>("PUT", paths.apiTeamChain(team), { entries });
+  const done = (next: ChainView, message: string) => {
+    client.setQueryData(key, next);
+    client.invalidateQueries({ queryKey: ["team-models", team] });
+    client.invalidateQueries({ queryKey: ["repo-chain"] });
+    client.invalidateQueries({ queryKey: ["repo-reviewers"] });
+    client.invalidateQueries({ queryKey: ["security-chain"] });
+    client.invalidateQueries({ queryKey: ["team-security-chain"] });
+    client.invalidateQueries({ queryKey: ["admin-security-chain"] });
+    setStarting(false);
+    setNote(message);
+  };
   const save = useMutation({
-    mutationFn: (entries: ChainRef[]) => write<ChainView>("PUT", paths.apiTeamChain(team), { entries }),
+    mutationFn: put,
     onMutate: () => setNote(""),
-    onSuccess: (next) => {
-      client.setQueryData(key, next);
-      client.invalidateQueries({ queryKey: ["team-models", team] });
-      client.invalidateQueries({ queryKey: ["repo-chain"] });
-      client.invalidateQueries({ queryKey: ["repo-reviewers"] });
-      client.invalidateQueries({ queryKey: ["security-chain"] });
-      client.invalidateQueries({ queryKey: ["team-security-chain"] });
-      client.invalidateQueries({ queryKey: ["admin-security-chain"] });
-      setStarting(false);
-      setNote("Saved.");
-    },
+    onSuccess: (next) => done(next, "Saved."),
   });
+  const clearList = useMutation({
+    mutationFn: () => put([]),
+    onMutate: () => setNote(""),
+    onSuccess: (next) => done(next, "Cleared."),
+  });
+  const busy = save.isPending || clearList.isPending;
   // A team entry's mark is the team's to clear; a global entry's, an admin's.
   const clear = useMutation({
     mutationFn: (e: ChainEntryView) =>
@@ -166,13 +206,19 @@ function TeamChain({ team }: { team: number }) {
   });
   const own = chain.data?.source === "team";
   return (
-    <Card role="region" aria-label="Review models" className="gap-0 py-0">
-      <CardHeader className="border-b py-4">
-        <CardTitle>Review models</CardTitle>
-        <CardDescription>
-          {modelHelp} They are used for the repositories this team owns, unless a repository has its own.
-        </CardDescription>
-      </CardHeader>
+    <FoldCard
+      label="Review models"
+      title="Review models"
+      summary={modelNames(chain.data)}
+    >
+      <div className={cn(pad, "text-muted-foreground text-sm")}>
+        {modelHelp} They are used for the repositories this team owns, unless a repository has its own.
+      </div>
+      {chain.isSuccess && (
+        <div className={cn(pad, "pt-0")}>
+          <SourceBadge source={chainSource(chain.data)} />
+        </div>
+      )}
       {chain.isPending && <Loading />}
       {chain.isError && (
         <div className={pad}>
@@ -181,14 +227,22 @@ function TeamChain({ team }: { team: number }) {
       )}
       {chain.isSuccess && !own && (
         <>
-          <div className={cn(pad, "text-muted-foreground text-sm")}>This team has no models of its own: its repositories use the default.</div>
+          <div className={cn(pad, "text-muted-foreground text-sm")}>This team has no models of its own: its repositories use the global review models.</div>
           {!starting && (
             <>
-              <ChainEditor key={JSON.stringify(chain.data)} value={chain.data} choices={[]} readOnly onSave={() => {}} onClear={(e) => clear.mutate(e)} />
+              <ChainEditor
+                key={JSON.stringify(chain.data)}
+                label="Review models"
+                value={chain.data}
+                choices={[]}
+                readOnly
+                onSave={() => {}}
+                onClear={(e) => clear.mutate(e)}
+              />
               {!chain.data.readOnly && (
                 <div className={pad}>
-                  <Button type="button" variant="outline" size="sm" onClick={() => setStarting(true)}>
-                    Make a team list
+                  <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setStarting(true)}>
+                    Set team models
                   </Button>
                 </div>
               )}
@@ -196,10 +250,11 @@ function TeamChain({ team }: { team: number }) {
           )}
           {starting && (
             <ChainEditor
+              label="Review models"
               value={{ ...chain.data, entries: [] }}
               choices={chain.data.choices}
               readOnly={false}
-              busy={save.isPending}
+              busy={busy}
               onCancel={() => setStarting(false)}
               onSave={(entries) => save.mutate(entries)}
               onClear={(e) => clear.mutate(e)}
@@ -209,15 +264,30 @@ function TeamChain({ team }: { team: number }) {
       )}
       {chain.isSuccess && own && (
         <>
-          {!chain.data.readOnly && <div className={cn(pad, "text-muted-foreground text-sm")}>Save it with no entries to use the default again.</div>}
+          {!chain.data.readOnly && (
+            <div className={pad}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  if (window.confirm(clearTeamText)) clearList.mutate();
+                }}
+              >
+                Clear
+              </Button>
+            </div>
+          )}
           <ChainEditor
             // A new answer from the server starts the editor again from it.
             key={JSON.stringify(chain.data)}
+            label="Review models"
             value={chain.data}
             choices={chain.data.choices}
             readOnly={chain.data.readOnly}
             allowEmpty
-            busy={save.isPending}
+            busy={busy}
             onSave={(entries) => save.mutate(entries)}
             onClear={(e) => clear.mutate(e)}
           />
@@ -233,11 +303,16 @@ function TeamChain({ team }: { team: number }) {
           <ErrorBox error={save.error} />
         </div>
       )}
+      {clearList.isError && (
+        <div className={pad}>
+          <ErrorBox error={clearList.error} />
+        </div>
+      )}
       {clear.isError && (
         <div className={pad}>
           <ErrorBox error={clear.error} />
         </div>
       )}
-    </Card>
+    </FoldCard>
   );
 }

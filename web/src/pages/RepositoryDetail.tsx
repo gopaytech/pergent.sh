@@ -81,7 +81,7 @@ export default function RepositoryDetail() {
           [
             ["platform", platformName(repo.platform)],
             ["instance", repo.instance],
-            ["state", repo.source === "config" ? "managed by config" : repo.paused ? "paused in the dashboard" : "switched on in the dashboard"],
+            ["state", repo.source === "config" ? "config file" : repo.paused ? "paused in the dashboard" : "switched on in the dashboard"],
             [
               "owner",
               view.ownerTeam ? (
@@ -154,7 +154,7 @@ export default function RepositoryDetail() {
         {tab === "inputs" && <Inputs instance={repo.instance} project={repo.project} builtInsOff={view.builtInRulesOff} />}
         {/* A viewer has no Settings tab, where the model chain is: it is
             shown here, with what else a review would get. */}
-        {tab === "inputs" && view.role === "viewer" && <RepoModelChain instance={repo.instance} project={repo.project} />}
+        {tab === "inputs" && view.role === "viewer" && <RepoModelChain instance={repo.instance} project={repo.project} ownerTeam={view.ownerTeam !== null} />}
         {tab === "setup" && (
           <>
             <Card role="region" aria-label="Needs attention" className={cardClass}>
@@ -321,7 +321,7 @@ function Waiting({
             {w.title && <span className="text-muted-foreground"> · {w.title}</span>}
             {w.reason === "trust_check_failed" && <div className="text-muted-foreground text-xs">Couldn't check the author's access.</div>}
             {w.reason === "quota_used_up" && <div className="text-muted-foreground text-xs">Monthly token quota used up.</div>}
-            {w.reason === "limit_used_up" && <div className="text-muted-foreground text-xs">No model in the chain has room this month.</div>}
+            {w.reason === "limit_used_up" && <div className="text-muted-foreground text-xs">No review model has room this month.</div>}
           </div>
           {!paused && (role === "admin" || (role === "maintainer" && !heldForTokens(w))) && (
             <Button

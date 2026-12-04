@@ -13,7 +13,7 @@ A review runs on its own. It doesn't know that `go test` failed, or that a scann
 
 ## Choosing jobs
 
-The setting is **CI jobs** in the repository's **Settings**, `repositories[].ci_jobs` in the config ([Config reference](../reference/configuration.md)). Maintainers and admins change it. A repository listed in the config is read-only in the dashboard, and the config value wins. **Reset to defaults** clears the list.
+The setting is **CI jobs** in the repository's **Settings**, `repositories[].ci_jobs` in the config ([Config reference](../reference/configuration.md)). Maintainers and admins change it. A repository listed in the config is read-only in the dashboard, and the config value wins. **Clear all settings** clears the list.
 
 ```yaml
 repositories:

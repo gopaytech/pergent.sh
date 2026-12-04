@@ -125,7 +125,7 @@ func TestDispatchWaitsWithoutLLM(t *testing.T) {
 	env.GitLab.SetMR(openMR(3, head))
 	env.GitLab.Reply(http.MethodPost, statusPath(head), http.StatusCreated, `{}`)
 
-	const wait = "no LLM is set: an operator sets it on Admin → Settings"
+	const wait = "no LLM is set: an operator sets it on Admin → Global settings"
 	dispatch(t, env)
 	dispatch(t, env)
 	if r := env.Run(id); r.State != store.Queued || r.Attempts != 0 {

@@ -147,3 +147,21 @@ describe("TeamModels: model limits", () => {
     expect(screen.queryByText("only maintainers of this team see its model limits")).not.toBeInTheDocument();
   });
 });
+
+describe("TeamLimits: wording", () => {
+  it("says Monthly token limit, no limit and global, and No models yet", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2?tab=limits");
+    const c = await card();
+    const own = await within(c).findByRole("group", { name: "qwen3.5 limit" });
+    expect(own).toHaveTextContent("Monthly token limit");
+    expect(within(own).getByLabelText("Limit of qwen3.5")).toHaveAttribute("placeholder", "no limit");
+    expect(within(c.querySelector('[aria-label="Claude Sonnet limit"]') as HTMLElement).getByText("global")).toBeInTheDocument();
+  });
+
+  it("says No models yet when the team has none and no admin limit", async () => {
+    fakeApi(routes(maintainer, teamModelsPayments, { ...teamLimitsPayments, models: [], global: [] }));
+    renderApp("/teams/2?tab=limits");
+    expect(await within(await card()).findByText("No models yet, and no admin limit for the team.")).toBeInTheDocument();
+  });
+});

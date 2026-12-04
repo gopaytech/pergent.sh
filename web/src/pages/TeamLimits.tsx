@@ -55,7 +55,7 @@ export default function TeamLimits({ team, role, canEdit }: { team: number; role
         </div>
       )}
       {limits.isSuccess && limits.data.models.length === 0 && limits.data.global.length === 0 && (
-        <div className="text-muted-foreground px-4 py-3 text-sm">No model of the team's own, and no admin limit for the team.</div>
+        <div className="text-muted-foreground px-4 py-3 text-sm">No models yet, and no admin limit for the team.</div>
       )}
       {limits.isSuccess &&
         limits.data.models.map((m) => (

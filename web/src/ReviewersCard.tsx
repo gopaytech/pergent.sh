@@ -291,11 +291,11 @@ function ChainGroup({
         )}
       </div>
       {intro && <div className="text-muted-foreground px-4 pb-3 text-sm">{intro}</div>}
-      {chain.savedByAdmin && <div className="text-muted-foreground px-4 pb-3 text-sm">An admin saved this list.</div>}
+      {chain.savedByAdmin && <div className="text-muted-foreground px-4 pb-3 text-sm">An admin saved these models.</div>}
       <ChainEditor
         // The start of an edit starts the editor again from the chain.
         key={String(canEdit)}
-        label={`${name} chain`}
+        label={`${name} models`}
         value={chain}
         choices={canEdit ? chain.choices : []}
         readOnly={!canEdit}

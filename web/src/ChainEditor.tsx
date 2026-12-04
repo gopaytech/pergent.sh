@@ -1,11 +1,11 @@
 import { useState } from "react";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { cn } from "@/lib/utils";
 
 import type { ChainEntryView, ChainRef, ChainView } from "./api";
+import SourceBadge from "./SourceBadge";
 import { utcText } from "./ui";
 
 // The most entries a chain holds, the config file's included; the server
@@ -58,7 +58,7 @@ export default function ChainEditor({
   readOnly,
   allowEmpty,
   busy,
-  label = "Model chain",
+  label = "Models",
   note,
   onCancel,
   onSave,
@@ -70,7 +70,8 @@ export default function ChainEditor({
   // allowEmpty lets an empty chain be saved (a team's: no chain of its own).
   allowEmpty?: boolean;
   busy?: boolean;
-  // label names the list: each chain of the Reviewers card has its own.
+  // label names the list for a screen reader: "Review models",
+  // "Reviewer 1 models", "Judge models" and so on. It never says "chain".
   label?: string;
   // note is the caller's word on the last save, shown beside Save.
   note?: string;
@@ -122,11 +123,7 @@ export default function ChainEditor({
                   {e.provider} / {e.model} · {entryWhose(e)}
                 </span>
               </span>
-              {e.fixed && (
-                <Badge variant="grey" className="badge cfg">
-                  from the config file
-                </Badge>
-              )}
+              {e.fixed && <SourceBadge source="config" />}
               <span className={cn("text-xs", e.state === "ready" ? "text-muted-foreground" : "warn-text text-warn")}>{entryStateText(e)}</span>
               {e.canClear && e.class !== "" && (
                 <Button type="button" variant="outline" size="sm" aria-label={`Clear mark of ${e.name}`} onClick={() => onClear(e)}>
@@ -167,16 +164,16 @@ export default function ChainEditor({
                 </span>
               )}
             </div>
-            {!readOnly && !kept(e) && <div className="text-bad text-sm">You can't keep this entry here. Remove it to save.</div>}
+            {!readOnly && !kept(e) && <div className="text-bad text-sm">You can't keep this model here. Remove it to save.</div>}
           </div>
         ))}
       </div>
-      {empty && <div className="text-muted-foreground border-t px-4 py-2.5 text-sm">No entries.</div>}
+      {empty && <div className="text-muted-foreground border-t px-4 py-2.5 text-sm">No models yet.</div>}
       {!readOnly && (
         <div className="grid gap-2 border-t px-4 py-3">
           <div className="flex items-center gap-2">
-            <NativeSelect className="max-w-sm" aria-label="Entry to add" value={pick} onChange={(ev) => setPick(ev.target.value)}>
-              <option value="">{toAdd.length === 0 ? "Nothing more to add" : "Choose an entry to add"}</option>
+            <NativeSelect className="max-w-sm" aria-label="Choose a model to add" value={pick} onChange={(ev) => setPick(ev.target.value)}>
+              <option value="">{toAdd.length === 0 ? "Nothing more to add" : "Choose a model to add"}</option>
               {toAdd.map((c) => (
                 <option key={refKey(c)} value={refKey(c)}>
                   {c.name} ({entryWhose(c)})
@@ -187,7 +184,7 @@ export default function ChainEditor({
               Add
             </Button>
           </div>
-          {tooLong && <div className="text-bad text-sm">A list holds at most {maxChain} models. Remove one to save.</div>}
+          {tooLong && <div className="text-bad text-sm">You can have at most {maxChain} models. Remove one to save.</div>}
         </div>
       )}
       {!readOnly && (

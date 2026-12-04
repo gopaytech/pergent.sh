@@ -58,7 +58,7 @@ const adminItems = (waitingUsers: number): NavItem[] => [
   { to: "/admin/users", label: "Users", icon: User, badge: waitingUsers > 0 ? `${waitingUsers} waiting` : undefined },
   { to: "/admin/teams", label: "Teams", icon: Users },
   { to: "/admin/integrations", label: "Integrations", icon: Plug },
-  { to: "/admin/settings", label: "Settings", icon: SlidersHorizontal },
+  { to: "/admin/settings", label: "Global settings", icon: SlidersHorizontal },
   { to: "/admin/usage", label: "Usage", icon: ChartColumn },
   { to: "/admin/audit", label: "Audit log", icon: ScrollText },
 ];

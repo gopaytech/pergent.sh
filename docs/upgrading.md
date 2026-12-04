@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+**The settings pages use the same cards and words.** See [Dashboard](concepts/dashboard.md). The admin, team and repository pages now show the same card for the same setting, with the same name, in the same order. One badge on each setting says where its value comes from: `set here`, `team <name>`, `global` or `config file`. The top level is now called **global**. Every card folds, and the first one starts open.
+
+- **The admin page is now Global settings.** The sidebar item, the page title and the home tile changed. The address `/admin/settings` is the same.
+- **Repository defaults is split.** Its rows moved to the cards of the same name on the repository page: **Reviews**, **Linked repositories**, **Comment layout**, **Skills**, **Rule sets** and **Review Job**. They share one **Save** and **Discard** bar.
+- **Security scans and Security scan models are now one card, Security scan.** On the global page it starts with the switch **Allow scans**, which saves when you click it and asks before it turns scans off. On the repository page the scan limits are in the same card, and **Scan timeout** is now **Timeout (minutes)**.
+- **Reset to defaults is now Clear all settings,** in the same place on the repository page. The global page has none.
+- **Inherit again is now Clear,** on the team's and the repository's **Review models**. A confirm says what applies next. The team's **Review models** have a **Clear** now too.
+- **The pages and the server messages no longer say `chain`.** The lists are **Review models** and **Security scan** models. On the review page, the fact `Chain` is now **Review models**. **Make a team list** is **Set team models**. The word **default** now means only the default model. A team's **Add a model** card is now **Add model** in its **Model list**.
+- **Server messages changed,** for example `the global review models hold 5 models and this model is not one of them: remove one first`. A script that matches the old text must change. The audit action `chain_changed` and the API names keep the word.
+
+No API shape or data change. Rolling back is safe.
+
 **On GitLab, the `pergent` commit status now goes to the merge request's pipeline.** Before, GitLab put it on the newest pipeline of the commit. A project that runs a merge request pipeline and a branch pipeline on the same commit got the first status (`running`) on the merge request pipeline and every later one on the branch pipeline, so the merge request showed `pergent` as running forever. Now every status of a review goes to the merge request's head pipeline when it runs on the reviewed commit in the same project. Otherwise (no pipeline yet, a merged results pipeline, a fork's pipeline) GitLab picks as before. Each status costs one more read of the merge request. No migration, and no config change.
 
 - The **Readiness** and **Setup checks** tabs are now one **Setup** tab; old links still work.

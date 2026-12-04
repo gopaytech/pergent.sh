@@ -1,6 +1,6 @@
 # Metrics
 
-pergent.sh can serve Prometheus metrics for the tokens, reviews and findings on the [Usage](usage.md) page, for the reviews, tokens and callbacks of [API clients](../setup/review-api.md), and for the fallbacks of [model chains](models.md#fallback). They're off by default.
+pergent.sh can serve Prometheus metrics for the tokens, reviews and findings on the [Usage](usage.md) page, for the reviews, tokens and callbacks of [API clients](../setup/review-api.md), and for the fallbacks of [review models](models.md#fallback). They're off by default.
 
 ## Turn them on
 
@@ -28,14 +28,14 @@ Point Prometheus at `http://<that Service>.<namespace>.svc:9090/metrics`, or set
 | `pergent_api_reviews_total` | counter | `client`, `result` | API reviews that finished. `result` is `no_blocking`, `blocking`, `nothing_reviewed`, `failed`, `superseded` or `(other)`. A review still queued or running is not counted. |
 | `pergent_api_tokens_total` | counter | `client`, `kind` | Tokens used by API reviews. `kind` is `input`, `output`, `reasoning`, `cache_read` or `cache_write`. |
 | `pergent_api_callbacks_total` | counter | `client`, `outcome` | Callbacks to API clients. `outcome` is `delivered`, `gave_up` or `failed_attempt`: the first two count callbacks, `failed_attempt` counts tries that failed. A callback given up because the client's callback URL was emptied is in neither `gave_up` nor `failed_attempt`. |
-| `pergent_model_fallback_total` | counter | `from_model`, `to_model`, `class`, `source` | Review attempts dropped for the next entry of their chain. `from_model` is the entry dropped and `to_model` the entry of the next attempt, or `none` when the next attempt used no entry. `class` is `quota`, `billing` or `auth`, and `source` is the dropped entry's, `global` or `team`. |
+| `pergent_model_fallback_total` | counter | `from_model`, `to_model`, `class`, `source` | Review attempts dropped for the next entry of their review models. `from_model` is the entry dropped and `to_model` the entry of the next attempt, or `none` when the next attempt used no entry. `class` is `quota`, `billing` or `auth`, and `source` is the dropped entry's, `global` or `team`. |
 | `pergent_model_entry_exhausted` | gauge | `model`, `source`, `class` | Entries that reviews skip right now because of a [mark](models.md#marks): 1 per entry. The series goes when the mark ends or is cleared. Graph it as it is, without `rate()`. |
 | `pergent_security_scans_total` | counter | `platform_instance`, `repository`, `status`, `scope` | Security scans that ended. `status` is `complete`, `partial`, `failed` or `(other)`. `scope` is `full` (no categories picked) or `scoped` (some categories picked), or `(other)`. A queued or running scan is not counted. A scan's tokens are in `pergent_tokens_total` with `skill="security-scan"`. |
 | `pergent_security_findings_open` | gauge | `platform_instance`, `repository`, `severity` | Open security findings. `severity` is `critical`, `high`, `medium`, `low` or `(other)`. A dismissed or fixed finding lowers it. Graph it as it is, without `rate()`. |
 
 Values are read from the database at each scrape, so they survive a restart and include earlier reviews.
 
-**Dropped attempts.** An attempt dropped for the next entry of its chain is not a review: the attempt after it is. So it is left out of `pergent_reviews_total`, `pergent_reviews_no_result_total` and `pergent_skill_runs_total`, and a fallback never raises the failure rate. Its tokens were spent, so `pergent_tokens_total` keeps them. `pergent_model_fallback_total` counts it.
+**Dropped attempts.** An attempt dropped for the next entry of its review models is not a review: the attempt after it is. So it is left out of `pergent_reviews_total`, `pergent_reviews_no_result_total` and `pergent_skill_runs_total`, and a fallback never raises the failure rate. Its tokens were spent, so `pergent_tokens_total` keeps them. `pergent_model_fallback_total` counts it.
 
 ## Reading the labels
 
@@ -67,7 +67,7 @@ rate(pergent_tokens_total{repository!="(switched off)"}[5m])
 
 ## Grafana dashboard
 
-[`docs/grafana/pergent-sh.json`](../grafana/pergent-sh.json) is an example dashboard in seven rows: Overview, Reviews, Tokens, Skills and findings, **API clients** (API reviews by result, API tokens by client, API callbacks by outcome), **Model chains** (fallbacks by class, entries skipped now) and **Security scans** (scans by status, open findings by severity, scan tokens by kind). In Grafana, open **Dashboards**, then **New**, then **Import**, and pick your Prometheus data source at the top. The Instance, Repository, Skill and Model filters fill in from the metrics. They do not apply to the API clients row, whose metrics have a `client` label and none of those, or to the Model chains row.
+[`docs/grafana/pergent-sh.json`](../grafana/pergent-sh.json) is an example dashboard in seven rows: Overview, Reviews, Tokens, Skills and findings, **API clients** (API reviews by result, API tokens by client, API callbacks by outcome), the row `Model chains` (fallbacks by class, entries skipped now) and **Security scans** (scans by status, open findings by severity, scan tokens by kind). In Grafana, open **Dashboards**, then **New**, then **Import**, and pick your Prometheus data source at the top. The Instance, Repository, Skill and Model filters fill in from the metrics. They do not apply to the API clients row, whose metrics have a `client` label and none of those, or to the `Model chains` row.
 
 Its other panels leave out `(switched off)`. Reviews are rare next to a scrape, so its charts show bars of at least an hour.
 

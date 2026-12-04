@@ -11,7 +11,7 @@ const areas: [string, string, string][] = [
   ["/admin/users", "Users", "Who has signed in, who is an admin, and who waits for a team."],
   ["/admin/teams", "Teams", "Which repositories each team covers, and its members' roles."],
   ["/admin/integrations", "Integrations", "The GitLab and GitHub instances, and how people sign in."],
-  ["/admin/settings", "Settings", "The model, the defaults and the skill library's default list."],
+  ["/admin/settings", "Global settings", "What a repository starts with, the comment footer and the models reviews run on."],
   ["/admin/usage", "Usage", "Where model tokens go."],
   ["/admin/audit", "Audit log", "What admins and the bot did."],
 ];

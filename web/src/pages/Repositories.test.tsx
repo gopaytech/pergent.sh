@@ -20,7 +20,7 @@ describe("Repositories", () => {
     expect(payments).toHaveTextContent("31");
     expect(within(payments).getByText("Needs attention")).toHaveClass("pill", "warn");
     const widgets = screen.getByRole("link", { name: "acme/widgets" }).closest("tr") as HTMLElement;
-    expect(within(widgets).getByText("managed by config")).toBeInTheDocument();
+    expect(within(widgets).getByText("config file")).toBeInTheDocument();
     expect(within(widgets).getByText("OK")).toHaveClass("pill", "ok");
     // Developers can't switch anything.
     expect(screen.queryByRole("link", { name: "+ Add repository" })).not.toBeInTheDocument();

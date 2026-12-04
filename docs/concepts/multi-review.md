@@ -2,17 +2,17 @@
 
 **Status: experimental, off by default.** It stays experimental until it is measured on real merge requests. A repository with 1 reviewer reviews as before, byte for byte. It needs pergent v0.12.0 or newer in `jobs.image`, which is the default (see [The image check](#the-image-check)).
 
-A multi review runs each review on 1 to 5 reviewers at the same time. Each reviewer is a [model chain](models.md). One judge checks their findings and writes the one result that pergent.sh publishes.
+A multi review runs each review on 1 to 5 reviewers at the same time. Each reviewer has its own [models](models.md). One judge checks their findings and writes the one result that pergent.sh publishes.
 
 ## The reviewers and the judge
 
 | Part | What it is |
 | --- | --- |
-| Reviewer 1 | The repository's model chain in effect. It is today's review. |
-| Reviewers 2 to 5 | Each has its own model chain. At most 5 reviewers in all. |
-| Judge | A model chain of its own. It checks the findings of every reviewer against the code. With 2 or more reviewers a judge is needed. |
+| Reviewer 1 | The repository's review models in effect. It is today's review. |
+| Reviewers 2 to 5 | Each has its own models. At most 5 reviewers in all. |
+| Judge | Models of its own. It checks the findings of every reviewer against the code. With 2 or more reviewers a judge is needed. |
 
-The **Review models** card is on the repository's Settings tab (for a viewer, on **Skills & instructions**). Anyone who can see a repository sees its reviewers. Nobody sees a key. Admins and maintainers of the owner team change them. The rights are the model chain's.
+The **Review models** card is on the repository's Settings tab (for a viewer, on **Skills & instructions**). Anyone who can see a repository sees its reviewers. Nobody sees a key. Admins and maintainers of the owner team change them. The rights are those of the review models.
 
 - **1 reviewer** is today's review. No judge runs, and nothing changes.
 - **Add a reviewer.** If the judge has no entry, it starts as the first entry of reviewer 2. You can change it.
@@ -27,7 +27,7 @@ A review with N reviewers runs N + 1 Jobs:
 
 | Job | What it does |
 | --- | --- |
-| Reviewer 1 to N | Each reviews the same change on its own chain, at the same time. |
+| Reviewer 1 to N | Each reviews the same change on its own models, at the same time. |
 | Judge | Starts after every reviewer is final. Runs `pergent agent --multi-review` and puts the results together. |
 
 - Reviewers run with skill verification off. They post nothing: no comment, note, thread, approval or status. Only the judge Job's result is published.
@@ -36,8 +36,8 @@ A review with N reviewers runs N + 1 Jobs:
 
 ## What a reviewer does
 
-- **Fallback per reviewer.** If a reviewer's model is out of quota or credit, or its key is rejected, that reviewer starts again on the next entry of its own chain. Each attempt gets the full timeout. Reviewers do not fall back for each other.
-- **The same model is skipped.** A reviewer never takes a model that an earlier reviewer runs on. It takes the next entry of its own chain.
+- **Fallback per reviewer.** If a reviewer's model is out of quota or credit, or its key is rejected, that reviewer starts again on the next entry of its own models. Each attempt gets the full timeout. Reviewers do not fall back for each other.
+- **The same model is skipped.** A reviewer never takes a model that an earlier reviewer runs on. It takes the next entry of its own models.
 - **A reviewer that failed partway** still gives its blocking findings. They stay in the review, and the comment says that this reviewer could not review the skill.
 - **Only reviewer 1 left.** If the other reviewers are skipped or fail, the judge works with reviewer 1's result.
 - **Every reviewer failed.** The review fails. It is never a pass.
@@ -72,11 +72,11 @@ The run page shows the same reason in its **Multi review** section: [Dashboard](
 
 - The judge checks every finding against the code and merges the findings of the reviewers into one.
 - A finding that the judge cannot check stays blocking. A finding that a person dismissed stays dismissed.
-- **Fallback.** If the judge's provider says it is out of quota or credit, or rejects its key, the judge runs again on the next entry of the judge chain.
+- **Fallback.** If the judge's provider says it is out of quota or credit, or rejects its key, the judge runs again on the next entry of the judge's models.
 - **The judge ignores limits.** A model or team limit never holds or skips the judge. It ends a review that has started.
 - **The judge fails.** If the judge Job gives no usable result, the review runs once more with no judge. The comment then says `Multi review: the judge did not run. Every blocking finding stays blocking.` If that fails too, the review fails.
 - **A result with no `multi_review` block** fails the review. It is never a pass.
-- **The judge does not run** when the token quota is used up, when there is no judge chain, or when no judge entry can be used. The review then merges the findings with no check, and the run page says why.
+- **The judge does not run** when the token quota is used up, when the judge has no models, or when no judge entry can be used. The review then merges the findings with no check, and the run page says why.
 - **A lost reviewer result.** The judge Job downloads each reviewer's result. Only a 404 means that a reviewer has no result. Any other error, an auth failure included, fails the judge Job, so a lost reviewer never turns into a pass.
 
 ## What the comment shows
@@ -96,9 +96,9 @@ The comment names the reviewers and the judge by their **entry names**. It never
 
 ## Freeze at the split
 
-When a review splits, pergent.sh copies the reviewers and the judge chain, with their models and keys. The review uses that copy to its end. A change to a chain, a model or a mark after the split does not change a review that is running. The next review uses the new reviewers.
+When a review splits, pergent.sh copies the reviewers and the judge's models, with their keys. The review uses that copy to its end. A change to a list of models, a model or a mark after the split does not change a review that is running. The next review uses the new reviewers.
 
-When a team removes one of its models, the model also leaves the reviewer chains that name it. The audit log says so.
+When a team removes one of its models, the model also leaves the reviewers' models that name it. The audit log says so.
 
 ## Cost
 
