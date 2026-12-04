@@ -63,7 +63,7 @@ func (e *dashE2E) postScanResult(t *testing.T, id, token string, body []byte) in
 // An admin switches a repository on. The reconcile queues a switch-on scan,
 // which reads the settings in the pod and starts a Job that holds the clone
 // token in its clone container only. The Job posts its result with the
-// one-time token through the real route; the Readiness tab then has the
+// one-time token through the real route; the Setup tab then has the
 // checklist and Needs attention the missing project context. Scan now is 409
 // while the scan runs and 429 once it has ended, until 5 minutes have passed.
 func TestReadinessScanEndToEnd(t *testing.T) {
@@ -179,7 +179,7 @@ func TestReadinessScanEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 6. Setup checks have no_project_context, and neither of the other 2
+	// 6. Needs attention has no_project_context, and neither of the other 2
 	// readiness items (security has no paths, so it covers the repository).
 	var detail dashboard.RepositoryDetailView
 	e.getJSON(t, admin, "/api/repositories/"+testInstance+"/"+gadgetsPath, &detail)

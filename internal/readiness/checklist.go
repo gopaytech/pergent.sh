@@ -81,7 +81,7 @@ type Section struct {
 	Items []Item `json:"items"`
 }
 
-// Checklist is the Readiness tab. Suggested names library skills that fit the
+// Checklist is the Setup tab. Suggested names library skills that fit the
 // files and are not turned on. Budget is the size of skills plus instructions
 // (see Flags.BudgetKnown). SuggestedBuiltInRules are the built-in rules that
 // match files and that the repository has not chosen, with their file counts.
@@ -365,8 +365,8 @@ func podItem(key string, pod *PodResult, pick func(*PodResult) PodItem, why, fix
 func approvalsItem(in ChecklistInput) Item {
 	it := Item{Key: "approvals"}
 	if in.SingleApproval {
-		// The hourly check is newer than the scan and wins.
-		return it.with(Warning, "one approval is enough to merge (found by the hourly check)", whyApprovals, fixApprovals)
+		// The item is the newest read, from the hourly check or a scan, and wins.
+		return it.with(Warning, "one approval is enough to merge (found by the latest check)", whyApprovals, fixApprovals)
 	}
 	if in.Pod == nil {
 		return it.with(Unknown, noSettings, "", "")

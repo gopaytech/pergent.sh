@@ -1211,7 +1211,7 @@ func (d *Dashboard) repositoryViews(ctx context.Context, se Session, repos []set
 }
 
 // repository serves a repository's detail, with a trailing /inputs its
-// skills and instructions, with a trailing /readiness its Readiness tab, with
+// skills and instructions, with a trailing /readiness its Setup tab, with
 // a trailing /past-dismissals its Past dismissals, with a trailing
 // /skill-results its Skill results, with a trailing /skill-results/tokens
 // (admins only) what each skill used on the changes those count, with a

@@ -16,6 +16,9 @@ No API shape or data change. Rolling back is safe.
 
 **On GitLab, the `pergent` commit status now goes to the merge request's pipeline.** Before, GitLab put it on the newest pipeline of the commit. A project that runs a merge request pipeline and a branch pipeline on the same commit got the first status (`running`) on the merge request pipeline and every later one on the branch pipeline, so the merge request showed `pergent` as running forever. Now every status of a review goes to the merge request's head pipeline when it runs on the reviewed commit in the same project. Otherwise (no pipeline yet, a merged results pipeline, a fork's pipeline) GitLab picks as before. Each status costs one more read of the merge request. No migration, and no config change.
 
+- The **Readiness** and **Setup checks** tabs are now one **Setup** tab; old links still work.
+- Some GitHub repositories may now show "one approval is enough to merge" in Needs attention, because their default branch has no protection and no ruleset. This was always true; the hourly sync now sees it.
+
 ## Upgrading to 0.32.0
 
 - **Two migrations,** `0058` and `0059`. Both run at start. Rolling back to 0.31.0 is safe.

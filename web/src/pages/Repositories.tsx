@@ -240,8 +240,8 @@ function Row({ repo, admin, removing }: { repo: RepositoryView; admin: boolean; 
       </TableCell>
       <TableCell>
         {repo.health === "attention" ? (
-          // The problem is on the repository's Setup checks tab.
-          <Link to={`${paths.repo(repo.instance, repo.project)}?tab=setup`} aria-label={`Setup checks of ${repo.project}`}>
+          // The problem is on the repository's Setup tab.
+          <Link to={`${paths.repo(repo.instance, repo.project)}?tab=setup`} aria-label={`Setup of ${repo.project}`}>
             <Health health={repo.health} />
           </Link>
         ) : (

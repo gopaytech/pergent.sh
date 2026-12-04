@@ -15,7 +15,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
-// fakeReadiness is the engine's side of the Readiness tab: RequestScan queues
+// fakeReadiness is the engine's side of the Setup tab: RequestScan queues
 // in the store as the engine does (5 minutes apart, one active), and both
 // calls are recorded.
 type fakeReadiness struct {

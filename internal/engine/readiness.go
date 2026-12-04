@@ -320,6 +320,31 @@ func (e *Engine) launchScans(ctx context.Context) {
 	}
 }
 
+// recordScanApprovals records the single_approval item from what a scan read,
+// so the scan and the reconcile loop agree. It runs whatever stopped the scan
+// later: the count was read before any clone token problem. With no known
+// count it leaves the item as it was. On GitHub a fresh approve-side answer
+// is stored and sets approver_unreachable, as reconcileGitHubRepo does; an
+// approve side that doesn't reach the repository approves nothing, so its
+// single_approval goes.
+func (e *Engine) recordScanApprovals(ctx context.Context, instance, project string, t scanTarget) {
+	if t.Reach != nil {
+		if err := e.Store.SetProjectApproveAvailable(ctx, instance, t.ProjectID, *t.Reach); err != nil {
+			e.log().Warn("readiness scan: couldn't store whether the approve side reaches the repository",
+				"instance", instance, "project", project, "error", e.redact(err.Error()))
+		}
+		if !*t.Reach {
+			e.setAttention(ctx, instance, project, attApproverUnreachable, e.approverUnreachableNote(instance))
+			e.clearAttention(ctx, instance, project, attSingleApproval)
+			return
+		}
+		e.clearAttention(ctx, instance, project, attApproverUnreachable)
+	}
+	if t.ApprovalsRead {
+		e.checkRequiredApprovals(ctx, instance, project, t.Branch, t.Approvals, nil)
+	}
+}
+
 // startScan runs a claimed scan's pod part and starts its Job: the settings
 // are read and stored first, so they show even when the Job can't run; then
 // the Job's name, token hash and deadline, then the Job (a fast Job never
@@ -335,6 +360,7 @@ func (e *Engine) startScan(ctx context.Context, sc store.ReadinessScan) {
 	pctx, cancel := context.WithTimeout(ctx, scanPodBudget)
 	target, stop := e.scanSettings(pctx, sc.Instance, sc.Project)
 	cancel()
+	e.recordScanApprovals(ctx, sc.Instance, sc.Project, target)
 	defer clear(target.GitToken)
 
 	pod, err := json.Marshal(target.Pod)

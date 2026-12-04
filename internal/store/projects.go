@@ -159,6 +159,15 @@ func (s *Store) DeleteProject(ctx context.Context, instance string, projectID in
 	return tx.Commit(ctx)
 }
 
+// SetProjectApproveAvailable records whether the approve side reaches a
+// project. It changes no other field. A project that is not stored is left
+// alone.
+func (s *Store) SetProjectApproveAvailable(ctx context.Context, instance string, projectID int64, available bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE projects SET approve_available = $3 WHERE instance = $1 AND project_id = $2`,
+		instance, projectID, available)
+	return err
+}
+
 // SetCloneSeconds records the last measured checkout time of a project.
 func (s *Store) SetCloneSeconds(ctx context.Context, instance string, projectID int64, seconds int) error {
 	_, err := s.pool.Exec(ctx, `UPDATE projects SET clone_seconds = $3 WHERE instance = $1 AND project_id = $2`,

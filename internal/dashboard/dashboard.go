@@ -101,7 +101,7 @@ type Options struct {
 	SendCallback func(ctx context.Context, url string, body []byte, delivery string, secrets ...string) store.CallbackAttempt
 }
 
-// Readiness is the engine's side of the Readiness tab. RequestScan returns
+// Readiness is the engine's side of the Setup tab. RequestScan returns
 // readiness.ErrScanBusy or a *readiness.ScanTooSoonError with the scan that
 // refused it, and readiness.ErrNotSwitchedOn or readiness.ErrScansOff when
 // there is nothing to scan. RecheckReadiness must not block; project ""

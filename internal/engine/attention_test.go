@@ -106,6 +106,62 @@ func TestAttentionSingleApprovalGitHub(t *testing.T) {
 	}
 }
 
+// No ruleset requires reviews and the branch has no classic protection: no
+// approval is needed, so the hourly sync raises single_approval, like the scan.
+func TestAttentionUnprotectedBranchGitHub(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	gh := addGitHub(t, env, true)
+	serveProject(env, testProjectID, testProjectPath)
+	gh.Reply(http.MethodGet, ghRepoAPI, http.StatusOK, map[string]any{
+		"id": ghRepoID, "full_name": ghRepoPath, "clone_url": ghCloneURL, "default_branch": "main"})
+	gh.Reply(http.MethodGet, ghRepoAPI+"/rules/branches/main", http.StatusOK, []any{})
+	gh.Reply(http.MethodGet, ghRepoAPI+"/branches/main/protection/required_pull_request_reviews", http.StatusNotFound,
+		map[string]any{"message": "Branch not protected"})
+	gh.Reply(http.MethodGet, ghBranchAPI, http.StatusOK, map[string]any{
+		"name": "main", "commit": map[string]any{"sha": sha('d')}, "protected": false})
+	key := ghInstance + "|" + ghRepoPath + "|single_approval"
+
+	reconcile(t, env)
+	if got := attention(t, env); got[key] != wantSingleApproval || len(got) != 1 {
+		t.Fatalf("attention = %v; want only single_approval", got)
+	}
+	// A ruleset that asks 2 approvals clears it. The branch is not read then.
+	gh.Reply(http.MethodGet, ghRepoAPI+"/rules/branches/main", http.StatusOK, []any{
+		map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 2}}})
+	reconcile(t, env)
+	if got := attention(t, env); len(got) != 0 {
+		t.Fatalf("attention = %v; want none", got)
+	}
+}
+
+// When the branch can't be read, the sync can't tell, so an item raised
+// before stays as it is (a guard test: the old code never reads the branch).
+func TestAttentionBranchReadFailsGitHub(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	gh := addGitHub(t, env, true)
+	serveProject(env, testProjectID, testProjectPath)
+	gh.Reply(http.MethodGet, ghRepoAPI, http.StatusOK, map[string]any{
+		"id": ghRepoID, "full_name": ghRepoPath, "clone_url": ghCloneURL, "default_branch": "main"})
+	key := ghInstance + "|" + ghRepoPath + "|single_approval"
+	gh.Reply(http.MethodGet, ghRepoAPI+"/rules/branches/main", http.StatusOK, []any{
+		map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}})
+	gh.Reply(http.MethodGet, ghRepoAPI+"/branches/main/protection/required_pull_request_reviews", http.StatusForbidden,
+		map[string]any{"message": "Resource not accessible by integration"})
+	reconcile(t, env)
+	if got := attention(t, env); got[key] != wantSingleApproval {
+		t.Fatalf("attention = %v; want single_approval", got)
+	}
+
+	gh.Reply(http.MethodGet, ghRepoAPI+"/rules/branches/main", http.StatusOK, []any{})
+	gh.Reply(http.MethodGet, ghBranchAPI, http.StatusUnauthorized, map[string]any{"message": "Bad credentials"})
+	reconcile(t, env)
+	if got := attention(t, env); got[key] != wantSingleApproval || len(got) != 1 {
+		t.Fatalf("attention = %v; want the item unchanged", got)
+	}
+}
+
 // An approve App that isn't installed is recorded, and removed once it is.
 func TestAttentionApproverUnreachableApp(t *testing.T) {
 	t.Parallel()

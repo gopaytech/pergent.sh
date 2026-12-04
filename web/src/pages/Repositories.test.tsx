@@ -109,10 +109,10 @@ describe("Repositories", () => {
 });
 
 describe("Repositories: links from the numbers", () => {
-  it("links Needs attention to the Setup checks tab, and a failed count to those reviews", async () => {
+  it("links Needs attention to the Setup tab, and a failed count to those reviews", async () => {
     fakeApi({ "GET /api/me": { body: viewer }, "GET /api/repositories": { body: [repoPayments, repoWidgets] } });
     renderApp("/repos");
-    expect(await screen.findByRole("link", { name: "Setup checks of acme/payments" })).toHaveAttribute("href", "/repos/main/acme/payments?tab=setup");
+    expect(await screen.findByRole("link", { name: "Setup of acme/payments" })).toHaveAttribute("href", "/repos/main/acme/payments?tab=setup");
     expect(screen.getByRole("link", { name: "2 failed reviews of acme/payments" })).toHaveAttribute(
       "href",
       "/reviews?project=acme%2Fpayments&outcome=failed&days=7",

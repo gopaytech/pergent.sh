@@ -42,7 +42,7 @@ const (
 	reviewAppNote      = "The pergent review App lacks Pull requests: write on this repository, so nothing is approved."
 	approveBotNote     = "The pergent approve bot can't reach this repository, so nothing is approved."
 
-	noSkillCoverageNote  = "No skill this repository uses matches its files, so its reviews check nothing useful. The Readiness tab suggests skills that fit."
+	noSkillCoverageNote  = "No skill this repository uses matches its files, so its reviews check nothing useful. The Setup tab suggests skills that fit."
 	noProjectContextNote = "The repository has no AGENTS.md, CLAUDE.md or README, so reviews don't know what the project is. Add one."
 
 	// oomWindow is how far back out-of-memory failures are counted, and

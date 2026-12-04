@@ -657,7 +657,7 @@ func TestScanAttention(t *testing.T) {
 			t.Errorf("item %s = %q; want %q", kind, got[kind], msg)
 		}
 	}
-	if noSkillCoverageNote != "No skill this repository uses matches its files, so its reviews check nothing useful. The Readiness tab suggests skills that fit." ||
+	if noSkillCoverageNote != "No skill this repository uses matches its files, so its reviews check nothing useful. The Setup tab suggests skills that fit." ||
 		noProjectContextNote != "The repository has no AGENTS.md, CLAUDE.md or README, so reviews don't know what the project is. Add one." {
 		t.Error("the notes changed")
 	}
@@ -1011,5 +1011,272 @@ func TestCleanJobResultBuiltInRules(t *testing.T) {
 	want := []readiness.BuiltInFit{{Name: "go", Files: 3}, {Name: "sql", Files: 1}}
 	if !ok || !slices.Equal(got.BuiltInRules, want) {
 		t.Errorf("built-in rules = %+v, %v; want %+v", got.BuiltInRules, ok, want)
+	}
+}
+
+// scanApprovalKey is the single_approval item of acme/widgets.
+const scanApprovalKey = testInstance + "|" + testProjectPath + "|single_approval"
+
+// runScan runs a scan of acme/widgets to the end of its pod part and returns
+// it. With scans on, a reconcile pass has already queued one on switch-on:
+// that scan is the one run. Only with no queued scan is a new one queued.
+func runScan(t *testing.T, env *testEnv) store.ReadinessScan {
+	t.Helper()
+	_, active, err := env.Store.ReadinessScans(env.ctx, testInstance, testProjectPath)
+	if err != nil {
+		t.Fatalf("ReadinessScans: %v", err)
+	}
+	var id string
+	if active != nil {
+		id = active.ID
+	} else {
+		id = queueScan(t, env, testInstance, testProjectPath, "tester").ID
+	}
+	env.Engine.launchScans(env.ctx)
+	return scanOf(t, env, id)
+}
+
+// A scan that reads one approval raises single_approval, with no reconcile.
+func TestScanRaisesSingleApprovalGitLab(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	env.SeedProject(nil)
+	serveGitLabApprovals(env, 1)
+	if got := attention(t, env); len(got) != 0 {
+		t.Fatalf("attention before the scan = %v; want none", got)
+	}
+
+	runScan(t, env)
+	if got := attention(t, env); got[scanApprovalKey] != wantSingleApproval || len(got) != 1 {
+		t.Fatalf("attention after the scan = %v; want only single_approval", got)
+	}
+}
+
+// A scan that reads 2 approvals clears a single_approval that reconcile raised.
+func TestScanClearsSingleApprovalGitLab(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	serveGitLabApprovals(env, 1)
+	reconcile(t, env)
+	if got := attention(t, env); got[scanApprovalKey] != wantSingleApproval {
+		t.Fatalf("attention after reconcile = %v; want single_approval", got)
+	}
+
+	serveGitLabApprovals(env, 2)
+	runScan(t, env)
+	if got := attention(t, env); len(got) != 0 {
+		t.Fatalf("attention after the scan = %v; want none", got)
+	}
+}
+
+// A scan that can't read the approvals leaves the item as it was.
+func TestScanFailedApprovalReadKeepsItem(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	serveGitLabApprovals(env, 1)
+	reconcile(t, env)
+
+	env.GitLab.Reply(http.MethodGet, glRulesAPI, http.StatusForbidden, `{"message":"403 Forbidden"}`)
+	runScan(t, env)
+	if got := attention(t, env); got[scanApprovalKey] != wantSingleApproval || len(got) != 1 {
+		t.Fatalf("attention after a failed read = %v; want it unchanged", got)
+	}
+}
+
+// A scan that stops at the missing clone token still records what it read.
+func TestScanStoppedAtCloneTokenStillWrites(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	serveGitLabApprovals(env, 1)
+	reconcile(t, env)
+	if got := attention(t, env); got[scanApprovalKey] != wantSingleApproval {
+		t.Fatalf("attention after reconcile = %v; want single_approval", got)
+	}
+
+	env.SeedProject(func(p *store.Project) { p.DeployTokenSealed = nil })
+	serveGitLabApprovals(env, 2)
+	got := runScan(t, env)
+	if got.State != store.ScanFailed || got.Error != reasonNoCloneToken {
+		t.Fatalf("scan = %s %q; want failed with %q", got.State, got.Error, reasonNoCloneToken)
+	}
+	if a := attention(t, env); len(a) != 0 {
+		t.Fatalf("attention after the scan = %v; want none", a)
+	}
+}
+
+// The approval items of acme/gadgets.
+const (
+	ghScanApprovalKey    = ghInstance + "|" + ghRepoPath + "|single_approval"
+	ghScanUnreachableKey = ghInstance + "|" + ghRepoPath + "|approver_unreachable"
+)
+
+// newGitHubScanEnv is newScanEnv with acme/gadgets on GitHub, its settings
+// served (main protected, a ruleset needing 2 approvals); approveInstalled
+// is addGitHub's.
+func newGitHubScanEnv(t *testing.T, approveInstalled bool) (*testEnv, *fakeGitHub) {
+	t.Helper()
+	env := newScanEnv(t)
+	gh := addGitHub(t, env, approveInstalled)
+	serveGitHubSettings(gh)
+	return env, gh
+}
+
+// runGitHubScan queues a scan of acme/gadgets, runs it to the end of its pod
+// part and returns its stored pod result.
+func runGitHubScan(t *testing.T, env *testEnv) readiness.PodResult {
+	t.Helper()
+	sc := queueScan(t, env, ghInstance, ghRepoPath, "alice")
+	env.Engine.launchScans(env.ctx)
+	got := scanOf(t, env, sc.ID)
+	var pod readiness.PodResult
+	if err := json.Unmarshal(got.Pod, &pod); err != nil {
+		t.Fatalf("pod = %s: %v", got.Pod, err)
+	}
+	return pod
+}
+
+// approveStored is acme/gadgets' stored approve_available.
+func approveStored(t *testing.T, env *testEnv) bool {
+	t.Helper()
+	p, ok := ghProject(t, env)
+	if !ok {
+		t.Fatal("acme/gadgets isn't stored")
+	}
+	return p.ApproveAvailable
+}
+
+// An approve side that no longer reaches the repository: the scan raises
+// approver_unreachable, drops single_approval and stores the answer, as the
+// hourly sync does.
+func TestScanGitHubUnreachable(t *testing.T) {
+	t.Parallel()
+	env, _ := newGitHubScanEnv(t, false)
+	env.SeedGitHub(nil) // stored as reachable
+	env.Engine.setAttention(env.ctx, ghInstance, ghRepoPath, attSingleApproval, singleApprovalNote)
+
+	pod := runGitHubScan(t, env)
+	got := attention(t, env)
+	if got[ghScanUnreachableKey] != wantAppUnreachable {
+		t.Errorf("approver_unreachable = %q; want %q", got[ghScanUnreachableKey], wantAppUnreachable)
+	}
+	if _, ok := got[ghScanApprovalKey]; ok {
+		t.Errorf("attention = %v; want no single_approval", got)
+	}
+	if approveStored(t, env) {
+		t.Error("stored approve_available = true; want false")
+	}
+	checkItem(t, "approvals", pod.Approvals, readiness.Unknown, wantAppUnreachable)
+}
+
+// An approve side that reaches the repository again: the scan clears
+// approver_unreachable, stores the answer and checks the approvals (2 here).
+func TestScanGitHubReachable(t *testing.T) {
+	t.Parallel()
+	env, _ := newGitHubScanEnv(t, true)
+	env.SeedGitHub(func(p *store.Project) { p.ApproveAvailable = false })
+	env.Engine.setAttention(env.ctx, ghInstance, ghRepoPath, attApproverUnreachable, approveAppNote)
+	env.Engine.setAttention(env.ctx, ghInstance, ghRepoPath, attSingleApproval, singleApprovalNote)
+
+	pod := runGitHubScan(t, env)
+	if got := attention(t, env); len(got) != 0 {
+		t.Errorf("attention = %v; want none", got)
+	}
+	if !approveStored(t, env) {
+		t.Error("stored approve_available = false; want true")
+	}
+	if pod.Approvals.State != readiness.Passed || pod.Approvals.Count != 2 {
+		t.Errorf("approvals = %+v; want passed, 2", pod.Approvals)
+	}
+}
+
+// The reach check fails (GitHub refuses the approve App's lookup): no item
+// and no stored field changes, and the report uses the stored answer.
+func TestScanGitHubReachFailsChangesNothing(t *testing.T) {
+	t.Parallel()
+	env, gh := newGitHubScanEnv(t, true)
+	// A refusal, not a 5xx: the fake's client retries those with real sleeps.
+	gh.Handle(http.MethodGet, ghRepoAPI+"/installation", func(w http.ResponseWriter, r *http.Request) {
+		if jwtApp(r.Header.Get("Authorization")) == ghReviewApp {
+			writeJSON(w, http.StatusOK, map[string]any{"id": ghInstallation})
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"message": "Bad credentials"})
+	})
+	env.Engine.setAttention(env.ctx, ghInstance, ghRepoPath, attSingleApproval, singleApprovalNote)
+
+	pod := runGitHubScan(t, env)
+	if !slices.ContainsFunc(gh.Requests(http.MethodGet, ghRepoAPI+"/installation"),
+		func(r githubRequest) bool { return r.App == ghApproveApp }) {
+		t.Fatal("the scan didn't ask the approve side")
+	}
+	if got := attention(t, env); got[ghScanApprovalKey] != wantSingleApproval || len(got) != 1 {
+		t.Errorf("attention = %v; want single_approval kept", got)
+	}
+	if !approveStored(t, env) {
+		t.Error("stored approve_available = false; want true kept")
+	}
+	if pod.Approvals.State != readiness.Passed || pod.Approvals.Count != 2 {
+		t.Errorf("approvals = %+v; want passed, 2 from the stored answer", pod.Approvals)
+	}
+}
+
+// With no approve side there is nothing to ask: no item changes and the
+// stored answer stays, even where the count would warn.
+func TestScanGitHubNoApproveSide(t *testing.T) {
+	t.Parallel()
+	env, gh := newGitHubScanEnv(t, true)
+	plat, _ := env.Engine.Platforms.Get(ghInstance)
+	plat.GitHub = &GitHub{App: plat.GitHub.App}
+	env.Engine.Platforms.Set(ghInstance, plat)
+	gh.Reply(http.MethodGet, ghRulesAPI, http.StatusOK, []map[string]any{
+		{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}},
+	})
+
+	pod := runGitHubScan(t, env)
+	if got := attention(t, env); len(got) != 0 {
+		t.Errorf("attention = %v; want none", got)
+	}
+	if !approveStored(t, env) {
+		t.Error("stored approve_available = false; want true kept")
+	}
+	if pod.Approvals.State != readiness.Warning || pod.Approvals.Count != 1 {
+		t.Errorf("approvals = %+v; want warning, 1 from the stored answer", pod.Approvals)
+	}
+}
+
+// No ruleset requires reviews and the branch has no classic protection: no
+// approval is needed, which is known, so the scan raises single_approval.
+func TestScanGitHubUnprotectedBranch(t *testing.T) {
+	t.Parallel()
+	env, gh := newGitHubScanEnv(t, true)
+	gh.Reply(http.MethodGet, ghBranchAPI, http.StatusOK, map[string]any{
+		"name": "main", "commit": map[string]any{"sha": sha('d')}, "protected": false,
+	})
+	gh.Reply(http.MethodGet, ghRulesAPI, http.StatusOK, []any{})
+	gh.Reply(http.MethodGet, ghClassicAPI, http.StatusNotFound, map[string]string{"message": "Branch not protected"})
+
+	runGitHubScan(t, env)
+	if got := attention(t, env); got[ghScanApprovalKey] != wantSingleApproval || len(got) != 1 {
+		t.Errorf("attention = %v; want only single_approval", got)
+	}
+}
+
+// A scan that stops at the default branch asks the approve side nothing and
+// changes no item.
+func TestScanGitHubNoDefaultBranchAsksNothing(t *testing.T) {
+	t.Parallel()
+	env, gh := newGitHubScanEnv(t, false)
+	gh.Reply(http.MethodGet, ghBranchAPI, http.StatusNotFound, map[string]string{"message": "Branch not found"})
+	env.Engine.setAttention(env.ctx, ghInstance, ghRepoPath, attSingleApproval, singleApprovalNote)
+	gh.Reset()
+
+	runGitHubScan(t, env)
+	for _, r := range gh.Requests("", "") {
+		if r.App == ghApproveApp || r.Token == ghApproveToken {
+			t.Errorf("the approve side was asked: %s %s", r.Method, r.Path)
+		}
+	}
+	if got := attention(t, env); got[ghScanApprovalKey] != wantSingleApproval || len(got) != 1 {
+		t.Errorf("attention = %v; want single_approval kept", got)
 	}
 }

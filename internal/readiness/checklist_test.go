@@ -198,8 +198,9 @@ func TestChecklistLiveSingleApproval(t *testing.T) {
 	in := goodInput()
 	in.Pod.Approvals = PodItem{State: Passed, Count: 3}
 	in.SingleApproval = true
-	if got := items(BuildChecklist(in))["approvals"]; got.State != Warning {
-		t.Errorf("approvals = %s, want warning when the hourly check says one is enough", got.State)
+	const reason = "one approval is enough to merge (found by the latest check)"
+	if got := items(BuildChecklist(in))["approvals"]; got.State != Warning || got.Reason != reason {
+		t.Errorf("approvals = %s %q, want warning %q when the latest check says one is enough", got.State, got.Reason, reason)
 	}
 	in.Pod = nil
 	if got := items(BuildChecklist(in))["approvals"]; got.State != Warning {

@@ -42,7 +42,7 @@ func TestScanNowPausedRepo(t *testing.T) {
 		t.Errorf("audit = %+v; want none", got)
 	}
 	if v := getJSON[ReadinessView](e, c, "/api/repositories/main/acme/gadgets/readiness"); v.CanScan {
-		t.Error("the Readiness tab offers Scan now on a paused repository")
+		t.Error("the Setup tab offers Scan now on a paused repository")
 	}
 }
 

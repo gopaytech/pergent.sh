@@ -20,10 +20,10 @@ const (
 	// msgScanResultUnreadable stands for a stored file result that can't be
 	// decoded: the checklist says "couldn't scan files: " and this.
 	msgScanResultUnreadable = "the stored scan result can't be read; scan again"
-	// kindSingleApproval is the hourly check's Needs attention item for a
-	// repository where one approval is enough to merge (engine
-	// attSingleApproval). It is newer than any scan, so it decides the
-	// approvals row.
+	// kindSingleApproval is the Needs attention item for a repository where
+	// one approval is enough to merge (engine attSingleApproval). The hourly
+	// check and a scan both raise and clear it, so it is the newest read and
+	// decides the approvals row.
 	kindSingleApproval = "single_approval"
 )
 
@@ -39,7 +39,7 @@ func msgScanTooSoon(wait int) string {
 
 // --- GET /api/repositories/{instance}/{project...}/readiness ---
 
-// repositoryReadiness serves repo's Readiness tab: its scans and the
+// repositoryReadiness serves repo's Setup tab: its scans and the
 // checklist built now from the latest finished one. Nothing here asks the
 // platform or the cluster.
 func (d *Dashboard) repositoryReadiness(w http.ResponseWriter, r *http.Request, se Session, repo settings.Effective) {

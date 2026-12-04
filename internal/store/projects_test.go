@@ -104,3 +104,39 @@ func TestProjectProtectionReadable(t *testing.T) {
 		}
 	}
 }
+
+// SetProjectApproveAvailable changes approve_available alone; a project that
+// is not stored is not an error and gains no row.
+func TestSetProjectApproveAvailable(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	gh := Project{Instance: "github", ProjectID: 900, Path: "acme/widgets", InstallationID: 55,
+		ApproveAvailable: true, InlineAvailable: true, ProtectionReadable: true}
+	if err := s.UpsertGitHubProject(ctx, gh); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.SetProjectApproveAvailable(ctx, "github", 900, false); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.Project(ctx, "github", 900)
+	if err != nil || !ok {
+		t.Fatalf("Project = %v, %v", ok, err)
+	}
+	if got.ApproveAvailable {
+		t.Errorf("approve available = true; want false")
+	}
+	if !got.InlineAvailable || !got.ProtectionReadable || got.InstallationID != 55 || got.Path != "acme/widgets" {
+		t.Errorf("project = %+v; want its other fields kept", got)
+	}
+
+	if err := s.SetProjectApproveAvailable(ctx, "github", 404, true); err != nil {
+		t.Errorf("SetProjectApproveAvailable of an unknown project = %v, want nil", err)
+	}
+	if _, ok, err := s.Project(ctx, "github", 404); err != nil || ok {
+		t.Errorf("unknown project after the write = %v, %v; want no row", ok, err)
+	}
+	if again, _, _ := s.Project(ctx, "github", 900); again.ApproveAvailable {
+		t.Errorf("stored project = %+v; want it unchanged by the unknown id", again)
+	}
+}

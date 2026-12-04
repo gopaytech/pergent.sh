@@ -19,7 +19,7 @@ const periods = [7, 30, 90];
 
 // Overview is the landing page: the numbers of the last days, the recent
 // reviews and the recent security scans. A repository's setup problems are
-// under its Setup checks tab.
+// under its Setup tab.
 export default function Overview() {
   const me = useMe();
   const [days, setDays] = useUrlParam<number>("days", 7, periods);

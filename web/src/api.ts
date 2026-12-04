@@ -814,7 +814,7 @@ export type Checklist = {
   suggestedBuiltInRules: BuiltInFit[];
 };
 
-// ReadinessView is the Readiness tab. latest is the latest finished scan,
+// ReadinessView is the readiness part of the Setup tab. latest is the latest finished scan,
 // active the queued or running one; checklist is null until a scan has
 // finished. applyBase is today's library skill list: "Use these skills" saves
 // it plus the ticked suggestions. applyBuiltInBase is the built-in rules

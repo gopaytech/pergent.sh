@@ -540,14 +540,14 @@ describe("Readiness", () => {
     expect(screen.getByText("and 20 more")).toBeInTheDocument();
   });
 
-  it("places the Readiness tab right after Skills & instructions", async () => {
+  it("places the Setup tab right after Skills & instructions", async () => {
     fakeApi(base(view()));
     renderApp("/repos/main/acme/payments");
     const tabs = await screen.findByRole("tablist");
     const names = within(tabs)
       .getAllByRole("tab")
       .map((t) => t.textContent);
-    expect(names).toEqual(["Reviews", "Security", "Skill results", "Settings", "Past dismissals", "Skills & instructions", "Readiness", "Setup checks (1)"]);
+    expect(names).toEqual(["Reviews", "Security", "Skill results", "Settings", "Past dismissals", "Skills & instructions", "Setup (1)"]);
   });
 });
 
