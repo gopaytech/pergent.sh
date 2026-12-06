@@ -934,6 +934,14 @@ func (e *Engine) CompleteSecurityScan(ctx context.Context, id, token string, bod
 	return security.Stored, nil
 }
 
+// SecurityTokenOK reports whether token is the running scan id's. It spends
+// nothing: the callback asks it before it reads the body, so a caller without
+// the token never learns whether the scan is running. CompleteSecurityScan
+// checks again.
+func (e *Engine) SecurityTokenOK(ctx context.Context, id, token string) (bool, error) {
+	return e.Store.SecurityTokenIs(ctx, id, hashToken(token))
+}
+
 // SecurityTooLarge fails the running scan whose Job posted a body over
 // security.MaxBodyBytes, when token is the scan's.
 func (e *Engine) SecurityTooLarge(ctx context.Context, id, token string) error {

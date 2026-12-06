@@ -1168,6 +1168,36 @@ func validUUID(id string) bool {
 	return true
 }
 
+// RunTokenOK reports whether token is run id's live result token: as
+// StoreResult checks it, against the stored SHA-256 in constant time and not
+// expired at now. The run's state is not read, so a token that StoreResult
+// answers with a conflict or a discard passes here too. It reads one row,
+// locks nothing and spends nothing: the result route asks it before it reads
+// a byte of the body, and StoreResult checks again under the run's lock. An
+// unknown or malformed id is compared against noToken, as a wrong token is.
+func (s *Store) RunTokenOK(ctx context.Context, id, token string, now time.Time) (bool, error) {
+	presented := sha256.Sum256([]byte(token))
+	if !validUUID(id) {
+		subtle.ConstantTimeCompare(presented[:], noToken[:])
+		return false, nil
+	}
+	var (
+		stored  []byte
+		expires *time.Time
+	)
+	err := s.pool.QueryRow(ctx, `SELECT token_hash, token_expires_at FROM runs WHERE id = $1::uuid`, id).
+		Scan(&stored, &expires)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	want := stored
+	if len(want) != sha256.Size {
+		want = noToken[:]
+	}
+	same := subtle.ConstantTimeCompare(presented[:], want) == 1
+	return same && stored != nil && expires != nil && !now.After(*expires), nil
+}
+
 // StoreResult accepts the result a Job posted. The token is checked against
 // the stored SHA-256 in constant time and must not be expired. The token hash
 // is kept after the result, so single use is enforced by the run's state. The

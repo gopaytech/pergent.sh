@@ -146,6 +146,13 @@ func (f *Fetcher) CompleteJob(ctx context.Context, id, token string, body []byte
 	return JobStored, nil
 }
 
+// JobTokenOK reports whether token is the running fetch id's, not expired.
+// It spends nothing: the callback asks it before it reads the body, and
+// CompleteJob checks again.
+func (f *Fetcher) JobTokenOK(ctx context.Context, id, token string) (bool, error) {
+	return f.Store.SkillFetchTokenIs(ctx, id, hashToken(token), f.now())
+}
+
 // JobTooLarge fails the fetch whose Job posted a body over MaxFetchBytes,
 // when token is the fetch's.
 func (f *Fetcher) JobTooLarge(ctx context.Context, id, token string) error {

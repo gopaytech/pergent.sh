@@ -521,6 +521,13 @@ func TestCompleteScanOneTime(t *testing.T) {
 	env.Engine.launchScans(env.ctx)
 	token := scanToken(t, env, sc.ID)
 
+	// The callback's pre-check, before it reads the body.
+	if ok, err := env.Engine.ScanTokenOK(env.ctx, sc.ID, "not-the-token"); err != nil || ok {
+		t.Errorf("ScanTokenOK of a wrong token = %v, %v; want false", ok, err)
+	}
+	if ok, err := env.Engine.ScanTokenOK(env.ctx, sc.ID, token); err != nil || !ok {
+		t.Errorf("ScanTokenOK of the scan's token = %v, %v; want true", ok, err)
+	}
 	if out, err := env.Engine.CompleteScan(env.ctx, sc.ID, "not-the-token", body(t, cleanResult(sha('c')))); err != nil || out != readiness.ScanUnauthorized {
 		t.Fatalf("wrong token = %v, %v; want unauthorized", out, err)
 	}
@@ -536,6 +543,11 @@ func TestCompleteScanOneTime(t *testing.T) {
 	}
 	if out, err := env.Engine.CompleteScan(env.ctx, sc.ID, token, body(t, cleanResult(sha('c')))); err != nil || out != readiness.ScanConflict {
 		t.Fatalf("again = %v, %v; want conflict", out, err)
+	}
+	// The token is spent, so the route refuses a second post before the
+	// body, and never with a hint that the scan ended.
+	if ok, err := env.Engine.ScanTokenOK(env.ctx, sc.ID, token); err != nil || ok {
+		t.Errorf("ScanTokenOK of a spent token = %v, %v; want false", ok, err)
 	}
 	if out, err := env.Engine.CompleteScan(env.ctx, "not-a-scan", token, nil); err != nil || out != readiness.ScanUnauthorized {
 		t.Fatalf("unknown scan = %v, %v; want unauthorized", out, err)

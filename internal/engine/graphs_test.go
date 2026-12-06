@@ -217,6 +217,13 @@ func TestCompleteGraphStores(t *testing.T) {
 	t.Parallel()
 	env := graphEnv(t, true)
 	id, token := startedBuild(t, env, "main", sha('d'))
+	// The callback's pre-check, before it reads the body.
+	if ok, err := env.Engine.GraphTokenOK(env.ctx, id, "wrong"); err != nil || ok {
+		t.Errorf("GraphTokenOK of a wrong token = %v, %v; want false", ok, err)
+	}
+	if ok, err := env.Engine.GraphTokenOK(env.ctx, id, token); err != nil || !ok {
+		t.Errorf("GraphTokenOK of the build's token = %v, %v; want true", ok, err)
+	}
 	if out, err := env.Engine.CompleteGraph(env.ctx, id, "wrong", testGraphFile(t, sha('d'))); err != nil || out != codegraph.Unauthorized {
 		t.Fatalf("wrong token = %v, %v", out, err)
 	}
@@ -241,6 +248,9 @@ func TestCompleteGraphStores(t *testing.T) {
 	// The token is spent with the build.
 	if out, _ := env.Engine.CompleteGraph(env.ctx, id, token, testGraphFile(t, sha('d'))); out != codegraph.Unauthorized {
 		t.Errorf("a second post = %v; want unauthorized", out)
+	}
+	if ok, err := env.Engine.GraphTokenOK(env.ctx, id, token); err != nil || ok {
+		t.Errorf("GraphTokenOK of a spent token = %v, %v; want false", ok, err)
 	}
 }
 

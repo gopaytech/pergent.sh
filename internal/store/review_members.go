@@ -579,6 +579,20 @@ func (s *Store) StoreReviewMemberResult(ctx context.Context, runID, id, token st
 	return ResultStored, nil
 }
 
+// ReviewMemberTokenOK reports whether token is member id's live token, the
+// member being one of run runID's, as StoreReviewMemberResult checks it
+// first (reviewMemberTokenOK). It reads one row, locks nothing and spends
+// nothing: the member result route asks it before it reads a byte of the
+// body, and StoreReviewMemberResult checks again.
+func (s *Store) ReviewMemberTokenOK(ctx context.Context, runID, id, token string, now time.Time) (bool, error) {
+	presented := sha256.Sum256([]byte(token))
+	if !validUUID(id) || !validUUID(runID) {
+		subtle.ConstantTimeCompare(presented[:], noToken[:])
+		return false, nil
+	}
+	return reviewMemberTokenOK(ctx, s.pool, runID, id, presented[:], now, "")
+}
+
 // rowQuerier reads one row: the pool, or a transaction.
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row

@@ -154,12 +154,13 @@ func TestReadinessScanEndToEnd(t *testing.T) {
 	}
 
 	// 4. The Job posts its result with its token through the real route; the
-	// token is spent on first use.
+	// token is spent on first use, so a second post is refused as a wrong
+	// token is, before its body is read.
 	if code := e.postScanResult(t, id, token, result); code != http.StatusNoContent {
 		t.Fatalf("the result = %d, want 204\n%s", code, env.Logs())
 	}
-	if code := e.postScanResult(t, id, token, result); code != http.StatusConflict {
-		t.Errorf("the result posted twice = %d, want 409", code)
+	if code := e.postScanResult(t, id, token, result); code != http.StatusUnauthorized {
+		t.Errorf("the result posted twice = %d, want 401", code)
 	}
 
 	// 5. The tab has the checklist: no agent file or README, and the 3

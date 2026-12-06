@@ -189,6 +189,8 @@ func (f *fetchResults) CompleteJob(context.Context, string, string, []byte) (ski
 
 func (f *fetchResults) JobTooLarge(context.Context, string, string) error { return nil }
 
+func (f *fetchResults) JobTokenOK(context.Context, string, string) (bool, error) { return true, nil }
+
 // The fetch callback exists only when skill fetches are set, and takes a
 // bearer token.
 func TestSkillFetchRoute(t *testing.T) {
@@ -224,6 +226,8 @@ func (s *scanResults) CompleteScan(context.Context, string, string, []byte) (rea
 }
 
 func (s *scanResults) ScanTooLarge(context.Context, string, string) error { return nil }
+
+func (s *scanResults) ScanTokenOK(context.Context, string, string) (bool, error) { return true, nil }
 
 // The scan callback exists only when ReadinessScans is set (the dashboard is
 // on), and takes a bearer token.
@@ -398,6 +402,9 @@ func (s *securityStub) CompleteSecurityScan(context.Context, string, string, []b
 	return security.Stored, nil
 }
 func (s *securityStub) SecurityTooLarge(context.Context, string, string) error { return nil }
+func (s *securityStub) SecurityTokenOK(context.Context, string, string) (bool, error) {
+	return true, nil
+}
 func (s *securityStub) OpenSecuritySource(_ context.Context, _, token string) (io.ReadCloser, security.Outcome, error) {
 	s.opens++
 	if token != "t" {

@@ -362,6 +362,44 @@ func TestStoreResultOutcomes(t *testing.T) {
 		}
 	})
 
+	// RunTokenOK refuses every token StoreResult answers unauthorized, and
+	// passes the others whatever the run's state, so a conflict or a discard
+	// still reaches StoreResult. It changes nothing.
+	t.Run("RunTokenOK is StoreResult's token check", func(t *testing.T) {
+		live := dispatched(t, s, MRKey{mr1.Instance, 9, 1}, "kkk", "tok")
+		queued := enqueue(t, s, MRKey{mr1.Instance, 9, 2}, "lll")
+		reported := dispatched(t, s, MRKey{mr1.Instance, 9, 3}, "mmm", "tok")
+		if out, err := s.StoreResult(ctx, reported, "tok", body, t0.Add(time.Minute)); err != nil || out != ResultStored {
+			t.Fatalf("store = %v, %v", out, err)
+		}
+		superseded := dispatched(t, s, MRKey{mr1.Instance, 9, 4}, "nnn", "tok")
+		enqueue(t, s, MRKey{mr1.Instance, 9, 4}, "ooo")
+		for _, c := range []struct {
+			name, id, token string
+			at              time.Time
+			want            bool
+		}{
+			{"live token", live, "tok", t0.Add(time.Minute), true},
+			{"at the expiry", live, "tok", t0.Add(time.Hour), true},
+			{"expired", live, "tok", t0.Add(time.Hour + time.Second), false},
+			{"wrong token", live, "other", t0, false},
+			{"no token", live, "", t0, false},
+			{"unknown run", "00000000-0000-0000-0000-000000000000", "tok", t0, false},
+			{"malformed id", "not-a-uuid", "tok", t0, false},
+			{"not dispatched", queued, "", t0, false},
+			{"reported (a conflict)", reported, "tok", t0.Add(time.Minute), true},
+			{"superseded (a discard)", superseded, "tok", t0.Add(time.Minute), true},
+			{"superseded, wrong token", superseded, "wrong", t0.Add(time.Minute), false},
+		} {
+			if ok, err := s.RunTokenOK(ctx, c.id, c.token, c.at); err != nil || ok != c.want {
+				t.Errorf("%s: RunTokenOK = %v, %v; want %v", c.name, ok, err, c.want)
+			}
+		}
+		if r := getRun(t, s, live); r.State != Running || r.Result != nil {
+			t.Errorf("RunTokenOK changed the run: %+v", r)
+		}
+	})
+
 	t.Run("after ReportFailure is a conflict", func(t *testing.T) {
 		id := dispatched(t, s, MRKey{mr1.Instance, 8, 4}, "ggg", "tok")
 		ok, err := s.ReportFailure(ctx, id, Failure{Reason: "job failed: OOMKilled"}, t0.Add(time.Minute))

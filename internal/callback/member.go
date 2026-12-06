@@ -3,7 +3,6 @@ package callback
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -16,6 +15,9 @@ import (
 
 // MemberResults is the part of the store the member handler needs.
 type MemberResults interface {
+	// ReviewMemberTokenOK is the cheap read-only check of the token, before
+	// the body is read; StoreReviewMemberResult checks it again.
+	ReviewMemberTokenOK(ctx context.Context, runID, id, token string, now time.Time) (bool, error)
 	MultiReviewRun(ctx context.Context, root string) (store.Run, bool, error)
 	StoreReviewMemberResult(ctx context.Context, runID, id, token string, body []byte, now time.Time) (store.ResultOutcome, error)
 	ReportReviewMemberFailure(ctx context.Context, id string, f store.Failure, now time.Time) (bool, error)
@@ -29,7 +31,8 @@ type MemberResults interface {
 // answers. A result that can't be used fails the member, never the run, and
 // nothing is ever published from here. A member that is not the run's, an
 // unknown one and a bad token get the same 401, so the answer never tells
-// whether a member exists. The body and the token are never logged.
+// whether a member exists, and none of them reads a byte of the body. The
+// body and the token are never logged.
 type MemberHandler struct {
 	Members MemberResults
 	Now     func() time.Time
@@ -56,21 +59,25 @@ func (h *MemberHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			http.Error(w, "result too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "could not read the body", http.StatusBadRequest)
+	ctx := r.Context()
+	log := h.log().With("run", runID, "member", id)
+	live, err := h.Members.ReviewMemberTokenOK(ctx, runID, id, token, h.now())
+	switch {
+	case err != nil:
+		log.Error("check member result token", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	case !live:
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	body, ok := readBody(w, r, maxBodyBytes)
+	if !ok {
 		return
 	}
 
-	ctx := r.Context()
-	log := h.log().With("run", runID, "member", id)
 	now := h.now()
-	// The token is checked first, on the raw body, and with it that the
+	// The token is checked again, on the raw body, and with it that the
 	// member is the run's: its Job's URL names the run the member belongs
 	// to (StoreReviewMemberResult). Every refusal takes the same steps there.
 	outcome, err := h.Members.StoreReviewMemberResult(ctx, runID, id, token, body, now)

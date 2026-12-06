@@ -849,12 +849,22 @@ func TestReviewMemberResultToken(t *testing.T) {
 		if out, err := s.StoreReviewMemberResult(ctx, id, c.id, c.token, []byte(`{}`), c.at); err != nil || out != ResultUnauthorized {
 			t.Errorf("%s: StoreReviewMemberResult = %v, %v; want unauthorized", c.name, out, err)
 		}
+		// The pre-check the route asks before it reads the body agrees.
+		if ok, err := s.ReviewMemberTokenOK(ctx, id, c.id, c.token, c.at); err != nil || ok {
+			t.Errorf("%s: ReviewMemberTokenOK = %v, %v; want false", c.name, ok, err)
+		}
 	}
 	other := multiRun(t, s, mr2, "b1", multiSplit(2, nil))
 	for _, run := range []string{other, "x"} {
 		if out, err := s.StoreReviewMemberResult(ctx, run, a.ID, "tok-a", []byte(`{}`), t0); err != nil || out != ResultUnauthorized {
 			t.Errorf("run %s: StoreReviewMemberResult = %v, %v; want unauthorized", run, out, err)
 		}
+		if ok, err := s.ReviewMemberTokenOK(ctx, run, a.ID, "tok-a", t0); err != nil || ok {
+			t.Errorf("run %s: ReviewMemberTokenOK = %v, %v; want false", run, ok, err)
+		}
+	}
+	if ok, err := s.ReviewMemberTokenOK(ctx, id, a.ID, "tok-a", t0); err != nil || !ok {
+		t.Errorf("live token: ReviewMemberTokenOK = %v, %v; want true", ok, err)
 	}
 	// A legacy panel member's token is no review member's.
 	p := legacyPanelRun(t, s, mr3, "c1")
@@ -862,6 +872,9 @@ func TestReviewMemberResultToken(t *testing.T) {
 	runLegacyMember(t, s, pa.ID, "tok-pa")
 	if out, err := s.StoreReviewMemberResult(ctx, p, pa.ID, "tok-pa", []byte(`{}`), t0); err != nil || out != ResultUnauthorized {
 		t.Errorf("panel member: StoreReviewMemberResult = %v, %v; want unauthorized", out, err)
+	}
+	if ok, err := s.ReviewMemberTokenOK(ctx, p, pa.ID, "tok-pa", t0); err != nil || ok {
+		t.Errorf("panel member: ReviewMemberTokenOK = %v, %v; want false", ok, err)
 	}
 	if out, err := s.StoreReviewMemberResult(ctx, a.RunID, a.ID, "tok-a", []byte(`not json`), t0); !errors.Is(err, ErrInvalidResult) {
 		t.Errorf("bad body = %v, %v; want ErrInvalidResult", out, err)
@@ -875,6 +888,10 @@ func TestReviewMemberResultToken(t *testing.T) {
 	}
 	if out, err := s.StoreReviewMemberResult(ctx, a.RunID, a.ID, "tok-a", []byte(`{}`), t0.Add(2*time.Minute)); err != nil || out != ResultConflict {
 		t.Errorf("second post = %v, %v; want conflict", out, err)
+	}
+	// The token stays live after the result, so the second post gets its 409.
+	if ok, err := s.ReviewMemberTokenOK(ctx, a.RunID, a.ID, "tok-a", t0.Add(2*time.Minute)); err != nil || !ok {
+		t.Errorf("reported member: ReviewMemberTokenOK = %v, %v; want true", ok, err)
 	}
 	if ok, err := s.ReportReviewMemberFailure(ctx, b.ID, Failure{Reason: "boom"}, t0); err != nil || !ok {
 		t.Fatalf("ReportReviewMemberFailure = %v, %v", ok, err)

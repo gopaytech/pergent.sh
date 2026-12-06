@@ -561,8 +561,9 @@ func (e *Engine) sweepScans(ctx context.Context) {
 }
 
 // CompleteScan takes the result body a scan Job posted with token, once. The
-// callback has already read the body (at most readiness.MaxResultBytes); the
-// token is checked here before the body is parsed. A result that is not version 1,
+// callback has already checked the token (ScanTokenOK) and read the body (at
+// most readiness.MaxResultBytes); the token is checked again here before the
+// body is parsed. A result that is not version 1,
 // or not of the scan's commit, fails the scan as unusable; a Job's error
 // fails it with that text. Every string is untrusted (skillfetch.JobText, held
 // secrets withheld), paths over readiness.MaxPathBytes are dropped and lists
@@ -613,6 +614,14 @@ func (e *Engine) CompleteScan(ctx context.Context, id, token string, body []byte
 		e.readinessItems(ctx, sc.Instance, sc.Project, job)
 	}
 	return readiness.ScanStored, nil
+}
+
+// ScanTokenOK reports whether token is the running scan id's. It spends
+// nothing: the callback asks it before it reads the body, so a caller without
+// the token never learns whether the scan is running. CompleteScan checks
+// again.
+func (e *Engine) ScanTokenOK(ctx context.Context, id, token string) (bool, error) {
+	return e.Store.ReadinessTokenIs(ctx, id, hashToken(token))
 }
 
 // ScanTooLarge fails the scan whose Job posted a body over
