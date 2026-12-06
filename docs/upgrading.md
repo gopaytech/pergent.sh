@@ -1,5 +1,11 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+- **No migration and no config change.** Rolling back is safe.
+- **The Job result routes check the token before they read the body.** A post with a missing, wrong or expired token gets 401 before pergent.sh reads a byte of it, and a `Content-Length` over the route's limit gets 413 before it too. Before, the whole body (up to 64 MiB) was read first, so anyone who could reach port 8080 could make pergent.sh hold many bodies at once and run out of memory. See [HTTP routes](reference/http-routes.md).
+- **A second post to a one-time route now gets 401, not 409.** This is for `/skill-fetches/`, `/readiness-scans/` and `/security-scans/{id}/result`. The token is spent with the first result, so a later post is refused as a wrong token is, and the answer no longer tells whether the Job ended. 409 now means the Job ended while the post was read. Review and reviewer results (`/runs/...`) keep their 409, because their token stays until it expires.
+
 ## Upgrading to 0.33.0
 
 - **No migration and no config change.** Rolling back to 0.32.0 is safe.

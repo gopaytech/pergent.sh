@@ -10,14 +10,18 @@ import (
 
 // FetchResults is the part of skillfetch.Fetcher the fetch handler needs.
 type FetchResults interface {
+	// JobTokenOK reports whether token is the running fetch's live token,
+	// and spends nothing.
+	JobTokenOK(ctx context.Context, id, token string) (bool, error)
 	CompleteJob(ctx context.Context, id, token string, body []byte) (skillfetch.JobOutcome, error)
 	JobTooLarge(ctx context.Context, id, token string) error
 }
 
 // FetchHandler serves POST /skill-fetches/{id}/result: the skills a fetch
-// Job read from a public URL, with its one-time bearer token. A missing or
-// wrong token is 401, a fetch that has ended 409 and a body over
-// skillfetch.MaxFetchBytes 413; only a 204 recorded anything.
+// Job read from a public URL, with its one-time bearer token. A missing,
+// wrong or spent token is 401 (before the body is read), a fetch that ended
+// while its post was read 409 and a body over skillfetch.MaxFetchBytes 413;
+// only a 204 recorded anything.
 type FetchHandler struct {
 	Fetches FetchResults
 	Log     *slog.Logger
@@ -26,6 +30,9 @@ type FetchHandler struct {
 func (h *FetchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	oneShot{
 		noun: "skill fetch", idKey: "fetch", limit: skillfetch.MaxFetchBytes,
+		authorize: func(ctx context.Context, id, token string) (bool, error) {
+			return h.Fetches.JobTokenOK(ctx, id, token)
+		},
 		complete: func(ctx context.Context, id, token string, body []byte) (oneShotOutcome, error) {
 			outcome, err := h.Fetches.CompleteJob(ctx, id, token, body)
 			switch {

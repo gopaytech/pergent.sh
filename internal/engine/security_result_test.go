@@ -556,6 +556,13 @@ func TestSecurityResultFields(t *testing.T) {
 	})
 	t.Run("too large", func(t *testing.T) {
 		sc, token := secRunning(t, env)
+		// The callback's pre-check, before it reads the body.
+		if ok, err := env.Engine.SecurityTokenOK(env.ctx, sc.ID, "wrong"); err != nil || ok {
+			t.Errorf("SecurityTokenOK of a wrong token = %v, %v; want false", ok, err)
+		}
+		if ok, err := env.Engine.SecurityTokenOK(env.ctx, sc.ID, token); err != nil || !ok {
+			t.Errorf("SecurityTokenOK of the scan's token = %v, %v; want true", ok, err)
+		}
 		if err := env.Engine.SecurityTooLarge(env.ctx, sc.ID, "wrong"); err != nil {
 			t.Fatal(err)
 		}
@@ -568,6 +575,9 @@ func TestSecurityResultFields(t *testing.T) {
 		if got := secScan(t, env, sc.ID); got.State != store.SecurityFailed ||
 			got.Reason != "the scan Job sent a result over 12 MiB" {
 			t.Errorf("scan = %s %q", got.State, got.Reason)
+		}
+		if ok, err := env.Engine.SecurityTokenOK(env.ctx, sc.ID, token); err != nil || ok {
+			t.Errorf("SecurityTokenOK of an ended scan's token = %v, %v; want false", ok, err)
 		}
 	})
 }

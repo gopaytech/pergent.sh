@@ -1,6 +1,8 @@
 // Package callback receives the result a review Job posts when it is done.
 // The Job holds a one-time bearer token; the token is checked before anything
-// else, so a bad token can never fail anyone's run.
+// else, so a bad token can never fail anyone's run. Every result route checks
+// it before it reads a byte of the body (readBody), so a caller without the
+// live token can't make pergent.sh hold a body.
 package callback
 
 import (
@@ -29,6 +31,9 @@ const usageTimeout = 30 * time.Second
 
 // Results is the part of the store the handler needs.
 type Results interface {
+	// RunTokenOK is the cheap read-only check of the token, before the
+	// body is read; StoreResult checks it again.
+	RunTokenOK(ctx context.Context, id, token string, now time.Time) (bool, error)
 	Run(ctx context.Context, id string) (store.Run, bool, error)
 	StoreResult(ctx context.Context, id, token string, body []byte, now time.Time) (store.ResultOutcome, error)
 	ReportFailure(ctx context.Context, id string, f store.Failure, now time.Time) (bool, error)
@@ -65,20 +70,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			http.Error(w, "result too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "could not read the body", http.StatusBadRequest)
+	ctx := r.Context()
+	live, err := h.Results.RunTokenOK(ctx, id, token, h.now())
+	switch {
+	case err != nil:
+		h.log().Error("check result token", "run", id, "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	case !live:
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	body, ok := readBody(w, r, maxBodyBytes)
+	if !ok {
 		return
 	}
 
-	ctx := r.Context()
 	now := h.now()
-	// The token is checked first, on the raw body.
+	// The token is checked again, under the run's lock, on the raw body.
 	outcome, err := h.Results.StoreResult(ctx, id, token, body, now)
 	switch {
 	case errors.Is(err, store.ErrInvalidResult):
@@ -324,6 +333,39 @@ func (h *Handler) invalid(w http.ResponseWriter, ctx context.Context, id string,
 	h.log().Warn("unusable result", "run", id, "reason", reason)
 	h.wake()
 	http.Error(w, "unusable result: "+reason, http.StatusBadRequest)
+}
+
+// readBody reads the body of a request whose token was checked, at most
+// limit bytes. A Content-Length over limit is answered 413 before a byte is
+// read, a body that grows past limit 413 too, and one that can't be read 400;
+// ok is false after any of them. A handler that must act on a body that is
+// too large reads it with readBodyOr.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) (body []byte, ok bool) {
+	return readBodyOr(w, r, limit, nil)
+}
+
+// readBodyOr is readBody that calls tooLarge, when set, before it answers
+// 413.
+func readBodyOr(w http.ResponseWriter, r *http.Request, limit int64, tooLarge func()) (body []byte, ok bool) {
+	var err error
+	if r.ContentLength > limit {
+		err = &http.MaxBytesError{Limit: limit}
+	} else {
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	}
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig):
+		if tooLarge != nil {
+			tooLarge()
+		}
+		http.Error(w, "result too large", http.StatusRequestEntityTooLarge)
+		return nil, false
+	case err != nil:
+		http.Error(w, "could not read the body", http.StatusBadRequest)
+		return nil, false
+	}
+	return body, true
 }
 
 // bearer extracts the token of an "Authorization: Bearer <token>" header.

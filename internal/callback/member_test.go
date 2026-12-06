@@ -27,6 +27,8 @@ type fakeMembers struct {
 	outcome  store.ResultOutcome
 	storeErr error
 	token    string
+	authErr  error                           // ReviewMemberTokenOK's error
+	calls    int                             // StoreReviewMemberResult calls
 	members  map[string][]store.ReviewMember // by the run of the path
 	run      store.Run
 	waits    bool
@@ -48,7 +50,12 @@ func (f *fakeMembers) MultiReviewRun(_ context.Context, root string) (store.Run,
 	return f.run, f.waits, nil
 }
 
+func (f *fakeMembers) ReviewMemberTokenOK(_ context.Context, runID, id, token string, _ time.Time) (bool, error) {
+	return f.memberOf(runID, id) && token == f.token, f.authErr
+}
+
 func (f *fakeMembers) StoreReviewMemberResult(_ context.Context, runID, id, token string, body []byte, _ time.Time) (store.ResultOutcome, error) {
+	f.calls++
 	if f.storeErr != nil {
 		return 0, f.storeErr
 	}

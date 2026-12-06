@@ -17,11 +17,18 @@ import (
 type fakeSecurityResults struct {
 	token    string
 	done     bool
+	authErr  error // SecurityTokenOK's error
+	calls    int   // CompleteSecurityScan calls
 	stored   []byte
 	tooLarge []string
 }
 
+func (f *fakeSecurityResults) SecurityTokenOK(_ context.Context, _, token string) (bool, error) {
+	return token == f.token, f.authErr
+}
+
 func (f *fakeSecurityResults) CompleteSecurityScan(_ context.Context, _, token string, body []byte) (security.Outcome, error) {
+	f.calls++
 	switch {
 	case token != f.token:
 		return security.Unauthorized, nil

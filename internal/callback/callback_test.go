@@ -35,6 +35,8 @@ type fake struct {
 
 	token    string // the token that StoreResult accepts
 	known    bool
+	authErr  error // RunTokenOK's error
+	calls    int   // StoreResult calls
 	run      store.Run
 	runErr   error
 	replaced []string
@@ -65,7 +67,12 @@ func (f *fake) Run(_ context.Context, id string) (store.Run, bool, error) {
 	return f.run, f.known, nil
 }
 
+func (f *fake) RunTokenOK(_ context.Context, _, token string, _ time.Time) (bool, error) {
+	return f.known && token == f.token, f.authErr
+}
+
 func (f *fake) StoreResult(_ context.Context, id, token string, _ []byte, _ time.Time) (store.ResultOutcome, error) {
+	f.calls++
 	if f.storeErr != nil {
 		return 0, f.storeErr
 	}

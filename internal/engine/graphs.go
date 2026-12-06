@@ -409,6 +409,14 @@ func (e *Engine) CompleteGraph(ctx context.Context, id, token string, body []byt
 	return codegraph.Stored, nil
 }
 
+// GraphTokenOK reports whether token is the running build id's. It spends
+// nothing: the callback asks it before it reads the body, and CompleteGraph
+// checks again.
+func (e *Engine) GraphTokenOK(ctx context.Context, id, token string) (bool, error) {
+	_, ok, err := e.Store.GraphBuild(ctx, id, hashToken(token))
+	return ok, err
+}
+
 // GraphTooLarge fails the build whose Job posted a body over the limit, when
 // token is the build's.
 func (e *Engine) GraphTooLarge(ctx context.Context, id, token string) error {

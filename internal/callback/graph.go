@@ -20,14 +20,18 @@ var maxGraphBody int64 = graph.MaxBytes
 
 // GraphResults is the part of the engine the graph routes need.
 type GraphResults interface {
+	// GraphTokenOK reports whether token is the running build's, and
+	// spends nothing.
+	GraphTokenOK(ctx context.Context, id, token string) (bool, error)
 	CompleteGraph(ctx context.Context, id, token string, body []byte) (codegraph.Outcome, error)
 	GraphTooLarge(ctx context.Context, id, token string) error
 	RunGraph(ctx context.Context, runID, token string) (*os.File, error)
 }
 
 // GraphHandler serves POST /graphs/{id}/result: what a graph build Job
-// posted, with its one-time bearer token. A missing or wrong token is 401 and
-// a body over the limit 413; a 204 recorded the graph or the build's failure.
+// posted, with its one-time bearer token. A missing or wrong token is 401
+// (before the body is read) and a body over the limit 413; a 204 recorded the
+// graph or the build's failure.
 type GraphHandler struct {
 	Graphs GraphResults
 	Log    *slog.Logger
@@ -36,6 +40,9 @@ type GraphHandler struct {
 func (h *GraphHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	oneShot{
 		noun: "code graph", idKey: "build", limit: maxGraphBody,
+		authorize: func(ctx context.Context, id, token string) (bool, error) {
+			return h.Graphs.GraphTokenOK(ctx, id, token)
+		},
 		complete: func(ctx context.Context, id, token string, body []byte) (oneShotOutcome, error) {
 			outcome, err := h.Graphs.CompleteGraph(ctx, id, token, body)
 			switch {

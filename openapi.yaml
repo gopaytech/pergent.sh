@@ -292,8 +292,10 @@ paths:
         It must be for the run's own `base` and `head`, and for a completed
         result its skills must be those the Job was started with.
 
-        The token is checked first, on the raw body, so a bad token can never
-        fail anyone's run. After a good token, a body that is not JSON or not a
+        The token is checked first, before a byte of the body is read, so a
+        bad token can never fail anyone's run or make pergent.sh hold a body.
+        A `Content-Length` over 11 MiB is refused before the body is read
+        too. After a good token, a body that is not JSON or not a
         usable result makes **the run fail** and is answered 400. Nothing sent
         here ever makes a run pass: an unusable result is a failed run.
 
@@ -325,7 +327,7 @@ paths:
             text/plain:
               schema: {type: string}
         '401':
-          description: The bearer token is missing, not this run's, expired, or the run is unknown.
+          description: The bearer token is missing, not this run's, expired, or the run is unknown. Answered before the body is read.
           content:
             text/plain:
               schema: {type: string}
@@ -356,8 +358,8 @@ paths:
         answered 400. Nothing is posted to the merge request from here.
 
         A member that is not the run's, an unknown member and a missing or
-        wrong token all get the same 401, so the answer never tells whether
-        a member exists. A 200 also answers a result for a member that was
+        wrong token all get the same 401, before a byte of the body is read,
+        so the answer never tells whether a member exists. A 200 also answers a result for a member that was
         superseded; the result is dropped.
       x-pergent-access: none
       security:
@@ -392,7 +394,7 @@ paths:
             text/plain:
               schema: {type: string}
         '401':
-          description: The bearer token is missing or not this member's, it expired, or the member is not this run's.
+          description: The bearer token is missing or not this member's, it expired, or the member is not this run's. Answered before the body is read.
           content:
             text/plain:
               schema: {type: string}
@@ -415,9 +417,11 @@ paths:
       description: |
         Posted once by a skill fetch Job with its one-time bearer token. Only
         registered when skill fetching is set up (the dashboard is on); else
-        404. A body over 4 MiB makes the fetch fail at once (with the right
-        token only) and is answered 413. Neither the token nor the body is
-        logged.
+        404. The token is checked before a byte of the body is read: a
+        missing, wrong or spent token is 401, so a post after the fetch ended
+        is 401 too. A body over 4 MiB makes the fetch fail at once (with the
+        right token only) and is answered 413. Neither the token nor the body
+        is logged.
       x-pergent-access: none
       security:
         - skillFetchToken: []
@@ -439,12 +443,12 @@ paths:
           description: Recorded.
         '400': {$ref: '#/components/responses/PlainTextError'}
         '401':
-          description: The bearer token is missing or is not this fetch's.
+          description: The bearer token is missing, is not this fetch's, or is spent (the fetch has ended).
           content:
             text/plain:
               schema: {type: string}
         '409':
-          description: The fetch has ended (a result came, or it gave up).
+          description: The fetch ended while the post was read (a result came, or it gave up).
           content:
             text/plain:
               schema: {type: string}
@@ -462,7 +466,9 @@ paths:
       description: |
         Posted once by a readiness scan Job with its one-time bearer token.
         Only registered when readiness scans are set up (the dashboard is on);
-        else 404. A body over 1 MiB makes the scan fail at once (with the
+        else 404. The token is checked before a byte of the body is read: a
+        missing, wrong or spent token is 401, so a post after the scan ended
+        is 401 too. A body over 1 MiB makes the scan fail at once (with the
         right token only) and is answered 413.
       x-pergent-access: none
       security:
@@ -483,12 +489,12 @@ paths:
           description: Recorded.
         '400': {$ref: '#/components/responses/PlainTextError'}
         '401':
-          description: The bearer token is missing or is not this scan's.
+          description: The bearer token is missing, is not this scan's, or is spent (the scan has ended).
           content:
             text/plain:
               schema: {type: string}
         '409':
-          description: The scan has ended.
+          description: The scan ended while the post was read.
           content:
             text/plain:
               schema: {type: string}
@@ -506,7 +512,9 @@ paths:
       description: |
         Posted once by a security scan Job when the scan ends, with the scan's
         one-time bearer token. Only registered when the dashboard is on; else
-        404. Another method is 405. A body over 12 MiB makes the scan fail at
+        404. Another method is 405. The token is checked before a byte of the
+        body is read: a missing, wrong or spent token is 401, so a post after
+        the scan ended is 401 too. A body over 12 MiB makes the scan fail at
         once (with the right token only) and is answered 413. A result
         pergent.sh can't use is 204 too, and fails the scan; every text of it
         that holds a secret pergent.sh knows is withheld before it is stored.
@@ -525,12 +533,12 @@ paths:
           description: Taken.
         '400': {$ref: '#/components/responses/PlainTextError'}
         '401':
-          description: The bearer token is missing or is not this scan's.
+          description: The bearer token is missing, is not this scan's, or is spent (the scan has ended).
           content:
             text/plain:
               schema: {type: string}
         '409':
-          description: The scan is not running.
+          description: The scan ended while the post was read.
           content:
             text/plain:
               schema: {type: string}
@@ -592,7 +600,8 @@ paths:
         else 404. pergent.sh checks the graph, refuses one of another
         commit, and stores its own encoding of it. A body over 64 MiB makes
         the build fail at once (with the right token only) and is answered
-        413. A token that is not a running build's, or a second post, is 401.
+        413. A token that is not a running build's, or a second post, is 401,
+        answered before a byte of the body is read.
       x-pergent-access: none
       security:
         - graphBuildToken: []

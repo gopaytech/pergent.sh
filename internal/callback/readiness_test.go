@@ -19,11 +19,18 @@ type fakeScans struct {
 	token    string
 	done     bool
 	err      error
+	authErr  error // ScanTokenOK's error
+	calls    int   // CompleteScan calls
 	stored   []byte
 	tooLarge []string
 }
 
+func (f *fakeScans) ScanTokenOK(_ context.Context, _, token string) (bool, error) {
+	return token == f.token, f.authErr
+}
+
 func (f *fakeScans) CompleteScan(_ context.Context, _, token string, body []byte) (readiness.ScanOutcome, error) {
+	f.calls++
 	switch {
 	case f.err != nil:
 		return 0, f.err

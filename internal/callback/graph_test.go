@@ -20,11 +20,18 @@ import (
 type fakeGraphs struct {
 	buildToken, runToken, file string
 	err                        error
+	authErr                    error // GraphTokenOK's error
+	calls                      int   // CompleteGraph calls
 	posted                     [][]byte
 	tooLarge                   int
 }
 
+func (f *fakeGraphs) GraphTokenOK(_ context.Context, _, token string) (bool, error) {
+	return token == f.buildToken, f.authErr
+}
+
 func (f *fakeGraphs) CompleteGraph(_ context.Context, _, token string, body []byte) (codegraph.Outcome, error) {
+	f.calls++
 	switch {
 	case f.err != nil:
 		return 0, f.err
