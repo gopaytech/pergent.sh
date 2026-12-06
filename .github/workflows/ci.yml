@@ -42,7 +42,11 @@ jobs:
           POSTGRES_DB: pergent_test
         ports:
           - 5432:5432
+        # Docker gives a container 64 MB of /dev/shm. With 300 connections
+        # and 4 test packages at once, Postgres can need more, and then it
+        # fails with "could not resize shared memory segment" and restarts.
         options: >-
+          --shm-size 256mb
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
