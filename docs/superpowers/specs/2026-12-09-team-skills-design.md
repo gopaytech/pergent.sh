@@ -1,0 +1,170 @@
+# Team skills: design
+
+## Why
+
+A team that wants its own review skills has two ways today, and both are poor:
+
+- **`.pergent/skills/` in each repository.** It needs no admin, but a team with 20 repositories keeps 20
+  copies.
+- **The global skill library.** One copy, but only admins write it, and every user with a team reads every
+  skill in it.
+
+A team skill is a skill in a library that the team's maintainers write, that the team's repositories use,
+and that other teams don't see.
+
+## Goals
+
+- A team has its own skills. Its maintainers create, edit, copy, delete and install them; its members read
+  them.
+- A repository the team owns names a team skill as `team:<name>` in its `skills` list.
+- A team installs skills from a repository it owns, or from a public `https` URL.
+- Same rules as the global library: versions, the secret check, size limits, no edit of installed skills.
+
+## Non-goals
+
+- No team default skill list. A repository with no list of its own still uses the global default list.
+  It can be added later on top of this.
+- No use of a team's skills by repositories the team only covers.
+- No sharing of a team skill with another team. Copy the text instead.
+- No change to repository skills (`.pergent/skills/` and the three detected folders) or to path rules.
+
+## Anti-goals
+
+- **Never a false pass.** A `team:` skill that doesn't resolve fails the run. It never falls back to a
+  global skill, another team's skill, or no skill.
+- **No leak across teams.** A team never reads, lists, changes or deletes another team's skills, and no
+  global query returns a team row.
+- **No read past the team's access.** A team's install never reads a repository the team doesn't own, even
+  though the review bot can reach it.
+- **No silent change.** Creating a team skill never changes what a repository already reviews with.
+
+## Decisions
+
+| Question | Decision |
+| --- | --- |
+| Which repositories use a team's skills | Only the repositories the team **owns**: `Store.OwnerTeam` (owner tick on the repository's own entry, else on its instance entry). A repository has at most one owner, so a name resolves to one team. |
+| How a repository names one | A fixed prefix, `team:security-go`, resolved against the current owner team. The team's name is not in it, so a rename breaks nothing. `lint` and `team:lint` are different skills. |
+| Install from git | Allowed from a repository the team owns on pergent.sh, or a public `https` URL. |
+| Storage | The existing library tables, with a `team_id`. |
+
+## Approaches (storage)
+
+| | Approach | Trade-off |
+| --- | --- | --- |
+| **Chosen** | `team_id` column on `library_skills`, `library_skill_versions`, `skill_fetches` | One code path for save, versions, secret check, install, update and "in use"; every query must filter by scope, which tests cover |
+| | Separate `team_skills` and `team_skill_versions` tables | Harder to leak by mistake, but the save, version, install and update logic is copied and drifts |
+| | Team skills are only a git source the team points at | No editor, no versions; a review depends on a live read of that repository |
+
+## Schema (migration `0060`)
+
+| Table | Change |
+| --- | --- |
+| `library_skills` | Add `team_id bigint NULL REFERENCES teams(id) ON DELETE CASCADE`. Drop the primary key on `name`; add a unique index on `(COALESCE(team_id, 0), name)`. Existing rows stay `NULL`: global. |
+| `library_skill_versions` | Add `team_id bigint NULL`, with no foreign key as today. Key `(COALESCE(team_id, 0), name, version)`, so each team numbers its own versions. `DeleteTeam` deletes the team's versions. |
+| `skill_fetches` | Add `team_id bigint NULL`. A team's read belongs to that team: another team, or the global install, can't install from it. |
+
+Every function in `internal/store/library.go` and `internal/store/skillfetch.go` takes a scope,
+`team *int64` (`nil` is global). No function lists across scopes.
+
+## How a review resolves team skills
+
+Step 1 of "How a review picks its skills" (`docs/concepts/skills.md`) changes:
+
+- A plain name is looked up in the global library, as today.
+- A `team:` name is looked up in the skills of `Store.OwnerTeam(instance, project)`. The owner and the team's
+  skills are read once when the review starts, together with the global library, so a review gets one
+  consistent set.
+- The merge order by name stays: `.pergent/skills`, `.agents/skills`, `.claude/skills`, `.github/skills`,
+  then the library. A repository skill `security-go` replaces `team:security-go`, as it replaces a global
+  `security-go`.
+- `runs.skill_versions` records `team:security-go` with its version. The run page shows `team v3`.
+
+A team skill's name follows the global pattern, `[A-Za-z0-9][A-Za-z0-9._-]*`, and is stored without the
+prefix. The prefix exists only in a repository's `skills` list. The global default list and a config file's
+`skills` refuse `team:` entries (no owner to resolve against).
+
+## Routes
+
+Session routes, checked with `teamFor`: 404 for a person not on the team, 403 for a viewer on a write. An
+admin may do everything.
+
+| Route | Who |
+| --- | --- |
+| `GET /api/teams/{id}/skills`, `GET /api/teams/{id}/skills/{name}` (with versions) | members, admins |
+| `POST /api/teams/{id}/skills`, `PUT .../skills/{name}`, `DELETE .../skills/{name}` | maintainers, admins |
+| `POST .../skills/{name}/copy` (inside the team) | maintainers, admins |
+| `POST /api/teams/{id}/skills/from-library/{name}`: copy a global skill into the team, under a new name | maintainers, admins |
+| `POST /api/teams/{id}/skill-fetches`, `GET .../skill-fetches/{fid}`, `POST .../{fid}/install`, `POST .../{fid}/update` | maintainers, admins |
+
+The handlers are the global ones with a team scope, so they keep: the 409 when another person saved since
+you opened, `the skill contains a secret pergent.sh holds`, 128 KiB per skill, the frontmatter check,
+`an installed skill can't be edited; copy it`, and at most 200 skills per team.
+
+**Install source check.** The source is a repository whose `OwnerTeam` is this team, or a public `https`
+URL. Anything else is 403 `a team installs only from repositories it owns, or a public URL`. It is checked
+when the read starts and again on **Install** and **Update**. URL reads use the existing skill fetch Job and
+share the pod's 2 concurrent reads with admin reads.
+
+**Delete in use.** 409 while a repository the team owns names `team:<name>`, listing those repositories.
+
+**Audit.** The existing actions (`skill_created`, `skill_updated`, `skill_copied`, `skill_deleted`,
+`skill_installed`, `skill_source_updated`) with `team=<name>` in the detail.
+
+## Repository settings
+
+- **Settings → Skills** lists the global skills and the owner team's skills, the latter as `team:<name>`.
+- Only a maintainer of the owner team, or an admin, adds or removes `team:` entries. Others see them
+  read-only. The server checks it: a `PUT .../settings` or `POST .../settings/reset` that changes `team:`
+  entries is 403 `only maintainers of the owner team and admins can do this` for anyone else.
+- The 900 KiB budget counts team skills. The picker's running total includes them.
+
+## Team page
+
+A **Skills** tab next to **Models**: the list, **New skill**, **Copy from library**, **Install from git** and
+**Check for updates**. It reuses the existing skill pages (`Skills`, `SkillEditor`, `SkillInstall`,
+`SkillUpdates`) with a team scope. A viewer sees it read-only.
+
+## Errors
+
+| Case | What happens |
+| --- | --- |
+| A repository names `team:x` and has no owner | The run fails: `skill "team:x" needs an owner team: this repository has none`. "Needs attention" lists it. |
+| The owner team has no skill `x` (after an owner change, a release, a delete, a team delete) | The run fails: `skill "team:x" is not in the owner team's skills`. "Needs attention" lists it. |
+| Release, remove, or an admin clearing the owner tick, on a repository that names `team:` skills | The confirmation says `this repository uses N skills of <team>: its reviews will fail until they are removed from its list`. The action is allowed. |
+| Team delete | The confirmation lists the repositories the team owns that name its skills. The team's skills and versions are deleted. |
+| A team install whose repository the team lost after the read started | **Install** or **Update** is 403. Nothing is saved. |
+| A `team:` entry in the global default list or in a config `skills` list | 400; a startup error in the config. |
+| The same name globally and in a team | Allowed. They are different skills. |
+| The named library skills, global and team, come to over 900 KiB | 400, as today; the message counts both. |
+
+## Docs
+
+- `docs/concepts/skills.md`: a **Team skills** section, and step 1 of how a review picks its skills.
+- `docs/concepts/roles.md`: the new rows. `docs/reference/http-routes.md`: the new routes.
+- `docs/upgrading.md`: a note for the next version (the migration changes a primary key).
+
+## Tests
+
+Go:
+
+- **Store.** For each function in `library.go` and `skillfetch.go`: team A never sees, changes or deletes
+  team B's skills, versions or reads; a global query never returns a team row. This is the main guard
+  against a leak.
+- **Migration.** Existing global skills keep their names and versions; a team and the library can hold the
+  same name.
+- **Resolution.** Through a repository-level owner and an instance-level owner; fails with no owner and
+  with no skill, never falls back; `.pergent/skills` still wins; `skill_versions` records `team:` names.
+- **Handlers.** A viewer is 403 on writes, a person not on the team is 404; a maintainer of a team that only
+  covers the repository is 403 when changing `team:` entries; an install from a repository the team doesn't
+  own is 403, at the start and on update; delete while in use is 409; the global default list and the config
+  refuse `team:`.
+
+Vitest: the team **Skills** tab as a maintainer and as a viewer; the repository skill picker with `team:`
+entries read-only for a maintainer of a covering team.
+
+Full test runs are in CI only. Locally, run the named `-run` tests and the named Vitest files.
+
+## Delivery
+
+After the member-management change ([2026-12-09-team-members-design.md](2026-12-09-team-members-design.md)),
+as its own PR.
