@@ -397,6 +397,8 @@ export const repoDetail = (repo: RepositoryView, role: Role = "admin"): Reposito
       ? { pause: !repo.paused, resume: repo.paused, remove: repo.source === "dashboard", release: false }
       : { pause: false, resume: false, remove: false, release: false },
   coveringTeams: [],
+  teamSkills: [],
+  canSetTeamSkills: false,
 });
 
 // A skill written in the dashboard, on the default list.
@@ -408,6 +410,28 @@ export const skillWritten: LibrarySkill = {
   inDefaults: true,
   source: null,
   updatedBy: "admin",
+};
+
+// Payments' own skills: one written in the dashboard, one installed.
+export const teamSkillWritten: LibrarySkill = {
+  name: "payments-rules",
+  version: 1,
+  size: 40,
+  updatedAt: "2026-11-02T08:00:00Z",
+  inDefaults: false,
+  source: null,
+  updatedBy: "ana",
+};
+export const teamSkillInstalled: LibrarySkill = {
+  ...teamSkillWritten,
+  name: "lint",
+  source: { kind: "url", url: "https://example.com/skills.git", path: "lint.md", ref: "v1", commit: "def5678abc1234" },
+};
+export const teamSkills: LibrarySkill[] = [teamSkillWritten, teamSkillInstalled];
+export const teamSkillWrittenDetail: SkillDetail = {
+  ...teamSkillWritten,
+  content: "---\nname: payments-rules\n---\nCheck money.\n",
+  versions: [{ version: 1, at: "2026-11-02T08:00:00Z", actor: "ana", commit: "" }],
 };
 
 // A skill installed from a repository the viewer can see.
@@ -1139,6 +1163,7 @@ export const teamPagePayments: TeamPageView = {
     { instance: "main", project: "acme/old", owner: false, paused: false, removed: true },
     { instance: "side", project: "", owner: false, paused: false, removed: false },
   ],
+  skillUsers: [],
 };
 
 // Payments' own entry, as a maintainer sees it (a viewer gets no base URL).

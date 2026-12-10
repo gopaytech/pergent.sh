@@ -43,12 +43,12 @@ describe("Team page", () => {
     expect(screen.queryByRole("link", { name: "+ Add repository" })).not.toBeInTheDocument();
   });
 
-  it("viewer sees Repositories, Members, Models only", async () => {
+  it("viewer sees Repositories, Members, Models, Skills only", async () => {
     // GET /api/teams/2/usage is not in routes: fakeApi would answer 404, and the calls list shows it.
     const fake = fakeApi(routes(viewer, asViewer));
     renderApp("/teams/2");
     expect(await screen.findByRole("heading", { name: "Payments" })).toBeInTheDocument();
-    expect(await tabNames()).toEqual(["Repositories", "Members", "Models"]);
+    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Skills"]);
     expect(screen.getByText("Your role: viewer")).toBeInTheDocument();
     expect(fake.calls.filter((c) => c.url.includes("/usage"))).toHaveLength(0);
   });
@@ -56,11 +56,11 @@ describe("Team page", () => {
   it("maintainer and admin see Limits and Usage", async () => {
     fakeApi(routes());
     const { unmount } = renderApp("/teams/2");
-    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Limits", "Usage"]);
+    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Skills", "Limits", "Usage"]);
     unmount();
     fakeApi(routes(ssoAdmin, asAdmin));
     renderApp("/teams/2");
-    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Limits", "Usage"]);
+    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Skills", "Limits", "Usage"]);
   });
 
   it("shows the tab named in the address, and Limits for a maintainer", async () => {

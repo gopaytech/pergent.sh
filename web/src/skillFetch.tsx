@@ -2,8 +2,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { Alert } from "@/components/ui/alert";
 
-import { api, paths, type SkillFetch } from "./api";
+import { api, paths, type SkillFetch, type SkillScope } from "./api";
 import { useWrite } from "./layout/write";
+import { skillFetchKey } from "./skillScope";
 
 // fetchPollMs is how often a read that is still running is asked again.
 export const fetchPollMs = 1000;
@@ -21,24 +22,25 @@ export type FetchStart = {
   fromRef?: string;
 };
 
-// useStartFetch starts a read: POST /api/admin/skill-fetches, which answers
+// useStartFetch starts a read: POST /api/admin/skill-fetches (a team: its own
+// skill-fetches), which answers
 // 202 with the read's id. The body keeps only the fields that are set.
-export function useStartFetch(onStarted: (id: string) => void) {
+export function useStartFetch(scope: SkillScope, onStarted: (id: string) => void) {
   const write = useWrite();
   return useMutation({
     mutationFn: (start: FetchStart) => {
       const body = Object.fromEntries(Object.entries(start).filter(([, v]) => v !== undefined && v !== ""));
-      return write<{ id: string }>("POST", paths.apiSkillFetches, body);
+      return write<{ id: string }>("POST", paths.apiSkillFetchesOf(scope), body);
     },
     onSuccess: (r) => onStarted(r.id),
   });
 }
 
 // useSkillFetch follows a read until it is done or failed.
-export function useSkillFetch(id: string | undefined) {
+export function useSkillFetch(scope: SkillScope, id: string | undefined) {
   return useQuery({
-    queryKey: ["skill-fetch", id],
-    queryFn: () => api.get<SkillFetch>(paths.apiSkillFetch(id ?? "")),
+    queryKey: skillFetchKey(scope, id),
+    queryFn: () => api.get<SkillFetch>(paths.apiSkillFetchOf(scope, id ?? "")),
     enabled: id !== undefined,
     refetchInterval: (q) => (q.state.data?.status === "running" ? fetchPollMs : false),
   });

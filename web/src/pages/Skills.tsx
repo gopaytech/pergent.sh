@@ -8,9 +8,9 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-import { ApiError, api, paths, type LibrarySkill, type SkillInUse } from "../api";
-import { useMe } from "../layout/me";
+import { ApiError, api, paths, type LibrarySkill, type SkillInUse, type SkillScope } from "../api";
 import { useWrite } from "../layout/write";
+import { skillPath, skillUpdatesPath, skillsKey, useSkillScope } from "../skillScope";
 import { ErrorBox, Loading, PageHeader, Pill, SkillSourceText, ago, bytesText } from "../ui";
 
 // Skills lists pergent.sh's skill library. Everyone signed in reads it;
@@ -18,15 +18,14 @@ import { ErrorBox, Loading, PageHeader, Pill, SkillSourceText, ago, bytesText } 
 // (a written skill), Copy, Check for updates (an installed skill) and Delete.
 // A skill's text is on its own page, shown as text.
 export default function Skills() {
-  const me = useMe();
-  const skills = useQuery({ queryKey: ["skills"], queryFn: () => api.get<LibrarySkill[]>("/api/skills") });
+  const { canWrite } = useSkillScope();
   return (
     <div className="max-w-[1100px]">
       <PageHeader
         title="Skills"
         description="The skill library a repository's reviews can use. A repository's own skill of the same name replaces it."
         actions={
-          me.admin && (
+          canWrite && (
             <>
               <Button asChild variant="outline" size="sm">
                 <Link to="/skills/install">Install from git</Link>
@@ -38,36 +37,56 @@ export default function Skills() {
           )
         }
       />
-      {skills.isPending && <Loading />}
-      {skills.isError && <ErrorBox error={skills.error} />}
-      {skills.isSuccess && (
-        <Card role="region" aria-label="Library skills" className="gap-0 py-0">
-          {skills.data.length === 0 && <div className="text-muted-foreground px-4 py-3 text-sm">The library has no skills.</div>}
-          {skills.data.map((s) => (
-            <SkillRow key={s.name} skill={s} admin={me.admin} />
-          ))}
-        </Card>
-      )}
+      <SkillList />
     </div>
   );
 }
 
-function SkillRow({ skill, admin }: { skill: LibrarySkill; admin: boolean }) {
+// SkillList is the card of skills of the scope in the route: the library, or
+// a team's skills (its Skills tab). Writers also get Edit, Copy, Check for
+// updates and Delete on each row.
+export function SkillList() {
+  const { scope, canWrite } = useSkillScope();
+  const skills = useQuery({ queryKey: skillsKey(scope), queryFn: () => api.get<LibrarySkill[]>(paths.apiSkills(scope)) });
+  const team = scope.team !== undefined;
+  return (
+    <>
+      {skills.isPending && <Loading />}
+      {skills.isError && <ErrorBox error={skills.error} />}
+      {skills.isSuccess && (
+        <Card role="region" aria-label={team ? "Team skills" : "Library skills"} className="gap-0 py-0">
+          {skills.data.length === 0 && (
+            <div className="text-muted-foreground px-4 py-3 text-sm">{team ? "The team has no skills." : "The library has no skills."}</div>
+          )}
+          {skills.data.map((s) => (
+            <SkillRow key={s.name} skill={s} scope={scope} admin={canWrite} />
+          ))}
+        </Card>
+      )}
+    </>
+  );
+}
+
+function SkillRow({ skill, scope, admin }: { skill: LibrarySkill; scope: SkillScope; admin: boolean }) {
   const client = useQueryClient();
   const write = useWrite();
   const [copying, setCopying] = useState(false);
   const [newName, setNewName] = useState("");
   const copy = useMutation({
-    mutationFn: () => write("POST", paths.apiAdminSkillCopy(skill.name), { name: newName.trim() }),
+    mutationFn: () => write("POST", paths.apiSkillCopyOf(scope, skill.name), { name: newName.trim() }),
     onSuccess: () => {
       setCopying(false);
       setNewName("");
-      return client.invalidateQueries({ queryKey: ["skills"] });
+      return client.invalidateQueries({ queryKey: skillsKey(scope) });
     },
   });
   const remove = useMutation({
-    mutationFn: () => write<void>("DELETE", paths.apiAdminSkill(skill.name)),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["skills"] }),
+    mutationFn: () => write<void>("DELETE", paths.apiSkillWrite(scope, skill.name)),
+    onSuccess: () => {
+      // A team's page lists the repositories that use its skills.
+      if (scope.team !== undefined) void client.invalidateQueries({ queryKey: ["team", scope.team] });
+      return client.invalidateQueries({ queryKey: skillsKey(scope) });
+    },
   });
   const submitCopy = (e: FormEvent) => {
     e.preventDefault();
@@ -81,10 +100,10 @@ function SkillRow({ skill, admin }: { skill: LibrarySkill; admin: boolean }) {
     <div className="border-b text-sm last:border-b-0" data-skill={skill.name}>
       <div className="flex flex-wrap items-center gap-3 px-4 py-3">
         <div className="min-w-0 grow">
-          <Link to={paths.skill(skill.name)} className="text-foreground font-semibold hover:underline">
+          <Link to={skillPath(scope, skill.name)} className="text-foreground font-semibold hover:underline">
             {skill.name}
           </Link>{" "}
-          {skill.inDefaults && <Pill tone="run">default</Pill>}
+          {skill.inDefaults && scope.team === undefined && <Pill tone="run">default</Pill>}
           <div className="text-muted-foreground mt-0.5 text-xs">
             v{skill.version} · <SkillSourceText source={skill.source} /> · {bytesText(skill.size)} · changed {ago(skill.updatedAt)}
             {skill.updatedBy ? ` by ${skill.updatedBy}` : ""}
@@ -94,11 +113,11 @@ function SkillRow({ skill, admin }: { skill: LibrarySkill; admin: boolean }) {
           <span className="flex flex-wrap items-center gap-2">
             {skill.source === null ? (
               <Button asChild variant="outline" size="sm">
-                <Link to={paths.skill(skill.name)}>Edit</Link>
+                <Link to={skillPath(scope, skill.name)}>Edit</Link>
               </Button>
             ) : (
               <Button asChild variant="outline" size="sm">
-                <Link to={paths.skillUpdates(skill.name)}>Check for updates</Link>
+                <Link to={skillUpdatesPath(scope, skill.name)}>Check for updates</Link>
               </Button>
             )}
             <Button type="button" variant="outline" size="sm" onClick={() => setCopying(!copying)}>
