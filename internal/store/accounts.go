@@ -71,10 +71,16 @@ const accountColumns = `id, kind, username, COALESCE(platform, ''), COALESCE(ins
 
 func scanAccount(row pgx.Row) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.Kind, &a.Username, &a.Platform, &a.Instance, &a.PlatformUserID,
-		&a.PasswordHash, &a.MustChangePassword, &a.FailedAttempts, &a.LockedUntil, &a.CreatedAt, &a.LastSignInAt,
-		&a.Email, &a.Role, &a.Added)
+	err := row.Scan(accountDest(&a)...)
 	return a, err
+}
+
+// accountDest is where row.Scan puts the accountColumns of a row: the
+// fields of a, in the same order.
+func accountDest(a *Account) []any {
+	return []any{&a.ID, &a.Kind, &a.Username, &a.Platform, &a.Instance, &a.PlatformUserID,
+		&a.PasswordHash, &a.MustChangePassword, &a.FailedAttempts, &a.LockedUntil, &a.CreatedAt, &a.LastSignInAt,
+		&a.Email, &a.Role, &a.Added}
 }
 
 // NormalizeEmail returns s as the one form the store keeps an email in. It
@@ -229,16 +235,47 @@ func (s *Store) AddSSOAccount(ctx context.Context, email string, at time.Time) (
 		RETURNING `+accountColumns, email, at)
 }
 
+// InviteSSOAccount makes a maintainer's invitation: the SSO account of email
+// with Added left unset, so the email still has to pass the sign-in
+// allowlist. An account that exists comes back unchanged: Added, role and
+// sign-in time stay as they were. made is true only when this call made the
+// account; it is false when the account was there already (another invite
+// or a sign-in got there first). email is normalised as NormalizeEmail
+// does; one that isn't an address is an error.
+func (s *Store) InviteSSOAccount(ctx context.Context, email string, at time.Time) (a Account, made bool, err error) {
+	email, err = NormalizeEmail(email)
+	if err != nil {
+		return Account{}, false, err
+	}
+	// xmax is 0 on a row the INSERT made, and set on a row the
+	// DO UPDATE locked.
+	a, err = s.upsertSSO(ctx, `INSERT INTO accounts (kind, username, email, created_at)
+		VALUES ('sso', $1, $1, $2)
+		ON CONFLICT (email) DO UPDATE SET email = accounts.email
+		RETURNING `+accountColumns+`, (xmax = 0)`, email, at, &made)
+	if err != nil {
+		return Account{}, false, err
+	}
+	return a, made, nil
+}
+
 // upsertSSO runs an INSERT ... ON CONFLICT (email) of an SSO account. Two
 // statements for one address that run at the same time can both pass the
 // conflict check on email and then meet at the lower(email) index, and the
 // second gets a unique violation. Run again, the statement sees the first
 // one's row and updates it. A violation that comes back is a true fold: a
-// different address that lower() reads as the same (ErrExists).
-func (s *Store) upsertSSO(ctx context.Context, query, email string, at time.Time) (Account, error) {
-	a, err := scanAccount(s.pool.QueryRow(ctx, query, email, at))
+// different address that lower() reads as the same (ErrExists). The query
+// returns accountColumns, then one more column for each of extra, which
+// Scan fills.
+func (s *Store) upsertSSO(ctx context.Context, query, email string, at time.Time, extra ...any) (Account, error) {
+	run := func() (Account, error) {
+		var a Account
+		err := s.pool.QueryRow(ctx, query, email, at).Scan(append(accountDest(&a), extra...)...)
+		return a, err
+	}
+	a, err := run()
 	if isUniqueViolation(err) {
-		a, err = scanAccount(s.pool.QueryRow(ctx, query, email, at))
+		a, err = run()
 		if isUniqueViolation(err) {
 			return Account{}, ErrExists
 		}

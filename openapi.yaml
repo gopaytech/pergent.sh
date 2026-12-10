@@ -3822,6 +3822,116 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/members:
+    post:
+      operationId: addTeamMember
+      tags: [Organization]
+      summary: Add a member to a team by email
+      description: |
+        Maintainers of the team and admins. 403 for a viewer of the team or a
+        maintainer of another team, 404 for anyone else. The email is
+        lower-cased with ASCII rules. An SSO account with this email is put
+        on the team; 409 when it is on it already. Its added mark does not
+        change, for an admin too: `POST /api/admin/users` marks an existing
+        account added. An email with no account
+        is invited. An admin's invite is marked added, as `POST
+        /api/admin/users` does, so it signs in whatever the allowlist says. A
+        maintainer's invite is not: the sign-in allowlist must let the email
+        in already, else 403 `this email may not sign in: ask an admin` and
+        nothing is made. With no sign-in set up, a maintainer adds existing
+        accounts only. Audited as `team_updated`, and an invite that makes
+        the account as `user_added` too. Answers the team's members, emails included.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TeamMemberAdd'}
+      responses:
+        '201':
+          description: Added. The team's members.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/TeamMemberView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/members/{accountId}:
+    put:
+      operationId: setTeamMemberRole
+      tags: [Organization]
+      summary: Change a team member's role
+      description: |
+        As adding one. The role is required: no role or an empty one is
+        400. 404 when the account is not on the team. A change by a
+        maintainer that leaves the team with no maintainer is 409 `the team
+        needs a maintainer`; an admin has no such limit. Audited as
+        `team_updated`. Answers the team's members, emails included.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TeamMemberRole'}
+      responses:
+        '200':
+          description: Changed. The team's members.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/TeamMemberView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: removeTeamMember
+      tags: [Organization]
+      summary: Remove a member from a team
+      description: |
+        As changing a role. The account stays; only its place on the team
+        goes. A maintainer may remove themself while another maintainer is
+        left. Audited as `team_updated`. Answers the team's members, emails
+        included.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: Removed. The team's members.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/TeamMemberView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/me/teams:
     get:
       operationId: listMyTeams
@@ -6178,6 +6288,15 @@ components:
       required: true
       description: The ID of one of the team's entries.
       schema: {type: string}
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      description: The ID of an account on the team.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
     SkillName:
       name: name
       in: path
@@ -6652,6 +6771,27 @@ components:
           items:
             type: integer
             format: int64
+    TeamMemberAdd:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          description: Exactly one address; lower-cased with ASCII rules.
+        role:
+          type: string
+          enum: [viewer, maintainer, '']
+          description: Empty or left out is `viewer`.
+    TeamMemberRole:
+      type: object
+      required: [role]
+      additionalProperties: false
+      properties:
+        role:
+          type: string
+          enum: [viewer, maintainer]
+          description: Required. A missing or empty role is 400.
     SetAccountRoleRequest:
       type: object
       required: [role]
@@ -9927,7 +10067,7 @@ components:
     TeamPageView:
       description: A team's page, as the session sees it.
       type: object
-      required: [team, role, canEdit, members, repos]
+      required: [team, role, canEdit, canManageMembers, members, repos]
       properties:
         team: {$ref: '#/components/schemas/TeamRef'}
         role:
@@ -9935,11 +10075,14 @@ components:
           enum: [admin, maintainer, viewer]
         canEdit:
           type: boolean
-          description: The session may change the team (an admin only).
+          description: The session may change the team's name and repositories (an admin only).
+        canManageMembers:
+          type: boolean
+          description: The session may add, re-role and remove the team's members (an admin, or a maintainer of the team).
         members:
           type: array
           items: {$ref: '#/components/schemas/TeamMemberView'}
-          description: The email of a member is empty unless the session is an admin.
+          description: The email of a member is empty unless `canManageMembers` is true.
         repos:
           type: array
           items: {$ref: '#/components/schemas/TeamEntryView'}

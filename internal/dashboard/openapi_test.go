@@ -1130,6 +1130,8 @@ var openAPIUntypedSchemas = map[string]string{
 	"SetAccountRoleRequest":         "struct in Dashboard.setUserRole",
 	"CreateTeamRequest":             "struct in Dashboard.createTeam",
 	"UpdateTeamRequest":             "struct in Dashboard.updateTeam",
+	"TeamMemberAdd":                 "struct in Dashboard.addTeamMember",
+	"TeamMemberRole":                "struct in Dashboard.setTeamMemberRole",
 	"CreateInstanceRequest":         "struct in Dashboard.addInstance",
 	"UpdateInstanceRequest":         "struct in Dashboard.updateInstance",
 	"CreateModelRequest":            "struct in Dashboard.createModel",

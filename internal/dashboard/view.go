@@ -1351,14 +1351,17 @@ type MyTeamView struct {
 }
 
 // TeamPageView is GET /api/teams/{id}: the team page's read side. Role is the
-// session's on the team; CanEdit is whether it may change the team (an admin
-// only). Members have no Email unless the session is an admin.
+// session's on the team; CanEdit is whether it may change the team's name and
+// repositories (an admin only). CanManageMembers is whether it may add,
+// re-role and remove members (an admin, or a maintainer of the team). Members
+// have no Email unless CanManageMembers.
 type TeamPageView struct {
-	Team    TeamRef          `json:"team"`
-	Role    string           `json:"role"`
-	CanEdit bool             `json:"canEdit"`
-	Members []TeamMemberView `json:"members"`
-	Repos   []TeamEntryView  `json:"repos"`
+	Team             TeamRef          `json:"team"`
+	Role             string           `json:"role"`
+	CanEdit          bool             `json:"canEdit"`
+	CanManageMembers bool             `json:"canManageMembers"`
+	Members          []TeamMemberView `json:"members"`
+	Repos            []TeamEntryView  `json:"repos"`
 }
 
 // TeamEntryView is an entry of a team: a repository, or a whole instance

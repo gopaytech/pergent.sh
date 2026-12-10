@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
@@ -29,7 +30,14 @@ type teamsEnv struct {
 
 func newTeamsEnv(t *testing.T) *teamsEnv {
 	t.Helper()
-	e := newEnv(t, nil)
+	return newTeamsEnvWith(t, nil)
+}
+
+// newTeamsEnvWith is newTeamsEnv with mutate changing the config first, as
+// newEnv's does.
+func newTeamsEnvWith(t *testing.T, mutate func(*config.Config)) *teamsEnv {
+	t.Helper()
+	e := newEnv(t, mutate)
 	te := &teamsEnv{env: e}
 	viewer, maintainer := e.sso("viewer@example.com"), e.sso("maintainer@example.com")
 	otherMaintainer, other := e.sso("other-maintainer@example.com"), e.sso("other@example.com")
@@ -128,7 +136,7 @@ func TestTeamPage(t *testing.T) {
 	wantCode(t, te.get(te.admin, teamURL(99999, "")), "GET unknown team", http.StatusNotFound)
 
 	v := decode[TeamPageView](t, te.get(te.viewer, url), "GET as viewer", http.StatusOK)
-	if v.Team.ID != te.payments || v.Team.Name != "Payments" || v.Role != "viewer" || v.CanEdit || len(v.Members) != 2 {
+	if v.Team.ID != te.payments || v.Team.Name != "Payments" || v.Role != "viewer" || v.CanEdit || v.CanManageMembers || len(v.Members) != 2 {
 		t.Errorf("viewer: view = %+v", v)
 	}
 	for _, m := range v.Members {
@@ -137,12 +145,17 @@ func TestTeamPage(t *testing.T) {
 		}
 	}
 	m := decode[TeamPageView](t, te.get(te.maintainer, url), "GET as maintainer", http.StatusOK)
-	if m.Role != "maintainer" || m.CanEdit {
-		t.Errorf("maintainer: role = %q, canEdit = %v", m.Role, m.CanEdit)
+	if m.Role != "maintainer" || m.CanEdit || !m.CanManageMembers {
+		t.Errorf("maintainer: role = %q, canEdit = %v, canManageMembers = %v", m.Role, m.CanEdit, m.CanManageMembers)
+	}
+	for _, mm := range m.Members {
+		if mm.Email == "" {
+			t.Errorf("maintainer: member %q has no email", mm.Username)
+		}
 	}
 	a := decode[TeamPageView](t, te.get(te.admin, url), "GET as admin", http.StatusOK)
-	if a.Role != "admin" || !a.CanEdit {
-		t.Errorf("admin: role = %q, canEdit = %v", a.Role, a.CanEdit)
+	if a.Role != "admin" || !a.CanEdit || !a.CanManageMembers {
+		t.Errorf("admin: role = %q, canEdit = %v, canManageMembers = %v", a.Role, a.CanEdit, a.CanManageMembers)
 	}
 	for _, m := range a.Members {
 		if m.Email == "" {
