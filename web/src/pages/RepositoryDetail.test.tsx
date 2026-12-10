@@ -1616,7 +1616,7 @@ describe("RepositoryDetail: owner-team buttons follow the actions flags", () => 
   });
 
   it("Release ownership names the team skills the repository uses", async () => {
-    const confirm = vi.fn((_text: string) => true);
+    const confirm = vi.fn<(text: string) => boolean>(() => true);
     vi.stubGlobal("confirm", confirm);
     const view = flags({ release: true });
     view.settings.skills = { value: ["lint", "team:sec"], overridden: true };
