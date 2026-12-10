@@ -80,9 +80,9 @@ func (d *Dashboard) readRoutes(mux *http.ServeMux) {
 	get("/api/runs/{id}/members/{member}/diagnostics", d.runDiagnostics)
 	get("/api/repositories", d.repositories)
 	get("/api/repositories/{instance}/{rest...}", d.repository)
-	get("/api/skills", d.skills)
-	get("/api/skills/{name}", d.skill)
-	get("/api/skills/{name}/versions/{v}", d.skillVersion)
+	get("/api/skills", d.globalLib(d.skills))
+	get("/api/skills/{name}", d.globalLib(d.skill))
+	get("/api/skills/{name}/versions/{v}", d.globalLib(d.skillVersion))
 	d.adminRoute(mux, "GET /api/admin/settings", d.adminSettings)
 	// Anything else is 404, also the instance alone (which the mux would
 	// otherwise redirect to the {rest...} routes).

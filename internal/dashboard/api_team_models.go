@@ -41,6 +41,7 @@ func (d *Dashboard) teamAPIRoutes(mux *http.ServeMux) {
 	route("PUT /api/teams/{id}/chain", d.putTeamChain)
 	route("GET /api/teams/{id}/security/chain", d.getTeamScanChain)
 	route("PUT /api/teams/{id}/security/chain", d.putTeamScanChain)
+	d.teamSkillRoutes(mux)
 }
 
 // teamAccess is what se may do on team id: RoleAdmin for an admin, the
@@ -76,6 +77,12 @@ func (d *Dashboard) teamAccess(ctx context.Context, se Session, id int64) (t sto
 // it, and for a write (need RoleMaintainer) 403 for a viewer of the team or
 // a maintainer of another one. ok is false when it answered.
 func (d *Dashboard) teamFor(w http.ResponseWriter, r *http.Request, need Role) (store.Team, Role, bool) {
+	return d.teamForMsg(w, r, need, msgTeamWrite)
+}
+
+// teamForMsg is teamFor with forbidden as the 403's text, which names what
+// the write would change.
+func (d *Dashboard) teamForMsg(w http.ResponseWriter, r *http.Request, need Role, forbidden string) (store.Team, Role, bool) {
 	id, ok := pathID(r)
 	if !ok {
 		notFound(w)
@@ -88,7 +95,7 @@ func (d *Dashboard) teamFor(w http.ResponseWriter, r *http.Request, need Role) (
 	case role >= need:
 		return t, role, true
 	case need >= RoleMaintainer && (role == RoleViewer || other):
-		writeError(w, http.StatusForbidden, msgTeamWrite)
+		writeError(w, http.StatusForbidden, forbidden)
 	default:
 		notFound(w)
 	}

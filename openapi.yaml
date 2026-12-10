@@ -4355,6 +4355,249 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skills:
+    get:
+      operationId: listTeamSkills
+      tags: [Skills]
+      summary: A team's own skills
+      description: |
+        Members of the team and admins; anyone else gets 404. Without the
+        skills' text, by name. Only the team's skills: never a global one or
+        another team's. `inDefaults` is always false (the default list names
+        no team skill). `updatedBy` is shown to admins only. The `source`
+        repository of an installed skill shows to every member.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      responses:
+        '200':
+          description: The team's skills.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/LibrarySkillView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      operationId: createTeamSkill
+      tags: [Skills]
+      summary: Add a skill to a team
+      description: |
+        Maintainers of the team and admins. 403 `only maintainers of this team
+        change its skills` for a viewer of the team or a maintainer of another
+        team, 404 for anyone else. Checked as a library skill is: the skill
+        checks and the secrets pergent.sh holds (400). A taken name is 409; a
+        team that holds 200 skills is 400 `this team holds 200 skills, the
+        most it can`. Audited as `skill_created`, detail `team=<team> <name>: v1`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        description: At most 1 MiB.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateTeamSkillRequest'}
+      responses:
+        '201':
+          description: Saved as version 1.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillWrittenView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skills/{name}:
+    get:
+      operationId: getTeamSkill
+      tags: [Skills]
+      summary: One team skill with its text and versions
+      description: |
+        Members of the team and admins; anyone else gets 404. The text is to
+        be shown as plain text only. Versions are newest first.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      responses:
+        '200':
+          description: The skill.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillDetailView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    put:
+      operationId: updateTeamSkill
+      tags: [Skills]
+      summary: Save a new version of a team skill
+      description: |
+        As adding one. `version` is the version the editor opened: if the
+        skill changed since, the answer is 409. A skill installed from git
+        cannot be edited (409): copy it. Audited as `skill_updated`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      requestBody:
+        required: true
+        description: At most 1 MiB.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateSkillRequest'}
+      responses:
+        '200':
+          description: Saved. `version` is the new one.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillWrittenView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: deleteTeamSkill
+      tags: [Skills]
+      summary: Delete a team skill
+      description: |
+        As adding one. 409 while a repository the team owns names
+        `team:<name>`, with those repositories in the body. Audited as
+        `skill_deleted`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      responses:
+        '204':
+          description: Deleted.
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The skill is in use.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillInUseView'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skills/{name}/versions/{v}:
+    get:
+      operationId: getTeamSkillVersion
+      tags: [Skills]
+      summary: One saved version of a team skill, with its text
+      description: Members of the team and admins; anyone else gets 404. The history outlives a deleted skill.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+        - name: v
+          in: path
+          required: true
+          description: The version number.
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: The version.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillVersionDetailView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skills/{name}/copy:
+    post:
+      operationId: copyTeamSkill
+      tags: [Skills]
+      summary: Copy a team skill under a new name, inside the team
+      description: |
+        As adding one. The copy's frontmatter `name` is set to the new name,
+        and the copy can be edited. Audited as `skill_copied`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CopySkillRequest'}
+      responses:
+        '201':
+          description: Saved as version 1 of the new name.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillWrittenView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/library-skills/{name}/copy:
+    post:
+      operationId: copyLibrarySkillToTeam
+      tags: [Skills]
+      summary: Copy a global library skill into a team
+      description: |
+        As adding one. `{name}` is the global skill; the body names the team
+        skill to create. The copy's frontmatter `name` is set to the new name,
+        and the copy is written in the dashboard (no source), so it can be
+        edited. Audited as `skill_copied`, detail `team=<team> <new name>:
+        from the library's <name>`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CopySkillRequest'}
+      responses:
+        '201':
+          description: Saved as version 1 of the new name.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillWrittenView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/audit:
     get:
       operationId: listAudit
@@ -7072,6 +7315,14 @@ components:
         name:
           type: string
           description: The new name.
+    CreateTeamSkillRequest:
+      type: object
+      required: [name, content]
+      properties:
+        name: {type: string}
+        content:
+          type: string
+          description: The skill's markdown, with its frontmatter.
     StartSkillFetchRequest:
       type: object
       description: A repository of an instance (`instance` and `repo`), or a public `url`, not both.
