@@ -1245,9 +1245,10 @@ func recordedSubset(only *inputs.Inputs, names []string, impact bool) []string {
 // reason it can't: it has to be a completed review of the base and head
 // commits this run reviews, by the skills in in, and the skills it keeps (all
 // but the ones this run re-runs) have to be at the library version the earlier
-// run used, so a review never mixes results made under old and new skill
-// text. An earlier run that recorded no versions can't show that. An error is
-// the store's.
+// run used, from the same kind of source, and with the same text (the hash
+// the earlier run recorded), so a review never mixes results made under old
+// and new skill text. An earlier run that recorded no versions can't show
+// that. An error is the store's.
 func (d *dispatcher) keptRun(ctx context.Context, in *inputs.Inputs, mr forge.Change) (store.Run, string, error) {
 	run := d.run
 	if run.BaseRunID == nil {
@@ -1281,6 +1282,7 @@ func (d *dispatcher) keptRun(ctx context.Context, in *inputs.Inputs, mr forge.Ch
 	for _, n := range run.SkillSubset {
 		rerun[n] = true
 	}
+	now := skillHashes(in.Skills)
 	for name := range in.Skills {
 		if rerun[name] {
 			continue
@@ -1298,8 +1300,30 @@ func (d *dispatcher) keptRun(ctx context.Context, in *inputs.Inputs, mr forge.Ch
 		if base.SkillSources != nil && sourceKind(base.SkillSources[name]) != sourceKind(in.Sources[name]) {
 			return store.Run{}, "a skill changed since the earlier result", nil
 		}
+		// The same version is not always the same text: a team skill is
+		// the owner team's, and the owner may be another team now, whose
+		// skill of that name is at the same version number.
+		if keptTextChanged(base.SkillHashes, name, now[name], in.Sources[name]) {
+			return store.Run{}, "a skill changed since the earlier result", nil
+		}
 	}
 	return base, "", nil
+}
+
+// keptTextChanged reports whether the kept skill name may have other text now
+// than when the earlier run reviewed with it: was is the earlier run's hashes
+// (skillHashes), now the hash of the skill's content now and src where it
+// comes from now. An earlier run with no hash for it (from before hashes were
+// recorded) can't show the text is the same: a library or repository skill is
+// then judged by its version and source alone, as before, but a team skill is
+// taken as changed, as another owner team's skill can have its name and
+// version.
+func keptTextChanged(was map[string]string, name, now, src string) bool {
+	h, ok := was[name]
+	if !ok {
+		return sourceKind(src) == inputs.SourceTeam
+	}
+	return h != now
 }
 
 // sourceKind is the kind of a recorded skill source: inputs.SourceLibrary,
