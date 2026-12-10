@@ -104,7 +104,7 @@ team or a maintainer of another team. An admin may do everything.
 | `GET /api/teams/{id}/skills`, `GET /api/teams/{id}/skills/{name}` (with versions), `GET .../skills/{name}/versions/{v}` | members, admins |
 | `POST /api/teams/{id}/skills`, `PUT .../skills/{name}`, `DELETE .../skills/{name}` | maintainers, admins |
 | `POST .../skills/{name}/copy` (inside the team) | maintainers, admins |
-| `POST /api/teams/{id}/skills/from-library/{name}`: copy a global skill into the team, under a new name | maintainers, admins |
+| `POST /api/teams/{id}/library-skills/{name}/copy`: copy a global skill into the team, under a new name | maintainers, admins |
 | `POST /api/teams/{id}/skill-fetches`, `GET .../skill-fetches/{fid}`, `POST .../{fid}/install`, `POST .../{fid}/update` | maintainers, admins |
 
 The handlers are the global ones with a team scope, so they keep: the 409 when another person saved since

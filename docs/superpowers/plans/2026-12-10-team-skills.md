@@ -328,7 +328,7 @@ well as the version. Readiness sizes count `team:` entries at the owner team's s
   Routes: `GET /api/teams/{id}/skills`, `GET /api/teams/{id}/skills/{name}`,
   `GET /api/teams/{id}/skills/{name}/versions/{v}` (RoleViewer); `POST /api/teams/{id}/skills` {name, content},
   `PUT /api/teams/{id}/skills/{name}` {content, version}, `DELETE /api/teams/{id}/skills/{name}`,
-  `POST /api/teams/{id}/skills/{name}/copy` {name}, `POST /api/teams/{id}/skills/from-library/{name}` {name}
+  `POST /api/teams/{id}/skills/{name}/copy` {name}, `POST /api/teams/{id}/library-skills/{name}/copy` {name}
   (RoleMaintainer). Response bodies are the global ones (`LibrarySkillView`, `SkillDetailView`,
   `SkillWrittenView`, `SkillInUseView`). A team create has no `addToDefaults`.
 - A team's views show the source repository path to every member (`sourceView(s, showRepo: admin || team)`).
@@ -493,13 +493,13 @@ right text.
   Routes `teams/:id/skills/new`, `teams/:id/skills/view/:name`, `teams/:id/skills/install`,
   `teams/:id/skills/updates` render the same pages (no `AdminOnly`; the server answers 404 or 403).
 - In team scope: no **Add to default skills** box; the install text says installed skills are readable by every
-  member of the team; **Copy from library** lists `GET /api/skills` and posts to `from-library`.
+  member of the team; **Copy from library** lists `GET /api/skills` and posts to `/api/teams/{id}/library-skills/{name}/copy`.
 
 - [ ] **Step 1: Write the failing Vitest tests** in `TeamSkills.test.tsx` with `fakeApi`:
   - maintainer: the Skills tab lists the team's skills and shows **New skill**, **Copy from library**,
     **Install from git**, **Check for updates**; saving a new skill POSTs to `/api/teams/1/skills`.
   - viewer: the tab lists the skills, has none of those buttons, and the editor is read-only.
-  - **Copy from library** POSTs `{name}` to `/api/teams/1/skills/from-library/lint`.
+  - **Copy from library** POSTs `{name}` to `/api/teams/1/library-skills/lint/copy`.
   - the install page for the team has no "Add to default skills" box and POSTs to `/api/teams/1/skill-fetches`.
 - [ ] **Step 2: Run to see them fail.** `cd web && npx vitest run src/pages/TeamSkills.test.tsx`
 - [ ] **Step 3: Implement.** The global pages keep their paths and texts; their existing tests pass unchanged
