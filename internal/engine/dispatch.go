@@ -1286,19 +1286,30 @@ func (d *dispatcher) keptRun(ctx context.Context, in *inputs.Inputs, mr forge.Ch
 			continue
 		}
 		// A kept skill is at the same version, or in the repository's
-		// folder both times (no version), and from the same source: a
-		// library skill and a team skill of one name and version are not
-		// the same skill.
+		// folder both times (no version), and from the same kind of source:
+		// a library skill and a team skill of one name and version are not
+		// the same skill. Which of the repository's folders holds it may
+		// differ, as before team skills.
 		cur, curOK := in.Versions[name]
 		was, wasOK := base.SkillVersions[name]
 		if cur != was || curOK != wasOK {
 			return store.Run{}, "a skill changed since the earlier result", nil
 		}
-		if base.SkillSources != nil && base.SkillSources[name] != in.Sources[name] {
+		if base.SkillSources != nil && sourceKind(base.SkillSources[name]) != sourceKind(in.Sources[name]) {
 			return store.Run{}, "a skill changed since the earlier result", nil
 		}
 	}
 	return base, "", nil
+}
+
+// sourceKind is the kind of a recorded skill source: inputs.SourceLibrary,
+// inputs.SourceTeam, or inputs.SourceRepo for any of the repository's
+// folders.
+func sourceKind(src string) string {
+	if src == inputs.SourceLibrary || src == inputs.SourceTeam {
+		return src
+	}
+	return inputs.SourceRepo
 }
 
 // skillsChanged says why the skills of the earlier result r are not the skills
