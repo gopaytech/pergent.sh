@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/gopaytech/pergent.sh/internal/inputs"
-	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/skillentry"
 )
 
 // The state of a checklist item. Unknown is "couldn't check": it is never
@@ -123,7 +123,7 @@ func analyse(job *JobResult, library, repoSkills []string, librarySizes map[stri
 	librarySize := func(name, folder string) {
 		key := name
 		if folder == inputs.SourceTeam {
-			key = store.TeamSkillPrefix + name // a team skill's size is under its list entry
+			key = skillentry.TeamPrefix + name // a team skill's size is under its list entry
 		}
 		size, ok := librarySizes[key]
 		if !ok {

@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/gopaytech/pergent.sh/internal/skillentry"
 )
 
 // How an installed skill was read (SkillSource.Kind): through the API of a
@@ -25,7 +26,7 @@ const MaxLibrarySkills = 200
 
 // TeamSkillPrefix starts the name a repository's skill list uses for a team
 // skill. The stored name of a team skill has no prefix.
-const TeamSkillPrefix = "team:"
+const TeamSkillPrefix = skillentry.TeamPrefix
 
 // SkillScope is the library a call works on: Team 0 is the global library,
 // else that team's skills. The scope picks the 2 tables from constants and
@@ -121,12 +122,12 @@ func (e *MissingSkillError) Is(target error) bool { return target == ErrSkillNot
 // teamEntry is the stored name a list entry names in the owner team's skills,
 // and whether the entry is a team: entry at all.
 func teamEntry(entry string) (string, bool) {
-	return strings.CutPrefix(entry, TeamSkillPrefix)
+	return skillentry.Split(entry)
 }
 
 // SplitEntry is the plain name a list entry names, and whether it is a team:
 // entry.
-func SplitEntry(entry string) (name string, team bool) { return teamEntry(entry) }
+func SplitEntry(entry string) (name string, team bool) { return skillentry.Split(entry) }
 
 // MissingSkillMessage is what a person reads for a list entry that can't be
 // had: a global name not in the skill library, or a team: entry of a

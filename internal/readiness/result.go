@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/inputs"
-	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/skillentry"
 )
 
 // Limits of the scan. A library skill's folder is inputs.SourceLibrary.
@@ -205,7 +205,7 @@ func Effective(fits []SkillFit, library, repoSkills []string) []SkillFit {
 	for _, entry := range library {
 		// A library entry is a plain name or a team: entry; its fit is named
 		// by the plain name.
-		name, team := store.SplitEntry(entry)
+		name, team := skillentry.Split(entry)
 		if supplied[name] {
 			continue
 		}
