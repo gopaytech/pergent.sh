@@ -15,6 +15,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/kube"
+	"github.com/gopaytech/pergent.sh/internal/skillfetch"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
@@ -385,17 +386,30 @@ func TestTeamSkillAudit(t *testing.T) {
 const msgTeamSourceWant = "a team installs only from repositories it owns, or a public URL"
 
 // fetchStarter is a stand-in for the Jobs that read a public URL: it starts
-// nothing and records the URL of each.
+// nothing and records the URL of each, and the token each Job would post its
+// result with, by fetch ID.
 type fetchStarter struct {
-	mu   sync.Mutex
-	urls []string
+	mu     sync.Mutex
+	urls   []string
+	tokens map[string]string
 }
 
-func (l *fetchStarter) LaunchFetch(_ context.Context, p kube.FetchJobParams, _ string) error {
+func (l *fetchStarter) LaunchFetch(_ context.Context, p kube.FetchJobParams, token string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.urls = append(l.urls, p.URL)
+	if l.tokens == nil {
+		l.tokens = map[string]string{}
+	}
+	l.tokens[p.FetchID] = token
 	return nil
+}
+
+// token is the token the Job of fetch id would post its result with.
+func (l *fetchStarter) token(id string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.tokens[id]
 }
 
 // teamFetches is the base of team's skill fetch routes.
@@ -648,7 +662,8 @@ func TestTeamFetchLimit(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
 	te.skillRepo("main", "acme/payments", "v1.0", commitV1, map[string]string{"style.md": "Be kind."})
-	te.d.fetcher.Image, te.d.fetcher.Launcher = "pergent-sh:test", &fetchStarter{}
+	starter := &fetchStarter{}
+	te.d.fetcher.Image, te.d.fetcher.Launcher = "pergent-sh:test", starter
 	url := map[string]any{"url": "https://example.com/skills.git", "ref": "main"}
 	start := func(c *http.Cookie, base string, body map[string]any) *httptest.ResponseRecorder {
 		return te.sendJSON(c, "POST", base, body)
@@ -680,8 +695,10 @@ func TestTeamFetchLimit(t *testing.T) {
 		wantCode(t, start(te.admin, "/api/admin/skill-fetches", url), fmt.Sprintf("global read %d", i+1), http.StatusAccepted)
 	}
 
-	if ok, err := te.st.CompleteSkillFetch(ctx, ids[0], nil, "", "it broke", nil, te.clock.now()); err != nil || !ok {
-		t.Fatal(ok, err)
+	// The first read's Job posts a failure with its token: a URL read holds a
+	// token hash, so only the Job's own token ends it.
+	if got, err := te.d.fetcher.CompleteJob(ctx, ids[0], starter.token(ids[0]), []byte(`{"error":"it broke"}`)); err != nil || got != skillfetch.JobStored {
+		t.Fatalf("the first read's Job result = %v, %v; want stored", got, err)
 	}
 	wantCode(t, start(te.maintainer, base, url), "a read after one ended", http.StatusAccepted)
 }
