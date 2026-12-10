@@ -857,3 +857,55 @@ describe("RepositorySettings: words", () => {
     expect(rowOf(screen.getByRole("textbox", { name: "Timeout (seconds)" })).querySelector(".name")).toHaveTextContent(/^Timeout \(seconds\)/);
   });
 });
+
+describe("RepositorySettings: team skills in the picker", () => {
+  const settingsPath = "/api/repositories/main/acme/payments/settings";
+  const owned = (can: boolean, skills: string[] | null) => {
+    const v = repoDetail(repoPayments, "maintainer");
+    v.ownerTeam = { id: 2, name: "Payments", open: true, viaInstance: false };
+    v.teamSkills = [{ name: "sec", version: 1, size: 2048 }];
+    v.canSetTeamSkills = can;
+    v.settings.skills = { value: skills, overridden: skills !== null };
+    return v;
+  };
+  const withView = (v: RepositoryDetailView) => ({
+    ...base,
+    "GET /api/me": { body: maintainer },
+    "GET /api/repositories/main/acme/payments": { body: v },
+    [`PUT ${settingsPath}`]: { body: v },
+  });
+
+  it("shows the team skills with a team badge, counts their size, and saves a turned-on one", async () => {
+    const fake = fakeApi(withView(owned(true, ["code-review"])));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    const row = (await screen.findByRole("switch", { name: "Skill team:sec" })).closest(".skill") as HTMLElement;
+    expect(within(row).getByText("team:sec")).toBeInTheDocument();
+    expect(within(row).getByText("team")).toBeInTheDocument();
+    expect(screen.getByText(/^Total 52 B of/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("switch", { name: "Skill team:sec" }));
+    expect(screen.getByText(/^Total 2\.1 KiB of/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fake.find("PUT", settingsPath)[0].body).toEqual({ skills: ["code-review", "team:sec"] });
+  });
+
+  it("keeps the stored team entries when the session cannot set them", async () => {
+    const fake = fakeApi(withView(owned(false, ["code-review", "team:sec"])));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    const sec = await screen.findByRole("switch", { name: "Skill team:sec" });
+    expect(sec).toBeDisabled();
+    expect(sec).toBeChecked();
+    // A library change still saves, with the team entry sent back unchanged.
+    await userEvent.click(screen.getByRole("switch", { name: "Skill security-review" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fake.find("PUT", settingsPath)[0].body).toEqual({ skills: ["code-review", "security-review", "team:sec"] });
+  });
+
+  it("counts a team entry as a skill: only team:sec on is a valid list", async () => {
+    const fake = fakeApi(withView(owned(true, ["code-review"])));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    await userEvent.click(await screen.findByRole("switch", { name: "Skill team:sec" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Skill code-review" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fake.find("PUT", settingsPath)[0].body).toEqual({ skills: ["team:sec"] });
+  });
+});

@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 
 import { api, paths, type LibrarySkill } from "../api";
 import { useWrite } from "../layout/write";
-import { skillsKey, useSkillScope } from "../skillScope";
+import { refreshTeamSkillUsers, skillsKey, useSkillScope } from "../skillScope";
 import { ErrorBox } from "../ui";
 import { SkillList } from "./Skills";
 
@@ -59,6 +59,7 @@ function CopyFromLibrary({ team, onDone }: { team: number; onDone: () => void })
     mutationFn: () => write("POST", paths.apiTeamSkillFromLibrary(team, from), { name: name.trim() }),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: skillsKey({ team }) });
+      void refreshTeamSkillUsers(client, { team });
       onDone();
     },
   });

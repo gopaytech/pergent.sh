@@ -162,6 +162,46 @@ describe("Team Repositories tab", () => {
   });
 });
 
+describe("TeamRepositories: team skills in use", () => {
+  it("names the repositories that use the team's skills when an owner tick is turned off", async () => {
+    const fake = fakeApi(routes(ssoAdmin, { ...asAdmin, skillUsers: ["main/acme/payments"] }));
+    renderApp("/teams/2");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Owner of acme/payments" }));
+    expect(vi.mocked(window.confirm).mock.calls[0][0]).toContain(
+      "These repositories this team owns use its skills: main/acme/payments. Their reviews will fail until the skills are removed from their lists.",
+    );
+    expect(fake.find("PUT", "/api/teams/2")).toHaveLength(1);
+  });
+
+  it("turns the tick off with no question when no repository uses the skills", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Owner of acme/payments" }));
+    expect(window.confirm).not.toHaveBeenCalled();
+  });
+
+  it("adds the same text to Remove", async () => {
+    fakeApi(routes(ssoAdmin, { ...asAdmin, skillUsers: ["main/Acme/Payments", "side/x/y"] }));
+    renderApp("/teams/2");
+    await userEvent.click(await screen.findByRole("button", { name: "Remove acme/payments" }));
+    const text = vi.mocked(window.confirm).mock.calls[0][0] as string;
+    expect(text).toContain("use its skills: main/Acme/Payments. Their reviews");
+    expect(text).not.toContain("side/x/y");
+  });
+
+  it("an instance entry names every path on the instance", async () => {
+    const page: TeamPageView = {
+      ...asAdmin,
+      repos: [{ instance: "side", project: "", owner: true, paused: false, removed: false }],
+      skillUsers: ["side/a/b", "side/c/d", "main/e/f"],
+    };
+    fakeApi(routes(ssoAdmin, page));
+    renderApp("/teams/2");
+    await userEvent.click(await screen.findByRole("button", { name: "Remove All repositories of side" }));
+    expect(vi.mocked(window.confirm).mock.calls[0][0]).toContain("use its skills: side/a/b, side/c/d. Their reviews");
+  });
+});
+
 describe("TeamRepositories: Remove asks first", () => {
   it("removes nothing when the question is answered no", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);

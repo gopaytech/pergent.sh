@@ -154,6 +154,22 @@ describe("Team page", () => {
     await vi.waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/admin\/teams$/));
   });
 
+  it("Remove team names every repository that uses the team's skills", async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    fakeApi({
+      ...routes(ssoAdmin, { ...asAdmin, skillUsers: ["main/acme/payments", "side/x/y"] }),
+      "DELETE /api/teams/2": { status: 204 },
+      "GET /api/teams": { body: [] },
+      "GET /api/users": { body: [] },
+    });
+    renderApp("/teams/2");
+    await userEvent.click(await screen.findByRole("button", { name: "Remove team" }));
+    expect(confirm).toHaveBeenCalledWith(
+      "Remove the team Payments? Its members stay, but lose the access it gave them. These repositories this team owns use its skills: main/acme/payments, side/x/y. Their reviews will fail until the skills are removed from their lists.",
+    );
+  });
+
   it("removes nothing when the confirmation is refused", async () => {
     vi.stubGlobal("confirm", vi.fn(() => false));
     const fake = fakeApi(routes(ssoAdmin, asAdmin));

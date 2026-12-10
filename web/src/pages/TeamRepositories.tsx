@@ -11,9 +11,19 @@ import { cn } from "@/lib/utils";
 
 import { api, paths, type RepositoryChoiceView, type RepositoryChoicesView, type TeamEntryView, type TeamPageView } from "../api";
 import { ErrorBox, Loading } from "../ui";
+import { skillUsersWarning } from "../skillScope";
 import { useTeamSave } from "./teamSave";
 
 const entryLabel = (e: { instance: string; project: string }) => (e.project === "" ? `All repositories of ${e.instance}` : e.project);
+// usersOf are the repositories of skillUsers ("instance/path") under an entry:
+// every path on an instance for an instance entry, else that path (case ignored).
+const usersOf = (e: { instance: string; project: string }, users: string[]) =>
+  users.filter((u) => {
+    const at = u.indexOf("/");
+    const instance = u.slice(0, at);
+    const path = u.slice(at + 1);
+    return instance === e.instance && (e.project === "" || path.toLowerCase() === e.project.toLowerCase());
+  });
 const asRead = (e: TeamEntryView) => ({ instance: e.instance, project: e.project, owner: e.owner });
 
 // row is one line of a list in a card: an entry and what can be done to it.
@@ -78,7 +88,12 @@ export default function TeamRepositories({ view }: { view: TeamPageView }) {
                   aria-label={`Owner of ${entryLabel(r)}`}
                   checked={r.owner}
                   disabled={save.isPending}
-                  onChange={(e) => save.mutate({ repos: live.map((x) => (same(x, r) ? { ...x, owner: e.target.checked } : x)) })}
+                  onChange={(e) => {
+                    // An owner tick off ends the team's ownership: the skills it names then fail those reviews.
+                    const note = !e.target.checked && r.owner ? skillUsersWarning(usersOf(r, view.skillUsers)) : "";
+                    if (note !== "" && !window.confirm(`Stop ${entryLabel(r)} being owned by this team?${note}`)) return;
+                    save.mutate({ repos: live.map((x) => (same(x, r) ? { ...x, owner: e.target.checked } : x)) });
+                  }}
                 />
                 Owner
               </Label>
@@ -90,7 +105,7 @@ export default function TeamRepositories({ view }: { view: TeamPageView }) {
                 disabled={save.isPending}
                 onClick={() => {
                   // It saves at once: ask first, and say what the team stops giving.
-                  if (window.confirm(`Remove ${entryLabel(r)} from this team? Its members lose the access it gives, and it stops using this team's models.`)) {
+                  if (window.confirm(`Remove ${entryLabel(r)} from this team? Its members lose the access it gives, and it stops using this team's models.${r.owner ? skillUsersWarning(usersOf(r, view.skillUsers)) : ""}`)) {
                     save.mutate({ repos: live.filter((x) => !same(x, r)) });
                   }
                 }}

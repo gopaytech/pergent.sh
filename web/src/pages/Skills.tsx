@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 
 import { ApiError, api, paths, type LibrarySkill, type SkillInUse, type SkillScope } from "../api";
 import { useWrite } from "../layout/write";
-import { skillPath, skillUpdatesPath, skillsKey, useSkillScope } from "../skillScope";
+import { refreshTeamSkillUsers, skillPath, skillUpdatesPath, skillsKey, useSkillScope } from "../skillScope";
 import { ErrorBox, Loading, PageHeader, Pill, SkillSourceText, ago, bytesText } from "../ui";
 
 // Skills lists pergent.sh's skill library. Everyone signed in reads it;
@@ -77,6 +77,7 @@ function SkillRow({ skill, scope, admin }: { skill: LibrarySkill; scope: SkillSc
     onSuccess: () => {
       setCopying(false);
       setNewName("");
+      void refreshTeamSkillUsers(client, scope);
       return client.invalidateQueries({ queryKey: skillsKey(scope) });
     },
   });
@@ -85,6 +86,7 @@ function SkillRow({ skill, scope, admin }: { skill: LibrarySkill; scope: SkillSc
     onSuccess: () => {
       // A team's page lists the repositories that use its skills.
       if (scope.team !== undefined) void client.invalidateQueries({ queryKey: ["team", scope.team] });
+      void refreshTeamSkillUsers(client, scope);
       return client.invalidateQueries({ queryKey: skillsKey(scope) });
     },
   });

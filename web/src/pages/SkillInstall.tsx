@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { paths, type FetchedSkill, type SkillFetchResult, type SkillScope } from "../api";
 import { useWrite } from "../layout/write";
 import { FetchStatus, useSkillFetch, useStartFetch } from "../skillFetch";
-import { skillFetchKey, skillsKey, useSkillScope } from "../skillScope";
+import { refreshTeamSkillUsers, skillFetchKey, skillsKey, useSkillScope } from "../skillScope";
 import { ErrorBox, Loading, PageHeader, Pill, bytesText } from "../ui";
 
 // hint is the small grey line under a field.
@@ -179,6 +179,7 @@ function Found({ scope, id, commit, skills }: { scope: SkillScope; id: string; c
       setTicked((old) => old.filter((n) => !rs.some((r) => r.name === n && r.ok)));
       if (rs.some((r) => r.ok)) {
         void client.invalidateQueries({ queryKey: skillsKey(scope) });
+        void refreshTeamSkillUsers(client, scope);
         // The default list may have changed: repositories show it.
         if (addToDefaults && scope.team === undefined) void client.invalidateQueries({ queryKey: ["repositories"] });
         await client.invalidateQueries({ queryKey: skillFetchKey(scope, id) });

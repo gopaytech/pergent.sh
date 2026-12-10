@@ -1591,6 +1591,19 @@ describe("RepositoryDetail: owner-team buttons follow the actions flags", () => 
     expect(fake.find("POST", "/api/repositories/main/acme/payments/release")[0].body).toEqual({});
   });
 
+  it("Release ownership names the team skills the repository uses", async () => {
+    const confirm = vi.fn((_text: string) => true);
+    vi.stubGlobal("confirm", confirm);
+    const view = flags({ release: true });
+    view.settings.skills = { value: ["lint", "team:sec"], overridden: true };
+    fakeApi({ ...at(view), "POST /api/repositories/main/acme/payments/release": { body: { ...view, ownerTeam: null } } });
+    renderApp("/repos/main/acme/payments");
+    await userEvent.click(await screen.findByRole("button", { name: "Release ownership" }));
+    expect(confirm.mock.calls[0][0]).toContain(
+      "This repository uses 1 skills of Payments: its reviews will fail until they are removed from its list.",
+    );
+  });
+
   it("sends nothing when the release confirm is cancelled", async () => {
     vi.stubGlobal("confirm", vi.fn(() => false));
     const fake = fakeApi(at(flags({ release: true })));

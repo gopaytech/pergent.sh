@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { api, isStatus, paths, type TeamPageView, type TeamTab } from "../api";
 import { useMe } from "../layout/me";
 import { useWrite } from "../layout/write";
+import { skillUsersWarning } from "../skillScope";
 import { ErrorBox, Loading, NotFound, PageHeader, Tabs } from "../ui";
 import { addRepoHref } from "./AddRepository";
 import TeamLimits from "./TeamLimits";
@@ -104,7 +105,7 @@ function AdminActions({ v }: { v: TeamPageView }) {
     },
   });
   const confirmRemove = () => {
-    if (window.confirm(`Remove the team ${v.team.name}? Its members stay, but lose the access it gave them.`)) remove.mutate();
+    if (window.confirm(`Remove the team ${v.team.name}? Its members stay, but lose the access it gave them.${skillUsersWarning(v.skillUsers)}`)) remove.mutate();
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();

@@ -72,6 +72,21 @@ describe("Team skills", () => {
     expect(fake.find("POST", "/api/teams/1/library-skills/lint/copy")[0].body).toEqual({ name: "lint" });
   });
 
+  it("a write to the team's skills reads the repository pages again", async () => {
+    fakeApi({
+      ...routes("maintainer"),
+      "GET /api/skills": { body: [{ ...skillWritten, name: "lint" }] },
+      "POST /api/teams/1/library-skills/lint/copy": { status: 201, body: {} },
+    });
+    const { client } = renderApp("/teams/1?tab=skills");
+    const spy = vi.spyOn(client, "invalidateQueries");
+    await userEvent.click(await screen.findByRole("button", { name: "Copy from library" }));
+    const form = await screen.findByRole("form", { name: "Copy from library" });
+    await within(form).findByRole("option", { name: "lint" });
+    await userEvent.click(within(form).getByRole("button", { name: "Copy skill" }));
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: ["repo"] }));
+  });
+
   it("the team's install page has no default box and starts a read of the team", async () => {
     const fake = fakeApi({ ...routes("maintainer"), "POST /api/teams/1/skill-fetches": { status: 202, body: { id: "f1" } } });
     renderApp("/teams/1/skills/install");

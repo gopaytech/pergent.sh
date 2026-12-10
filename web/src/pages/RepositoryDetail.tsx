@@ -22,6 +22,7 @@ import Security from "./Security";
 import SettingsTab from "./RepositorySettings";
 import SkillResults from "./SkillResults";
 import Markdown from "../MarkdownLazy";
+import { teamSkillsWarning } from "../skillScope";
 
 // cardClass is a card of rows; headClass is its title bar.
 const cardClass = "mb-4 gap-0 overflow-hidden py-0";
@@ -195,7 +196,7 @@ function OwnerActions({ view, queryKey }: { view: RepositoryDetailView; queryKey
     const team = ownerTeam?.name ?? "The owner team";
     if (
       window.confirm(
-        `Release ownership of ${repo.project}? ${team} keeps access, and the repository has no owner team until a team claims it.`,
+        `Release ownership of ${repo.project}? ${team} keeps access, and the repository has no owner team until a team claims it.${teamSkillsWarning(view.settings.skills.value, ownerTeam?.name)}`,
       )
     )
       release.mutate();

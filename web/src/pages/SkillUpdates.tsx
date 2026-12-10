@@ -12,7 +12,7 @@ import { api, isStatus, paths, type SkillDetail, type SkillFetch, type SkillFetc
 import { lineDiff } from "../diff";
 import { useWrite } from "../layout/write";
 import { FetchStatus, useSkillFetch, useStartFetch } from "../skillFetch";
-import { skillKey, skillKeyAll, skillsKey, useSkillScope } from "../skillScope";
+import { refreshTeamSkillUsers, skillKey, skillKeyAll, skillsKey, useSkillScope } from "../skillScope";
 import { ErrorBox, Loading, NotFound, PageHeader, Pill, SkillSourceText } from "../ui";
 
 // hint is the small grey line under a field.
@@ -177,6 +177,7 @@ function Updates({ scope, read }: { scope: SkillScope; read: SkillFetch }) {
         // finds these skills, and the diffs on the page stay as they were.
         await client.invalidateQueries({ queryKey: skillsKey(scope) });
         await client.invalidateQueries({ queryKey: skillKeyAll(scope) });
+        void refreshTeamSkillUsers(client, scope);
       }
     },
   });

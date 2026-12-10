@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { api, isStatus, paths, type SkillScope, type SkillDetail, type SkillVersion, type SkillVersionDetail } from "../api";
 import { useWrite } from "../layout/write";
 import { Ago, ErrorBox, Loading, NotFound, PageHeader, Pill, SkillSourceText, bytesText } from "../ui";
-import { skillKey, skillsKey, useSkillScope } from "../skillScope";
+import { refreshTeamSkillUsers, skillKey, skillsKey, useSkillScope } from "../skillScope";
 import { useUnsavedGuard } from "../unsaved";
 import Markdown from "../MarkdownLazy";
 
@@ -66,6 +66,7 @@ export function NewSkill() {
       write("POST", paths.apiSkillWrite(scope), scope.team === undefined ? { name: name.trim(), content, addToDefaults } : { name: name.trim(), content }),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: skillsKey(scope) });
+      void refreshTeamSkillUsers(client, scope);
       // The default list may have changed: repositories show it.
       if (scope.team === undefined) void client.invalidateQueries({ queryKey: ["repositories"] });
       allow();
@@ -182,6 +183,7 @@ function SkillPage({
       // Wait for the new version: a second save names it.
       await client.invalidateQueries({ queryKey: skillKey(scope, skill.name) });
       void client.invalidateQueries({ queryKey: skillsKey(scope) });
+      void refreshTeamSkillUsers(client, scope);
     },
   });
   const submit = (e: FormEvent) => {

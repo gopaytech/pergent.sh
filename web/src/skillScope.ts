@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router";
 
 import { api, paths, type SkillScope, type TeamPageView } from "./api";
@@ -17,6 +17,34 @@ export const skillKeyAll = (scope: SkillScope): unknown[] => (scope.team === und
 // skillFetchKey is a read of a git source.
 export const skillFetchKey = (scope: SkillScope, id: string | undefined): unknown[] =>
   scope.team === undefined ? ["skill-fetch", id] : ["team-skill-fetch", scope.team, id];
+
+// refreshTeamSkillUsers makes the repository pages read again after a write to a
+// team's skills: a repository's skill picker lists the owner team's skills.
+// The global library has nothing to refresh here.
+export const refreshTeamSkillUsers = (client: QueryClient, scope: SkillScope) =>
+  scope.team === undefined ? Promise.resolve() : client.invalidateQueries({ queryKey: ["repo"] });
+
+// teamSkillPrefix starts a team skill's name in a repository's skill list.
+export const teamSkillPrefix = "team:";
+export const isTeamSkill = (name: string) => name.startsWith(teamSkillPrefix);
+
+// teamSkillsWarning is the sentence a repository confirm adds when the
+// repository names skills of its owner team (team: entries): a release, a
+// removal or a change of owner makes its reviews fail until they are removed.
+// "" when it names none, or has no owner team.
+export function teamSkillsWarning(skills: string[] | null, team: string | undefined): string {
+  const n = skills === null ? 0 : skills.filter(isTeamSkill).length;
+  if (n === 0 || team === undefined) return "";
+  return ` This repository uses ${n} skills of ${team}: its reviews will fail until they are removed from its list.`;
+}
+
+// skillUsersWarning is the sentence a team page confirm adds for the
+// repositories the team owns that name its skills ("instance/path"). "" when
+// none is named.
+export function skillUsersWarning(users: string[]): string {
+  if (users.length === 0) return "";
+  return ` These repositories this team owns use its skills: ${users.join(", ")}. Their reviews will fail until the skills are removed from their lists.`;
+}
 
 // skillPath is the page of one skill in a scope.
 export const skillPath = (scope: SkillScope, name: string) => (scope.team === undefined ? paths.skill(name) : paths.teamSkill(scope.team, name));
