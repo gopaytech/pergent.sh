@@ -661,6 +661,9 @@ function Form({
   const disabled = locked || busy;
   // What the review would take of library text, the default list or the choice.
   const used = d.skillsMode === "default" ? defaultSkills : d.skills;
+  // The stored list holds team: entries this session can't remove: going back
+  // to the global skills would drop them (null), which the server refuses.
+  const holdsTeamSkills = !canSetTeamSkills && initial.skillsMode === "choose" && initial.skills.some(isTeamSkill);
   const total = used.reduce((sum, name) => sum + (sizeOf.get(name) ?? 0), 0);
 
   // The detected skills that can be turned on, then the names turned on that
@@ -726,10 +729,10 @@ function Form({
       if (d.failureStatus !== initial.failureStatus) body.failureStatus = d.failureStatus;
       if (d.blockingStatus !== initial.blockingStatus) body.blockingStatus = d.blockingStatus;
     }
-    if (d.skillsMode === "default") {
+    if (d.skillsMode === "default" && !holdsTeamSkills) {
       // Back to the default list: null resets the setting.
       if (initial.skillsMode === "choose") body.skills = null;
-    } else if (initial.skillsMode === "default" || !sameSet(d.skills, initial.skills)) {
+    } else if (initial.skillsMode === "default" || holdsTeamSkills || !sameSet(d.skills, initial.skills)) {
       // Choosing names the list, even when it holds what the default list does.
       // The team: entries stay as stored unless the session may change them.
       const teamKept = canSetTeamSkills ? teamNames.filter((s) => d.skills.includes(s)) : initial.skills.filter(isTeamSkill);
@@ -1092,7 +1095,7 @@ function Form({
               className={radio}
               name="skills-mode"
               checked={d.skillsMode === "default"}
-              disabled={disabled}
+              disabled={disabled || holdsTeamSkills}
               onChange={() => set("skillsMode", "default")}
             />{" "}
             Use the global skills ({defaultSkills.length > 0 ? defaultSkills.join(", ") : "none"})
@@ -1111,6 +1114,9 @@ function Form({
             Choose skills
           </Label>
         </div>
+        {holdsTeamSkills && !locked && (
+          <div className={muted}>Only maintainers of the owner team can remove its skills, so the global skills can't be chosen here.</div>
+        )}
         {d.skillsMode === "default" && defaultSkills.length === 0 && (
           <div className={muted}>
             There are no global skills, so this repository gets no skills from the library. Without skills of its own it is

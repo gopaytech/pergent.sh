@@ -900,6 +900,18 @@ describe("RepositorySettings: team skills in the picker", () => {
     expect(fake.find("PUT", settingsPath)[0].body).toEqual({ skills: ["code-review", "security-review", "team:sec"] });
   });
 
+  it("does not let a user who can't set team skills go back to the global skills", async () => {
+    const fake = fakeApi(withView(owned(false, ["code-review", "team:sec"])));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    await screen.findByRole("switch", { name: "Skill team:sec" });
+    const radio = screen.getByRole("radio", { name: /Use the global skills/ });
+    expect(radio).toBeDisabled();
+    expect(screen.getByText(/Only maintainers of the owner team can remove its skills/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("switch", { name: "Skill security-review" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fake.find("PUT", settingsPath)[0].body).toEqual({ skills: ["code-review", "security-review", "team:sec"] });
+  });
+
   it("counts a team entry as a skill: only team:sec on is a valid list", async () => {
     const fake = fakeApi(withView(owned(true, ["code-review"])));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
