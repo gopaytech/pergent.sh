@@ -495,3 +495,19 @@ func TestScanTreeBuiltInRules(t *testing.T) {
 		t.Errorf("no matching file: built-in rules = %+v; want none", got.BuiltInRules)
 	}
 }
+
+// A team: entry is the owner team's skill, known by its plain name: its fit is
+// the one of folder "team", and one the scan has not seen is not scanned.
+func TestEffectiveTeamEntry(t *testing.T) {
+	fits := []SkillFit{
+		{Name: "sec", Folder: inputs.SourceLibrary, Files: 1},
+		{Name: "sec", Folder: inputs.SourceTeam, Files: 2},
+	}
+	got := Effective(fits, []string{"team:sec", "team:new"}, nil)
+	if len(got) != 2 || got[0] != fits[1] {
+		t.Fatalf("Effective = %+v, want the team fit of sec first", got)
+	}
+	if want := (SkillFit{Name: "new", Folder: inputs.SourceTeam, Problem: ProblemNotScanned}); got[1] != want {
+		t.Errorf("unseen team skill = %+v, want %+v", got[1], want)
+	}
+}

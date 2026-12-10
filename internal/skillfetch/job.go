@@ -78,7 +78,7 @@ func (f *Fetcher) startJob(ctx context.Context, r Request) (string, error) {
 	now := f.now()
 	id, err := f.Store.CreateSkillFetch(ctx, store.SkillFetch{Kind: store.SourceKindURL, URL: r.URL,
 		Ref: r.Ref, FromRef: r.FromRef, Path: r.Path, Purpose: r.Purpose,
-		RequestedBy: r.Actor, RequestedByID: r.ActorID, CreatedAt: now, ExpiresAt: now.Add(FetchKeep)}, hash)
+		RequestedBy: r.Actor, RequestedByID: r.ActorID, Team: r.Team, CreatedAt: now, ExpiresAt: now.Add(FetchKeep)}, hash)
 	if err != nil {
 		return "", err
 	}

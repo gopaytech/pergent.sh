@@ -43,12 +43,12 @@ describe("Team page", () => {
     expect(screen.queryByRole("link", { name: "+ Add repository" })).not.toBeInTheDocument();
   });
 
-  it("viewer sees Repositories, Members, Models only", async () => {
+  it("viewer sees Repositories, Members, Models, Skills only", async () => {
     // GET /api/teams/2/usage is not in routes: fakeApi would answer 404, and the calls list shows it.
     const fake = fakeApi(routes(viewer, asViewer));
     renderApp("/teams/2");
     expect(await screen.findByRole("heading", { name: "Payments" })).toBeInTheDocument();
-    expect(await tabNames()).toEqual(["Repositories", "Members", "Models"]);
+    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Skills"]);
     expect(screen.getByText("Your role: viewer")).toBeInTheDocument();
     expect(fake.calls.filter((c) => c.url.includes("/usage"))).toHaveLength(0);
   });
@@ -56,11 +56,11 @@ describe("Team page", () => {
   it("maintainer and admin see Limits and Usage", async () => {
     fakeApi(routes());
     const { unmount } = renderApp("/teams/2");
-    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Limits", "Usage"]);
+    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Skills", "Limits", "Usage"]);
     unmount();
     fakeApi(routes(ssoAdmin, asAdmin));
     renderApp("/teams/2");
-    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Limits", "Usage"]);
+    expect(await tabNames()).toEqual(["Repositories", "Members", "Models", "Skills", "Limits", "Usage"]);
   });
 
   it("shows the tab named in the address, and Limits for a maintainer", async () => {
@@ -152,6 +152,22 @@ describe("Team page", () => {
     expect(confirm).toHaveBeenCalledWith("Remove the team Payments? Its members stay, but lose the access it gave them.");
     expect(fake.find("DELETE", "/api/teams/2")).toHaveLength(1);
     await vi.waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/admin\/teams$/));
+  });
+
+  it("Remove team names every repository that uses the team's skills", async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    fakeApi({
+      ...routes(ssoAdmin, { ...asAdmin, skillUsers: ["main/acme/payments", "side/x/y"] }),
+      "DELETE /api/teams/2": { status: 204 },
+      "GET /api/teams": { body: [] },
+      "GET /api/users": { body: [] },
+    });
+    renderApp("/teams/2");
+    await userEvent.click(await screen.findByRole("button", { name: "Remove team" }));
+    expect(confirm).toHaveBeenCalledWith(
+      "Remove the team Payments? Its members stay, but lose the access it gave them. These repositories this team owns use its skills: main/acme/payments, side/x/y. Their reviews will fail until the skills are removed from their lists.",
+    );
   });
 
   it("removes nothing when the confirmation is refused", async () => {

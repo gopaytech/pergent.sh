@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -56,7 +57,11 @@ func (d *Dashboard) repositoryReadiness(w http.ResponseWriter, r *http.Request, 
 			d.failed(w, r, "reading the defaults", err)
 			return
 		}
-		library = def.Skills
+		// The default list can't name a team skill.
+		library = slices.DeleteFunc(slices.Clone(def.Skills), func(n string) bool {
+			_, team := store.SplitEntry(n)
+			return team
+		})
 	}
 	view := ReadinessView{
 		Latest: scanView(latest), Active: scanView(active),
@@ -105,7 +110,7 @@ func (d *Dashboard) readinessChecklist(ctx context.Context, se Session, repo set
 			in.Job = &job
 		}
 	}
-	list, err := d.Store.LibrarySkills(ctx)
+	list, err := d.Store.LibrarySkills(ctx, store.GlobalLibrary)
 	if err != nil {
 		return readiness.Checklist{}, err
 	}
@@ -113,6 +118,12 @@ func (d *Dashboard) readinessChecklist(ctx context.Context, se Session, repo set
 	for _, s := range list {
 		in.LibrarySizes[s.Name] = s.Size
 	}
+	// A team: entry counts at the size of the owner team's skill.
+	teamSizes, err := d.Store.TeamEntrySizes(ctx, store.RepoRef{Instance: repo.Instance, Project: repo.Project}, library)
+	if err != nil {
+		return readiness.Checklist{}, err
+	}
+	maps.Copy(in.LibrarySizes, teamSizes)
 	items, err := d.attention(ctx, byProject([]settings.Effective{repo}), repoKey(repo.Instance, repo.Project))
 	if err != nil {
 		return readiness.Checklist{}, err

@@ -197,7 +197,7 @@ func TestDeleteInUseByPausedRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	var skillInUse *SkillInUseError
-	if err := s.DeleteLibrarySkill(ctx, "a", nil); !errors.As(err, &skillInUse) ||
+	if err := s.DeleteLibrarySkill(ctx, GlobalLibrary, "a", nil); !errors.As(err, &skillInUse) ||
 		!slices.Equal(skillInUse.Repos, []RepoRef{{Instance: "lab", Project: "acme/web"}}) {
 		t.Errorf("delete of a skill a paused repository names = %#v; want in use by it", err)
 	}

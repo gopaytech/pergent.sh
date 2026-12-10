@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,15 @@ import (
 // failing closed), are audited by the skill's name, version, ref and commit
 // and never its text or a private repository's path, and drop the kept
 // inputs views.
+//
+// A team's maintainers (and admins) do the same for the team's own skills on
+// /api/teams/{id}/skill-fetches[/{fid}[/install|/update]] (teamSkillRoutes),
+// with an install body of {names} alone. A read of a team belongs to the
+// team too: 404 on another team's routes and on the admin routes, and a
+// read for the global library is 404 on a team's. A team reads only a
+// repository it owns that is switched on, or a public URL (teamMayRead):
+// checked when the read starts and again on each install and update, so a
+// moved owner tick stops them.
 
 const (
 	msgBadFetchBody   = `the body must be {"instance": ..., "repo": ...} or {"url": ...}, with "ref", and "path", "purpose" and "fromRef" when wanted`
@@ -43,7 +53,21 @@ const (
 	msgRemovedAtSrc   = "removed at the source"
 	msgRenamedAtSrc   = "renamed at the source"
 	msgSkillGone      = "the skill is no longer in the library"
+	// msgBadTeamNamesBody is a team install's: a team skill is never on
+	// the default list, so there is no addToDefaults.
+	msgBadTeamNamesBody = `the body must be {"names": [the skills to install]}`
+	// msgTeamSource is the 403 of a team read of a repository the team does
+	// not own, or one not switched on.
+	msgTeamSource = "a team installs only from repositories it owns, or a public URL"
+	// msgTeamReadsBusy is the 429 of a team's read while maxTeamReads of its
+	// reads run.
+	msgTeamReadsBusy = "this team has 2 skill reads running: try again when one is done"
 )
+
+// maxTeamReads is how many reads, of an instance or a URL, a team may have
+// running at once. A URL read is a Job, and any maintainer of any team may
+// start one, so a team gets few. msgTeamReadsBusy names the number.
+const maxTeamReads = 2
 
 // The states of an installed skill in a check for updates.
 const (
@@ -52,13 +76,52 @@ const (
 )
 
 func (d *Dashboard) skillFetchRoutes(mux *http.ServeMux) {
-	d.adminRoute(mux, "POST /api/admin/skill-fetches", d.startSkillFetch)
-	d.adminRoute(mux, "GET /api/admin/skill-fetches/{id}", d.skillFetch)
-	d.adminRoute(mux, "POST /api/admin/skill-fetches/{id}/install", d.installSkills)
-	d.adminRoute(mux, "POST /api/admin/skill-fetches/{id}/update", d.updateSkills)
+	d.adminRoute(mux, "POST /api/admin/skill-fetches", d.globalLib(d.startSkillFetch))
+	d.adminRoute(mux, "GET /api/admin/skill-fetches/{id}", d.globalLib(d.skillFetch))
+	d.adminRoute(mux, "POST /api/admin/skill-fetches/{id}/install", d.globalLib(d.installSkills))
+	d.adminRoute(mux, "POST /api/admin/skill-fetches/{id}/update", d.globalLib(d.updateSkills))
 }
 
-func (d *Dashboard) startSkillFetch(w http.ResponseWriter, r *http.Request) {
+// teamMayRead reports whether team may install skills from a source: a
+// public URL always; a repository of an instance only when it is switched on
+// in pergent.sh (in the config, or in the dashboard, paused too) and team is
+// its owner team. An instance-wide owner tick answers for every path on the
+// instance, so the switched-on check is what keeps a team to repositories
+// pergent.sh knows.
+func (d *Dashboard) teamMayRead(ctx context.Context, team int64, kind, instance, repo string) (bool, error) {
+	if kind == store.SourceKindURL {
+		return true, nil
+	}
+	if _, on, err := d.Repos.GetAny(ctx, instance, repo); err != nil || !on {
+		return false, err
+	}
+	owner, ok, err := d.Store.OwnerTeam(ctx, instance, repo)
+	if err != nil {
+		return false, err
+	}
+	return ok && owner == team, nil
+}
+
+// sourceAllowed answers 403 msgTeamSource when ls is a team that may not
+// read the source (teamMayRead), or 500 when that can't be told, and reports
+// whether it may. The global library reads any source.
+func (d *Dashboard) sourceAllowed(w http.ResponseWriter, r *http.Request, ls libScope, kind, instance, repo string) bool {
+	if !ls.isTeam() {
+		return true
+	}
+	ok, err := d.teamMayRead(r.Context(), ls.sc.Team, kind, instance, repo)
+	switch {
+	case err != nil:
+		d.failed(w, r, "checking the team's skill source", err)
+		return false
+	case !ok:
+		writeError(w, http.StatusForbidden, msgTeamSource)
+		return false
+	}
+	return true
+}
+
+func (d *Dashboard) startSkillFetch(w http.ResponseWriter, r *http.Request, ls libScope) {
 	ctx, se := r.Context(), session(r)
 	var in struct {
 		Instance string `json:"instance"`
@@ -78,7 +141,8 @@ func (d *Dashboard) startSkillFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req, err := skillfetch.Normalize(skillfetch.Request{Instance: in.Instance, Repo: in.Repo, URL: in.URL, Ref: in.Ref,
-		FromRef: in.FromRef, Path: in.Path, Purpose: in.Purpose, Actor: skillActor(se), ActorID: se.AccountID})
+		FromRef: in.FromRef, Path: in.Path, Purpose: in.Purpose, Actor: skillActor(se), ActorID: se.AccountID,
+		Team: ls.sc.Team})
 	var bad skillfetch.RequestError
 	if err != nil {
 		msg := msgBadFetchBody
@@ -87,6 +151,27 @@ func (d *Dashboard) startSkillFetch(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusBadRequest, msg)
 		return
+	}
+	kind := store.SourceKindInstance
+	if req.URL != "" {
+		kind = store.SourceKindURL
+	}
+	if !d.sourceAllowed(w, r, ls, kind, req.Instance, req.Repo) {
+		return
+	}
+	if ls.isTeam() {
+		// Counted, then started: 2 starts at the same moment may both see 1
+		// running and let a third read in. That is rare, and bounded by the
+		// team's maintainers; the limit is to stop a steady stream of Jobs.
+		running, err := d.Store.RunningTeamSkillFetches(ctx, ls.sc.Team, d.now())
+		if err != nil {
+			d.failed(w, r, "counting the team's skill reads", err)
+			return
+		}
+		if running >= maxTeamReads {
+			writeError(w, http.StatusTooManyRequests, msgTeamReadsBusy)
+			return
+		}
 	}
 	id, err := d.fetcher.Start(ctx, req)
 	switch {
@@ -101,15 +186,21 @@ func (d *Dashboard) startSkillFetch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, msgWriteFailed)
 		return
 	}
-	d.Log.Info("dashboard: skill fetch started", "fetch", id, "instance", req.Instance, "ref", req.Ref,
-		"purpose", req.Purpose, "by", se.Username)
+	d.Log.Info("dashboard: skill fetch started", ls.logAttrs("fetch", id, "instance", req.Instance, "ref", req.Ref,
+		"purpose", req.Purpose, "by", se.Username)...)
 	writeJSON(w, http.StatusAccepted, SkillFetchStartedView{ID: id})
 }
 
-// ownFetch reads the fetch the path names, for its requester only, while it
-// is kept; anything else is answered 404 (or 500) and ok is false.
-func (d *Dashboard) ownFetch(w http.ResponseWriter, r *http.Request) (store.SkillFetch, bool) {
+// ownFetch reads the fetch the path names ({id} on the admin routes, {fid}
+// on a team's), for its requester only, while it is kept, and only on the
+// routes of the library it was read for (ls): a team's read on that team's,
+// a global read on the admin routes. Anything else is answered 404 (or 500)
+// and ok is false.
+func (d *Dashboard) ownFetch(w http.ResponseWriter, r *http.Request, ls libScope) (store.SkillFetch, bool) {
 	id := r.PathValue("id")
+	if ls.isTeam() {
+		id = r.PathValue("fid")
+	}
 	if !uuidPattern.MatchString(id) {
 		notFound(w)
 		return store.SkillFetch{}, false
@@ -123,7 +214,7 @@ func (d *Dashboard) ownFetch(w http.ResponseWriter, r *http.Request) (store.Skil
 		d.failed(w, r, "reading a skill fetch", err)
 		return store.SkillFetch{}, false
 	}
-	if se := session(r); f.RequestedByID != se.AccountID || !f.ExpiresAt.After(d.now()) {
+	if se := session(r); f.RequestedByID != se.AccountID || f.Team != ls.sc.Team || !f.ExpiresAt.After(d.now()) {
 		notFound(w)
 		return store.SkillFetch{}, false
 	}
@@ -143,8 +234,8 @@ func fetchReady(w http.ResponseWriter, f store.SkillFetch) bool {
 	return false
 }
 
-func (d *Dashboard) skillFetch(w http.ResponseWriter, r *http.Request) {
-	f, ok := d.ownFetch(w, r)
+func (d *Dashboard) skillFetch(w http.ResponseWriter, r *http.Request, ls libScope) {
+	f, ok := d.ownFetch(w, r, ls)
 	if !ok {
 		return
 	}
@@ -156,7 +247,7 @@ func (d *Dashboard) skillFetch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, view)
 		return
 	}
-	library, err := d.Store.LibrarySkills(ctx)
+	library, err := d.Store.LibrarySkills(ctx, ls.sc)
 	if err != nil {
 		d.failed(w, r, "listing the skill library", err)
 		return
@@ -170,7 +261,7 @@ func (d *Dashboard) skillFetch(w http.ResponseWriter, r *http.Request) {
 			Problem: file.Problem, Taken: taken[file.Name]})
 	}
 	if f.Purpose == store.FetchUpdate {
-		updates, err := d.Store.InstalledFrom(ctx, installedSource(f))
+		updates, err := d.Store.InstalledFrom(ctx, ls.sc, installedSource(f))
 		if err != nil {
 			d.failed(w, r, "reading the installed skills", err)
 			return
@@ -334,23 +425,48 @@ func shortCommit(c string) string {
 	return c
 }
 
-func (d *Dashboard) installSkills(w http.ResponseWriter, r *http.Request) {
-	ctx, se := r.Context(), session(r)
-	f, ok := d.ownFetch(w, r)
-	if !ok {
-		return
+// installBody decodes an install's body: a team's has no addToDefaults (its
+// skills are never on the default list), so the field is refused there. msg
+// is the 400's text for a bad body.
+func installBody(r *http.Request, ls libScope) (names []string, addToDefaults bool, msg string) {
+	if ls.isTeam() {
+		var in struct {
+			Names []string `json:"names"`
+		}
+		if decodeStrict(r, &in) != nil {
+			return nil, false, msgBadTeamNamesBody
+		}
+		if names, ok := fetchNames(in.Names); ok {
+			return names, false, ""
+		}
+		return nil, false, msgBadTeamNamesBody
 	}
 	var in struct {
 		Names         []string `json:"names"`
 		AddToDefaults bool     `json:"addToDefaults"`
 	}
 	if decodeStrict(r, &in) != nil {
-		writeError(w, http.StatusBadRequest, msgBadNamesBody)
+		return nil, false, msgBadNamesBody
+	}
+	if names, ok := fetchNames(in.Names); ok {
+		return names, in.AddToDefaults, ""
+	}
+	return nil, false, msgBadNamesBody
+}
+
+func (d *Dashboard) installSkills(w http.ResponseWriter, r *http.Request, ls libScope) {
+	ctx, se := r.Context(), session(r)
+	f, ok := d.ownFetch(w, r, ls)
+	if !ok {
 		return
 	}
-	names, ok := fetchNames(in.Names)
-	if !ok {
-		writeError(w, http.StatusBadRequest, msgBadNamesBody)
+	// The owner tick may have moved since the read started.
+	if !d.sourceAllowed(w, r, ls, f.Kind, f.Instance, f.Repo) {
+		return
+	}
+	names, addToDefaults, msg := installBody(r, ls)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	if !fetchReady(w, f) {
@@ -362,14 +478,14 @@ func (d *Dashboard) installSkills(w http.ResponseWriter, r *http.Request) {
 	}
 	var defaults store.RepoDefaults
 	total := 0
-	if in.AddToDefaults {
+	if addToDefaults {
 		var err error
 		if defaults, err = d.Store.RepoDefaults(ctx); err != nil {
 			d.failed(w, r, "reading the defaults", err)
 			return
 		}
 		if len(defaults.Skills) > 0 { // an empty list is nil to LibrarySize: the stored default list
-			if total, err = d.Store.LibrarySize(ctx, defaults.Skills); err != nil {
+			if total, err = d.Store.LibrarySize(ctx, nil, defaults.Skills); err != nil {
 				d.failed(w, r, "checking the skill budget", err)
 				return
 			}
@@ -388,7 +504,7 @@ func (d *Dashboard) installSkills(w http.ResponseWriter, r *http.Request) {
 		default:
 			res.Error = skillRefusal(file, name, held)
 		}
-		if res.Error == "" && in.AddToDefaults {
+		if res.Error == "" && addToDefaults {
 			// Over the budget this name is refused whole, as a written skill
 			// would be: it goes in with the box unticked.
 			res.Error = budgetMessage(total + len(file.Content))
@@ -398,22 +514,24 @@ func (d *Dashboard) installSkills(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		src := fetchedSource(f, file.Path)
-		version, err := d.Store.CreateLibrarySkill(ctx, store.NewSkill{Name: name, Content: file.Content,
+		version, err := d.Store.CreateLibrarySkill(ctx, ls.sc, store.NewSkill{Name: name, Content: file.Content,
 			Actor: skillActor(se), Source: &src, At: d.now()})
 		switch {
 		case errors.Is(err, store.ErrSkillExists):
 			res.Error = msgSkillExists
+		case errors.Is(err, store.ErrTeamLibraryFull):
+			res.Error = msgTeamLibraryFull()
 		case errors.Is(err, store.ErrLibraryFull):
 			res.Error = msgLibraryFull()
 		case err != nil:
-			d.Log.Error("dashboard: installing a skill failed", "skill", name, "error", err.Error())
+			d.Log.Error("dashboard: installing a skill failed", ls.logAttrs("skill", name, "error", err.Error())...)
 			res.Error = msgWriteFailed
 		default:
 			res.OK = true
 			installed++
-			d.Log.Info("dashboard: skill installed", "skill", name, "version", version, "fetch", f.ID, "by", se.Username)
-			d.auditSkill(r, "skill_installed", name, fmt.Sprintf("installed from %s, v%d", fetchOrigin(f), version))
-			if in.AddToDefaults {
+			d.Log.Info("dashboard: skill installed", ls.logAttrs("skill", name, "version", version, "fetch", f.ID, "by", se.Username)...)
+			d.auditSkill(r, "skill_installed", ls.audited(name), fmt.Sprintf("installed from %s, v%d", fetchOrigin(f), version))
+			if addToDefaults {
 				total += len(file.Content)
 				added = append(added, name)
 			}
@@ -422,6 +540,9 @@ func (d *Dashboard) installSkills(w http.ResponseWriter, r *http.Request) {
 	}
 	if installed > 0 {
 		d.inputs.invalidate()
+		if ls.isTeam() {
+			d.recheckTeamRepos(r, ls)
+		}
 	}
 	if len(added) > 0 {
 		if err := d.Store.AddDefaultSkills(ctx, added); err != nil {
@@ -439,10 +560,14 @@ func (d *Dashboard) installSkills(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (d *Dashboard) updateSkills(w http.ResponseWriter, r *http.Request) {
+func (d *Dashboard) updateSkills(w http.ResponseWriter, r *http.Request, ls libScope) {
 	ctx, se := r.Context(), session(r)
-	f, ok := d.ownFetch(w, r)
+	f, ok := d.ownFetch(w, r, ls)
 	if !ok {
+		return
+	}
+	// The owner tick may have moved since the read started.
+	if !d.sourceAllowed(w, r, ls, f.Kind, f.Instance, f.Repo) {
 		return
 	}
 	var in struct {
@@ -468,7 +593,7 @@ func (d *Dashboard) updateSkills(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	installed, err := d.Store.InstalledFrom(ctx, installedSource(f))
+	installed, err := d.Store.InstalledFrom(ctx, ls.sc, installedSource(f))
 	if err != nil {
 		d.failed(w, r, "reading the installed skills", err)
 		return
@@ -501,25 +626,29 @@ func (d *Dashboard) updateSkills(w http.ResponseWriter, r *http.Request) {
 			out = append(out, res)
 			continue
 		}
-		version, err := d.Store.UpdateInstalledSkill(ctx, name, u.file.Content, skillActor(se), src, d.now())
+		version, err := d.Store.UpdateInstalledSkill(ctx, ls.sc, name, u.file.Content, skillActor(se), src, d.now())
 		switch {
 		case errors.Is(err, store.ErrSkillNotFound):
 			res.Error = msgSkillGone
 		case err != nil:
-			d.Log.Error("dashboard: updating a skill failed", "skill", name, "error", err.Error())
+			d.Log.Error("dashboard: updating a skill failed", ls.logAttrs("skill", name, "error", err.Error())...)
 			res.Error = msgWriteFailed
 		default:
 			res.OK = true
 			updated++
-			d.Log.Info("dashboard: skill updated from its source", "skill", name, "version", version, "fetch", f.ID, "by", se.Username)
-			d.auditSkill(r, "skill_source_updated", name,
+			d.Log.Info("dashboard: skill updated from its source", ls.logAttrs("skill", name, "version", version, "fetch", f.ID, "by", se.Username)...)
+			d.auditSkill(r, "skill_source_updated", ls.audited(name),
 				fmt.Sprintf("v%d -> v%d from %s", u.installed.Version, version, fetchOrigin(f)))
 		}
 		out = append(out, res)
 	}
 	if updated > 0 {
 		d.inputs.invalidate()
-		d.recheckAll()
+		if ls.isTeam() {
+			d.recheckTeamRepos(r, ls)
+		} else {
+			d.recheckAll()
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

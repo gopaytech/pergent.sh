@@ -70,7 +70,7 @@ func (f *fakeStore) APITokensSince(_ context.Context, clientID int64, since time
 	return f.tokens[clientID], f.tokensErr
 }
 
-func (f *fakeStore) ResolveLibrary(_ context.Context, names []string) (store.ResolvedLibrary, error) {
+func (f *fakeStore) ResolveLibrary(_ context.Context, _ *store.RepoRef, names []string) (store.ResolvedLibrary, error) {
 	out := store.ResolvedLibrary{Skills: map[string]store.LibrarySkill{}}
 	for _, n := range names {
 		if f.library[n] {

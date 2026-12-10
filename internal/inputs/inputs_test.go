@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -771,5 +772,33 @@ func TestFitDropsSecurityFindingsFirst(t *testing.T) {
 	in = &Inputs{Skills: map[string][]byte{"a": make([]byte, 40)}, SecurityFindings: make([]byte, 20)}
 	if err := in.Fit(100); err != nil || in.SecurityFindings == nil {
 		t.Errorf("fit within limit dropped the findings: %v", err)
+	}
+}
+
+func TestResolveSkillsTeamSource(t *testing.T) {
+	lib := map[string]LibraryEntry{"sec": {Content: []byte("# team sec"), Version: 2, Team: true}}
+
+	in, err := ResolveSkills(context.Background(), &fakeSource{}, lib, nil, 7, "sha1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Sources["sec"] != SourceTeam || in.Versions["sec"] != 2 || string(in.Skills["sec"]) != "# team sec" {
+		t.Errorf("sec = %q from %q v%d, want the team skill at version 2", in.Skills["sec"], in.Sources["sec"], in.Versions["sec"])
+	}
+
+	// A skill file of the repository wins over it, as over a library skill.
+	src := &fakeSource{files: map[string]string{".pergent/skills/sec.md": "# repo sec"}}
+	in, err = ResolveSkills(context.Background(), src, lib, nil, 7, "sha1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Sources["sec"] != ".pergent/skills" || string(in.Skills["sec"]) != "# repo sec" {
+		t.Errorf("sec = %q from %q, want the repository file", in.Skills["sec"], in.Sources["sec"])
+	}
+	if _, ok := in.Versions["sec"]; ok {
+		t.Errorf("Versions = %v, want none for a repository skill", in.Versions)
+	}
+	if !slices.Contains(in.Overridden, "sec") {
+		t.Errorf("Overridden = %v, want sec", in.Overridden)
 	}
 }

@@ -62,7 +62,7 @@ var (
 // (empty: Ref). Actor and ActorID are who asked.
 type Request struct {
 	Instance, Repo, URL, Ref, FromRef, Path, Purpose, Actor string
-	ActorID                                                 int64
+	ActorID, Team                                           int64
 }
 
 // RequestError is a request that can't be read as given; its text is for the
@@ -164,7 +164,7 @@ func (f *Fetcher) Start(ctx context.Context, r Request) (string, error) {
 	now := f.now()
 	id, err := f.Store.CreateSkillFetch(ctx, store.SkillFetch{Kind: store.SourceKindInstance, Instance: r.Instance,
 		Repo: r.Repo, Ref: r.Ref, FromRef: r.FromRef, Path: r.Path, Purpose: r.Purpose,
-		RequestedBy: r.Actor, RequestedByID: r.ActorID, CreatedAt: now, ExpiresAt: now.Add(FetchKeep)}, nil)
+		RequestedBy: r.Actor, RequestedByID: r.ActorID, Team: r.Team, CreatedAt: now, ExpiresAt: now.Add(FetchKeep)}, nil)
 	if err != nil {
 		return "", err
 	}

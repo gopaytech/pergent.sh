@@ -43,11 +43,12 @@ type FetchedFile struct {
 // Path the folder. Purpose is FetchInstall or FetchUpdate; for an update,
 // FromRef is the ref the installed skills came from. Status is FetchRunning,
 // then FetchDone (Commit and Files set) or FetchFailed (Error set).
-// RequestedByID is the requester's account (0: none).
+// RequestedByID is the requester's account (0: none). Team is the team the
+// read is for (0: the global library).
 type SkillFetch struct {
 	ID, Kind, Instance, Repo, URL, Ref, FromRef, Path, Purpose string // Purpose "install" | "update"
 	RequestedBy                                                string
-	RequestedByID                                              int64
+	RequestedByID, Team                                        int64
 	Status, Commit, Error                                      string // Status "running" | "done" | "failed"
 	Files                                                      []FetchedFile
 	CreatedAt, ExpiresAt                                       time.Time
@@ -64,12 +65,16 @@ func (s *Store) CreateSkillFetch(ctx context.Context, f SkillFetch, tokenHash []
 	if f.RequestedByID != 0 {
 		requester = &f.RequestedByID
 	}
+	var team *int64 // NULL: the global library
+	if f.Team != 0 {
+		team = &f.Team
+	}
 	var id string
 	err := s.pool.QueryRow(ctx, `INSERT INTO skill_fetches (id, kind, instance, repo, url, ref, from_ref, path, purpose,
-			requested_by, requested_by_id, status, token_hash, created_at, expires_at)
-		VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'running', $11, $12, $13) RETURNING id::text`,
+			requested_by, requested_by_id, status, token_hash, created_at, expires_at, team_id)
+		VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'running', $11, $12, $13, $14) RETURNING id::text`,
 		f.Kind, f.Instance, f.Repo, f.URL, f.Ref, f.FromRef, f.Path, f.Purpose,
-		f.RequestedBy, requester, tokenHash, f.CreatedAt, f.ExpiresAt).Scan(&id)
+		f.RequestedBy, requester, tokenHash, f.CreatedAt, f.ExpiresAt, team).Scan(&id)
 	return id, err
 }
 
@@ -82,13 +87,14 @@ func (s *Store) SkillFetch(ctx context.Context, id string) (SkillFetch, error) {
 	var (
 		f         SkillFetch
 		requester *int64
+		team      *int64
 		files     []byte
 	)
 	err := s.pool.QueryRow(ctx, `SELECT id::text, kind, instance, repo, url, ref, from_ref, path, purpose,
-			requested_by, requested_by_id, status, commit, error, files, created_at, expires_at
+			requested_by, requested_by_id, status, commit, error, files, created_at, expires_at, team_id
 		FROM skill_fetches WHERE id = $1::uuid`, id).
 		Scan(&f.ID, &f.Kind, &f.Instance, &f.Repo, &f.URL, &f.Ref, &f.FromRef, &f.Path, &f.Purpose,
-			&f.RequestedBy, &requester, &f.Status, &f.Commit, &f.Error, &files, &f.CreatedAt, &f.ExpiresAt)
+			&f.RequestedBy, &requester, &f.Status, &f.Commit, &f.Error, &files, &f.CreatedAt, &f.ExpiresAt, &team)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SkillFetch{}, ErrSkillFetchNotFound
 	}
@@ -97,6 +103,9 @@ func (s *Store) SkillFetch(ctx context.Context, id string) (SkillFetch, error) {
 	}
 	if requester != nil {
 		f.RequestedByID = *requester
+	}
+	if team != nil {
+		f.Team = *team
 	}
 	if files != nil {
 		if err := json.Unmarshal(files, &f.Files); err != nil {
@@ -160,6 +169,15 @@ func (s *Store) FailStaleSkillFetches(ctx context.Context, before time.Time) (in
 	return int(tag.RowsAffected()), nil
 }
 
+// RunningTeamSkillFetches counts team's reads still running and kept at now:
+// a team may have only a few at once. Global reads (no team) never count.
+func (s *Store) RunningTeamSkillFetches(ctx context.Context, team int64, now time.Time) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM skill_fetches
+		WHERE team_id = $1 AND status = 'running' AND expires_at > $2`, team, now).Scan(&n)
+	return n, err
+}
+
 // PruneSkillFetches deletes the fetches expired at now and returns how many.
 func (s *Store) PruneSkillFetches(ctx context.Context, now time.Time) (int, error) {
 	tag, err := s.pool.Exec(ctx, `DELETE FROM skill_fetches WHERE expires_at <= $1`, now)
@@ -169,16 +187,16 @@ func (s *Store) PruneSkillFetches(ctx context.Context, now time.Time) (int, erro
 	return int(tag.RowsAffected()), nil
 }
 
-// InstalledFrom returns the library skills installed from src's source
+// InstalledFrom returns the skills of the library sc installed from src's source
 // (Kind, and Instance and Repo, the repository's case ignored, or URL) at
 // src.Ref, with their text, by name. Path and Commit of src are ignored.
-func (s *Store) InstalledFrom(ctx context.Context, src SkillSource) ([]LibrarySkill, error) {
+func (s *Store) InstalledFrom(ctx context.Context, sc SkillScope, src SkillSource) ([]LibrarySkill, error) {
 	rows, err := s.pool.Query(ctx, `SELECT name, version, content, octet_length(content), updated_at, updated_by, `+sourceColumns+`
-		FROM library_skills
+		FROM `+sc.skills()+`
 		WHERE source_kind = $1 AND source_ref = $2
 		  AND (($1 = 'instance' AND source_instance = $3 AND lower(source_repo) = lower($4))
-		    OR ($1 = 'url' AND source_url = $5))
-		ORDER BY name`, src.Kind, src.Ref, src.Instance, src.Repo, src.URL)
+		    OR ($1 = 'url' AND source_url = $5))`+sc.and(6)+`
+		ORDER BY name`, sc.args(src.Kind, src.Ref, src.Instance, src.Repo, src.URL)...)
 	if err != nil {
 		return nil, err
 	}

@@ -149,6 +149,11 @@ export default function App() {
         {/* The session's own teams; the admins' Teams page is /admin/teams. */}
         <Route path="teams" element={<MyTeams />} />
         <Route path="teams/:id" element={<Team />} />
+        {/* The team's skill pages are the library's, in the team's scope; the server answers 404 or 403. */}
+        <Route path="teams/:id/skills/new" element={<NewSkill />} />
+        <Route path="teams/:id/skills/install" element={<SkillInstall />} />
+        <Route path="teams/:id/skills/updates" element={<SkillUpdates />} />
+        <Route path="teams/:id/skills/view/:name" element={<SkillEditor />} />
         <Route
           path="admin"
           element={

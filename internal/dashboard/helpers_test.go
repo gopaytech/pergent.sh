@@ -239,7 +239,7 @@ func newEnv(t *testing.T, mutate func(*config.Config)) *env {
 // skill adds a skill written in the dashboard to the library, as version 1.
 func (e *env) skill(name, content string) {
 	e.t.Helper()
-	if _, err := e.st.CreateLibrarySkill(ctx, store.NewSkill{Name: name, Content: content, Actor: "seed", At: e.clock.now()}); err != nil {
+	if _, err := e.st.CreateLibrarySkill(ctx, store.GlobalLibrary, store.NewSkill{Name: name, Content: content, Actor: "seed", At: e.clock.now()}); err != nil {
 		e.t.Fatal(err)
 	}
 }

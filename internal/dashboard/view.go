@@ -385,8 +385,8 @@ type SkillView struct {
 	Name string `json:"name"`
 	// Verdict is "no_blocking_issues", "has_blocking_issues" or "failed".
 	Verdict string `json:"verdict"`
-	// Source is "library" for a skill of pergent.sh's library, or the
-	// repository folder it was read from (".pergent/skills", ".agents/skills",
+	// Source is "library" for a skill of pergent.sh's library, "team" for a
+	// skill of the repository's owner team, or the repository folder it was read from (".pergent/skills", ".agents/skills",
 	// ".claude/skills" or ".github/skills"; also one replacing a library
 	// skill), as recorded when the review started; "repo" for a run from
 	// before the folders; null when it wasn't recorded.
@@ -546,6 +546,24 @@ type RepositoryDetailView struct {
 	// list the repository themselves, which a Remove takes it from. Empty
 	// (never null) unless the session may remove it.
 	CoveringTeams []string `json:"coveringTeams"`
+	// TeamSkills are the owner team's skills, which the skill list names as
+	// team:<name>; empty (never null) when the repository has no owner team.
+	// Anyone who sees the repository sees them, never their text.
+	TeamSkills []TeamSkillOptionView `json:"teamSkills"`
+	// CanSetTeamSkills is whether the session may change the team: entries
+	// of the skill list: an admin, or a maintainer of the owner team. With
+	// no owner team, anyone who may edit the settings may still remove them
+	// (never add).
+	CanSetTeamSkills bool `json:"canSetTeamSkills"`
+}
+
+// TeamSkillOptionView is one of the owner team's skills, as the skill list
+// may name it: its name (without the team: prefix), its version and its
+// size in bytes.
+type TeamSkillOptionView struct {
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+	Size    int    `json:"size"`
 }
 
 // RepoActionsView says which owner-team actions the session's buttons show:
@@ -686,13 +704,15 @@ type RuleEntryView struct {
 // InputSkill is one skill of the final set.
 type InputSkill struct {
 	Name string `json:"name"`
-	// Source is "library" or the repository folder the skill was read from
+	// Source is "library", "team" or the repository folder the skill was read from
 	// (also when it replaces a library skill); "" with a Problem.
 	Source string `json:"source"`
-	// Folder is the repository folder, "" for a library skill.
+	// Folder is the repository folder, "" for a library or team skill.
 	Folder string `json:"folder"`
 	// Version is the library skill's version, 0 for a repository skill.
-	Version int    `json:"version"`
+	Version int `json:"version"`
+	// Content is the skill's text; "" for a team skill unless the session
+	// is an admin or a member of the owner team.
 	Content string `json:"content"`
 	// URL is where a repository skill is on the platform (its file at the
 	// default branch); "" for a library skill, and when the platform's web
@@ -1362,6 +1382,10 @@ type TeamPageView struct {
 	CanManageMembers bool             `json:"canManageMembers"`
 	Members          []TeamMemberView `json:"members"`
 	Repos            []TeamEntryView  `json:"repos"`
+	// SkillUsers are the repositories the team owns whose skill list names
+	// one of its skills (a team: entry), as "instance/path", sorted; empty
+	// (never null) when none.
+	SkillUsers []string `json:"skillUsers"`
 }
 
 // TeamEntryView is an entry of a team: a repository, or a whole instance

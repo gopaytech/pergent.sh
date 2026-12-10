@@ -26,7 +26,9 @@ import {
   type LinkableView,
   type Link as RepoLink,
   type RepoSettings,
+  type OwnerTeamView,
   type RepoTeamsView,
+  type TeamSkillOption,
   type RepositoryDetailView,
   type SettingsUpdate,
   type TrustedAuthor,
@@ -38,6 +40,7 @@ import CommentLayoutEditor from "../CommentLayoutEditor";
 import { FoldCard, countText, openFoldOf } from "../Fold";
 import LinkedReposEditor, { tidyLinks, type LinkableState } from "../LinkedReposEditor";
 import { useWrite } from "../layout/write";
+import { isTeamSkill, teamSkillPrefix, teamSkillsWarning } from "../skillScope";
 import { parseQuota, quotaProblem, quotaText } from "../quota";
 import RuleSetPicker from "../RuleSetPicker";
 import SaveBar from "../SaveBar";
@@ -149,6 +152,9 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
         }
         attention={view.attention.map((a) => a.message)}
         locked={locked}
+        teamSkills={view.teamSkills}
+        canSetTeamSkills={view.canSetTeamSkills}
+        noOwner={view.ownerTeam === null}
         // Only an admin of the repository changes its re-run caps.
         canSetCaps={view.role === "admin"}
         canSetLinks={canSetLinks}
@@ -217,17 +223,34 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
       />
       {/* Which teams cover a repository is an admin's to say, also for a
           repository the config sets up: it is not one of its settings. */}
-      {view.role === "admin" && <RepoTeams instance={repo.instance} project={repo.project} />}
+      {view.role === "admin" && (
+        <RepoTeams
+          instance={repo.instance}
+          project={repo.project}
+          ownerTeam={view.ownerTeam}
+          teamSkillsNote={teamSkillsWarning(view.settings.skills.value, view.ownerTeam?.name)}
+        />
+      )}
       {/* Last, so nothing else on the tab sits under it. Pausing is the
           switch on Repositories; the config removes its own repositories. */}
-      {view.actions.remove && <RemoveRepository instance={repo.instance} project={repo.project} coveringTeams={view.coveringTeams} />}
+      {view.actions.remove && <RemoveRepository instance={repo.instance} project={repo.project} coveringTeams={view.coveringTeams} teamSkillsNote={teamSkillsWarning(view.settings.skills.value, view.ownerTeam?.name)} />}
     </>
   );
 }
 
 // RemoveRepository deletes a repository from pergent for good, after a
 // confirm, and goes back to the list.
-function RemoveRepository({ instance, project, coveringTeams }: { instance: string; project: string; coveringTeams: string[] }) {
+function RemoveRepository({
+  instance,
+  project,
+  coveringTeams,
+  teamSkillsNote,
+}: {
+  instance: string;
+  project: string;
+  coveringTeams: string[];
+  teamSkillsNote: string;
+}) {
   const client = useQueryClient();
   const write = useWrite();
   const navigate = useNavigate();
@@ -241,7 +264,7 @@ function RemoveRepository({ instance, project, coveringTeams }: { instance: stri
   const ask = () => {
     if (
       window.confirm(
-        `Remove ${project} from pergent? Its settings and team links are deleted, and its webhook and clone credentials are removed.${coveringTeams.length > 0 ? ` These teams also lose it: ${coveringTeams.join(", ")}.` : ""} This can't be undone.`,
+        `Remove ${project} from pergent? Its settings and team links are deleted, and its webhook and clone credentials are removed.${coveringTeams.length > 0 ? ` These teams also lose it: ${coveringTeams.join(", ")}.` : ""} This can't be undone.${teamSkillsNote}`,
       )
     )
       remove.mutate();
@@ -264,7 +287,17 @@ function RemoveRepository({ instance, project, coveringTeams }: { instance: stri
 // RepoTeams is, for an admin, the teams that list this repository: the same
 // data as the Teams page, seen from the repository. A team that covers the
 // whole instance is shown as such and left alone here.
-function RepoTeams({ instance, project }: { instance: string; project: string }) {
+function RepoTeams({
+  instance,
+  project,
+  ownerTeam,
+  teamSkillsNote,
+}: {
+  instance: string;
+  project: string;
+  ownerTeam: OwnerTeamView | null;
+  teamSkillsNote: string;
+}) {
   const key = ["repo-teams", instance, project];
   // Kept here: a saved answer starts the form again, which would lose it.
   const [saved, setSaved] = useState(false);
@@ -297,6 +330,8 @@ function RepoTeams({ instance, project }: { instance: string; project: string })
             data={teams.data}
             instance={instance}
             project={project}
+            ownerTeam={ownerTeam}
+            teamSkillsNote={teamSkillsNote}
             queryKey={key}
             saved={saved}
             setSaved={setSaved}
@@ -310,6 +345,8 @@ function RepoTeamsForm({
   data,
   instance,
   project,
+  ownerTeam,
+  teamSkillsNote,
   queryKey,
   saved,
   setSaved,
@@ -317,6 +354,8 @@ function RepoTeamsForm({
   data: RepoTeamsView;
   instance: string;
   project: string;
+  ownerTeam: OwnerTeamView | null;
+  teamSkillsNote: string;
   queryKey: unknown[];
   saved: boolean;
   setSaved: (saved: boolean) => void;
@@ -352,6 +391,14 @@ function RepoTeamsForm({
       className="grid gap-3 px-4 py-3"
       onSubmit={(e) => {
         e.preventDefault();
+        // Unticking the owner team ends its ownership (unless it owns the whole
+        // instance): its skills then fail the reviews that name them.
+        const clearsOwner =
+          ownerTeam !== null &&
+          !ownerTeam.viaInstance &&
+          data.teams.some((t) => t.id === ownerTeam.id && t.direct) &&
+          !ticked.has(ownerTeam.id);
+        if (clearsOwner && teamSkillsNote !== "" && !window.confirm(`${ownerTeam.name} stops owning ${project}.${teamSkillsNote}`)) return;
         save.mutate([...ticked].sort((a, b) => a - b));
       }}
     >
@@ -492,6 +539,9 @@ function Form({
   detected,
   attention,
   locked,
+  teamSkills,
+  canSetTeamSkills,
+  noOwner,
   canSetCaps,
   canSetLinks,
   canSetTrust,
@@ -518,6 +568,13 @@ function Form({
   detected: DetectedState;
   attention: string[];
   locked: boolean;
+  // The owner team's skills a team: entry may name, and whether the session
+  // may change those entries.
+  teamSkills: TeamSkillOption[];
+  canSetTeamSkills: boolean;
+  // noOwner: the repository has no owner team. Its team: entries can't
+  // resolve, so anyone who may edit the settings may remove them (never add).
+  noOwner: boolean;
   canSetCaps: boolean;
   canSetLinks: boolean;
   canSetTrust: boolean;
@@ -537,7 +594,9 @@ function Form({
   onReset: () => void;
 }) {
   const library = librarySkills.map((s) => s.name);
-  const sizeOf = new Map(librarySkills.map((s) => [s.name, s.size]));
+  // The owner team's skills are named team:<name>; their size counts too.
+  const teamNames = teamSkills.map((s) => teamSkillPrefix + s.name);
+  const sizeOf = new Map([...librarySkills.map((s) => [s.name, s.size] as const), ...teamSkills.map((s) => [teamSkillPrefix + s.name, s.size] as const)]);
   // The default list, in the library's order.
   const defaultSkills = librarySkills.filter((s) => s.inDefaults).map((s) => s.name);
   // skills null is the default list.
@@ -600,13 +659,22 @@ function Form({
     if (openFoldOf(el)) setTimeout(show, 0);
     else show();
   };
-  // Skills the repository names that the library no longer has: shown,
-  // but never sent back (the API would refuse them).
-  const gone = skillsNow.filter((s) => !library.includes(s));
-  const skillNames = [...library, ...gone];
+  // Skills the repository names that the library, or the owner team, no
+  // longer has: shown, and dropped by a save of the skills when the session
+  // may remove them.
+  const gone = skillsNow.filter((s) => !library.includes(s) && !teamNames.includes(s));
+  const goneGlobal = gone.filter((s) => !isTeamSkill(s));
+  const goneTeam = gone.filter(isTeamSkill);
+  const skillNames = [...library, ...teamNames, ...gone];
   const disabled = locked || busy;
   // What the review would take of library text, the default list or the choice.
   const used = d.skillsMode === "default" ? defaultSkills : d.skills;
+  // Who may remove team: entries: an admin or a maintainer of the owner team,
+  // and, with no owner team, anyone who may edit the settings.
+  const mayRemoveTeam = canSetTeamSkills || noOwner;
+  // The stored list holds team: entries this session can't remove: going back
+  // to the global skills would drop them (null), which the server refuses.
+  const holdsTeamSkills = !mayRemoveTeam && initial.skillsMode === "choose" && initial.skills.some(isTeamSkill);
   const total = used.reduce((sum, name) => sum + (sizeOf.get(name) ?? 0), 0);
 
   // The detected skills that can be turned on, then the names turned on that
@@ -672,12 +740,15 @@ function Form({
       if (d.failureStatus !== initial.failureStatus) body.failureStatus = d.failureStatus;
       if (d.blockingStatus !== initial.blockingStatus) body.blockingStatus = d.blockingStatus;
     }
-    if (d.skillsMode === "default") {
+    if (d.skillsMode === "default" && !holdsTeamSkills) {
       // Back to the default list: null resets the setting.
       if (initial.skillsMode === "choose") body.skills = null;
-    } else if (initial.skillsMode === "default" || !sameSet(d.skills, initial.skills)) {
+    } else if (initial.skillsMode === "default" || holdsTeamSkills || !sameSet(d.skills, initial.skills)) {
       // Choosing names the list, even when it holds what the default list does.
-      const kept = library.filter((s) => d.skills.includes(s));
+      // The team: entries stay as stored unless the session may remove them;
+      // then those no longer in the owner team's skills are dropped.
+      const teamKept = mayRemoveTeam ? teamNames.filter((s) => d.skills.includes(s)) : initial.skills.filter(isTeamSkill);
+      const kept = [...library.filter((s) => d.skills.includes(s)), ...teamKept];
       if (kept.length === 0) {
         refuse("Keep at least one library skill on.");
         return;
@@ -1036,7 +1107,7 @@ function Form({
               className={radio}
               name="skills-mode"
               checked={d.skillsMode === "default"}
-              disabled={disabled}
+              disabled={disabled || holdsTeamSkills}
               onChange={() => set("skillsMode", "default")}
             />{" "}
             Use the global skills ({defaultSkills.length > 0 ? defaultSkills.join(", ") : "none"})
@@ -1055,6 +1126,9 @@ function Form({
             Choose skills
           </Label>
         </div>
+        {holdsTeamSkills && !locked && (
+          <div className={muted}>Only maintainers of the owner team can remove its skills, so the global skills can't be chosen here.</div>
+        )}
         {d.skillsMode === "default" && defaultSkills.length === 0 && (
           <div className={muted}>
             There are no global skills, so this repository gets no skills from the library. Without skills of its own it is
@@ -1067,23 +1141,39 @@ function Form({
               <Switch
                 label={`Skill ${s}`}
                 checked={used.includes(s)}
-                disabled={disabled || d.skillsMode === "default"}
+                // With no owner team, a team: entry can be switched off, not on.
+                disabled={
+                  disabled ||
+                  d.skillsMode === "default" ||
+                  (isTeamSkill(s) && !canSetTeamSkills && !(noOwner && d.skills.includes(s)))
+                }
                 onChange={(on) => set("skills", on ? [...d.skills, s] : d.skills.filter((x) => x !== s))}
               />
               <b className="min-w-0 grow font-semibold">{s}</b>
-              <Src>{library.includes(s) ? "library" : "not in the library"}</Src>
+              <Src>
+                {library.includes(s)
+                  ? "library"
+                  : isTeamSkill(s)
+                    ? teamNames.includes(s)
+                      ? "team"
+                      : noOwner
+                        ? "no owner team"
+                        : "not in the team"
+                    : "not in the library"}
+              </Src>
             </div>
           ))}
         <div className={cn(muted, total > skillBudget && "text-bad")}>
           Total {bytesText(total)} of {bytesText(skillBudget)}
           {total > skillBudget && ": a review takes at most that much library skill text."}
         </div>
-        {gone.length > 0 && (
+        {goneGlobal.length > 0 && (
           <div className={muted}>
-            {gone.join(", ")} {gone.length === 1 ? "is" : "are"} no longer in the library. Saving a change to the skills
-            removes {gone.length === 1 ? "it" : "them"} from this repository.
+            {goneGlobal.join(", ")} {goneGlobal.length === 1 ? "is" : "are"} no longer in the library. Saving a change to the
+            skills removes {goneGlobal.length === 1 ? "it" : "them"} from this repository.
           </div>
         )}
+        {goneTeam.length > 0 && <div className={muted}>{goneTeamNote(goneTeam, noOwner, mayRemoveTeam)}</div>}
       </FoldCard>
 
       <FoldCard
@@ -1371,4 +1461,17 @@ function Setting({ name, overridden, help, children }: { name: string; overridde
       <div className="grid gap-1.5">{children}</div>
     </div>
   );
+}
+
+// goneTeamNote says why team: entries the owner team doesn't have fail a
+// review, and who can remove them.
+function goneTeamNote(names: string[], noOwner: boolean, mayRemove: boolean): string {
+  const one = names.length === 1;
+  const why = noOwner
+    ? `${one ? "It is a team skill" : "They are team skills"}, and this repository has no owner team.`
+    : `${one ? "It is" : "They are"} not in the owner team's skills.`;
+  const fix = mayRemove
+    ? `Saving a change to the skills removes ${one ? "it" : "them"}.`
+    : `Only maintainers of the owner team and admins can remove ${one ? "it" : "them"}.`;
+  return `${names.join(", ")}: ${why} Reviews fail until ${one ? "it is" : "they are"} removed. ${fix}`;
 }

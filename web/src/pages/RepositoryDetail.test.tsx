@@ -764,6 +764,30 @@ describe("RepositoryDetail", () => {
     expect(within(screen.getByRole("region", { name: "Instructions" })).queryByText("review", { selector: "b" })).toBeNull();
   });
 
+  it("says who can read a team skill whose text is not sent", async () => {
+    fakeApi({
+      ...base,
+      "GET /api/repositories/main/acme/payments/inputs": {
+        body: {
+          branch: "main",
+          skills: [
+            { name: "sec", source: "team", folder: "", version: 2, content: "", url: "" },
+            { name: "lint", source: "team", folder: "", version: 1, content: "Lint the code.", url: "" },
+          ],
+          detected: [],
+          instructions: "",
+        },
+      },
+    });
+    renderApp("/repos/main/acme/payments?tab=inputs");
+    const skills = await screen.findByRole("region", { name: "Skills" });
+    const sec = within(skills).getByText("sec").closest(".skill-doc") as HTMLElement;
+    expect(sec).toHaveTextContent("Only members of the owner team and admins can read this skill.");
+    const lint = within(skills).getByText("lint").closest(".skill-doc") as HTMLElement;
+    expect(lint).toHaveTextContent("Lint the code.");
+    expect(lint).not.toHaveTextContent("Only members of the owner team");
+  });
+
   it("shows the rule list a review would get, with each entry's source, and a problem", async () => {
     const inputs = (rules: unknown) => ({
       body: { branch: "main", skills: [], detected: [], instructions: "", rules },
@@ -1589,6 +1613,19 @@ describe("RepositoryDetail: owner-team buttons follow the actions flags", () => 
       "Release ownership of acme/payments? Payments keeps access, and the repository has no owner team until a team claims it.",
     );
     expect(fake.find("POST", "/api/repositories/main/acme/payments/release")[0].body).toEqual({});
+  });
+
+  it("Release ownership names the team skills the repository uses", async () => {
+    const confirm = vi.fn<(text: string) => boolean>(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const view = flags({ release: true });
+    view.settings.skills = { value: ["lint", "team:sec"], overridden: true };
+    fakeApi({ ...at(view), "POST /api/repositories/main/acme/payments/release": { body: { ...view, ownerTeam: null } } });
+    renderApp("/repos/main/acme/payments");
+    await userEvent.click(await screen.findByRole("button", { name: "Release ownership" }));
+    expect(confirm.mock.calls[0][0]).toContain(
+      "This repository uses 1 skills of Payments: its reviews will fail until they are removed from its list.",
+    );
   });
 
   it("sends nothing when the release confirm is cancelled", async () => {

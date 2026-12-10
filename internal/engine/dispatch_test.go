@@ -1036,7 +1036,7 @@ func TestPushDispatch(t *testing.T) {
 		}},
 		{name: "nothing to carry", reason: "nothing to carry", changed: reviewedFiles},
 		{name: "skill changed since the last review", reason: "nothing to carry", change: func(env *testEnv) {
-			if _, err := env.Store.UpdateLibrarySkill(env.ctx, "security", "---\nname: security\n---\nLook again.\n", "test", 1, env.Now()); err != nil {
+			if _, err := env.Store.UpdateLibrarySkill(env.ctx, store.GlobalLibrary, "security", "---\nname: security\n---\nLook again.\n", "test", 1, env.Now()); err != nil {
 				env.t.Fatal(err)
 			}
 		}},
@@ -1045,7 +1045,7 @@ func TestPushDispatch(t *testing.T) {
 			// files on top of it do not.
 			const head = "---\nname: security\n---\n"
 			big := head + strings.Repeat("x", inputs.ConfigMapLimit-len(head)-5)
-			if _, err := env.Store.UpdateLibrarySkill(env.ctx, "security", big, "test", 1, env.Now()); err != nil {
+			if _, err := env.Store.UpdateLibrarySkill(env.ctx, store.GlobalLibrary, "security", big, "test", 1, env.Now()); err != nil {
 				env.t.Fatal(err)
 			}
 		}},
@@ -1295,7 +1295,7 @@ func TestDispatchTooManyDismissalsStaysIncremental(t *testing.T) {
 	// but not for 20 long reasons.
 	const head = "---\nname: security\n---\n"
 	big := head + strings.Repeat("x", inputs.ConfigMapLimit-len(head)-15000)
-	if _, err := env.Store.UpdateLibrarySkill(env.ctx, "security", big, "test", 1, env.Now()); err != nil {
+	if _, err := env.Store.UpdateLibrarySkill(env.ctx, store.GlobalLibrary, "security", big, "test", 1, env.Now()); err != nil {
 		t.Fatal(err)
 	}
 	headA, headB := sha('1'), sha('2')

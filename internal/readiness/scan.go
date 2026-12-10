@@ -145,7 +145,11 @@ type skillScope struct {
 func skillFits(ctx context.Context, src inputs.DirSource, in JobInput, r *JobResult) ([]skillScope, error) {
 	var scopes []skillScope
 	for _, s := range in.Library {
-		r.Skills = append(r.Skills, SkillFit{Name: s.Name, Folder: inputs.SourceLibrary, HasPaths: len(s.Paths) > 0})
+		folder := inputs.SourceLibrary
+		if s.Team {
+			folder = inputs.SourceTeam
+		}
+		r.Skills = append(r.Skills, SkillFit{Name: s.Name, Folder: folder, HasPaths: len(s.Paths) > 0})
 		scopes = append(scopes, skillScope{paths: s.Paths, exclude: s.Exclude, ok: true})
 	}
 	for _, folder := range inputs.RepoFolders {

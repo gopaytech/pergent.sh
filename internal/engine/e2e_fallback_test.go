@@ -279,6 +279,7 @@ func TestE2EDroppedTokensCount(t *testing.T) {
 	first := e.attempt(t, "key-team-a", withTokens(t, failedOn(t, head, "quota"), 1200, 300))
 	wantFellBack(t, env, first, store.ClassQuota)
 	cleanup(t, env) // the dropped attempt's Job goes
+	waitUsage(env)  // the result's usage is written in the background
 	n, err := env.Store.TokensSince(env.ctx, testInstance, testProjectID, quota.MonthStart(env.Now()))
 	if err != nil || n != 1500 {
 		t.Fatalf("TokensSince = %d, %v; want the dropped attempt's 1500", n, err)

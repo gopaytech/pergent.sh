@@ -177,7 +177,7 @@ export type CheckView = { batch: number; section: string; name: string; status: 
 export type SkillView = {
   name: string;
   verdict: "no_blocking_issues" | "has_blocking_issues" | "failed";
-  // source is "library", the repository folder the skill was read from
+  // source is "library", "team", the repository folder the skill was read from
   // (".claude/skills"), "repo" for a run from before the folders, or null
   // when it wasn't recorded.
   source: string | null;
@@ -483,6 +483,11 @@ export type RepositoryDetailView = {
   // builtInRulesOff is why reviews leave chosen built-in rules out
   // (jobs.image can't load only those); "" when they load them.
   builtInRulesOff: string;
+  // teamSkills are the owner team's skills the skill list may name as
+  // team:<name>; empty with no owner team. canSetTeamSkills: the session may
+  // change the team: entries (an admin, or a maintainer of the owner team).
+  teamSkills: TeamSkillOption[];
+  canSetTeamSkills: boolean;
   // ownerTeam is the team that owns the repository; null when none.
   ownerTeam: OwnerTeamView | null;
   // actions are the owner-team buttons the session may use now.
@@ -1016,9 +1021,10 @@ export type SettingsUpdate = Partial<{
 }>;
 
 // InputSkill is one skill of the set a review would run. source is
-// "library" or the repository folder; with a problem the review would fail on
+// "library", "team" or the repository folder; with a problem the review would fail on
 // the skill and source and content are empty. url is a repository skill's file
-// on the platform ("" for a library skill).
+// on the platform ("" for a library skill). A team skill's content is empty
+// unless the session is an admin or a member of the owner team.
 export type InputSkill = {
   name: string;
   source: string;
@@ -1165,6 +1171,10 @@ export type SkillFetch = {
   skills: FetchedSkill[];
   updates: SkillUpdate[];
 };
+
+// SkillScope is where a skill page works: the global library (no team) or one
+// team's skills.
+export type SkillScope = { team?: number };
 
 // SkillFetchResult is the answer for one name of an install or an update.
 export type SkillFetchResult = { name: string; ok: boolean; error?: string };
@@ -1659,7 +1669,7 @@ export type MyTeamView = {
 };
 
 // TeamTab is a tab of the team page (?tab=).
-export type TeamTab = "repositories" | "members" | "models" | "limits" | "usage";
+export type TeamTab = "repositories" | "members" | "models" | "skills" | "limits" | "usage";
 
 // TeamEntryView is an entry of a team: a repository, or a whole instance
 // (project ""). removed: it is no longer switched on, or its instance is gone
@@ -1677,7 +1687,14 @@ export type TeamPageView = {
   canManageMembers: boolean;
   members: TeamMemberView[];
   repos: TeamEntryView[];
+  // skillUsers are the repositories the team owns whose skill list names one of
+  // its skills (a team: entry), as "instance/path", sorted.
+  skillUsers: string[];
 };
+
+// TeamSkillOption is one of the owner team's skills, as a repository's skill
+// list may name it (TeamSkillOptionView): name has no team: prefix.
+export type TeamSkillOption = { name: string; version: number; size: number };
 
 // RepositoryChoiceView is one thing an admin may add to a team: a switched-on
 // repository, or a whole instance (project ""). ownedBy is the other team
@@ -2092,6 +2109,29 @@ export const paths = {
   // The client path is under /skills/view/ so a skill named like a page
   // (new, install, updates) still opens.
   skill: (name: string) => `/skills/view/${seg(name)}`,
+  // A team's skill pages, under the team's page; the list is its Skills tab.
+  teamSkill: (id: number, name: string) => `/teams/${seg(String(id))}/skills/view/${seg(name)}`,
+  teamSkillNew: (id: number) => `/teams/${seg(String(id))}/skills/new`,
+  teamSkillInstall: (id: number) => `/teams/${seg(String(id))}/skills/install`,
+  teamSkillUpdates: (id: number, name: string) => `/teams/${seg(String(id))}/skills/updates${query([["skill", name]])}`,
+  // The skill routes of a scope: the global library (admin writes) or one team.
+  apiSkills: (scope: SkillScope) => (scope.team === undefined ? "/api/skills" : `/api/teams/${seg(String(scope.team))}/skills`),
+  apiSkillOf: (scope: SkillScope, name: string) =>
+    scope.team === undefined ? `/api/skills/${seg(name)}` : `/api/teams/${seg(String(scope.team))}/skills/${seg(name)}`,
+  apiSkillVersionOf: (scope: SkillScope, name: string, version: number) =>
+    `${scope.team === undefined ? "/api/skills" : `/api/teams/${seg(String(scope.team))}/skills`}/${seg(name)}/versions/${seg(String(version))}`,
+  // Writes: POST with no name creates, PUT and DELETE take the name.
+  apiSkillWrite: (scope: SkillScope, name?: string) =>
+    `${scope.team === undefined ? "/api/admin/skills" : `/api/teams/${seg(String(scope.team))}/skills`}${name === undefined ? "" : `/${seg(name)}`}`,
+  apiSkillCopyOf: (scope: SkillScope, name: string) =>
+    `${scope.team === undefined ? "/api/admin/skills" : `/api/teams/${seg(String(scope.team))}/skills`}/${seg(name)}/copy`,
+  apiTeamSkillFromLibrary: (id: number, name: string) => `/api/teams/${seg(String(id))}/library-skills/${seg(name)}/copy`,
+  apiSkillFetchesOf: (scope: SkillScope) =>
+    scope.team === undefined ? "/api/admin/skill-fetches" : `/api/teams/${seg(String(scope.team))}/skill-fetches`,
+  apiSkillFetchOf: (scope: SkillScope, id: string) =>
+    `${scope.team === undefined ? "/api/admin/skill-fetches" : `/api/teams/${seg(String(scope.team))}/skill-fetches`}/${seg(id)}`,
+  apiSkillFetchActionOf: (scope: SkillScope, id: string, action: "install" | "update") =>
+    `${scope.team === undefined ? "/api/admin/skill-fetches" : `/api/teams/${seg(String(scope.team))}/skill-fetches`}/${seg(id)}/${action}`,
   apiSkill: (name: string) => `/api/skills/${seg(name)}`,
   apiSkillVersion: (name: string, version: number) => `/api/skills/${seg(name)}/versions/${seg(String(version))}`,
   apiAdminSkill: (name: string) => `/api/admin/skills/${seg(name)}`,

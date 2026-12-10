@@ -36,6 +36,9 @@ type Source interface {
 const (
 	SourceLibrary = "library"
 	SourceRepo    = "repo"
+	// SourceTeam is a skill of the repository's owner team ("team:name" in its
+	// list), known by its plain name.
+	SourceTeam = "team"
 )
 
 // Inputs is everything a review gets besides the diff.
@@ -44,7 +47,7 @@ type Inputs struct {
 	Instructions []byte            // nil when none
 	Previous     []byte            // nil when none
 	Overridden   []string          // library skills replaced by repo skills, sorted
-	// Sources maps each skill's name to SourceLibrary or SourceRepo (the
+	// Sources maps each skill's name to SourceLibrary, SourceTeam or SourceRepo (the
 	// repository's own, also when it replaces a library skill).
 	Sources map[string]string
 	// Versions maps each library skill to the version read (ResolveSkills);
@@ -83,10 +86,13 @@ type Inputs struct {
 	Rules []byte
 }
 
-// LibraryEntry is one skill of the library as ResolveSkills receives it.
+// LibraryEntry is one skill of the library as ResolveSkills receives it, keyed
+// by its plain name. Team says it is a skill of the owner team, not the
+// global library.
 type LibraryEntry struct {
 	Content []byte
 	Version int
+	Team    bool
 }
 
 // NotFoundError says a skill turned on for a repository is in none of the
@@ -123,6 +129,9 @@ func ResolveSkills(ctx context.Context, src Source, lib map[string]LibraryEntry,
 	for name, e := range lib {
 		in.Skills[name] = e.Content
 		in.Sources[name] = SourceLibrary
+		if e.Team {
+			in.Sources[name] = SourceTeam
+		}
 		in.Versions[name] = e.Version
 	}
 

@@ -466,7 +466,7 @@ func TestEditBetweenEnqueueAndDispatch(t *testing.T) {
 	env := newTestEnv(t)
 	id, _ := queue(env)
 	const edited = "Look for injection problems."
-	if _, err := env.Store.UpdateLibrarySkill(env.ctx, "security", "---\nname: security\n---\n"+edited+"\n", "alice", 1, env.Now()); err != nil {
+	if _, err := env.Store.UpdateLibrarySkill(env.ctx, store.GlobalLibrary, "security", "---\nname: security\n---\n"+edited+"\n", "alice", 1, env.Now()); err != nil {
 		t.Fatal(err)
 	}
 

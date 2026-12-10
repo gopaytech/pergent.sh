@@ -328,7 +328,7 @@ const securitySkill = "---\nname: security\n---\nLook for security problems.\n"
 // repositories that name no skills review with.
 func (e *testEnv) AddSkill(name, content string) {
 	e.t.Helper()
-	if _, err := e.Store.CreateLibrarySkill(e.ctx, store.NewSkill{Name: name, Content: content, Actor: "test"}); err != nil {
+	if _, err := e.Store.CreateLibrarySkill(e.ctx, store.GlobalLibrary, store.NewSkill{Name: name, Content: content, Actor: "test"}); err != nil {
 		e.t.Fatalf("CreateLibrarySkill(%s): %v", name, err)
 	}
 	d, err := e.Store.RepoDefaults(e.ctx)

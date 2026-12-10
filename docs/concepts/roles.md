@@ -65,6 +65,9 @@ Every one of these writes an [audit](dashboard.md#audit-log) entry: `repository_
 | Change a team's models, keys, review models and marks (`/api/teams/{id}/models`, `/api/teams/{id}/chain`) | yes | maintainer of that team | no, 403 | no |
 | Add a team's members by email, change their roles, remove them (`POST /api/teams/{id}/members`, `PUT` and `DELETE /api/teams/{id}/members/{accountId}`) | yes, any email | maintainer of that team. An email with no account only when the sign-in allowlist lets it in already. The team must keep a maintainer | no, 403 | no |
 | Read the skill library and rule sets (`GET /api/skills`, `GET /api/rule-sets`) | yes | yes | yes | no |
+| Read a team's own skills and their versions (`GET /api/teams/{id}/skills`, `GET .../skills/{name}`, `GET .../skills/{name}/versions/{v}`) | yes | member of that team | member of that team | no |
+| Write a team's own skills: create, edit, copy, copy from the library, delete (`POST /api/teams/{id}/skills`, `PUT` and `DELETE .../skills/{name}`, `POST .../skills/{name}/copy`, `POST /api/teams/{id}/library-skills/{name}/copy`) | yes | maintainer of that team. A maintainer of another team gets 403 `only maintainers of this team change its skills` | no, 403 `only maintainers of this team change its skills` | no |
+| Install and update a team's own skills from git (`/api/teams/{id}/skill-fetches`) | yes, from a repository the team owns or a public URL | maintainer of that team, from a repository the team owns or a public URL. Anything else is 403 `a team installs only from repositories it owns, or a public URL` | no, 403 `only maintainers of this team change its skills` | no |
 
 ## Admin only
 

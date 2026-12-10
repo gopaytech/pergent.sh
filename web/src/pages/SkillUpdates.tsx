@@ -8,10 +8,11 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-import { api, isStatus, paths, type SkillDetail, type SkillFetch, type SkillFetchResult, type SkillUpdate } from "../api";
+import { api, isStatus, paths, type SkillDetail, type SkillFetch, type SkillFetchResult, type SkillScope, type SkillUpdate } from "../api";
 import { lineDiff } from "../diff";
 import { useWrite } from "../layout/write";
 import { FetchStatus, useSkillFetch, useStartFetch } from "../skillFetch";
+import { refreshTeamSkillUsers, skillKey, skillKeyAll, skillsKey, useSkillScope } from "../skillScope";
 import { ErrorBox, Loading, NotFound, PageHeader, Pill, SkillSourceText } from "../ui";
 
 // hint is the small grey line under a field.
@@ -37,18 +38,19 @@ const renamed = "renamed at the source";
 // at the skill's ref or at a new branch or tag, and shows what would change
 // for each skill installed from that source; nothing changes until Update.
 export default function SkillUpdates() {
+  const { scope, home } = useSkillScope();
   const [params] = useSearchParams();
   const name = params.get("skill") ?? "";
   const skill = useQuery({
-    queryKey: ["skill", name],
-    queryFn: () => api.get<SkillDetail>(paths.apiSkill(name)),
+    queryKey: skillKey(scope, name),
+    queryFn: () => api.get<SkillDetail>(paths.apiSkillOf(scope, name)),
     enabled: name !== "",
   });
   let body;
   if (name === "") {
     body = (
       <p className="text-muted-foreground text-sm">
-        Choose a skill to check from the <Link to="/skills">Skills</Link> list.
+        Choose a skill to check from the <Link to={home}>Skills</Link> list.
       </p>
     );
   } else if (skill.isPending) {
@@ -58,13 +60,13 @@ export default function SkillUpdates() {
   } else if (skill.data.source === null) {
     body = <p className="text-muted-foreground text-sm">{name} was written in the dashboard, so it has no source to check.</p>;
   } else {
-    body = <Check key={skill.data.name} skill={skill.data} />;
+    body = <Check key={skill.data.name} scope={scope} skill={skill.data} />;
   }
   return (
     <div className="flex max-w-[1100px] flex-col gap-4">
       <div>
         <div className="text-muted-foreground mb-1.5 text-xs">
-          <Link className="text-muted-foreground hover:underline" to="/skills">
+          <Link className="text-muted-foreground hover:underline" to={home}>
             Skills
           </Link>{" "}
           / Check for updates
@@ -76,7 +78,7 @@ export default function SkillUpdates() {
   );
 }
 
-function Check({ skill }: { skill: SkillDetail }) {
+function Check({ scope, skill }: { scope: SkillScope; skill: SkillDetail }) {
   const source = skill.source;
   const isURL = source?.kind === "url";
   const hidden = source?.hidden === true;
@@ -84,8 +86,8 @@ function Check({ skill }: { skill: SkillDetail }) {
   const [ref, setRef] = useState(source?.ref ?? "");
   const [folder, setFolder] = useState(sourceFolder(source?.path));
   const [id, setId] = useState<string>();
-  const start = useStartFetch(setId);
-  const read = useSkillFetch(id);
+  const start = useStartFetch(scope, setId);
+  const read = useSkillFetch(scope, id);
   const running = start.isPending || read.data?.status === "running";
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -148,7 +150,7 @@ function Check({ skill }: { skill: SkillDetail }) {
           <FetchStatus read={read.data} />
         </Card>
       )}
-      {read.isSuccess && read.data.status === "done" && <Updates key={read.data.id} read={read.data} />}
+      {read.isSuccess && read.data.status === "done" && <Updates key={read.data.id} scope={scope} read={read.data} />}
     </>
   );
 }
@@ -159,12 +161,12 @@ function Check({ skill }: { skill: SkillDetail }) {
 const canUpdate = (u: SkillUpdate, read: SkillFetch) =>
   u.state !== removed && u.state !== renamed && !u.problem && (u.state !== "same" || read.ref !== read.fromRef);
 
-function Updates({ read }: { read: SkillFetch }) {
+function Updates({ scope, read }: { scope: SkillScope; read: SkillFetch }) {
   const client = useQueryClient();
   const write = useWrite();
   const [results, setResults] = useState<Record<string, SkillFetchResult>>({});
   const update = useMutation({
-    mutationFn: (names: string[]) => write<SkillFetchResult[]>("POST", paths.apiSkillFetchAction(read.id, "update"), { names }),
+    mutationFn: (names: string[]) => write<SkillFetchResult[]>("POST", paths.apiSkillFetchActionOf(scope, read.id, "update"), { names }),
     onSuccess: async (rs) => {
       setResults((old) => ({
         ...old,
@@ -173,8 +175,9 @@ function Updates({ read }: { read: SkillFetch }) {
       if (rs.some((r) => r.ok)) {
         // Not the read itself: once the new ref is recorded it no longer
         // finds these skills, and the diffs on the page stay as they were.
-        await client.invalidateQueries({ queryKey: ["skills"] });
-        await client.invalidateQueries({ queryKey: ["skill"] });
+        await client.invalidateQueries({ queryKey: skillsKey(scope) });
+        await client.invalidateQueries({ queryKey: skillKeyAll(scope) });
+        void refreshTeamSkillUsers(client, scope);
       }
     },
   });

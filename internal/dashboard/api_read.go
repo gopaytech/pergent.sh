@@ -80,9 +80,9 @@ func (d *Dashboard) readRoutes(mux *http.ServeMux) {
 	get("/api/runs/{id}/members/{member}/diagnostics", d.runDiagnostics)
 	get("/api/repositories", d.repositories)
 	get("/api/repositories/{instance}/{rest...}", d.repository)
-	get("/api/skills", d.skills)
-	get("/api/skills/{name}", d.skill)
-	get("/api/skills/{name}/versions/{v}", d.skillVersion)
+	get("/api/skills", d.globalLib(d.skills))
+	get("/api/skills/{name}", d.globalLib(d.skill))
+	get("/api/skills/{name}/versions/{v}", d.globalLib(d.skillVersion))
 	d.adminRoute(mux, "GET /api/admin/settings", d.adminSettings)
 	// Anything else is 404, also the instance alone (which the mux would
 	// otherwise redirect to the {rest...} routes).
@@ -312,7 +312,7 @@ func (d *Dashboard) overview(w http.ResponseWriter, r *http.Request) {
 // count, as a fresh install builds the library first. The repository item
 // looks at every repository switched on, not only those the admin sees.
 func (d *Dashboard) setup(ctx context.Context) (*SetupView, error) {
-	library, err := d.Store.LibrarySkills(ctx)
+	library, err := d.Store.LibrarySkills(ctx, store.GlobalLibrary)
 	if err != nil {
 		return nil, err
 	}
@@ -1254,7 +1254,7 @@ func (d *Dashboard) repository(w http.ResponseWriter, r *http.Request) {
 				d.failed(w, r, "loading a project", err)
 				return
 			}
-			d.repositoryInputs(w, r, repo, id)
+			d.repositoryInputs(w, r, se, repo, id)
 			return
 		}
 	}
@@ -1369,10 +1369,38 @@ func (d *Dashboard) detailView(ctx context.Context, se Session, repo settings.Ef
 	if err != nil {
 		return RepositoryDetailView{}, err
 	}
+	teamSkills, canSetTeam, err := d.teamSkillOptions(ctx, se, repo)
+	if err != nil {
+		return RepositoryDetailView{}, err
+	}
 	return RepositoryDetailView{Repo: views[0], Settings: settingsView, Attention: items, Role: role.String(), Waiting: wv,
 		InstanceTrustedAuthorsOnly: repo.InstanceTrustedAuthorsOnly, Model: model, MultiReview: multi,
 		Quota: d.quotaView(ctx, se, repo), Graph: gv, BuiltInRulesOff: builtInRulesOff(d.cfg.Jobs.Image),
-		OwnerTeam: views[0].OwnerTeam, Actions: actions, CoveringTeams: covering}, nil
+		OwnerTeam: views[0].OwnerTeam, Actions: actions, CoveringTeams: covering,
+		TeamSkills: teamSkills, CanSetTeamSkills: canSetTeam}, nil
+}
+
+// teamSkillOptions are the skills of repo's owner team, by name, never nil
+// (none without an owner), and whether se may add and remove the team:
+// entries of its list: an admin, or a maintainer of the owner team
+// (teamEntriesCheck; with no owner, anyone who may edit removes them).
+func (d *Dashboard) teamSkillOptions(ctx context.Context, se Session, repo settings.Effective) ([]TeamSkillOptionView, bool, error) {
+	out := []TeamSkillOptionView{}
+	owner, maintains, err := d.ownerMaintainer(ctx, se, repo.Instance, repo.Project)
+	if err != nil {
+		return nil, false, err
+	}
+	if owner == 0 {
+		return out, se.Admin, nil
+	}
+	list, err := d.Store.LibrarySkills(ctx, store.TeamLibrary(owner))
+	if err != nil {
+		return nil, false, err
+	}
+	for _, sk := range list {
+		out = append(out, TeamSkillOptionView{Name: sk.Name, Version: sk.Version, Size: sk.Size})
+	}
+	return out, se.Admin || maintains, nil
 }
 
 // coveringTeams are the names of the teams other than repo's owner team that
@@ -1591,8 +1619,10 @@ type inputsFlight struct {
 }
 
 // repositoryInputs serves repo's skills and instructions; id is the
-// platform ID of the project the user sees at its path.
-func (d *Dashboard) repositoryInputs(w http.ResponseWriter, r *http.Request, repo settings.Effective, id int64) {
+// platform ID of the project the user sees at its path. The text of a team
+// skill is only for an admin and the members of the owner team
+// (teamSkillText); the rest see its name and version.
+func (d *Dashboard) repositoryInputs(w http.ResponseWriter, r *http.Request, se Session, repo settings.Effective, id int64) {
 	v, err := d.cachedInputs(r.Context(), repo, id)
 	switch {
 	case errors.Is(err, errNotSynced):
@@ -1600,9 +1630,45 @@ func (d *Dashboard) repositoryInputs(w http.ResponseWriter, r *http.Request, rep
 	case err != nil:
 		writeError(w, http.StatusBadGateway, msgInputsFailed)
 	default:
+		if v.Skills, err = d.teamSkillText(r.Context(), se, repo, v.Skills); err != nil {
+			d.failed(w, r, "reading the owner team", err)
+			return
+		}
 		v.Rules = d.withBuiltInRules(v.Rules, repo)
 		writeJSON(w, http.StatusOK, v)
 	}
+}
+
+// teamSkillText is skills with the text of each team skill blanked, unless
+// se is an admin or a member (any role) of repo's owner team: a team's skill
+// text is for its own members, and a team that only covers the repository
+// sees the name and version. skills is a kept view's, so it is never
+// changed: a blanked list is a copy.
+func (d *Dashboard) teamSkillText(ctx context.Context, se Session, repo settings.Effective, skills []InputSkill) ([]InputSkill, error) {
+	isTeam := func(s InputSkill) bool { return s.Source == inputs.SourceTeam && s.Content != "" }
+	if se.Admin || !slices.ContainsFunc(skills, isTeam) {
+		return skills, nil
+	}
+	owner, _, err := d.Store.OwnerTeam(ctx, repo.Instance, repo.Project)
+	if err != nil {
+		return nil, err
+	}
+	if owner != 0 {
+		_, role, _, err := d.teamAccess(ctx, se, owner)
+		if err != nil {
+			return nil, err
+		}
+		if role >= RoleViewer {
+			return skills, nil
+		}
+	}
+	out := slices.Clone(skills)
+	for i := range out {
+		if isTeam(out[i]) {
+			out[i].Content = ""
+		}
+	}
+	return out, nil
 }
 
 // cachedInputs returns repo's resolved skills and instructions: kept ones
@@ -1685,17 +1751,28 @@ func (d *Dashboard) resolveInputs(ctx context.Context, repo settings.Effective, 
 	// default list, then its folders, as the engine resolves them. A name
 	// that can't be had is shown with its problem, as a review would fail
 	// on it, never dropped and never replaced by other skills.
-	resolved, err := d.Store.ResolveLibrary(ctx, repo.Skills)
+	resolved, err := d.Store.ResolveLibrary(ctx, &store.RepoRef{Instance: repo.Instance, Project: repo.Project}, repo.Skills)
 	if err != nil {
 		return InputsView{}, err
 	}
+	// A review knows a skill by its plain name: a team: entry too. A name
+	// listed both ways is shown with the collision, as a review fails on it.
 	lib := make(map[string]inputs.LibraryEntry, len(resolved.Skills))
-	for name, sk := range resolved.Skills {
-		lib[name] = inputs.LibraryEntry{Content: []byte(sk.Content), Version: sk.Version}
-	}
 	problems := map[string]string{}
-	for _, name := range resolved.Missing {
-		problems[name] = msgSkillMissing(name)
+	for entry, sk := range resolved.Skills {
+		name, team := store.SplitEntry(entry)
+		if _, dup := lib[name]; dup {
+			delete(lib, name)
+			problems[name] = store.CollisionMessage(name)
+			continue
+		}
+		if _, bad := problems[name]; bad {
+			continue
+		}
+		lib[name] = inputs.LibraryEntry{Content: []byte(sk.Content), Version: sk.Version, Team: team}
+	}
+	for _, entry := range resolved.Missing {
+		problems[entry] = store.MissingSkillMessage(entry, resolved.Owner == 0)
 	}
 	on := slices.Clone(repo.RepoSkills)
 	var in *inputs.Inputs
@@ -1750,7 +1827,7 @@ func (d *Dashboard) resolveInputs(ctx context.Context, repo settings.Effective, 
 			continue
 		}
 		sk := InputSkill{Name: name, Source: in.Sources[name], Version: in.Versions[name], Content: string(in.Skills[name])}
-		if sk.Source != inputs.SourceLibrary {
+		if sk.Source != inputs.SourceLibrary && sk.Source != inputs.SourceTeam {
 			sk.Folder = sk.Source
 			sk.URL = repoSkillURL(inst, repo.Project, branch, in.Paths[name])
 		}

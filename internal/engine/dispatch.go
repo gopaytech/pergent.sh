@@ -593,16 +593,18 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	// meanwhile is what reviews. A repository that names none uses the
 	// default list; one that names a skill the library lacks fails, with no
 	// fallback to other skills.
-	resolved, err := e.Store.ResolveLibrary(ctx, repo.Skills)
+	resolved, err := e.Store.ResolveLibrary(ctx, &store.RepoRef{Instance: repo.Instance, Project: repo.Project}, repo.Skills)
 	if err != nil {
 		return d.retry(ctx, fmt.Errorf("read the skill library: %w", err))
 	}
-	if len(resolved.Missing) > 0 {
-		return d.failSkills(ctx, repo, fmt.Sprintf("skill %q is not in the skill library", resolved.Missing[0]))
+	if problem := resolved.Problem(); problem != "" {
+		return d.failSkills(ctx, repo, problem)
 	}
+	// A review knows a skill by its plain name, a team: entry too.
 	lib := make(map[string]inputs.LibraryEntry, len(resolved.Skills))
-	for name, sk := range resolved.Skills {
-		lib[name] = inputs.LibraryEntry{Content: []byte(sk.Content), Version: sk.Version}
+	for entry, sk := range resolved.Skills {
+		name, team := store.SplitEntry(entry)
+		lib[name] = inputs.LibraryEntry{Content: []byte(sk.Content), Version: sk.Version, Team: team}
 	}
 	in, err := inputs.ResolveSkills(ctx, source{plat.Forge}, lib, repo.RepoSkills,
 		run.MR.ProjectID, mr.StartSHA, previous)
@@ -1284,14 +1286,30 @@ func (d *dispatcher) keptRun(ctx context.Context, in *inputs.Inputs, mr forge.Ch
 			continue
 		}
 		// A kept skill is at the same version, or in the repository's
-		// folder both times (no version).
+		// folder both times (no version), and from the same kind of source:
+		// a library skill and a team skill of one name and version are not
+		// the same skill. Which of the repository's folders holds it may
+		// differ, as before team skills.
 		cur, curOK := in.Versions[name]
 		was, wasOK := base.SkillVersions[name]
 		if cur != was || curOK != wasOK {
 			return store.Run{}, "a skill changed since the earlier result", nil
 		}
+		if base.SkillSources != nil && sourceKind(base.SkillSources[name]) != sourceKind(in.Sources[name]) {
+			return store.Run{}, "a skill changed since the earlier result", nil
+		}
 	}
 	return base, "", nil
+}
+
+// sourceKind is the kind of a recorded skill source: inputs.SourceLibrary,
+// inputs.SourceTeam, or inputs.SourceRepo for any of the repository's
+// folders.
+func sourceKind(src string) string {
+	if src == inputs.SourceLibrary || src == inputs.SourceTeam {
+		return src
+	}
+	return inputs.SourceRepo
 }
 
 // skillsChanged says why the skills of the earlier result r are not the skills

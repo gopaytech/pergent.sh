@@ -2350,7 +2350,19 @@ paths:
         Any other key, or a value out of bounds, is 400 and nothing changes.
         A list of `skills` must name library skills (400 `skill "x" is not in
         the skill library`), and the texts of the list may not come to more
-        than 900 KiB.
+        than 900 KiB. It may name the owner team's skills as `team:<name>`
+        (400 `skill "team:x" is not in the owner team's skills`, or `skill
+        "team:x" needs an owner team: this repository has none`), but not a
+        name both ways (400 `skill "x" and "team:x" can't both be on: a review
+        knows a skill by its name`). Only an admin or a maintainer of the
+        owner team changes which `team:` entries the list has (403 `only
+        maintainers of the owner team and admins can do this`); null, back to
+        the default list, drops them. With no owner team, anyone who may edit
+        the settings may remove `team:` entries; adding one is 400 `skill
+        "team:x" needs an owner team: this repository has none`. Only the
+        `team:` entries a save adds are checked: one the list holds already
+        stays, even when it no longer resolves (a review fails on it until it
+        is removed).
       x-pergent-access: session
       x-pergent-pattern: PUT /api/repositories/{instance}/{rest...}
       security:
@@ -2387,7 +2399,10 @@ paths:
         maintainer's reset leaves the two re-run caps, `failureStatus` and
         `blockingStatus` as they are; only an admin of the repository resets
         those. A repository set up in the
-        config file is 409. Any POST to a repository path that is not one of
+        config file is 409. A reset of a skill list with `team:` entries is
+        403 `only maintainers of the owner team and admins can do this`, and
+        changes nothing, unless the session is an admin or a maintainer of
+        the owner team, or the repository has no owner team. Any POST to a repository path that is not one of
         the three below is 404.
       x-pergent-access: session
       x-pergent-pattern: POST /api/repositories/{instance}/{rest...}
@@ -4355,6 +4370,397 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skills:
+    get:
+      operationId: listTeamSkills
+      tags: [Skills]
+      summary: A team's own skills
+      description: |
+        Members of the team and admins; anyone else gets 404. Without the
+        skills' text, by name. Only the team's skills: never a global one or
+        another team's. `inDefaults` is always false (the default list names
+        no team skill). `updatedBy` is shown to admins only. The `source`
+        repository of an installed skill shows to every member.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      responses:
+        '200':
+          description: The team's skills.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/LibrarySkillView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      operationId: createTeamSkill
+      tags: [Skills]
+      summary: Add a skill to a team
+      description: |
+        Maintainers of the team and admins. 403 `only maintainers of this team
+        change its skills` for a viewer of the team or a maintainer of another
+        team, 404 for anyone else. Checked as a library skill is: the skill
+        checks and the secrets pergent.sh holds (400). A taken name is 409; a
+        team that holds 200 skills is 400 `this team holds 200 skills, the
+        most it can`. Audited as `skill_created`, detail `team=<team> <name>: v1`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        description: At most 1 MiB.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateTeamSkillRequest'}
+      responses:
+        '201':
+          description: Saved as version 1.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillWrittenView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skills/{name}:
+    get:
+      operationId: getTeamSkill
+      tags: [Skills]
+      summary: One team skill with its text and versions
+      description: |
+        Members of the team and admins; anyone else gets 404. The text is to
+        be shown as plain text only. Versions are newest first.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      responses:
+        '200':
+          description: The skill.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillDetailView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    put:
+      operationId: updateTeamSkill
+      tags: [Skills]
+      summary: Save a new version of a team skill
+      description: |
+        As adding one. `version` is the version the editor opened: if the
+        skill changed since, the answer is 409. A skill installed from git
+        cannot be edited (409): copy it. Audited as `skill_updated`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      requestBody:
+        required: true
+        description: At most 1 MiB.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateSkillRequest'}
+      responses:
+        '200':
+          description: Saved. `version` is the new one.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillWrittenView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: deleteTeamSkill
+      tags: [Skills]
+      summary: Delete a team skill
+      description: |
+        As adding one. 409 `the skill is in use: take it off the repositories
+        that name it first` while a repository the team owns names
+        `team:<name>`, with those repositories in the body. Audited as
+        `skill_deleted`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      responses:
+        '204':
+          description: Deleted.
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The skill is in use.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillInUseView'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skills/{name}/versions/{v}:
+    get:
+      operationId: getTeamSkillVersion
+      tags: [Skills]
+      summary: One saved version of a team skill, with its text
+      description: Members of the team and admins; anyone else gets 404. The history outlives a deleted skill.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+        - name: v
+          in: path
+          required: true
+          description: The version number.
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: The version.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillVersionDetailView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skills/{name}/copy:
+    post:
+      operationId: copyTeamSkill
+      tags: [Skills]
+      summary: Copy a team skill under a new name, inside the team
+      description: |
+        As adding one. The copy's frontmatter `name` is set to the new name,
+        and the copy can be edited. Audited as `skill_copied`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CopySkillRequest'}
+      responses:
+        '201':
+          description: Saved as version 1 of the new name.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillWrittenView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/library-skills/{name}/copy:
+    post:
+      operationId: copyLibrarySkillToTeam
+      tags: [Skills]
+      summary: Copy a global library skill into a team
+      description: |
+        As adding one. `{name}` is the global skill; the body names the team
+        skill to create. The copy's frontmatter `name` is set to the new name,
+        and the copy is written in the dashboard (no source), so it can be
+        edited. Audited as `skill_copied`, detail `team=<team> <new name>:
+        from the library's <name>`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/SkillName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CopySkillRequest'}
+      responses:
+        '201':
+          description: Saved as version 1 of the new name.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillWrittenView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skill-fetches:
+    post:
+      operationId: startTeamSkillFetch
+      tags: [Skills]
+      summary: Read a skill source for a team
+      description: |
+        Maintainers of the team and admins. 403 `only maintainers of this team
+        change its skills` for a viewer of the team or a maintainer of another
+        team, 404 for anyone else. As `POST /api/admin/skill-fetches`, but a
+        team reads only a repository it owns (its owner team is this team) that
+        is switched on in pergent.sh, or a public https URL: anything else is
+        403 `a team installs only from repositories it owns, or a public URL`,
+        for an admin too. A team has at most 2 reads running at once (429).
+        Poll `GET /api/teams/{id}/skill-fetches/{fid}`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StartSkillFetchRequest'}
+      responses:
+        '202':
+          description: The read was started.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillFetchStartedView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '429':
+          description: '`this team has 2 skill reads running: try again when one is done`'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503':
+          description: Installing skills is not set up.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+  /api/teams/{id}/skill-fetches/{fid}:
+    get:
+      operationId: getTeamSkillFetch
+      tags: [Skills]
+      summary: Read a team's skill fetch
+      description: |
+        Maintainers of the team and admins, and only the person who started
+        the read, on this team's route: 404 for anyone else, for a read of
+        another team or of the global library, and after the read is no longer
+        kept. `taken` names the team's own skills.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/TeamFetchId'
+      responses:
+        '200':
+          description: The read.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillFetchView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skill-fetches/{fid}/install:
+    post:
+      operationId: installTeamSkills
+      tags: [Skills]
+      summary: Install skills into a team from a finished read
+      description: |
+        As `POST /api/admin/skill-fetches/{id}/install`, for the person who
+        started the team's read, into the team's own skills. The source is
+        checked again first (403 `a team installs only from repositories it
+        owns, or a public URL` when the owner tick has moved). A team holds at
+        most 200 skills. Audited as `skill_installed`, the detail led by
+        `team=<team name>`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/TeamFetchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InstallTeamSkillsRequest'}
+      responses:
+        '200':
+          description: One result for each name.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SkillFetchResultView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skill-fetches/{fid}/update:
+    post:
+      operationId: updateTeamSkills
+      tags: [Skills]
+      summary: Update a team's installed skills from a finished check for updates
+      description: |
+        As `POST /api/admin/skill-fetches/{id}/update`, for the person who
+        started the team's read, on the team's own skills. The source is
+        checked again first, as for an install. Audited as
+        `skill_source_updated`, the detail led by `team=<team name>`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/TeamFetchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateSkillsRequest'}
+      responses:
+        '200':
+          description: One result for each name.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SkillFetchResultView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/audit:
     get:
       operationId: listAudit
@@ -6274,6 +6680,14 @@ components:
       schema:
         type: string
         format: uuid
+    TeamFetchId:
+      name: fid
+      in: path
+      required: true
+      description: The id of the team's skill fetch.
+      schema:
+        type: string
+        format: uuid
     NumericId:
       name: id
       in: path
@@ -6684,7 +7098,7 @@ components:
           description: The ID of the team to make the repository's owner in the same step. Left out or null for none.
         skills:
           type: [array, 'null']
-          description: A non-empty list of library skill names, or null for the default list. Checked as on the Settings tab, the review's skill budget included. Left out keeps the setting as it is.
+          description: A non-empty list of library skill names, or null for the default list. Checked as on the Settings tab, the review's skill budget included. Left out keeps the setting as it is. A `team:` entry is 400 `add team skills in the repository's settings once it is on`.
           minItems: 1
           items: {type: string}
         ruleSets:
@@ -7072,6 +7486,14 @@ components:
         name:
           type: string
           description: The new name.
+    CreateTeamSkillRequest:
+      type: object
+      required: [name, content]
+      properties:
+        name: {type: string}
+        content:
+          type: string
+          description: The skill's markdown, with its frontmatter.
     StartSkillFetchRequest:
       type: object
       description: A repository of an instance (`instance` and `repo`), or a public `url`, not both.
@@ -7105,6 +7527,16 @@ components:
         addToDefaults:
           type: boolean
           default: false
+    InstallTeamSkillsRequest:
+      type: object
+      description: A team's install. There is no `addToDefaults`, because the default list names no team skill (400 when it is sent).
+      required: [names]
+      properties:
+        names:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: {type: string}
     UpdateSkillsRequest:
       type: object
       required: [names]
@@ -7192,7 +7624,10 @@ components:
           description: The status of a review with blocking issues. `neutral` never sets a failed status; the review is still never approved.
         skills:
           type: [array, 'null']
-          description: A non-empty list of library skill names, or null for the default list.
+          description: |
+            A non-empty list of library skill names and `team:<name>` entries (the owner
+            team's skills), or null for the default list. Only an admin or a maintainer of
+            the owner team changes the `team:` entries.
           minItems: 1
           items: {type: string}
         repoSkills:
@@ -7395,7 +7830,7 @@ components:
           description: The status of a review with blocking issues. `neutral` never sets a failed status; the review is still never approved.
         skills:
           type: [array, 'null']
-          description: Library skill names. Null or empty clears the list.
+          description: Library skill names. Null or empty clears the list. A `team:` entry is 400 `the default skill list can't name a team skill`.
           items: {type: string}
         jobTimeoutSeconds:
           type: [integer, 'null']
@@ -7879,14 +8314,17 @@ components:
         name: {type: string}
         source:
           type: string
-          description: '"library" or the repository folder the skill was read from; "" with a problem.'
+          description: '"library", "team" or the repository folder the skill was read from; "" with a problem.'
         folder:
           type: string
-          description: The repository folder, "" for a library skill.
+          description: The repository folder, "" for a library or team skill.
         version:
           type: integer
           description: The library skill's version, 0 for a repository skill.
-        content: {type: string}
+        content:
+          type: string
+          description: The skill's text. Empty for a team skill unless the session is an admin or a member of the
+            repository's owner team.
         url:
           type: string
           description: Where a repository skill is on the platform; "" for a library skill or when the web
@@ -8782,7 +9220,7 @@ components:
     RepositoryDetailView:
       description: A repository with its effective settings.
       type: object
-      required: [repo, settings, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams]
+      required: [repo, settings, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams, teamSkills, canSetTeamSkills]
       properties:
         repo: {$ref: '#/components/schemas/RepositoryView'}
         settings:
@@ -8836,6 +9274,21 @@ components:
           type: array
           items: {type: string}
           description: The names of the teams other than the owner team that list the repository themselves (not through the whole instance), which a Remove takes it from. Sorted. Empty unless the session may remove the repository.
+        teamSkills:
+          type: array
+          items: {$ref: '#/components/schemas/TeamSkillOptionView'}
+          description: The owner team's skills, by name, which the skill list names as `team:<name>`. Empty when the repository has no owner team. Never their text.
+        canSetTeamSkills:
+          type: boolean
+          description: The session may change the `team:` entries of the skill list (an admin, or a maintainer of the owner team). With no owner team, anyone who may edit the settings may still remove them, never add.
+    TeamSkillOptionView:
+      description: One of the owner team's skills, as a repository's skill list may name it.
+      type: object
+      required: [name, version, size]
+      properties:
+        name: {type: string, description: The skill's name without the `team:` prefix.}
+        version: {type: integer}
+        size: {type: integer, description: The size of its text in bytes.}
     RepoActionsView:
       description: |
         The owner-team buttons the session may use on a repository now. Each is
@@ -9977,7 +10430,7 @@ components:
           enum: [no_blocking_issues, has_blocking_issues, failed]
         source:
           type: [string, 'null']
-          description: '"library", or the repository folder the skill was read from; "repo" for a run from
+          description: '"library", "team", or the repository folder the skill was read from; "repo" for a run from
             before the folders; null when not recorded.'
         version:
           type: integer
@@ -10067,7 +10520,7 @@ components:
     TeamPageView:
       description: A team's page, as the session sees it.
       type: object
-      required: [team, role, canEdit, canManageMembers, members, repos]
+      required: [team, role, canEdit, canManageMembers, members, repos, skillUsers]
       properties:
         team: {$ref: '#/components/schemas/TeamRef'}
         role:
@@ -10086,6 +10539,10 @@ components:
         repos:
           type: array
           items: {$ref: '#/components/schemas/TeamEntryView'}
+        skillUsers:
+          type: array
+          items: {type: string}
+          description: The repositories the team owns whose skill list names one of its skills (a `team:` entry), as `instance/path`, sorted. Empty when none.
     TeamEntryView:
       description: A repository or a whole instance the team covers.
       type: object

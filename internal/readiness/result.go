@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/inputs"
+	"github.com/gopaytech/pergent.sh/internal/skillentry"
 )
 
 // Limits of the scan. A library skill's folder is inputs.SourceLibrary.
@@ -37,6 +38,9 @@ type ScopedSkill struct {
 	Paths    []string `json:"paths,omitempty"`
 	Exclude  []string `json:"exclude,omitempty"`
 	Assigned bool     `json:"assigned,omitempty"`
+	// Team says it is a skill of the repository's owner team (known by its
+	// plain name), not of the global library.
+	Team bool `json:"team,omitempty"`
 }
 
 // JobInput is what the scan Job is told: every library skill, and the
@@ -47,8 +51,8 @@ type JobInput struct {
 	RepoSkills []string      `json:"repoSkills,omitempty"`
 }
 
-// SkillFit is how one skill fits the checkout. Folder is inputs.SourceLibrary
-// or one of inputs.RepoFolders. Files counts the files a review gives the
+// SkillFit is how one skill fits the checkout. Folder is inputs.SourceLibrary,
+// inputs.SourceTeam or one of inputs.RepoFolders. Files counts the files a review gives the
 // skill (scope.Decide is ""). Bytes is a repository skill's size; library
 // skill sizes are known to pergent.sh. A Problem makes the skill unusable: a
 // malformed repository skill, or one Effective could not find.
@@ -198,23 +202,30 @@ func Effective(fits []SkillFit, library, repoSkills []string) []SkillFit {
 			out = append(out, SkillFit{Name: name, Problem: (&inputs.NotFoundError{Name: name}).Error()})
 		}
 	}
-	for _, name := range library {
+	for _, entry := range library {
+		// A library entry is a plain name or a team: entry; its fit is named
+		// by the plain name.
+		name, team := skillentry.Split(entry)
 		if supplied[name] {
 			continue
 		}
 		supplied[name] = true
-		f, ok := libraryFit(fits, name)
+		folder := inputs.SourceLibrary
+		if team {
+			folder = inputs.SourceTeam
+		}
+		f, ok := libraryFit(fits, name, folder)
 		if !ok {
-			f = SkillFit{Name: name, Folder: inputs.SourceLibrary, Problem: ProblemNotScanned}
+			f = SkillFit{Name: name, Folder: folder, Problem: ProblemNotScanned}
 		}
 		out = append(out, f)
 	}
 	return out
 }
 
-func libraryFit(fits []SkillFit, name string) (SkillFit, bool) {
+func libraryFit(fits []SkillFit, name, folder string) (SkillFit, bool) {
 	for _, f := range fits {
-		if f.Folder == inputs.SourceLibrary && f.Name == name {
+		if f.Folder == folder && f.Name == name {
 			return f, true
 		}
 	}

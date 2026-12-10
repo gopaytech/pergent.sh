@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/gopaytech/pergent.sh/internal/inputs"
+	"github.com/gopaytech/pergent.sh/internal/skillentry"
 )
 
 // The state of a checklist item. Unknown is "couldn't check": it is never
@@ -52,11 +53,13 @@ type Flags struct {
 
 // ChecklistInput is everything the checklist is built from.
 type ChecklistInput struct {
-	Pod            *PodResult
-	Job            *JobResult // nil: no file result
-	FileError      string     // the scan's error when Job is nil
-	Library        []string   // the library list now: the repository's, or the defaults
-	RepoSkills     []string
+	Pod        *PodResult
+	Job        *JobResult // nil: no file result
+	FileError  string     // the scan's error when Job is nil
+	Library    []string   // the library list now: the repository's, or the defaults
+	RepoSkills []string
+	// LibrarySizes is the byte size of each library skill, by list entry: a
+	// team skill's is under "team:<name>".
 	LibrarySizes   map[string]int
 	SingleApproval bool     // the live single_approval item is set
 	BuiltInRules   []string // the built-in rules the repository chose now
@@ -117,8 +120,12 @@ func analyse(job *JobResult, library, repoSkills []string, librarySizes map[stri
 	}
 	// librarySize adds a library skill's size; one the library no longer has
 	// (deleted after it was turned on) has no size we know.
-	librarySize := func(name string) {
-		size, ok := librarySizes[name]
+	librarySize := func(name, folder string) {
+		key := name
+		if folder == inputs.SourceTeam {
+			key = skillentry.TeamPrefix + name // a team skill's size is under its list entry
+		}
+		size, ok := librarySizes[key]
 		if !ok {
 			unknown(fmt.Sprintf("couldn't add up the size: the size of skill %q is not known", name))
 		}
@@ -129,11 +136,11 @@ func analyse(job *JobResult, library, repoSkills []string, librarySizes map[stri
 		switch {
 		case f.Problem == ProblemNotScanned:
 			a.notScanned = true
-			librarySize(f.Name) // the library knows its size
+			librarySize(f.Name, f.Folder) // the library knows its size
 		case f.Problem != "":
 			unknown(fmt.Sprintf("couldn't add up the size: skill %q: %s", f.Name, f.Problem))
-		case f.Folder == inputs.SourceLibrary:
-			librarySize(f.Name)
+		case f.Folder == inputs.SourceLibrary || f.Folder == inputs.SourceTeam:
+			librarySize(f.Name, f.Folder)
 		default:
 			a.flags.Budget += f.Bytes
 		}

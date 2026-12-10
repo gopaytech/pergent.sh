@@ -156,7 +156,7 @@ func TestInstalledFrom(t *testing.T) {
 	s := newStore(t)
 	add := func(name string, src SkillSource) {
 		t.Helper()
-		if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: name, Content: name + " text", Actor: "alice", Source: &src, At: t0}); err != nil {
+		if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: name, Content: name + " text", Actor: "alice", Source: &src, At: t0}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -175,15 +175,104 @@ func TestInstalledFrom(t *testing.T) {
 	add("e", url)
 	newSkill(t, s, "written", "by hand")
 
-	got, err := s.InstalledFrom(ctx, SkillSource{Kind: SourceKindInstance, Instance: "main", Repo: "acme/skills", Ref: "v1.0"})
+	got, err := s.InstalledFrom(ctx, GlobalLibrary, SkillSource{Kind: SourceKindInstance, Instance: "main", Repo: "acme/skills", Ref: "v1.0"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 2 || got[0].Name != "a" || got[1].Name != "d" || got[0].Content != "a text" || got[0].Source.Path != "a.md" {
 		t.Errorf("InstalledFrom(instance) = %+v; want a, d with their text", got)
 	}
-	got, err = s.InstalledFrom(ctx, SkillSource{Kind: SourceKindURL, URL: "https://example.com/skills.git", Ref: "v1.0"})
+	got, err = s.InstalledFrom(ctx, GlobalLibrary, SkillSource{Kind: SourceKindURL, URL: "https://example.com/skills.git", Ref: "v1.0"})
 	if err != nil || len(got) != 1 || got[0].Name != "e" {
 		t.Errorf("InstalledFrom(url) = %+v, %v; want e", got, err)
+	}
+}
+
+// A fetch remembers the team it is for; a global fetch has none.
+func TestSkillFetchKeepsTeam(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a := newTeam(t, s, "alpha")
+	forTeam := newFetch(t, s, SkillFetch{Team: a}, nil)
+	global := newFetch(t, s, SkillFetch{}, nil)
+
+	got, err := s.SkillFetch(ctx, forTeam)
+	if err != nil || got.Team != a {
+		t.Errorf("team fetch Team = %d, %v; want %d", got.Team, err, a)
+	}
+	got, err = s.SkillFetch(ctx, global)
+	if err != nil || got.Team != 0 {
+		t.Errorf("global fetch Team = %d, %v; want 0", got.Team, err)
+	}
+}
+
+// A team's running reads are counted for that team alone: done, failed and
+// expired reads, other teams' and global ones are not.
+func TestRunningTeamSkillFetches(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a, b := newTeam(t, s, "alpha"), newTeam(t, s, "beta")
+	newFetch(t, s, SkillFetch{Team: a}, nil)
+	newFetch(t, s, SkillFetch{Team: a, Kind: SourceKindURL, URL: "https://example.com/skills.git"}, []byte("h"))
+	done := newFetch(t, s, SkillFetch{Team: a}, nil)
+	failed := newFetch(t, s, SkillFetch{Team: a}, nil)
+	newFetch(t, s, SkillFetch{Team: a, CreatedAt: t0.Add(-2 * time.Hour), ExpiresAt: t0.Add(-time.Hour)}, nil)
+	newFetch(t, s, SkillFetch{Team: b}, nil)
+	newFetch(t, s, SkillFetch{}, nil)
+	newFetch(t, s, SkillFetch{}, nil)
+	newFetch(t, s, SkillFetch{}, nil)
+	if ok, err := s.CompleteSkillFetch(ctx, done, nil, "abc", "", nil, t0); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := s.CompleteSkillFetch(ctx, failed, nil, "", "it broke", nil, t0); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+
+	for _, c := range []struct {
+		team int64
+		want int
+	}{{a, 2}, {b, 1}, {b + 1000, 0}} {
+		if n, err := s.RunningTeamSkillFetches(ctx, c.team, t0); err != nil || n != c.want {
+			t.Errorf("RunningTeamSkillFetches(%d) = %d, %v; want %d", c.team, n, err, c.want)
+		}
+	}
+	// Once they expire, none are running.
+	if n, err := s.RunningTeamSkillFetches(ctx, a, t0.Add(time.Hour)); err != nil || n != 0 {
+		t.Errorf("after expiry = %d, %v; want 0", n, err)
+	}
+}
+
+// InstalledFrom lists only the skills of the scope it is asked for.
+func TestInstalledFromIsScoped(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a, b := newTeam(t, s, "alpha"), newTeam(t, s, "beta")
+	src := SkillSource{Kind: SourceKindInstance, Instance: "main", Repo: "acme/skills", Ref: "v1.0", Path: "x.md", Commit: "c1"}
+	for _, sc := range []SkillScope{GlobalLibrary, TeamLibrary(a)} {
+		content := "global text"
+		if sc.Team != 0 {
+			content = "team text"
+		}
+		if _, err := s.CreateLibrarySkill(ctx, sc, NewSkill{Name: "x", Content: content, Actor: "alice", Source: &src, At: t0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		sc   SkillScope
+		want string
+	}{{GlobalLibrary, "global text"}, {TeamLibrary(a), "team text"}, {TeamLibrary(b), ""}} {
+		got, err := s.InstalledFrom(ctx, c.sc, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.want == "" {
+			if len(got) != 0 {
+				t.Errorf("InstalledFrom(team %d) = %+v; want none", c.sc.Team, got)
+			}
+			continue
+		}
+		if len(got) != 1 || got[0].Name != "x" || got[0].Content != c.want {
+			t.Errorf("InstalledFrom(team %d) = %+v; want x with %q", c.sc.Team, got, c.want)
+		}
 	}
 }

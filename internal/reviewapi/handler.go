@@ -26,7 +26,7 @@ type Store interface {
 	// APIReviewByKey finds the client's review that was asked for with an
 	// Idempotency-Key, and the hash of the request it came with.
 	APIReviewByKey(ctx context.Context, clientID int64, key string) (store.APIReview, []byte, bool, error)
-	ResolveLibrary(ctx context.Context, names []string) (store.ResolvedLibrary, error)
+	ResolveLibrary(ctx context.Context, repo *store.RepoRef, names []string) (store.ResolvedLibrary, error)
 	// APITokensSince is what the client's reviews asked for at or after
 	// since used, in tokens.
 	APITokensSince(ctx context.Context, clientID int64, since time.Time) (int64, error)

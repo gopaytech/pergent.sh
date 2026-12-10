@@ -125,6 +125,8 @@ func TestValidateRejects(t *testing.T) {
 		{"max_running zero", func(c *Config) { c.Jobs.MaxRunning = 0 }, "max_running"},
 		{"concurrency zero", func(c *Config) { c.Jobs.Concurrency = 0 }, "concurrency"},
 		{"empty skills list", func(c *Config) { c.Repositories[0].Skills = []string{} }, "skills"},
+		{"team skill", func(c *Config) { c.Repositories[0].Skills = []string{"lint", "team:x"} },
+			`repositories[0].skills: "team:x": a config file can't name a team skill`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -138,6 +140,16 @@ func TestValidateRejects(t *testing.T) {
 				t.Fatalf("Validate() = %q, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// TestConfigRefusesTeamSkill is the exact startup error for a team: entry.
+func TestConfigRefusesTeamSkill(t *testing.T) {
+	cfg := loadValid(t)
+	cfg.Repositories[0].Skills = []string{"team:x"}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), `repositories[0].skills: "team:x": a config file can't name a team skill`) {
+		t.Fatalf("Validate() = %v, want the team skill refusal", err)
 	}
 }
 

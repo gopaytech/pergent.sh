@@ -415,7 +415,7 @@ func (s *Store) AddDefaultSkills(ctx context.Context, names []string) error {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
-	if err := lockNamedSkills(ctx, tx, add); err != nil {
+	if err := lockNamedSkills(ctx, tx, nil, add, nil); err != nil {
 		return err
 	}
 	// The conflict branch locks the row, so two adds run one after the other
@@ -443,7 +443,7 @@ func (s *Store) PutRepoDefaults(ctx context.Context, d RepoDefaults) error {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
-	if err := lockNamedSkills(ctx, tx, skills); err != nil {
+	if err := lockNamedSkills(ctx, tx, nil, skills, nil); err != nil {
 		return err
 	}
 	if err := lockNamedRuleSets(ctx, tx, d.RuleSets); err != nil {
