@@ -516,7 +516,7 @@ func TestPrivateSourceHiddenFromUsers(t *testing.T) {
 	e := newEnv(t, nil)
 	e.installedSkill("alpha", "Alpha text.")
 	src := store.SkillSource{Kind: store.SourceKindURL, URL: "https://example.com/skills.git", Ref: "main", Path: "beta.md", Commit: "c"}
-	if _, err := e.st.CreateLibrarySkill(ctx, store.NewSkill{Name: "beta", Content: "Beta.", Source: &src, At: e.clock.now()}); err != nil {
+	if _, err := e.st.CreateLibrarySkill(ctx, store.GlobalLibrary, store.NewSkill{Name: "beta", Content: "Beta.", Source: &src, At: e.clock.now()}); err != nil {
 		t.Fatal(err)
 	}
 	sourceOf := func(c *http.Cookie, name string) SkillSourceView {

@@ -27,7 +27,7 @@ import (
 func TestUnknownConfigSkillDoesNotStopStartup(t *testing.T) {
 	_, st := testDatabaseURL(t)
 	ctx := context.Background()
-	if _, err := st.CreateLibrarySkill(ctx, store.NewSkill{Name: "security", Content: "Look for security problems.", Actor: "test", At: time.Now()}); err != nil {
+	if _, err := st.CreateLibrarySkill(ctx, store.GlobalLibrary, store.NewSkill{Name: "security", Content: "Look for security problems.", Actor: "test", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{Repositories: []config.Repository{

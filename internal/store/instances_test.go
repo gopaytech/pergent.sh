@@ -479,7 +479,7 @@ func TestAddDefaultSkills(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	for _, n := range []string{"a", "b", "c"} {
-		if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: n, Content: n + " text.", At: t0}); err != nil {
+		if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: n, Content: n + " text.", At: t0}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -532,7 +532,7 @@ func TestAddDefaultSkills(t *testing.T) {
 	names := make([]string, n)
 	for i := range names {
 		names[i] = fmt.Sprintf("p%02d", i)
-		if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: names[i], Content: "P.", At: t0}); err != nil {
+		if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: names[i], Content: "P.", At: t0}); err != nil {
 			t.Fatal(err)
 		}
 	}

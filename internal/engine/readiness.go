@@ -446,7 +446,7 @@ func (e *Engine) scanInput(ctx context.Context, instance, project string) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	list, err := e.Store.LibrarySkills(ctx)
+	list, err := e.Store.LibrarySkills(ctx, store.GlobalLibrary)
 	if err != nil {
 		return nil, err
 	}
@@ -832,7 +832,7 @@ func (e *Engine) readinessItems(ctx context.Context, instance, project string, j
 		log.Info("readiness scan: couldn't read the default skills", "error", e.redact(err.Error()))
 		return
 	}
-	list, err := e.Store.LibrarySkills(ctx)
+	list, err := e.Store.LibrarySkills(ctx, store.GlobalLibrary)
 	if err != nil {
 		log.Info("readiness scan: couldn't read the skill library", "error", e.redact(err.Error()))
 		return

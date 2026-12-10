@@ -243,7 +243,7 @@ func TestResolverConfigWins(t *testing.T) {
 func TestResolverDefaultsAndOverrides(t *testing.T) {
 	t.Parallel()
 	st := newStore(t)
-	if _, err := st.CreateLibrarySkill(ctx, store.NewSkill{Name: "security", Content: "x"}); err != nil {
+	if _, err := st.CreateLibrarySkill(ctx, store.GlobalLibrary, store.NewSkill{Name: "security", Content: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	upsert(t, st, store.DashboardRepo{Instance: "main", Project: "acme/payments", Approve: ptr(false), CreatedBy: "alice"})

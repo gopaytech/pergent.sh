@@ -13,7 +13,7 @@ import (
 
 func newSkill(t *testing.T, s *Store, name, content string) {
 	t.Helper()
-	if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: name, Content: content, Actor: "alice", At: t0}); err != nil {
+	if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: name, Content: content, Actor: "alice", At: t0}); err != nil {
 		t.Fatalf("CreateLibrarySkill(%s): %v", name, err)
 	}
 }
@@ -21,16 +21,16 @@ func newSkill(t *testing.T, s *Store, name, content string) {
 func TestLibrarySkillVersions(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
-	v, err := s.CreateLibrarySkill(ctx, NewSkill{Name: "style", Content: "one", Actor: "alice", At: t0})
+	v, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: "style", Content: "one", Actor: "alice", At: t0})
 	if err != nil || v != 1 {
 		t.Fatalf("CreateLibrarySkill = %d, %v; want 1", v, err)
 	}
-	v, err = s.UpdateLibrarySkill(ctx, "style", "two!", "bob", 1, t0.Add(time.Hour))
+	v, err = s.UpdateLibrarySkill(ctx, GlobalLibrary, "style", "two!", "bob", 1, t0.Add(time.Hour))
 	if err != nil || v != 2 {
 		t.Fatalf("UpdateLibrarySkill = %d, %v; want 2", v, err)
 	}
 
-	got, versions, err := s.LibrarySkill(ctx, "style")
+	got, versions, err := s.LibrarySkill(ctx, GlobalLibrary, "style")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestLibrarySkillVersions(t *testing.T) {
 		t.Errorf("versions = %+v", versions)
 	}
 
-	v1, err := s.LibrarySkillVersion(ctx, "style", 1)
+	v1, err := s.LibrarySkillVersion(ctx, GlobalLibrary, "style", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,18 +59,18 @@ func TestLibrarySkillVersions(t *testing.T) {
 		t.Errorf("version 1 = %+v", v1)
 	}
 
-	list, err := s.LibrarySkills(ctx)
+	list, err := s.LibrarySkills(ctx, GlobalLibrary)
 	if err != nil || len(list) != 1 || list[0].Name != "style" || list[0].Content != "" || list[0].Size != 4 || list[0].Version != 2 {
 		t.Errorf("LibrarySkills = %+v, %v", list, err)
 	}
 
-	if _, _, err := s.LibrarySkill(ctx, "nope"); !errors.Is(err, ErrSkillNotFound) {
+	if _, _, err := s.LibrarySkill(ctx, GlobalLibrary, "nope"); !errors.Is(err, ErrSkillNotFound) {
 		t.Errorf("LibrarySkill(nope) = %v; want ErrSkillNotFound", err)
 	}
-	if _, err := s.LibrarySkillVersion(ctx, "style", 9); !errors.Is(err, ErrSkillNotFound) {
+	if _, err := s.LibrarySkillVersion(ctx, GlobalLibrary, "style", 9); !errors.Is(err, ErrSkillNotFound) {
 		t.Errorf("LibrarySkillVersion(9) = %v; want ErrSkillNotFound", err)
 	}
-	if _, err := s.UpdateLibrarySkill(ctx, "nope", "x", "bob", 1, t0); !errors.Is(err, ErrSkillNotFound) {
+	if _, err := s.UpdateLibrarySkill(ctx, GlobalLibrary, "nope", "x", "bob", 1, t0); !errors.Is(err, ErrSkillNotFound) {
 		t.Errorf("UpdateLibrarySkill(nope) = %v; want ErrSkillNotFound", err)
 	}
 }
@@ -79,15 +79,15 @@ func TestCreateLibrarySkillRefusals(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	newSkill(t, s, "style", "x")
-	if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: "style", Content: "y", At: t0}); !errors.Is(err, ErrSkillExists) {
+	if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: "style", Content: "y", At: t0}); !errors.Is(err, ErrSkillExists) {
 		t.Errorf("create of a taken name = %v; want ErrSkillExists", err)
 	}
 	for _, bad := range []string{"", "-x", ".x", "a b", "a/b", "é"} {
-		if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: bad, Content: "y", At: t0}); err == nil || errors.Is(err, ErrSkillExists) {
+		if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: bad, Content: "y", At: t0}); err == nil || errors.Is(err, ErrSkillExists) {
 			t.Errorf("create of name %q = %v; want the name check to refuse it", bad, err)
 		}
 	}
-	if list, _ := s.LibrarySkills(ctx); len(list) != 1 {
+	if list, _ := s.LibrarySkills(ctx, GlobalLibrary); len(list) != 1 {
 		t.Errorf("library = %+v after refusals", list)
 	}
 }
@@ -96,27 +96,27 @@ func TestVersionsContinueAfterDelete(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	newSkill(t, s, "style", "one")
-	if _, err := s.UpdateLibrarySkill(ctx, "style", "two", "bob", 1, t0); err != nil {
+	if _, err := s.UpdateLibrarySkill(ctx, GlobalLibrary, "style", "two", "bob", 1, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteLibrarySkill(ctx, "style", nil); err != nil {
+	if err := s.DeleteLibrarySkill(ctx, GlobalLibrary, "style", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.LibrarySkill(ctx, "style"); !errors.Is(err, ErrSkillNotFound) {
+	if _, _, err := s.LibrarySkill(ctx, GlobalLibrary, "style"); !errors.Is(err, ErrSkillNotFound) {
 		t.Fatalf("LibrarySkill after delete = %v; want ErrSkillNotFound", err)
 	}
 	// The history outlives the skill.
-	if v, err := s.LibrarySkillVersion(ctx, "style", 2); err != nil || v.Content != "two" {
+	if v, err := s.LibrarySkillVersion(ctx, GlobalLibrary, "style", 2); err != nil || v.Content != "two" {
 		t.Errorf("version 2 after delete = %+v, %v", v, err)
 	}
-	v, err := s.CreateLibrarySkill(ctx, NewSkill{Name: "style", Content: "three", Actor: "alice", At: t0})
+	v, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: "style", Content: "three", Actor: "alice", At: t0})
 	if err != nil || v != 3 {
 		t.Fatalf("create again = %d, %v; want 3", v, err)
 	}
-	if err := s.DeleteLibrarySkill(ctx, "style", nil); err != nil {
+	if err := s.DeleteLibrarySkill(ctx, GlobalLibrary, "style", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteLibrarySkill(ctx, "style", nil); !errors.Is(err, ErrSkillNotFound) {
+	if err := s.DeleteLibrarySkill(ctx, GlobalLibrary, "style", nil); !errors.Is(err, ErrSkillNotFound) {
 		t.Errorf("second delete = %v; want ErrSkillNotFound", err)
 	}
 }
@@ -125,13 +125,13 @@ func TestUpdateStaleVersion(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	newSkill(t, s, "style", "one")
-	if _, err := s.UpdateLibrarySkill(ctx, "style", "two", "bob", 1, t0); err != nil {
+	if _, err := s.UpdateLibrarySkill(ctx, GlobalLibrary, "style", "two", "bob", 1, t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.UpdateLibrarySkill(ctx, "style", "mine", "carol", 1, t0); !errors.Is(err, ErrStaleVersion) {
+	if _, err := s.UpdateLibrarySkill(ctx, GlobalLibrary, "style", "mine", "carol", 1, t0); !errors.Is(err, ErrStaleVersion) {
 		t.Fatalf("update of a stale version = %v; want ErrStaleVersion", err)
 	}
-	got, versions, _ := s.LibrarySkill(ctx, "style")
+	got, versions, _ := s.LibrarySkill(ctx, GlobalLibrary, "style")
 	if got.Content != "two" || got.Version != 2 || len(versions) != 2 {
 		t.Errorf("a refused update changed the skill: %+v, %d versions", got, len(versions))
 	}
@@ -141,41 +141,41 @@ func TestUpdateInstalledRefused(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	src := SkillSource{Kind: SourceKindInstance, Instance: "lab", Repo: "acme/skills", Ref: "v1.0", Path: "style.md", Commit: "abc"}
-	v, err := s.CreateLibrarySkill(ctx, NewSkill{Name: "style", Content: "one", Actor: "alice", Source: &src, At: t0})
+	v, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: "style", Content: "one", Actor: "alice", Source: &src, At: t0})
 	if err != nil || v != 1 {
 		t.Fatalf("install = %d, %v", v, err)
 	}
-	if _, err := s.UpdateLibrarySkill(ctx, "style", "edit", "bob", 1, t0); !errors.Is(err, ErrSkillInstalled) {
+	if _, err := s.UpdateLibrarySkill(ctx, GlobalLibrary, "style", "edit", "bob", 1, t0); !errors.Is(err, ErrSkillInstalled) {
 		t.Fatalf("edit of an installed skill = %v; want ErrSkillInstalled", err)
 	}
-	got, _, _ := s.LibrarySkill(ctx, "style")
+	got, _, _ := s.LibrarySkill(ctx, GlobalLibrary, "style")
 	if got.Source == nil || *got.Source != src || got.Content != "one" {
 		t.Errorf("skill = %+v; source %+v", got, got.Source)
 	}
-	if ver, _ := s.LibrarySkillVersion(ctx, "style", 1); ver.Commit != "abc" {
+	if ver, _ := s.LibrarySkillVersion(ctx, GlobalLibrary, "style", 1); ver.Commit != "abc" {
 		t.Errorf("version commit = %q; want abc", ver.Commit)
 	}
 
 	// An update from the source takes a new version, the new ref and commit.
 	next := SkillSource{Kind: SourceKindInstance, Instance: "lab", Repo: "acme/skills", Ref: "v1.1", Path: "style.md", Commit: "def"}
-	v, err = s.UpdateInstalledSkill(ctx, "style", "two", "bob", next, t0.Add(time.Hour))
+	v, err = s.UpdateInstalledSkill(ctx, GlobalLibrary, "style", "two", "bob", next, t0.Add(time.Hour))
 	if err != nil || v != 2 {
 		t.Fatalf("UpdateInstalledSkill = %d, %v; want 2", v, err)
 	}
-	got, _, _ = s.LibrarySkill(ctx, "style")
+	got, _, _ = s.LibrarySkill(ctx, GlobalLibrary, "style")
 	if got.Version != 2 || got.Content != "two" || got.Source == nil || *got.Source != next || got.UpdatedBy != "bob" {
 		t.Errorf("skill = %+v; source %+v", got, got.Source)
 	}
-	if ver, _ := s.LibrarySkillVersion(ctx, "style", 2); ver.Commit != "def" || ver.Actor != "bob" {
+	if ver, _ := s.LibrarySkillVersion(ctx, GlobalLibrary, "style", 2); ver.Commit != "def" || ver.Actor != "bob" {
 		t.Errorf("version 2 = %+v", ver)
 	}
 
 	// Not for a skill written in the browser, and not for a missing one.
 	newSkill(t, s, "mine", "x")
-	if _, err := s.UpdateInstalledSkill(ctx, "mine", "y", "bob", next, t0); err == nil {
+	if _, err := s.UpdateInstalledSkill(ctx, GlobalLibrary, "mine", "y", "bob", next, t0); err == nil {
 		t.Error("UpdateInstalledSkill of a written skill succeeded")
 	}
-	if _, err := s.UpdateInstalledSkill(ctx, "nope", "y", "bob", next, t0); !errors.Is(err, ErrSkillNotFound) {
+	if _, err := s.UpdateInstalledSkill(ctx, GlobalLibrary, "nope", "y", "bob", next, t0); !errors.Is(err, ErrSkillNotFound) {
 		t.Errorf("UpdateInstalledSkill(nope) = %v; want ErrSkillNotFound", err)
 	}
 }
@@ -186,18 +186,18 @@ func TestCreateFull(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		newSkill(t, s, fmt.Sprintf("skill-%03d", i), "x")
 	}
-	_, err := s.CreateLibrarySkill(ctx, NewSkill{Name: "one-too-many", Content: "x", At: t0})
+	_, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: "one-too-many", Content: "x", At: t0})
 	if !errors.Is(err, ErrLibraryFull) {
 		t.Fatalf("the 201st skill = %v; want ErrLibraryFull", err)
 	}
-	if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: "skill-000", Content: "x", At: t0}); !errors.Is(err, ErrSkillExists) {
+	if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: "skill-000", Content: "x", At: t0}); !errors.Is(err, ErrSkillExists) {
 		t.Errorf("a taken name in a full library = %v; want ErrSkillExists", err)
 	}
 	// Room again after a delete.
-	if err := s.DeleteLibrarySkill(ctx, "skill-000", nil); err != nil {
+	if err := s.DeleteLibrarySkill(ctx, GlobalLibrary, "skill-000", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: "one-too-many", Content: "x", At: t0}); err != nil {
+	if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: "one-too-many", Content: "x", At: t0}); err != nil {
 		t.Errorf("create after a delete: %v", err)
 	}
 }
@@ -216,28 +216,28 @@ func TestDeleteInUse(t *testing.T) {
 	}
 	cfg := []RepoRef{{Instance: "lab", Project: "acme/api"}}
 
-	err := s.DeleteLibrarySkill(ctx, "a", cfg)
+	err := s.DeleteLibrarySkill(ctx, GlobalLibrary, "a", cfg)
 	var inUse *SkillInUseError
 	if !errors.As(err, &inUse) || inUse.InDefaults ||
 		!slices.Equal(inUse.Repos, []RepoRef{{Instance: "lab", Project: "acme/web"}, {Instance: "lab", Project: "acme/api"}}) {
 		t.Fatalf("delete of a skill a dashboard repository and a config repository name = %#v; want those two", err)
 	}
-	err = s.DeleteLibrarySkill(ctx, "b", nil)
+	err = s.DeleteLibrarySkill(ctx, GlobalLibrary, "b", nil)
 	if !errors.As(err, &inUse) || !inUse.InDefaults || !slices.Equal(inUse.Repos, []RepoRef{{Instance: "lab", Project: "acme/web"}}) {
 		t.Fatalf("delete of a skill a repository and the defaults name = %#v", err)
 	}
-	err = s.DeleteLibrarySkill(ctx, "c", nil)
+	err = s.DeleteLibrarySkill(ctx, GlobalLibrary, "c", nil)
 	if !errors.As(err, &inUse) || !inUse.InDefaults || len(inUse.Repos) != 0 {
 		t.Fatalf("delete of a default skill = %#v", err)
 	}
 	// A config repository alone refuses too.
-	if err := s.DeleteLibrarySkill(ctx, "d", cfg); !errors.As(err, &inUse) || len(inUse.Repos) != 1 || inUse.InDefaults {
+	if err := s.DeleteLibrarySkill(ctx, GlobalLibrary, "d", cfg); !errors.As(err, &inUse) || len(inUse.Repos) != 1 || inUse.InDefaults {
 		t.Fatalf("delete of a skill a config repository names = %#v", err)
 	}
-	if err := s.DeleteLibrarySkill(ctx, "d", nil); err != nil {
+	if err := s.DeleteLibrarySkill(ctx, GlobalLibrary, "d", nil); err != nil {
 		t.Fatalf("delete of an unused skill: %v", err)
 	}
-	if list, _ := s.LibrarySkills(ctx); len(list) != 3 {
+	if list, _ := s.LibrarySkills(ctx, GlobalLibrary); len(list) != 3 {
 		t.Errorf("library = %+v; want a, b, c still there", list)
 	}
 }
@@ -275,7 +275,7 @@ func TestDeleteRacesRepoSave(t *testing.T) {
 			t.Fatal(err)
 		}
 		nils, errs := race(
-			func() error { return s.DeleteLibrarySkill(ctx, name, nil) },
+			func() error { return s.DeleteLibrarySkill(ctx, GlobalLibrary, name, nil) },
 			func() error {
 				_, err := s.UpdateDashboardRepo(ctx, "lab", project, func(r *DashboardRepo) { r.Skills = []string{name} })
 				return err
@@ -299,7 +299,7 @@ func TestDeleteRacesRepoInsert(t *testing.T) {
 		newSkill(t, s, name, "x")
 		project := fmt.Sprintf("acme/repo-%d", i)
 		nils, errs := race(
-			func() error { return s.DeleteLibrarySkill(ctx, name, nil) },
+			func() error { return s.DeleteLibrarySkill(ctx, GlobalLibrary, name, nil) },
 			func() error {
 				_, err := s.InsertDashboardRepo(ctx, DashboardRepo{Instance: "lab", Project: project, Skills: []string{name}})
 				return err
@@ -323,7 +323,7 @@ func TestDeleteRacesRepoUpsert(t *testing.T) {
 		newSkill(t, s, name, "x")
 		project := fmt.Sprintf("acme/repo-%d", i)
 		nils, errs := race(
-			func() error { return s.DeleteLibrarySkill(ctx, name, nil) },
+			func() error { return s.DeleteLibrarySkill(ctx, GlobalLibrary, name, nil) },
 			func() error {
 				return s.UpsertDashboardRepo(ctx, DashboardRepo{Instance: "lab", Project: project, Skills: []string{name}})
 			})
@@ -373,7 +373,7 @@ func TestDeleteRacesDefaultsSave(t *testing.T) {
 		name := fmt.Sprintf("racy-%d", i)
 		newSkill(t, s, name, "x")
 		nils, errs := race(
-			func() error { return s.DeleteLibrarySkill(ctx, name, nil) },
+			func() error { return s.DeleteLibrarySkill(ctx, GlobalLibrary, name, nil) },
 			func() error { return s.PutRepoDefaults(ctx, RepoDefaults{Skills: []string{name}}) })
 		if nils != 1 {
 			t.Fatalf("round %d: delete = %v, save = %v; want exactly one to succeed", i, errs[0], errs[1])
@@ -392,7 +392,7 @@ func TestDeleteRacesDefaultsSave(t *testing.T) {
 
 func skillExists(t *testing.T, s *Store, name string) (LibrarySkill, bool) {
 	t.Helper()
-	sk, _, err := s.LibrarySkill(ctx, name)
+	sk, _, err := s.LibrarySkill(ctx, GlobalLibrary, name)
 	if errors.Is(err, ErrSkillNotFound) {
 		return LibrarySkill{}, false
 	}
@@ -454,7 +454,7 @@ func TestResolveLibrary(t *testing.T) {
 	s := newStore(t)
 	newSkill(t, s, "a", "alpha")
 	newSkill(t, s, "b", "bravo!")
-	if _, err := s.UpdateLibrarySkill(ctx, "b", "bravo!!", "bob", 1, t0); err != nil {
+	if _, err := s.UpdateLibrarySkill(ctx, GlobalLibrary, "b", "bravo!!", "bob", 1, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutRepoDefaults(ctx, RepoDefaults{Skills: []string{"b"}}); err != nil {

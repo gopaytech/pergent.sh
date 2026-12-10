@@ -282,7 +282,7 @@ type fakeMetricsStore struct {
 func (f fakeMetricsStore) MetricsTotals(context.Context) (store.MetricsTotals, error) {
 	return f.totals, f.err
 }
-func (f fakeMetricsStore) LibrarySkills(context.Context) ([]store.LibrarySkill, error) {
+func (f fakeMetricsStore) LibrarySkills(context.Context, store.SkillScope) ([]store.LibrarySkill, error) {
 	return f.library, f.err
 }
 

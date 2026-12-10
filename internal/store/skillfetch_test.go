@@ -156,7 +156,7 @@ func TestInstalledFrom(t *testing.T) {
 	s := newStore(t)
 	add := func(name string, src SkillSource) {
 		t.Helper()
-		if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: name, Content: name + " text", Actor: "alice", Source: &src, At: t0}); err != nil {
+		if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: name, Content: name + " text", Actor: "alice", Source: &src, At: t0}); err != nil {
 			t.Fatal(err)
 		}
 	}

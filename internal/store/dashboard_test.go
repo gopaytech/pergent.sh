@@ -653,7 +653,7 @@ func TestSwitchOnOwned(t *testing.T) {
 func seedSetupLibrary(t *testing.T, s *Store) {
 	t.Helper()
 	for _, n := range []string{"a", "b"} {
-		if _, err := s.CreateLibrarySkill(ctx, NewSkill{Name: n, Content: n + " text.", At: t0}); err != nil && !errors.Is(err, ErrSkillExists) {
+		if _, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: n, Content: n + " text.", At: t0}); err != nil && !errors.Is(err, ErrSkillExists) {
 			t.Fatal(err)
 		}
 	}

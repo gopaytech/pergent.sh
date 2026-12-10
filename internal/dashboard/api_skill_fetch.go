@@ -156,7 +156,7 @@ func (d *Dashboard) skillFetch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, view)
 		return
 	}
-	library, err := d.Store.LibrarySkills(ctx)
+	library, err := d.Store.LibrarySkills(ctx, store.GlobalLibrary)
 	if err != nil {
 		d.failed(w, r, "listing the skill library", err)
 		return
@@ -398,7 +398,7 @@ func (d *Dashboard) installSkills(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		src := fetchedSource(f, file.Path)
-		version, err := d.Store.CreateLibrarySkill(ctx, store.NewSkill{Name: name, Content: file.Content,
+		version, err := d.Store.CreateLibrarySkill(ctx, store.GlobalLibrary, store.NewSkill{Name: name, Content: file.Content,
 			Actor: skillActor(se), Source: &src, At: d.now()})
 		switch {
 		case errors.Is(err, store.ErrSkillExists):
@@ -501,7 +501,7 @@ func (d *Dashboard) updateSkills(w http.ResponseWriter, r *http.Request) {
 			out = append(out, res)
 			continue
 		}
-		version, err := d.Store.UpdateInstalledSkill(ctx, name, u.file.Content, skillActor(se), src, d.now())
+		version, err := d.Store.UpdateInstalledSkill(ctx, store.GlobalLibrary, name, u.file.Content, skillActor(se), src, d.now())
 		switch {
 		case errors.Is(err, store.ErrSkillNotFound):
 			res.Error = msgSkillGone

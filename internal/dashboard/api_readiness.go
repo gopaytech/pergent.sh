@@ -105,7 +105,7 @@ func (d *Dashboard) readinessChecklist(ctx context.Context, se Session, repo set
 			in.Job = &job
 		}
 	}
-	list, err := d.Store.LibrarySkills(ctx)
+	list, err := d.Store.LibrarySkills(ctx, store.GlobalLibrary)
 	if err != nil {
 		return readiness.Checklist{}, err
 	}

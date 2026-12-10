@@ -795,7 +795,7 @@ func TestRecheckAll(t *testing.T) {
 		}
 	}
 	// ruby grows by 100 KiB: 850 KiB of instructions plus it is over 900.
-	if _, err := env.Store.UpdateLibrarySkill(env.ctx, "ruby", rubySkill+strings.Repeat("x", 100<<10), "alice", 1, env.Now()); err != nil {
+	if _, err := env.Store.UpdateLibrarySkill(env.ctx, store.GlobalLibrary, "ruby", rubySkill+strings.Repeat("x", 100<<10), "alice", 1, env.Now()); err != nil {
 		t.Fatal(err)
 	}
 	env.GitLab.Reset()

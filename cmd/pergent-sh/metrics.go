@@ -37,7 +37,7 @@ const (
 // metricsStore is the part of the store the metrics read.
 type metricsStore interface {
 	MetricsTotals(ctx context.Context) (store.MetricsTotals, error)
-	LibrarySkills(ctx context.Context) ([]store.LibrarySkill, error)
+	LibrarySkills(ctx context.Context, sc store.SkillScope) ([]store.LibrarySkill, error)
 }
 
 // repoLister lists the repositories switched on, from the config and the
@@ -59,7 +59,7 @@ func metricsSource(st metricsStore, repos repoLister, entries func() []instances
 		if err != nil {
 			return metrics.Snapshot{}, fmt.Errorf("list the repositories: %w", err)
 		}
-		library, err := st.LibrarySkills(ctx)
+		library, err := st.LibrarySkills(ctx, store.GlobalLibrary)
 		if err != nil {
 			return metrics.Snapshot{}, fmt.Errorf("list the skill library: %w", err)
 		}

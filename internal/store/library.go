@@ -18,8 +18,64 @@ const (
 	SourceKindURL      = "url"
 )
 
-// MaxLibrarySkills is the most skills the library holds.
+// MaxLibrarySkills is the most skills a library holds: the global library
+// and each team's skills count apart.
 const MaxLibrarySkills = 200
+
+// TeamSkillPrefix starts the name a repository's skill list uses for a team
+// skill. The stored name of a team skill has no prefix.
+const TeamSkillPrefix = "team:"
+
+// SkillScope is the library a call works on: Team 0 is the global library,
+// else that team's skills. The scope picks the 2 tables from constants and
+// adds the team to the key, so no request string goes into SQL.
+type SkillScope struct{ Team int64 }
+
+// GlobalLibrary is the library every repository can use.
+var GlobalLibrary = SkillScope{}
+
+// TeamLibrary is the skills of one team.
+func TeamLibrary(team int64) SkillScope { return SkillScope{Team: team} }
+
+func (sc SkillScope) isTeam() bool { return sc.Team != 0 }
+
+func (sc SkillScope) skills() string {
+	if sc.isTeam() {
+		return "team_skills"
+	}
+	return "library_skills"
+}
+
+func (sc SkillScope) versions() string {
+	if sc.isTeam() {
+		return "team_skill_versions"
+	}
+	return "library_skill_versions"
+}
+
+// and is " AND team_id = $n" for a team and nothing for the global library;
+// args appends the team to a query's arguments when it is used.
+func (sc SkillScope) and(n int) string {
+	if sc.isTeam() {
+		return fmt.Sprintf(" AND team_id = $%d", n)
+	}
+	return ""
+}
+
+func (sc SkillScope) args(a ...any) []any {
+	if sc.isTeam() {
+		return append(a, sc.Team)
+	}
+	return a
+}
+
+// where is a WHERE clause on the scope alone ($1 is the team).
+func (sc SkillScope) where() string {
+	if sc.isTeam() {
+		return " WHERE team_id = $1"
+	}
+	return ""
+}
 
 var (
 	// ErrSkillExists is returned when a skill's name is taken.
@@ -35,7 +91,15 @@ var (
 	ErrSkillInstalled = errors.New("store: skill is installed from a source and is read-only")
 	// ErrLibraryFull is returned when the library holds MaxLibrarySkills.
 	ErrLibraryFull = errors.New("store: the skill library is full")
+	// ErrTeamLibraryFull is returned when a team holds MaxLibrarySkills. It
+	// matches ErrLibraryFull.
+	ErrTeamLibraryFull error = &teamFullError{}
 )
+
+type teamFullError struct{}
+
+func (*teamFullError) Error() string        { return "store: the team's skills are full" }
+func (*teamFullError) Is(target error) bool { return target == ErrLibraryFull }
 
 // MissingSkillError names a skill a save names that is not in the library:
 // the first one missing, in name order. It matches ErrSkillNotFound.
@@ -115,9 +179,9 @@ func scanSource(kind *string, instance, repo, url, ref, path, commit string) *Sk
 
 // LibrarySkills returns every skill, ordered by name, without its content;
 // Size is set.
-func (s *Store) LibrarySkills(ctx context.Context) ([]LibrarySkill, error) {
+func (s *Store) LibrarySkills(ctx context.Context, sc SkillScope) ([]LibrarySkill, error) {
 	rows, err := s.pool.Query(ctx, `SELECT name, version, octet_length(content), updated_at, updated_by, `+sourceColumns+`
-		FROM library_skills ORDER BY name`)
+		FROM `+sc.skills()+sc.where()+` ORDER BY name`, sc.args()...)
 	if err != nil {
 		return nil, err
 	}
@@ -141,14 +205,14 @@ func (s *Store) LibrarySkills(ctx context.Context) ([]LibrarySkill, error) {
 
 // LibrarySkill returns a skill with its content, and its versions, newest
 // first, without their content. A missing skill is ErrSkillNotFound.
-func (s *Store) LibrarySkill(ctx context.Context, name string) (LibrarySkill, []LibrarySkillVersion, error) {
+func (s *Store) LibrarySkill(ctx context.Context, sc SkillScope, name string) (LibrarySkill, []LibrarySkillVersion, error) {
 	var (
 		k                              LibrarySkill
 		kind                           *string
 		inst, repo, url, ref, pth, cmt string
 	)
 	err := s.pool.QueryRow(ctx, `SELECT name, version, content, octet_length(content), updated_at, updated_by, `+sourceColumns+`
-		FROM library_skills WHERE name = $1`, name).
+		FROM `+sc.skills()+` WHERE name = $1`+sc.and(2), sc.args(name)...).
 		Scan(&k.Name, &k.Version, &k.Content, &k.Size, &k.UpdatedAt, &k.UpdatedBy, &kind, &inst, &repo, &url, &ref, &pth, &cmt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LibrarySkill{}, nil, ErrSkillNotFound
@@ -158,7 +222,7 @@ func (s *Store) LibrarySkill(ctx context.Context, name string) (LibrarySkill, []
 	}
 	k.Source = scanSource(kind, inst, repo, url, ref, pth, cmt)
 	rows, err := s.pool.Query(ctx, `SELECT name, version, sha256, source_commit, at, actor
-		FROM library_skill_versions WHERE name = $1 ORDER BY version DESC`, name)
+		FROM `+sc.versions()+` WHERE name = $1`+sc.and(2)+` ORDER BY version DESC`, sc.args(name)...)
 	if err != nil {
 		return LibrarySkill{}, nil, err
 	}
@@ -176,10 +240,10 @@ func (s *Store) LibrarySkill(ctx context.Context, name string) (LibrarySkill, []
 
 // LibrarySkillVersion returns one version of a skill, with its content. The
 // history outlives a deleted skill. A missing one is ErrSkillNotFound.
-func (s *Store) LibrarySkillVersion(ctx context.Context, name string, version int) (LibrarySkillVersion, error) {
+func (s *Store) LibrarySkillVersion(ctx context.Context, sc SkillScope, name string, version int) (LibrarySkillVersion, error) {
 	var v LibrarySkillVersion
 	err := s.pool.QueryRow(ctx, `SELECT name, version, content, sha256, source_commit, at, actor
-		FROM library_skill_versions WHERE name = $1 AND version = $2`, name, version).
+		FROM `+sc.versions()+` WHERE name = $1 AND version = $2`+sc.and(3), sc.args(name, version)...).
 		Scan(&v.Name, &v.Version, &v.Content, &v.SHA256, &v.Commit, &v.At, &v.Actor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LibrarySkillVersion{}, ErrSkillNotFound
@@ -189,35 +253,58 @@ func (s *Store) LibrarySkillVersion(ctx context.Context, name string, version in
 
 // nextVersion is one more than the highest version the name ever had, so a
 // re-created name continues its numbering.
-func nextVersion(ctx context.Context, tx pgx.Tx, name string) (int, error) {
+func nextVersion(ctx context.Context, tx pgx.Tx, sc SkillScope, name string) (int, error) {
 	var v int
-	err := tx.QueryRow(ctx, `SELECT COALESCE(max(version), 0) + 1 FROM library_skill_versions WHERE name = $1`, name).Scan(&v)
+	err := tx.QueryRow(ctx, `SELECT COALESCE(max(version), 0) + 1 FROM `+sc.versions()+` WHERE name = $1`+sc.and(2),
+		sc.args(name)...).Scan(&v)
 	return v, err
 }
 
-func addVersion(ctx context.Context, tx pgx.Tx, name string, version int, content, commit, actor string, at time.Time) error {
+func addVersion(ctx context.Context, tx pgx.Tx, sc SkillScope, name string, version int, content, commit, actor string, at time.Time) error {
 	sum := sha256.Sum256([]byte(content))
-	_, err := tx.Exec(ctx, `INSERT INTO library_skill_versions (name, version, content, sha256, source_commit, at, actor)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`, name, version, content, sum[:], commit, at, actor)
+	cols, val := "", ""
+	if sc.isTeam() {
+		cols, val = ", team_id", ", $8"
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO `+sc.versions()+` (name, version, content, sha256, source_commit, at, actor`+cols+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7`+val+`)`, sc.args(name, version, content, sum[:], commit, at, actor)...)
 	return err
 }
 
 // CreateLibrarySkill adds a skill, written or installed, and returns its
 // version: one more than the highest the name ever had. A taken name is
-// ErrSkillExists; a library of MaxLibrarySkills is ErrLibraryFull.
-func (s *Store) CreateLibrarySkill(ctx context.Context, n NewSkill) (int, error) {
+// ErrSkillExists; a library of MaxLibrarySkills is ErrLibraryFull (a team's,
+// ErrTeamLibraryFull, which matches it); a team that is gone is
+// ErrSkillNotFound.
+func (s *Store) CreateLibrarySkill(ctx context.Context, sc SkillScope, n NewSkill) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, libraryLockKey); err != nil {
+	if sc.isTeam() {
+		// The team's row is the lock: DeleteTeam takes it FOR UPDATE, which
+		// conflicts, so a create never lands in a team that is going.
+		var id int64
+		err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR NO KEY UPDATE`, sc.Team).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrSkillNotFound
+		}
+		if err != nil {
+			return 0, err
+		}
+	} else if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, libraryLockKey); err != nil {
 		return 0, err
 	}
 	var exists bool
 	var count int
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM library_skills WHERE name = $1), count(*) FROM library_skills`, n.Name).
+	countWhere := ""
+	if sc.isTeam() {
+		countWhere = " WHERE team_id = $2"
+	}
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+sc.skills()+` WHERE name = $1`+sc.and(2)+`),
+			(SELECT count(*) FROM `+sc.skills()+countWhere+`)`, sc.args(n.Name)...).
 		Scan(&exists, &count); err != nil {
 		return 0, err
 	}
@@ -225,9 +312,12 @@ func (s *Store) CreateLibrarySkill(ctx context.Context, n NewSkill) (int, error)
 		return 0, ErrSkillExists
 	}
 	if count >= MaxLibrarySkills {
+		if sc.isTeam() {
+			return 0, ErrTeamLibraryFull
+		}
 		return 0, ErrLibraryFull
 	}
-	version, err := nextVersion(ctx, tx, n.Name)
+	version, err := nextVersion(ctx, tx, sc, n.Name)
 	if err != nil {
 		return 0, err
 	}
@@ -236,15 +326,19 @@ func (s *Store) CreateLibrarySkill(ctx context.Context, n NewSkill) (int, error)
 	if n.Source != nil {
 		src, kind = *n.Source, &n.Source.Kind
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO library_skills (name, version, content, updated_at, updated_by, `+sourceColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-		n.Name, version, n.Content, n.At, n.Actor, kind, src.Instance, src.Repo, src.URL, src.Ref, src.Path, src.Commit); err != nil {
+	cols, val := "", ""
+	if sc.isTeam() {
+		cols, val = ", team_id", ", $13"
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO `+sc.skills()+` (name, version, content, updated_at, updated_by, `+sourceColumns+cols+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12`+val+`)`,
+		sc.args(n.Name, version, n.Content, n.At, n.Actor, kind, src.Instance, src.Repo, src.URL, src.Ref, src.Path, src.Commit)...); err != nil {
 		if isUniqueViolation(err) {
 			return 0, ErrSkillExists
 		}
 		return 0, err
 	}
-	if err := addVersion(ctx, tx, n.Name, version, n.Content, src.Commit, n.Actor, n.At); err != nil {
+	if err := addVersion(ctx, tx, sc, n.Name, version, n.Content, src.Commit, n.Actor, n.At); err != nil {
 		return 0, err
 	}
 	return version, tx.Commit(ctx)
@@ -252,9 +346,10 @@ func (s *Store) CreateLibrarySkill(ctx context.Context, n NewSkill) (int, error)
 
 // lockSkillForUpdate reads a skill's version and whether it is installed,
 // holding its row until the transaction ends.
-func lockSkillForUpdate(ctx context.Context, tx pgx.Tx, name string) (installed bool, err error) {
+func lockSkillForUpdate(ctx context.Context, tx pgx.Tx, sc SkillScope, name string) (installed bool, err error) {
 	var kind *string
-	err = tx.QueryRow(ctx, `SELECT source_kind FROM library_skills WHERE name = $1 FOR UPDATE`, name).Scan(&kind)
+	err = tx.QueryRow(ctx, `SELECT source_kind FROM `+sc.skills()+` WHERE name = $1`+sc.and(2)+` FOR UPDATE`,
+		sc.args(name)...).Scan(&kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrSkillNotFound
 	}
@@ -264,7 +359,7 @@ func lockSkillForUpdate(ctx context.Context, tx pgx.Tx, name string) (installed 
 // UpdateLibrarySkill saves content as the next version of a skill written in
 // the dashboard and returns it. expect is the version the caller read: an
 // older one is ErrStaleVersion. An installed skill is ErrSkillInstalled.
-func (s *Store) UpdateLibrarySkill(ctx context.Context, name, content, actor string, expect int, at time.Time) (int, error) {
+func (s *Store) UpdateLibrarySkill(ctx context.Context, sc SkillScope, name, content, actor string, expect int, at time.Time) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -273,7 +368,8 @@ func (s *Store) UpdateLibrarySkill(ctx context.Context, name, content, actor str
 
 	var kind *string
 	var current int
-	err = tx.QueryRow(ctx, `SELECT version, source_kind FROM library_skills WHERE name = $1 FOR UPDATE`, name).Scan(&current, &kind)
+	err = tx.QueryRow(ctx, `SELECT version, source_kind FROM `+sc.skills()+` WHERE name = $1`+sc.and(2)+` FOR UPDATE`,
+		sc.args(name)...).Scan(&current, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrSkillNotFound
 	}
@@ -286,15 +382,15 @@ func (s *Store) UpdateLibrarySkill(ctx context.Context, name, content, actor str
 	if current != expect {
 		return 0, ErrStaleVersion
 	}
-	version, err := nextVersion(ctx, tx, name)
+	version, err := nextVersion(ctx, tx, sc, name)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE library_skills SET version = $2, content = $3, updated_at = $4, updated_by = $5 WHERE name = $1`,
-		name, version, content, at, actor); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE `+sc.skills()+` SET version = $2, content = $3, updated_at = $4, updated_by = $5 WHERE name = $1`+sc.and(6),
+		sc.args(name, version, content, at, actor)...); err != nil {
 		return 0, err
 	}
-	if err := addVersion(ctx, tx, name, version, content, "", actor, at); err != nil {
+	if err := addVersion(ctx, tx, sc, name, version, content, "", actor, at); err != nil {
 		return 0, err
 	}
 	return version, tx.Commit(ctx)
@@ -304,32 +400,32 @@ func (s *Store) UpdateLibrarySkill(ctx context.Context, name, content, actor str
 // next version and records src, the source and commit it came from (a new
 // ref included). It returns the version. A missing skill is
 // ErrSkillNotFound; a skill written in the dashboard is refused.
-func (s *Store) UpdateInstalledSkill(ctx context.Context, name, content, actor string, src SkillSource, at time.Time) (int, error) {
+func (s *Store) UpdateInstalledSkill(ctx context.Context, sc SkillScope, name, content, actor string, src SkillSource, at time.Time) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
-	installed, err := lockSkillForUpdate(ctx, tx, name)
+	installed, err := lockSkillForUpdate(ctx, tx, sc, name)
 	if err != nil {
 		return 0, err
 	}
 	if !installed {
 		return 0, fmt.Errorf("store: skill %q was written in the dashboard, not installed", name)
 	}
-	version, err := nextVersion(ctx, tx, name)
+	version, err := nextVersion(ctx, tx, sc, name)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE library_skills SET version = $2, content = $3, updated_at = $4, updated_by = $5,
+	if _, err := tx.Exec(ctx, `UPDATE `+sc.skills()+` SET version = $2, content = $3, updated_at = $4, updated_by = $5,
 			source_kind = $6, source_instance = $7, source_repo = $8, source_url = $9, source_ref = $10,
 			source_path = $11, source_commit = $12
-		WHERE name = $1`,
-		name, version, content, at, actor, src.Kind, src.Instance, src.Repo, src.URL, src.Ref, src.Path, src.Commit); err != nil {
+		WHERE name = $1`+sc.and(13),
+		sc.args(name, version, content, at, actor, src.Kind, src.Instance, src.Repo, src.URL, src.Ref, src.Path, src.Commit)...); err != nil {
 		return 0, err
 	}
-	if err := addVersion(ctx, tx, name, version, content, src.Commit, actor, at); err != nil {
+	if err := addVersion(ctx, tx, sc, name, version, content, src.Commit, actor, at); err != nil {
 		return 0, err
 	}
 	return version, tx.Commit(ctx)
@@ -341,19 +437,24 @@ func (s *Store) UpdateInstalledSkill(ctx context.Context, name, content, actor s
 // knows) is not empty. The skill's row is locked first, and a save of a list
 // naming it locks the row too, so a delete and such a save cannot both
 // succeed. A missing skill is ErrSkillNotFound.
-func (s *Store) DeleteLibrarySkill(ctx context.Context, name string, configRepos []RepoRef) error {
+func (s *Store) DeleteLibrarySkill(ctx context.Context, sc SkillScope, name string, configRepos []RepoRef) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
-	if _, err := lockSkillForUpdate(ctx, tx, name); err != nil {
+	if _, err := lockSkillForUpdate(ctx, tx, sc, name); err != nil {
 		return err
+	}
+	// A repository's list names a team skill with the prefix.
+	listed := name
+	if sc.isTeam() {
+		listed = TeamSkillPrefix + name
 	}
 	inUse := &SkillInUseError{}
 	rows, err := tx.Query(ctx, `SELECT instance, project FROM dashboard_repos WHERE $1 = ANY (skills)
-		ORDER BY instance, lower(project)`, name)
+		ORDER BY instance, lower(project)`, listed)
 	if err != nil {
 		return err
 	}
@@ -370,13 +471,15 @@ func (s *Store) DeleteLibrarySkill(ctx context.Context, name string, configRepos
 		return err
 	}
 	inUse.Repos = append(inUse.Repos, configRepos...)
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM repo_defaults WHERE $1 = ANY (skills))`, name).Scan(&inUse.InDefaults); err != nil {
-		return err
+	if !sc.isTeam() { // the default list can't name a team skill
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM repo_defaults WHERE $1 = ANY (skills))`, name).Scan(&inUse.InDefaults); err != nil {
+			return err
+		}
 	}
 	if len(inUse.Repos) > 0 || inUse.InDefaults {
 		return inUse
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM library_skills WHERE name = $1`, name); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM `+sc.skills()+` WHERE name = $1`+sc.and(2), sc.args(name)...); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

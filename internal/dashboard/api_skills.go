@@ -20,7 +20,7 @@ import (
 
 func (d *Dashboard) skills(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
-	list, err := d.Store.LibrarySkills(ctx)
+	list, err := d.Store.LibrarySkills(ctx, store.GlobalLibrary)
 	if err != nil {
 		d.failed(w, r, "listing the skill library", err)
 		return
@@ -44,7 +44,7 @@ func (d *Dashboard) skill(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	sk, versions, err := d.Store.LibrarySkill(ctx, name)
+	sk, versions, err := d.Store.LibrarySkill(ctx, store.GlobalLibrary, name)
 	if errors.Is(err, store.ErrSkillNotFound) {
 		notFound(w)
 		return
@@ -73,7 +73,7 @@ func (d *Dashboard) skillVersion(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	v, err := d.Store.LibrarySkillVersion(r.Context(), name, n)
+	v, err := d.Store.LibrarySkillVersion(r.Context(), store.GlobalLibrary, name, n)
 	if errors.Is(err, store.ErrSkillNotFound) {
 		notFound(w)
 		return
@@ -297,7 +297,7 @@ func (d *Dashboard) createSkill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	version, err := d.Store.CreateLibrarySkill(ctx, store.NewSkill{Name: in.Name, Content: in.Content,
+	version, err := d.Store.CreateLibrarySkill(ctx, store.GlobalLibrary, store.NewSkill{Name: in.Name, Content: in.Content,
 		Actor: skillActor(se), At: d.now()})
 	if err != nil {
 		d.createFailed(w, err)
@@ -339,7 +339,7 @@ func (d *Dashboard) updateSkill(w http.ResponseWriter, r *http.Request) {
 	if d.refuseSkill(w, r, name, in.Content) {
 		return
 	}
-	version, err := d.Store.UpdateLibrarySkill(ctx, name, in.Content, skillActor(se), in.Version, d.now())
+	version, err := d.Store.UpdateLibrarySkill(ctx, store.GlobalLibrary, name, in.Content, skillActor(se), in.Version, d.now())
 	switch {
 	case errors.Is(err, store.ErrSkillNotFound):
 		notFound(w)
@@ -376,7 +376,7 @@ func (d *Dashboard) copySkill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msgBadSkillCopy)
 		return
 	}
-	src, _, err := d.Store.LibrarySkill(ctx, from)
+	src, _, err := d.Store.LibrarySkill(ctx, store.GlobalLibrary, from)
 	if errors.Is(err, store.ErrSkillNotFound) {
 		notFound(w)
 		return
@@ -389,7 +389,7 @@ func (d *Dashboard) copySkill(w http.ResponseWriter, r *http.Request) {
 	if d.refuseSkill(w, r, in.Name, content) {
 		return
 	}
-	version, err := d.Store.CreateLibrarySkill(ctx, store.NewSkill{Name: in.Name, Content: content,
+	version, err := d.Store.CreateLibrarySkill(ctx, store.GlobalLibrary, store.NewSkill{Name: in.Name, Content: content,
 		Actor: skillActor(se), At: d.now()})
 	if err != nil {
 		d.createFailed(w, err)
@@ -408,7 +408,7 @@ func (d *Dashboard) deleteSkill(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	err := d.Store.DeleteLibrarySkill(ctx, name, d.configReposNaming(name))
+	err := d.Store.DeleteLibrarySkill(ctx, store.GlobalLibrary, name, d.configReposNaming(name))
 	var inUse *store.SkillInUseError
 	switch {
 	case errors.As(err, &inUse):

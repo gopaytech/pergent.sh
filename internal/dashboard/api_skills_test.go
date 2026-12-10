@@ -24,7 +24,7 @@ func (e *env) installedSkill(name, content string) {
 	e.t.Helper()
 	src := &store.SkillSource{Kind: store.SourceKindInstance, Instance: "main", Repo: "acme/private-skills",
 		Ref: "main", Path: "skills/" + name + ".md", Commit: "abc123"}
-	if _, err := e.st.CreateLibrarySkill(ctx, store.NewSkill{Name: name, Content: content, Actor: "installer",
+	if _, err := e.st.CreateLibrarySkill(ctx, store.GlobalLibrary, store.NewSkill{Name: name, Content: content, Actor: "installer",
 		Source: src, At: e.clock.now()}); err != nil {
 		e.t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestSkillDetailActorOnlyForAdmins(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
 	e.skill("style", "First text.")
-	if _, err := e.st.UpdateLibrarySkill(ctx, "style", "Second text.", "editor", 1, e.clock.now().Add(time.Minute)); err != nil {
+	if _, err := e.st.UpdateLibrarySkill(ctx, store.GlobalLibrary, "style", "Second text.", "editor", 1, e.clock.now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	admin := e.userOnMain(true, "acme/widgets")
@@ -572,7 +572,7 @@ type skillWritten struct {
 // not in the library.
 func (e *env) storedSkill(name string) (sk store.LibrarySkill, found bool) {
 	e.t.Helper()
-	sk, _, err := e.st.LibrarySkill(ctx, name)
+	sk, _, err := e.st.LibrarySkill(ctx, store.GlobalLibrary, name)
 	if errors.Is(err, store.ErrSkillNotFound) {
 		return store.LibrarySkill{}, false
 	}
@@ -584,7 +584,7 @@ func (e *env) storedSkill(name string) (sk store.LibrarySkill, found bool) {
 
 func (e *env) libraryCount() int {
 	e.t.Helper()
-	list, err := e.st.LibrarySkills(ctx)
+	list, err := e.st.LibrarySkills(ctx, store.GlobalLibrary)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -907,7 +907,7 @@ func TestSaveRefusesHeldSecret(t *testing.T) {
 	}
 	// A copy of a skill that holds a secret now is refused too: a secret set
 	// after the skill was saved is held all the same.
-	if _, err := e.st.UpdateLibrarySkill(ctx, "style", "Now with "+labReviewToken+".", "seed", 1, e.clock.now()); err != nil {
+	if _, err := e.st.UpdateLibrarySkill(ctx, store.GlobalLibrary, "style", "Now with "+labReviewToken+".", "seed", 1, e.clock.now()); err != nil {
 		t.Fatal(err)
 	}
 	rec := e.sendJSON(admin, "POST", "/api/admin/skills/style/copy", map[string]any{"name": "style-copy"})
@@ -979,7 +979,7 @@ func TestUpdateStale409(t *testing.T) {
 	e := newEnv(t, nil)
 	e.skill("style", "First.")
 	admin := e.userOnMain(true, "acme/widgets")
-	if _, err := e.st.UpdateLibrarySkill(ctx, "style", "Second, by someone else.", "bob", 1, e.clock.now()); err != nil {
+	if _, err := e.st.UpdateLibrarySkill(ctx, store.GlobalLibrary, "style", "Second, by someone else.", "bob", 1, e.clock.now()); err != nil {
 		t.Fatal(err)
 	}
 	gen := e.d.inputs.generation()
@@ -1093,7 +1093,7 @@ func TestDeleteSkill(t *testing.T) {
 		t.Error("style is still in the library")
 	}
 	// The history outlives the skill.
-	if _, err := e.st.LibrarySkillVersion(ctx, "style", 1); err != nil {
+	if _, err := e.st.LibrarySkillVersion(ctx, store.GlobalLibrary, "style", 1); err != nil {
 		t.Errorf("version 1 of a deleted skill: %v", err)
 	}
 	wantCode(t, e.send(admin, "DELETE", "/api/admin/skills/style", ""), "DELETE again", http.StatusNotFound)

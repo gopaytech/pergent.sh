@@ -312,7 +312,7 @@ func (d *Dashboard) overview(w http.ResponseWriter, r *http.Request) {
 // count, as a fresh install builds the library first. The repository item
 // looks at every repository switched on, not only those the admin sees.
 func (d *Dashboard) setup(ctx context.Context) (*SetupView, error) {
-	library, err := d.Store.LibrarySkills(ctx)
+	library, err := d.Store.LibrarySkills(ctx, store.GlobalLibrary)
 	if err != nil {
 		return nil, err
 	}

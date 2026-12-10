@@ -60,7 +60,7 @@ func recordVersions(t *testing.T, env *testEnv, id string, versions map[string]i
 func editSkill(t *testing.T, env *testEnv, name string, expect int) {
 	t.Helper()
 	content := "---\nname: " + name + "\n---\nEdited text of " + name + ".\n"
-	if _, err := env.Store.UpdateLibrarySkill(env.ctx, name, content, "test", expect, time.Now()); err != nil {
+	if _, err := env.Store.UpdateLibrarySkill(env.ctx, store.GlobalLibrary, name, content, "test", expect, time.Now()); err != nil {
 		t.Fatalf("UpdateLibrarySkill(%s): %v", name, err)
 	}
 }
