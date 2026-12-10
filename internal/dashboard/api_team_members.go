@@ -20,12 +20,15 @@ const (
 	msgBadMemberChange = `the body must be {"role": "viewer" or "maintainer"}`
 )
 
-// The errors a changeMembers apply returns. The handlers answer them as 409,
-// 409 and 404 (membersAnswer).
+// The errors changeMembers and its apply return. The handlers answer them
+// as 409, 409, 404 and 403 (membersAnswer).
 var (
 	errNeedsMaintainer = errors.New(msgNeedsMaintainer)
 	errMemberThere     = errors.New(msgMemberThere)
 	errNotMember       = errors.New("the account is not on the team")
+	// errNotMaintainer is a non-admin who is no longer a maintainer of the
+	// team when the change is made: teamFor checked it before the row lock.
+	errNotMaintainer = errors.New(msgTeamWrite)
 	// errTeamGone is a team removed after teamFor read it: 404 too.
 	errTeamGone = errors.New("the team isn't there")
 )
@@ -51,13 +54,20 @@ func accountPathID(r *http.Request) (int64, bool) {
 
 // changeMembers changes the members of team teamID with apply, in one
 // UpdateTeam, so two changes at the same time never undo each other. A
-// non-admin may not leave the team with no maintainer (errNeedsMaintainer);
-// an admin may. When apply or that check fails nothing is stored and its
-// error comes back; a team removed meanwhile is errTeamGone. A change is
-// audited as team_updated, with the teamChanges detail.
+// non-admin must still be a maintainer of the team as it is stored now
+// (errNotMaintainer), and may not leave the team with no maintainer
+// (errNeedsMaintainer); an admin may do both. When a check or apply fails
+// nothing is stored and its error comes back; a team removed meanwhile is
+// errTeamGone. A change is audited as team_updated, with the teamChanges
+// detail.
 func (d *Dashboard) changeMembers(ctx context.Context, se Session, teamID int64, apply func(*store.Team) error) (store.Team, error) {
 	var before, after store.Team
 	found, err := d.Store.UpdateTeam(ctx, teamID, func(t *store.Team) error {
+		// teamFor read the role before the row lock: another request may
+		// have demoted or removed the session since.
+		if !se.Admin && roleByAccount(t.Members)[se.AccountID] != store.RoleMaintainer {
+			return errNotMaintainer
+		}
 		before = *t
 		before.Members, before.Repos = slices.Clone(t.Members), slices.Clone(t.Repos)
 		if err := apply(t); err != nil {
@@ -100,6 +110,8 @@ func (d *Dashboard) membersAnswer(w http.ResponseWriter, r *http.Request, status
 		writeError(w, http.StatusConflict, msgMemberThere)
 	case errors.Is(err, errNotMember), errors.Is(err, errTeamGone):
 		notFound(w)
+	case errors.Is(err, errNotMaintainer):
+		writeError(w, http.StatusForbidden, msgTeamWrite)
 	case errors.Is(err, store.ErrUnknownAccount):
 		// The account was removed since it was read.
 		writeError(w, http.StatusBadRequest, msgMembers)
@@ -136,7 +148,9 @@ func (d *Dashboard) writeMembers(w http.ResponseWriter, r *http.Request, status 
 // email with no account is invited: by an admin as POST /api/admin/users
 // does (Added set), by a maintainer only when the live sign-in allowlist
 // lets the email in already (Added not set), else 403. Every 400 and the 403
-// come before anything is written. An invite is audited as user_added.
+// come before anything is written. An invite that makes the account is
+// audited as user_added. The route only changes team membership: it never
+// sets Added on an account that exists (Users > Add user does that).
 func (d *Dashboard) addTeamMember(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
 	t, _, ok := d.teamFor(w, r, RoleMaintainer)
@@ -167,6 +181,11 @@ func (d *Dashboard) addTeamMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found {
+		// made is false when another invite or a sign-in made the account
+		// meanwhile: this request did not add it, so it does not audit it.
+		// An admin's AddSSOAccount sets Added on the row in any case, so it
+		// always counts.
+		made := true
 		if se.Admin {
 			acc, err = d.Store.AddSSOAccount(ctx, email, d.now())
 		} else {
@@ -180,7 +199,7 @@ func (d *Dashboard) addTeamMember(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusForbidden, msgMayNotSignIn)
 				return
 			}
-			acc, err = d.Store.InviteSSOAccount(ctx, email, d.now())
+			acc, made, err = d.Store.InviteSSOAccount(ctx, email, d.now())
 		}
 		if errors.Is(err, store.ErrExists) {
 			// Another address that reads the same once lower-cased.
@@ -192,8 +211,13 @@ func (d *Dashboard) addTeamMember(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, msgWriteFailed)
 			return
 		}
-		d.Log.Info("dashboard: user added", "team", t.ID, "by", se.Username)
-		d.audit(ctx, se, "user_added", "", "", acc.Username)
+		// The account stays when the team change below fails (404, 409):
+		// that is harmless, as the email is on the allowlist or was added
+		// by an admin.
+		if made {
+			d.Log.Info("dashboard: user added", "team", t.ID, "by", se.Username)
+			d.audit(ctx, se, "user_added", "", "", acc.Username)
+		}
 	}
 	after, err := d.changeMembers(ctx, se, t.ID, func(tm *store.Team) error {
 		if slices.ContainsFunc(tm.Members, func(m store.TeamMember) bool { return m.AccountID == acc.ID }) {
@@ -207,8 +231,9 @@ func (d *Dashboard) addTeamMember(w http.ResponseWriter, r *http.Request) {
 
 // --- PUT /api/teams/{id}/members/{accountId} ---
 
-// setTeamMemberRole sets a member's role on the team: JSON {"role"} ("" is
-// viewer). An account not on the team is 404.
+// setTeamMemberRole sets a member's role on the team: JSON {"role"}, which
+// must be "viewer" or "maintainer" (no role or "" is 400, so a body sent by
+// mistake never demotes anyone). An account not on the team is 404.
 func (d *Dashboard) setTeamMemberRole(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
 	t, _, ok := d.teamFor(w, r, RoleMaintainer)
@@ -228,7 +253,7 @@ func (d *Dashboard) setTeamMemberRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	role, ok := memberRole(in.Role)
-	if !ok {
+	if !ok || in.Role == "" {
 		writeError(w, http.StatusBadRequest, msgBadMemberRole)
 		return
 	}

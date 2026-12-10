@@ -1,8 +1,10 @@
 package dashboard
 
 import (
+	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"testing"
@@ -17,6 +19,15 @@ func newMembersEnv(t *testing.T) *teamsEnv {
 	t.Helper()
 	return newTeamsEnvWith(t, func(c *config.Config) {
 		c.Dashboard.SignIn = config.SignIn{Mode: config.SignInOIDC, AllowedDomains: []string{"example.com"}}
+	})
+}
+
+// newEmptyAllowlistEnv is a teams env with a sign-in mode set but both
+// allowlists empty: no email passes them.
+func newEmptyAllowlistEnv(t *testing.T) *teamsEnv {
+	t.Helper()
+	return newTeamsEnvWith(t, func(c *config.Config) {
+		c.Dashboard.SignIn = config.SignIn{Mode: config.SignInOIDC}
 	})
 }
 
@@ -156,7 +167,8 @@ func TestTeamMemberInviteByMaintainer(t *testing.T) {
 }
 
 // A maintainer may not invite an email the allowlist does not let in, nor
-// any email while no sign-in is set up: 403, and nothing is written.
+// any email while no sign-in is set up or both allowlists are empty: 403,
+// and nothing is written.
 func TestTeamMemberInviteRefused(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -165,6 +177,7 @@ func TestTeamMemberInviteRefused(t *testing.T) {
 	}{
 		"not on the allowlist": {newMembersEnv, "eve@outside.test"},
 		"no sign-in mode":      {newTeamsEnv, "new@example.com"},
+		"empty allowlists":     {newEmptyAllowlistEnv, "new@example.com"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -206,12 +219,61 @@ func TestTeamMemberInviteByAdmin(t *testing.T) {
 	}
 }
 
+// An admin adds an SSO account that exists: it goes on the team, and its
+// Added mark stays false (only Users > Add user sets it on an account that
+// exists). A second add is 409, and no user_added is written.
+func TestTeamMemberAdminAddsExisting(t *testing.T) {
+	t.Parallel()
+	te := newMembersEnv(t)
+	bob := te.sso("bob@example.com")
+	url := teamURL(te.payments, "/members")
+	got := decode[[]TeamMemberView](t, te.sendJSON(te.admin, "POST", url, map[string]any{"email": "bob@example.com"}), "POST bob", http.StatusCreated)
+	if m, ok := memberOf(got, "bob@example.com"); !ok || m.AccountID != bob || m.Role != store.RoleViewer {
+		t.Errorf("members = %+v", got)
+	}
+	a, found, err := te.st.SSOAccountByEmail(ctx, "bob@example.com")
+	if err != nil || !found || a.Added {
+		t.Errorf("account = %+v, %v, %v; want Added still false", a, found, err)
+	}
+	rec := te.sendJSON(te.admin, "POST", url, map[string]any{"email": "bob@example.com", "role": store.RoleMaintainer})
+	if rec.Code != http.StatusConflict || errorOf(t, rec) != "this person is on the team already" {
+		t.Errorf("second add = %d %s", rec.Code, rec.Body)
+	}
+	if got := te.storedRoles(te.payments)[bob]; got != store.RoleViewer {
+		t.Errorf("bob's role = %q; want viewer", got)
+	}
+	if got := auditDetails(te.env, "user_added"); len(got) != 0 {
+		t.Errorf("user_added = %q", got)
+	}
+}
+
+// An admin invites an email the allowlist lets in and that has no account:
+// the account is made with Added set, as for any admin invite.
+func TestTeamMemberAdminInvitesAllowlisted(t *testing.T) {
+	t.Parallel()
+	te := newMembersEnv(t)
+	got := decode[[]TeamMemberView](t, te.sendJSON(te.admin, "POST", teamURL(te.payments, "/members"),
+		map[string]any{"email": "new@example.com"}), "POST new", http.StatusCreated)
+	a, found, err := te.st.SSOAccountByEmail(ctx, "new@example.com")
+	if err != nil || !found || !a.Added || a.LastSignInAt != nil {
+		t.Fatalf("account = %+v, %v, %v; want one with Added, never signed in", a, found, err)
+	}
+	if m, ok := memberOf(got, "new@example.com"); !ok || m.AccountID != a.ID || m.Role != store.RoleViewer {
+		t.Errorf("members = %+v", got)
+	}
+	if got := auditDetails(te.env, "user_added"); !slices.Equal(got, []string{"new@example.com"}) {
+		t.Errorf("user_added = %q", got)
+	}
+}
+
 // A body that is not an address, a role that is not one, or a field that is
-// not known is 400, and nothing is written.
+// not known is 400, and nothing is written. On PUT the role is required: no
+// role or an empty one is 400, for an admin too, and demotes no one.
 func TestTeamMemberBadBody(t *testing.T) {
 	t.Parallel()
 	te := newMembersEnv(t)
 	url, audited := teamURL(te.payments, "/members"), len(te.auditEntries())
+	before := te.storedRoles(te.payments)
 	for _, c := range []struct {
 		name string
 		body any
@@ -226,10 +288,23 @@ func TestTeamMemberBadBody(t *testing.T) {
 			t.Errorf("%s = %d %s; want 400 %q", c.name, rec.Code, rec.Body, c.want)
 		}
 	}
-	viewer := te.accountID("viewer@example.com")
-	rec := te.sendJSON(te.maintainer, "PUT", memberURL(te.payments, viewer), map[string]any{"role": "owner"})
-	if rec.Code != http.StatusBadRequest || errorOf(t, rec) != msgBadMemberRole {
-		t.Errorf("PUT bad role = %d %s", rec.Code, rec.Body)
+	me := te.accountID("maintainer@example.com")
+	for _, c := range []struct {
+		name   string
+		cookie *http.Cookie
+		body   any
+	}{
+		{"bad role", te.maintainer, map[string]any{"role": "owner"}},
+		{"no role", te.admin, map[string]any{}},
+		{"empty role", te.admin, map[string]any{"role": ""}},
+	} {
+		rec := te.sendJSON(c.cookie, "PUT", memberURL(te.payments, me), c.body)
+		if rec.Code != http.StatusBadRequest || errorOf(t, rec) != msgBadMemberRole {
+			t.Errorf("PUT %s = %d %s", c.name, rec.Code, rec.Body)
+		}
+	}
+	if got := te.storedRoles(te.payments); !maps.Equal(got, before) {
+		t.Errorf("members = %v; want %v", got, before)
 	}
 	if _, found, _ := te.st.SSOAccountByEmail(ctx, "new@example.com"); found {
 		t.Error("an account was made")
@@ -339,5 +414,38 @@ func TestTeamMaintainerLeaves(t *testing.T) {
 				wantWaiting(t, rec, "GET after leaving")
 			}
 		})
+	}
+}
+
+// A maintainer demoted after teamFor read their role, but before the change
+// is made, gets 403 and changes nothing: changeMembers checks the role
+// again on the stored team, under its row lock. The test calls
+// changeMembers directly with the viewer's session: it stands for a
+// maintainer whom another request demoted after teamFor read the role.
+func TestTeamMemberAuthorityUnderLock(t *testing.T) {
+	t.Parallel()
+	te := newMembersEnv(t)
+	viewer := te.accountID("viewer@example.com")
+	before := te.storedRoles(te.payments)
+	applied := false
+	_, err := te.d.changeMembers(ctx, Session{AccountID: viewer, Kind: store.AccountSSO, Username: "viewer@example.com"}, te.payments,
+		func(tm *store.Team) error {
+			applied = true
+			tm.Members = nil
+			return nil
+		})
+	if !errors.Is(err, errNotMaintainer) || applied {
+		t.Fatalf("changeMembers = %v, applied %v; want errNotMaintainer, not applied", err, applied)
+	}
+	rec := httptest.NewRecorder()
+	te.d.membersAnswer(rec, httptest.NewRequest("PUT", "/", nil), http.StatusOK, te.payments, store.Team{}, err)
+	if rec.Code != http.StatusForbidden || errorOf(t, rec) != msgTeamWrite {
+		t.Errorf("answer = %d %s; want 403 %q", rec.Code, rec.Body, msgTeamWrite)
+	}
+	if got := te.storedRoles(te.payments); !maps.Equal(got, before) {
+		t.Errorf("members = %v; want %v", got, before)
+	}
+	if got := auditDetails(te.env, "team_updated"); len(got) != 0 {
+		t.Errorf("team_updated = %q", got)
 	}
 }

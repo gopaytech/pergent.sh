@@ -755,30 +755,42 @@ func TestSSOFirstSignInsRace(t *testing.T) {
 	}
 }
 
+// [CI] A maintainer's invite makes a plain SSO user that is not Added and
+// has never signed in, and says it made it. An invite of an email that has
+// an account already returns that row unchanged (an admin's Added stays)
+// and says it made nothing. An email that is not an address is an error.
 func TestInviteSSOAccount(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
-	a, err := s.InviteSSOAccount(ctx, "Carol@Example.com", t0)
+	a, made, err := s.InviteSSOAccount(ctx, "Carol@Example.com", t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Kind != AccountSSO || a.Email != "carol@example.com" || a.Added || a.LastSignInAt != nil || a.Role != RoleUser {
-		t.Fatalf("invited = %+v; want a plain SSO user, not Added, never signed in", a)
+	if !made || a.Kind != AccountSSO || a.Email != "carol@example.com" || a.Added || a.LastSignInAt != nil || a.Role != RoleUser {
+		t.Fatalf("invited = %+v, made %v; want a plain SSO user, not Added, never signed in, made", a, made)
 	}
-	again, err := s.InviteSSOAccount(ctx, "carol@example.com", t0.Add(time.Hour))
-	if err != nil || again.ID != a.ID || again.Added {
-		t.Fatalf("invite again = %+v, %v; want the same row, Added false", again, err)
+	again, made, err := s.InviteSSOAccount(ctx, "carol@example.com", t0.Add(time.Hour))
+	if err != nil || made || again.ID != a.ID || again.Added {
+		t.Fatalf("invite again = %+v, made %v, %v; want the same row, Added false, not made", again, made, err)
 	}
 	// An admin's invitation keeps its Added flag.
 	adm, err := s.AddSSOAccount(ctx, "dave@example.com", t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept, err := s.InviteSSOAccount(ctx, "dave@example.com", t0.Add(time.Hour))
-	if err != nil || kept.ID != adm.ID || !kept.Added {
-		t.Fatalf("invite of an added email = %+v, %v; want the same row, Added true", kept, err)
+	kept, made, err := s.InviteSSOAccount(ctx, "dave@example.com", t0.Add(time.Hour))
+	if err != nil || made || kept.ID != adm.ID || !kept.Added {
+		t.Fatalf("invite of an added email = %+v, made %v, %v; want the same row, Added true, not made", kept, made, err)
 	}
-	if _, err := s.InviteSSOAccount(ctx, "not-an-email", t0); err == nil {
+	// An account made by a sign-in is not made again either.
+	signed, err := s.SignInSSOAccount(ctx, "erin@example.com", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, made, err := s.InviteSSOAccount(ctx, "erin@example.com", t0.Add(time.Hour)); err != nil || made || got.ID != signed.ID {
+		t.Fatalf("invite of a signed-in email = %+v, made %v, %v; want the same row, not made", got, made, err)
+	}
+	if _, _, err := s.InviteSSOAccount(ctx, "not-an-email", t0); err == nil {
 		t.Fatal("InviteSSOAccount(not-an-email) = nil; want an error")
 	}
 }

@@ -3831,14 +3831,16 @@ paths:
         Maintainers of the team and admins. 403 for a viewer of the team or a
         maintainer of another team, 404 for anyone else. The email is
         lower-cased with ASCII rules. An SSO account with this email is put
-        on the team; 409 when it is on it already. An email with no account
+        on the team; 409 when it is on it already. Its added mark does not
+        change, for an admin too: `POST /api/admin/users` marks an existing
+        account added. An email with no account
         is invited. An admin's invite is marked added, as `POST
         /api/admin/users` does, so it signs in whatever the allowlist says. A
         maintainer's invite is not: the sign-in allowlist must let the email
         in already, else 403 `this email may not sign in: ask an admin` and
         nothing is made. With no sign-in set up, a maintainer adds existing
-        accounts only. Audited as `team_updated`, and an invite as
-        `user_added` too. Answers the team's members, emails included.
+        accounts only. Audited as `team_updated`, and an invite that makes
+        the account as `user_added` too. Answers the team's members, emails included.
       x-pergent-access: session
       security:
         - sessionCookie: []
@@ -3870,7 +3872,8 @@ paths:
       tags: [Organization]
       summary: Change a team member's role
       description: |
-        As adding one. 404 when the account is not on the team. A change by a
+        As adding one. The role is required: no role or an empty one is
+        400. 404 when the account is not on the team. A change by a
         maintainer that leaves the team with no maintainer is 409 `the team
         needs a maintainer`; an admin has no such limit. Audited as
         `team_updated`. Answers the team's members, emails included.
@@ -6787,8 +6790,8 @@ components:
       properties:
         role:
           type: string
-          enum: [viewer, maintainer, '']
-          description: Empty is `viewer`.
+          enum: [viewer, maintainer]
+          description: Required. A missing or empty role is 400.
     SetAccountRoleRequest:
       type: object
       required: [role]
