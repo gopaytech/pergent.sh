@@ -454,7 +454,7 @@ func (e *Engine) scanInput(ctx context.Context, instance, project string) ([]byt
 	for _, s := range list {
 		names = append(names, s.Name)
 	}
-	resolved, err := e.Store.ResolveLibrary(ctx, names)
+	resolved, err := e.Store.ResolveLibrary(ctx, &store.RepoRef{Instance: instance, Project: project}, names)
 	if err != nil {
 		return nil, err
 	}

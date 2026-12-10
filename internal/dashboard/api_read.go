@@ -1685,7 +1685,7 @@ func (d *Dashboard) resolveInputs(ctx context.Context, repo settings.Effective, 
 	// default list, then its folders, as the engine resolves them. A name
 	// that can't be had is shown with its problem, as a review would fail
 	// on it, never dropped and never replaced by other skills.
-	resolved, err := d.Store.ResolveLibrary(ctx, repo.Skills)
+	resolved, err := d.Store.ResolveLibrary(ctx, &store.RepoRef{Instance: repo.Instance, Project: repo.Project}, repo.Skills)
 	if err != nil {
 		return InputsView{}, err
 	}

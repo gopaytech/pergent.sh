@@ -461,15 +461,15 @@ func TestResolveLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := s.ResolveLibrary(ctx, nil)
+	got, err := s.ResolveLibrary(ctx, nil, nil)
 	if err != nil || len(got.Missing) != 0 || len(got.Skills) != 1 || got.Skills["b"].Content != "bravo!!" || got.Skills["b"].Version != 2 {
 		t.Fatalf("ResolveLibrary(nil) = %+v, %v; want the defaults {b}", got, err)
 	}
-	got, err = s.ResolveLibrary(ctx, []string{"a", "gone"})
+	got, err = s.ResolveLibrary(ctx, nil, []string{"a", "gone"})
 	if err != nil || len(got.Skills) != 1 || got.Skills["a"].Content != "alpha" || !slices.Equal(got.Missing, []string{"gone"}) {
 		t.Fatalf("ResolveLibrary(a, gone) = %+v, %v", got, err)
 	}
-	got, err = s.ResolveLibrary(ctx, []string{"gone", "a", "also-gone", "gone"})
+	got, err = s.ResolveLibrary(ctx, nil, []string{"gone", "a", "also-gone", "gone"})
 	if err != nil || !slices.Equal(got.Missing, []string{"gone", "also-gone"}) {
 		t.Errorf("Missing = %v, %v; want each missing name once, in order", got.Missing, err)
 	}
@@ -478,7 +478,7 @@ func TestResolveLibrary(t *testing.T) {
 	if err := s.PutRepoDefaults(ctx, RepoDefaults{}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.ResolveLibrary(ctx, nil); err != nil || len(got.Skills) != 0 || len(got.Missing) != 0 {
+	if got, err := s.ResolveLibrary(ctx, nil, nil); err != nil || len(got.Skills) != 0 || len(got.Missing) != 0 {
 		t.Errorf("ResolveLibrary(nil) without defaults = %+v, %v", got, err)
 	}
 }
@@ -489,17 +489,17 @@ func TestLibrarySize(t *testing.T) {
 	newSkill(t, s, "a", "12345")
 	newSkill(t, s, "b", "héllo") // 6 bytes
 	newSkill(t, s, "c", "xxxxxxxxxx")
-	n, err := s.LibrarySize(ctx, []string{"a", "b", "gone"})
+	n, err := s.LibrarySize(ctx, nil, []string{"a", "b", "gone"})
 	if err != nil || n != 11 {
 		t.Errorf("LibrarySize(a, b, gone) = %d, %v; want 11", n, err)
 	}
-	if n, err := s.LibrarySize(ctx, []string{}); err != nil || n != 0 {
+	if n, err := s.LibrarySize(ctx, nil, []string{}); err != nil || n != 0 {
 		t.Errorf("LibrarySize(none) = %d, %v; want 0", n, err)
 	}
 	if err := s.PutRepoDefaults(ctx, RepoDefaults{Skills: []string{"c"}}); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.LibrarySize(ctx, nil); err != nil || n != 10 {
+	if n, err := s.LibrarySize(ctx, nil, nil); err != nil || n != 10 {
 		t.Errorf("LibrarySize(nil) = %d, %v; want the defaults' 10", n, err)
 	}
 }

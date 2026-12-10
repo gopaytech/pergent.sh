@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -63,11 +64,14 @@ func TestTeamSkillsAreScoped(t *testing.T) {
 	if err := s.DeleteLibrarySkill(ctx, TeamLibrary(b), "lint", nil); !errors.Is(err, ErrSkillNotFound) {
 		t.Errorf("team B deleting lint = %v; want ErrSkillNotFound", err)
 	}
-	// B's "sec" went, so version 1 of "sec" is A's alone.
+	// B's "sec" went but its versions stay: each team reads its own version 1.
 	newTeamSkill(t, s, b, "sec", "bravo again")
 	v, err := s.LibrarySkillVersion(ctx, TeamLibrary(a), "sec", 1)
 	if err != nil || v.Content != "alpha sec" {
 		t.Errorf("team A sec v1 = %+v, %v; want A's text", v, err)
+	}
+	if v, err := s.LibrarySkillVersion(ctx, TeamLibrary(b), "sec", 1); err != nil || v.Content != "bravo sec" {
+		t.Errorf("team B sec v1 = %+v, %v; want B's text", v, err)
 	}
 	if _, err := s.LibrarySkillVersion(ctx, GlobalLibrary, "sec", 1); !errors.Is(err, ErrSkillNotFound) {
 		t.Errorf("global sec v1 = %v; want ErrSkillNotFound", err)
@@ -163,5 +167,201 @@ func TestPreviousReleaseSeesNoTeamRows(t *testing.T) {
 		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%s rows = %d, %v; want 0 (the previous release reads them with no filter)", table, n, err)
 		}
+	}
+}
+
+// ownedRepo stores a dashboard repository on instance main and gives team
+// its owner tick at the repository level.
+func ownedRepo(t *testing.T, s *Store, team int64, project string, skills ...string) {
+	t.Helper()
+	if err := s.UpsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: project, Skills: skills}); err != nil {
+		t.Fatalf("UpsertDashboardRepo(%s): %v", project, err)
+	}
+	if team == 0 {
+		return
+	}
+	if err := setOwner(t, s, team, TeamRepo{Instance: "main", Project: project, Owner: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveTeamSkills(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a := newTeam(t, s, "Alpha")
+	ownedRepo(t, s, a, "acme/a")
+	newSkill(t, s, "lint", "global lint")
+	newTeamSkill(t, s, a, "sec", "alpha sec")
+	if _, err := s.UpdateLibrarySkill(ctx, TeamLibrary(a), "sec", "alpha sec 2", "bob", 1, t0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ResolveLibrary(ctx, &RepoRef{Instance: "main", Project: "acme/a"}, []string{"lint", "team:sec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := got.Skills["lint"]; k.Version != 1 || k.Content != "global lint" {
+		t.Errorf("lint = %+v; want the global v1", k)
+	}
+	if k := got.Skills["team:sec"]; k.Version != 2 || k.Content != "alpha sec 2" || k.Name != "sec" {
+		t.Errorf("team:sec = %+v; want A's sec v2", k)
+	}
+	if got.Owner != a || got.Missing != nil || got.Problem() != "" {
+		t.Errorf("owner %d, missing %v, problem %q; want %d, none, none", got.Owner, got.Missing, got.Problem(), a)
+	}
+	// No team: entry: the owner is not read.
+	if got, err := s.ResolveLibrary(ctx, &RepoRef{Instance: "main", Project: "acme/a"}, []string{"lint"}); err != nil || got.Owner != 0 {
+		t.Errorf("ResolveLibrary(lint) = %+v, %v; want owner 0", got, err)
+	}
+}
+
+func TestResolveTeamSkillInstanceOwner(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a := newTeam(t, s, "Alpha")
+	if err := setOwner(t, s, a, TeamRepo{Instance: "main", Owner: true}); err != nil {
+		t.Fatal(err)
+	}
+	newTeamSkill(t, s, a, "sec", "alpha sec")
+	got, err := s.ResolveLibrary(ctx, &RepoRef{Instance: "main", Project: "acme/a"}, []string{"team:sec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, ok := got.Skills["team:sec"]; !ok || k.Content != "alpha sec" || got.Owner != a || got.Problem() != "" {
+		t.Errorf("ResolveLibrary(team:sec) = %+v; want A's sec through the instance entry", got)
+	}
+}
+
+func TestResolveTeamSkillNoFallback(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a, b := newTeam(t, s, "Alpha"), newTeam(t, s, "Bravo")
+	newSkill(t, s, "sec", "global sec")
+	newTeamSkill(t, s, a, "sec", "alpha sec")
+
+	got, err := s.ResolveLibrary(ctx, &RepoRef{Instance: "main", Project: "acme/none"}, []string{"team:sec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Skills) != 0 || !slices.Equal(got.Missing, []string{"team:sec"}) ||
+		got.Problem() != `skill "team:sec" needs an owner team: this repository has none` {
+		t.Errorf("no owner: %+v, problem %q; want team:sec missing for want of an owner", got, got.Problem())
+	}
+	if got, err := s.ResolveLibrary(ctx, nil, []string{"team:sec"}); err != nil || len(got.Skills) != 0 ||
+		got.Problem() != `skill "team:sec" needs an owner team: this repository has none` {
+		t.Errorf("nil repo: %+v, %v; want team:sec missing", got, err)
+	}
+
+	ownedRepo(t, s, b, "acme/b")
+	got, err = s.ResolveLibrary(ctx, &RepoRef{Instance: "main", Project: "acme/b"}, []string{"team:sec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Skills) != 0 || got.Owner != b || !slices.Equal(got.Missing, []string{"team:sec"}) ||
+		got.Problem() != `skill "team:sec" is not in the owner team's skills` {
+		t.Errorf("owner B without sec: %+v, problem %q; want team:sec missing, never A's or the global", got, got.Problem())
+	}
+}
+
+func TestResolveCollision(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a := newTeam(t, s, "Alpha")
+	ownedRepo(t, s, a, "acme/a")
+	newSkill(t, s, "lint", "global lint")
+	newTeamSkill(t, s, a, "lint", "alpha lint")
+	got, err := s.ResolveLibrary(ctx, &RepoRef{Instance: "main", Project: "acme/a"}, []string{"lint", "team:lint"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Skills) != 2 || got.Problem() != CollisionMessage("lint") {
+		t.Errorf("ResolveLibrary(lint, team:lint) = %+v, problem %q; want %q", got, got.Problem(), CollisionMessage("lint"))
+	}
+}
+
+func TestSaveTeamEntries(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a, b := newTeam(t, s, "Alpha"), newTeam(t, s, "Bravo")
+	newTeamSkill(t, s, a, "sec", "alpha sec")
+	ownedRepo(t, s, a, "acme/a")
+	ownedRepo(t, s, 0, "acme/none")
+	set := func(project string, skills ...string) error {
+		_, err := s.UpdateDashboardRepo(ctx, "main", project, func(r *DashboardRepo) { r.Skills = skills })
+		return err
+	}
+	if err := set("acme/a", "team:sec"); err != nil {
+		t.Fatalf("saving team:sec on A's repository = %v", err)
+	}
+	if r, _, err := s.DashboardRepo(ctx, "main", "acme/a"); err != nil || !slices.Equal(r.Skills, []string{"team:sec"}) {
+		t.Errorf("A's repository skills = %v, %v; want [team:sec]", r.Skills, err)
+	}
+	var missing *MissingSkillError
+	if err := set("acme/none", "team:sec"); !errors.As(err, &missing) || *missing != (MissingSkillError{Name: "team:sec", NoOwner: true}) ||
+		!errors.Is(err, ErrSkillNotFound) {
+		t.Errorf("saving team:sec with no owner = %#v; want a MissingSkillError with NoOwner", err)
+	}
+
+	// B owns a repository naming team:sec (saved before B lost its own sec):
+	// it resolves against B, so it does not hold A's sec.
+	newTeamSkill(t, s, b, "sec", "bravo sec")
+	ownedRepo(t, s, b, "acme/b")
+	if err := set("acme/b", "team:sec"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteLibrarySkill(ctx, TeamLibrary(b), "sec", nil); err == nil {
+		t.Fatal("deleting B's sec while B's repository names it = nil; want in use")
+	}
+	if err := set("acme/b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteLibrarySkill(ctx, TeamLibrary(b), "sec", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE dashboard_repos SET skills = '{team:sec}' WHERE project = 'acme/b'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := set("acme/b", "team:sec"); !errors.As(err, &missing) || *missing != (MissingSkillError{Name: "team:sec"}) {
+		t.Errorf("saving team:sec on B's repository without B's sec = %#v; want a MissingSkillError", err)
+	}
+
+	want := []RepoRef{{Instance: "main", Project: "acme/a"}}
+	for _, name := range []string{"sec", ""} {
+		if got, err := s.TeamSkillUsers(ctx, a, name); err != nil || !slices.Equal(got, want) {
+			t.Errorf("TeamSkillUsers(A, %q) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	if got, err := s.TeamSkillUsers(ctx, a, "other"); err != nil || len(got) != 0 {
+		t.Errorf("TeamSkillUsers(A, other) = %v, %v; want none", got, err)
+	}
+	var inUse *SkillInUseError
+	if err := s.DeleteLibrarySkill(ctx, TeamLibrary(a), "sec", nil); !errors.As(err, &inUse) || inUse.InDefaults ||
+		!slices.Equal(inUse.Repos, want) {
+		t.Errorf("deleting A's sec = %#v; want in use by A's repository alone", err)
+	}
+	if err := set("acme/a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteLibrarySkill(ctx, TeamLibrary(a), "sec", nil); err != nil {
+		t.Errorf("deleting A's sec once only B's repository names team:sec = %v; want nil", err)
+	}
+}
+
+func TestLibrarySizeCountsTeam(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a := newTeam(t, s, "Alpha")
+	ownedRepo(t, s, a, "acme/a")
+	newSkill(t, s, "lint", strings.Repeat("l", 10))
+	newTeamSkill(t, s, a, "sec", strings.Repeat("s", 20))
+	newTeamSkill(t, s, newTeam(t, s, "Bravo"), "sec", strings.Repeat("b", 40))
+	repo := &RepoRef{Instance: "main", Project: "acme/a"}
+	if n, err := s.LibrarySize(ctx, repo, []string{"lint", "team:sec"}); err != nil || n != 30 {
+		t.Errorf("LibrarySize(repo, lint, team:sec) = %d, %v; want 30", n, err)
+	}
+	if n, err := s.LibrarySize(ctx, nil, []string{"team:sec"}); err != nil || n != 0 {
+		t.Errorf("LibrarySize(nil, team:sec) = %d, %v; want 0", n, err)
+	}
+	if n, err := s.LibrarySize(ctx, &RepoRef{Instance: "main", Project: "acme/none"}, []string{"lint", "team:sec"}); err != nil || n != 10 {
+		t.Errorf("LibrarySize(no owner, lint, team:sec) = %d, %v; want 10", n, err)
 	}
 }

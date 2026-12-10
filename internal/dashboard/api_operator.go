@@ -934,7 +934,7 @@ func (d *Dashboard) putDefaults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if skillsGiven {
-		msg, err := d.checkSkillBudget(r, next.Skills)
+		msg, err := d.checkSkillBudget(r, nil, next.Skills)
 		if err != nil {
 			d.failed(w, r, "checking the skill budget", err)
 			return

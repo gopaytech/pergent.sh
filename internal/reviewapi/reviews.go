@@ -276,7 +276,7 @@ func (h *Handler) cannotReview(r *http.Request, client store.APIClient) (string,
 	if len(client.Skills) == 0 {
 		return noSkillsMessage, nil
 	}
-	lib, err := h.Store.ResolveLibrary(r.Context(), client.Skills)
+	lib, err := h.Store.ResolveLibrary(r.Context(), nil, client.Skills)
 	if err != nil {
 		return "", err
 	}

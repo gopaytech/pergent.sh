@@ -128,9 +128,10 @@ func sourceView(s *store.SkillSource, showRepo bool) *SkillSourceView {
 
 // --- the library's limits on a save of a skill list ---
 
-// msgSkillMissing is the 400 for a skill the library lacks.
+// msgSkillMissing is the 400 for a list entry that can't be had, when there
+// is no store error to say whether the repository has an owner team.
 func msgSkillMissing(name string) string {
-	return fmt.Sprintf("skill %q is not in the skill library", name)
+	return store.MissingSkillMessage(name, false)
 }
 
 // skillMissing maps the store's "not in the library" error, from any save
@@ -141,7 +142,7 @@ func skillMissing(err error) (string, bool) {
 	}
 	var missing *store.MissingSkillError
 	if errors.As(err, &missing) {
-		return msgSkillMissing(missing.Name), true
+		return store.MissingSkillMessage(missing.Name, missing.NoOwner), true
 	}
 	return "the skill is not in the skill library", true
 }
@@ -150,12 +151,14 @@ func skillMissing(err error) (string, bool) {
 // library skills alone are over what a review takes; "" when they fit. A
 // name the library lacks counts for nothing: the save names it. An empty
 // list picks nothing and always fits: the store reads a nil list as "the
-// default list", which is not what clearing one means.
-func (d *Dashboard) checkSkillBudget(r *http.Request, names []string) (msg string, err error) {
+// default list", which is not what clearing one means. repo is the
+// repository whose list it is (its owner team's skills are what its team:
+// entries name), nil for the default list.
+func (d *Dashboard) checkSkillBudget(r *http.Request, repo *store.RepoRef, names []string) (msg string, err error) {
 	if len(names) == 0 {
 		return "", nil
 	}
-	total, err := d.Store.LibrarySize(r.Context(), names)
+	total, err := d.Store.LibrarySize(r.Context(), repo, names)
 	if err != nil {
 		return "", err
 	}
@@ -287,7 +290,7 @@ func (d *Dashboard) createSkill(w http.ResponseWriter, r *http.Request) {
 		}
 		var total int // an empty list is nil to LibrarySize, which would read the default list: also empty, but say so
 		if len(defaults.Skills) > 0 {
-			if total, err = d.Store.LibrarySize(ctx, defaults.Skills); err != nil {
+			if total, err = d.Store.LibrarySize(ctx, nil, defaults.Skills); err != nil {
 				d.failed(w, r, "checking the skill budget", err)
 				return
 			}

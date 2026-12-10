@@ -316,7 +316,7 @@ func (s *Store) UpsertDashboardRepo(ctx context.Context, r DashboardRepo) error 
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
-	if err := lockNamedSkills(ctx, tx, skills); err != nil {
+	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: r.Instance, Project: r.Project}, skills); err != nil {
 		return err
 	}
 	if err := lockNamedRuleSets(ctx, tx, r.RuleSets); err != nil {
@@ -426,7 +426,7 @@ func insertDashboardRepoTx(ctx context.Context, tx pgx.Tx, r DashboardRepo) (cre
 	if err != nil {
 		return false, err
 	}
-	if err := lockNamedSkills(ctx, tx, skills); err != nil {
+	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: r.Instance, Project: r.Project}, skills); err != nil {
 		return false, err
 	}
 	if err := lockNamedRuleSets(ctx, tx, r.RuleSets); err != nil {
@@ -567,7 +567,7 @@ func resumeDashboardRepoTx(ctx context.Context, tx pgx.Tx, instance, project str
 		setup(&r)
 	}
 	skills := nilIfEmpty(r.Skills)
-	if err := lockNamedSkills(ctx, tx, skills); err != nil {
+	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: instance, Project: project}, skills); err != nil {
 		return "", false, err
 	}
 	if err := lockNamedRuleSets(ctx, tx, r.RuleSets); err != nil {
@@ -648,7 +648,7 @@ func (s *Store) UpdateDashboardRepo(ctx context.Context, instance, project strin
 	if err != nil {
 		return false, err
 	}
-	if err := lockNamedSkills(ctx, tx, skills); err != nil {
+	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: instance, Project: project}, skills); err != nil {
 		return false, err
 	}
 	if err := lockNamedRuleSets(ctx, tx, r.RuleSets); err != nil {

@@ -369,7 +369,7 @@ func (d *Dashboard) installSkills(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(defaults.Skills) > 0 { // an empty list is nil to LibrarySize: the stored default list
-			if total, err = d.Store.LibrarySize(ctx, defaults.Skills); err != nil {
+			if total, err = d.Store.LibrarySize(ctx, nil, defaults.Skills); err != nil {
 				d.failed(w, r, "checking the skill budget", err)
 				return
 			}

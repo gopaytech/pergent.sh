@@ -593,7 +593,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	// meanwhile is what reviews. A repository that names none uses the
 	// default list; one that names a skill the library lacks fails, with no
 	// fallback to other skills.
-	resolved, err := e.Store.ResolveLibrary(ctx, repo.Skills)
+	resolved, err := e.Store.ResolveLibrary(ctx, &store.RepoRef{Instance: repo.Instance, Project: repo.Project}, repo.Skills)
 	if err != nil {
 		return d.retry(ctx, fmt.Errorf("read the skill library: %w", err))
 	}

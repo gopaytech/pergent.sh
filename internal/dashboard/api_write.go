@@ -313,7 +313,7 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(setupKeys, "skills") {
 		var probe store.DashboardRepo
 		edit(&probe)
-		msg, err := d.checkSkillBudget(r, probe.Skills)
+		msg, err := d.checkSkillBudget(r, &store.RepoRef{Instance: instance, Project: body.Project}, probe.Skills)
 		if err != nil {
 			d.failed(w, r, "checking the skill budget", err)
 			return
@@ -996,7 +996,7 @@ func (d *Dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(keys, "skills") {
 		var probe store.DashboardRepo
 		edit(&probe)
-		msg, err := d.checkSkillBudget(r, probe.Skills)
+		msg, err := d.checkSkillBudget(r, &store.RepoRef{Instance: repo.Instance, Project: repo.Project}, probe.Skills)
 		if err != nil {
 			d.failed(w, r, "checking the skill budget", err)
 			return

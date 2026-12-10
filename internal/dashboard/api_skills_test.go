@@ -185,6 +185,17 @@ func TestSkillNotFoundMapped(t *testing.T) {
 	if msg, ok := skillMissing(err); !ok || msg != `skill "racy" is not in the skill library` {
 		t.Errorf("skillMissing = %q, %v", msg, ok)
 	}
+	for _, c := range []struct {
+		err  *store.MissingSkillError
+		want string
+	}{
+		{&store.MissingSkillError{Name: "team:sec", NoOwner: true}, `skill "team:sec" needs an owner team: this repository has none`},
+		{&store.MissingSkillError{Name: "team:sec"}, `skill "team:sec" is not in the owner team's skills`},
+	} {
+		if msg, ok := skillMissing(c.err); !ok || msg != c.want {
+			t.Errorf("skillMissing(%+v) = %q, %v; want %q", *c.err, msg, ok, c.want)
+		}
+	}
 	if _, ok := skillMissing(store.ErrSkillNotFound); !ok {
 		t.Error("the bare ErrSkillNotFound is not mapped")
 	}

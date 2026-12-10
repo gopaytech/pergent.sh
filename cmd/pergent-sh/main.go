@@ -647,7 +647,7 @@ const attSkillMissing = "skill_missing"
 
 // skillChecker is the part of the store checkSkills reads and writes.
 type skillChecker interface {
-	ResolveLibrary(ctx context.Context, names []string) (store.ResolvedLibrary, error)
+	ResolveLibrary(ctx context.Context, repo *store.RepoRef, names []string) (store.ResolvedLibrary, error)
 	SetAttention(ctx context.Context, instance, project, kind, message string) error
 }
 
@@ -661,7 +661,7 @@ func checkSkills(ctx context.Context, cfg *config.Config, st skillChecker, log *
 		if repo.Skills == nil {
 			continue // the default list is checked when the admin saves it
 		}
-		resolved, err := st.ResolveLibrary(ctx, repo.Skills)
+		resolved, err := st.ResolveLibrary(ctx, nil, repo.Skills)
 		if err != nil {
 			log.Warn("couldn't check the skills of a repository", "instance", repo.Instance(), "project", repo.Project, "error", err.Error())
 			continue

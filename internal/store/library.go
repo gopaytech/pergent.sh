@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -101,16 +102,47 @@ type teamFullError struct{}
 func (*teamFullError) Error() string        { return "store: the team's skills are full" }
 func (*teamFullError) Is(target error) bool { return target == ErrLibraryFull }
 
-// MissingSkillError names a skill a save names that is not in the library:
-// the first one missing, in name order. It matches ErrSkillNotFound.
-type MissingSkillError struct{ Name string }
+// MissingSkillError names a skill a save names that is not there: the first
+// list entry missing, in name order. Name is the list entry ("lint" or
+// "team:lint"); NoOwner is set for a team: entry of a repository with no
+// owner team. It matches ErrSkillNotFound.
+type MissingSkillError struct {
+	Name    string
+	NoOwner bool
+}
 
 func (e *MissingSkillError) Error() string {
-	return fmt.Sprintf("store: skill %q is not in the library", e.Name)
+	return "store: " + MissingSkillMessage(e.Name, e.NoOwner)
 }
 
 // Is makes errors.Is(err, ErrSkillNotFound) true.
 func (e *MissingSkillError) Is(target error) bool { return target == ErrSkillNotFound }
+
+// teamEntry is the stored name a list entry names in the owner team's skills,
+// and whether the entry is a team: entry at all.
+func teamEntry(entry string) (string, bool) {
+	return strings.CutPrefix(entry, TeamSkillPrefix)
+}
+
+// MissingSkillMessage is what a person reads for a list entry that can't be
+// had: a global name not in the skill library, or a team: entry of a
+// repository with no owner team (noOwner) or whose owner team lacks it.
+// noOwner is ignored for a global name.
+func MissingSkillMessage(entry string, noOwner bool) string {
+	if _, ok := teamEntry(entry); !ok {
+		return fmt.Sprintf("skill %q is not in the skill library", entry)
+	}
+	if noOwner {
+		return fmt.Sprintf("skill %q needs an owner team: this repository has none", entry)
+	}
+	return fmt.Sprintf("skill %q is not in the owner team's skills", entry)
+}
+
+// CollisionMessage is what a person reads for a list naming both name and
+// team:name.
+func CollisionMessage(name string) string {
+	return fmt.Sprintf("skill %q and %q can't both be on: a review knows a skill by its name", name, TeamSkillPrefix+name)
+}
 
 // libraryLockKey is the pg_advisory_xact_lock key that serialises skill
 // creation, so the size limit holds under concurrent creates.
@@ -161,11 +193,75 @@ func (e *SkillInUseError) Error() string {
 	return fmt.Sprintf("store: skill is in use by %d repositories (default list: %t)", len(e.Repos), e.InDefaults)
 }
 
-// ResolvedLibrary is the library skills a list of names resolved to, and the
-// names that are not in the library, read at one point in time.
+// ResolvedLibrary is the skills a list of entries resolved to, and the
+// entries that can't be had, read at one point in time. A global entry ("lint")
+// is a skill of the skill library; a team: entry ("team:lint") is a skill of
+// the repository's owner team, never of the library or another team.
 type ResolvedLibrary struct {
-	Skills  map[string]LibrarySkill
+	// Skills is keyed by list entry. A team skill's Name is its stored name,
+	// without the prefix.
+	Skills map[string]LibrarySkill
+	// Missing is the entries not resolved, each once, in list order.
 	Missing []string
+	// Owner is the repository's owner team, read only when a team: entry is
+	// listed; 0 for none.
+	Owner int64
+}
+
+// Problem is the first thing wrong with the set, as a person reads it, or ""
+// when it is good: a name listed both plain and as a team: entry first (the
+// first such name in name order), then the first missing entry in list order.
+func (r ResolvedLibrary) Problem() string {
+	listed := map[string]bool{}
+	for entry := range r.Skills {
+		listed[entry] = true
+	}
+	for _, entry := range r.Missing {
+		listed[entry] = true
+	}
+	var both []string
+	for entry := range listed {
+		if name, ok := teamEntry(entry); ok && listed[name] {
+			both = append(both, name)
+		}
+	}
+	if len(both) > 0 {
+		slices.Sort(both)
+		return CollisionMessage(both[0])
+	}
+	if len(r.Missing) > 0 {
+		return MissingSkillMessage(r.Missing[0], r.Owner == 0)
+	}
+	return ""
+}
+
+// splitEntries splits list entries into global names and the stored names of
+// the team: entries.
+func splitEntries(entries []string) (global, team []string) {
+	for _, e := range entries {
+		if name, ok := teamEntry(e); ok {
+			team = append(team, name)
+		} else {
+			global = append(global, e)
+		}
+	}
+	return global, team
+}
+
+// ownerTeamTx reads repo's owner team (ownerTeamSQL) inside q's transaction;
+// 0 for none, and for a nil repo.
+func ownerTeamTx(ctx context.Context, q rowQuerier, repo *RepoRef) (int64, error) {
+	if repo == nil {
+		return 0, nil
+	}
+	var id *int64
+	if err := q.QueryRow(ctx, `SELECT `+ownerTeamSQL("$1::text", "$2::text"), repo.Instance, repo.Project).Scan(&id); err != nil {
+		return 0, err
+	}
+	if id == nil {
+		return 0, nil
+	}
+	return *id, nil
 }
 
 const sourceColumns = `source_kind, source_instance, source_repo, source_url, source_ref, source_path, source_commit`
@@ -268,6 +364,10 @@ func addVersion(ctx context.Context, tx pgx.Tx, sc SkillScope, name string, vers
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO `+sc.versions()+` (name, version, content, sha256, source_commit, at, actor`+cols+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7`+val+`)`, sc.args(name, version, content, sum[:], commit, at, actor)...)
+	if isForeignKeyViolation(err) {
+		// A team's version names its team: the team went meanwhile.
+		return ErrSkillNotFound
+	}
 	return err
 }
 
@@ -432,9 +532,11 @@ func (s *Store) UpdateInstalledSkill(ctx context.Context, sc SkillScope, name, c
 }
 
 // DeleteLibrarySkill removes a skill; its versions stay. It is refused with a
-// *SkillInUseError while a dashboard repository or the default list names it,
-// or configRepos (the config-file repositories that do, which the caller
-// knows) is not empty. The skill's row is locked first, and a save of a list
+// *SkillInUseError while a repository names it, or configRepos (the
+// config-file repositories that do, which the caller knows) is not empty. For
+// the global library that is a dashboard repository or the default list
+// naming it; for a team, a repository the team owns naming team:<name>
+// (TeamSkillUsers). The skill's row is locked first, and a save of a list
 // naming it locks the row too, so a delete and such a save cannot both
 // succeed. A missing skill is ErrSkillNotFound.
 func (s *Store) DeleteLibrarySkill(ctx context.Context, sc SkillScope, name string, configRepos []RepoRef) error {
@@ -447,35 +549,22 @@ func (s *Store) DeleteLibrarySkill(ctx context.Context, sc SkillScope, name stri
 	if _, err := lockSkillForUpdate(ctx, tx, sc, name); err != nil {
 		return err
 	}
-	// A repository's list names a team skill with the prefix.
-	listed := name
-	if sc.isTeam() {
-		listed = TeamSkillPrefix + name
-	}
 	inUse := &SkillInUseError{}
-	rows, err := tx.Query(ctx, `SELECT instance, project FROM dashboard_repos WHERE $1 = ANY (skills)
-		ORDER BY instance, lower(project)`, listed)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var r RepoRef
-		if err := rows.Scan(&r.Instance, &r.Project); err != nil {
-			rows.Close()
+	if sc.isTeam() {
+		// Only a repository the team owns resolves team:<name> to this skill.
+		if inUse.Repos, err = teamSkillUsers(ctx, tx, sc.Team, name); err != nil {
 			return err
 		}
-		inUse.Repos = append(inUse.Repos, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	inUse.Repos = append(inUse.Repos, configRepos...)
-	if !sc.isTeam() { // the default list can't name a team skill
+	} else {
+		if inUse.Repos, err = scanRepoRefs(tx.Query(ctx, `SELECT instance, project FROM dashboard_repos WHERE $1 = ANY (skills)
+			ORDER BY instance, lower(project)`, name)); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM repo_defaults WHERE $1 = ANY (skills))`, name).Scan(&inUse.InDefaults); err != nil {
 			return err
 		}
 	}
+	inUse.Repos = append(inUse.Repos, configRepos...)
 	if len(inUse.Repos) > 0 || inUse.InDefaults {
 		return inUse
 	}
@@ -485,47 +574,106 @@ func (s *Store) DeleteLibrarySkill(ctx context.Context, sc SkillScope, name stri
 	return tx.Commit(ctx)
 }
 
-// lockNamedSkills locks each named library skill FOR KEY SHARE, which holds
-// off a concurrent delete until the transaction ends, and returns a
-// *MissingSkillError (an ErrSkillNotFound) naming the first that is not
-// there. The rows are locked in name order, so two savers never deadlock.
-func lockNamedSkills(ctx context.Context, tx pgx.Tx, names []string) error {
-	if len(names) == 0 {
+// scanRepoRefs reads the instance and project of each row.
+func scanRepoRefs(rows pgx.Rows, err error) ([]RepoRef, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RepoRef
+	for rows.Next() {
+		var r RepoRef
+		if err := rows.Scan(&r.Instance, &r.Project); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// teamSkillUsers is TeamSkillUsers inside q's transaction.
+func teamSkillUsers(ctx context.Context, q rowsQuerier, team int64, name string) ([]RepoRef, error) {
+	return scanRepoRefs(q.Query(ctx, `SELECT r.instance, r.project FROM dashboard_repos r
+		WHERE `+ownerTeamSQL("r.instance", "r.project")+` = $1
+			AND EXISTS (SELECT 1 FROM unnest(r.skills) AS e(entry)
+				WHERE CASE WHEN $3::text = '' THEN left(e.entry, length($2::text)) = $2::text ELSE e.entry = $2::text || $3::text END)
+		ORDER BY r.instance, lower(r.project)`, team, TeamSkillPrefix, name))
+}
+
+// TeamSkillUsers returns the dashboard repositories team owns (ownerTeamSQL)
+// whose list names team:<name>, or any team: entry when name is "". A
+// repository another team owns resolves its team: entries against that team,
+// so it is never in the result.
+func (s *Store) TeamSkillUsers(ctx context.Context, team int64, name string) ([]RepoRef, error) {
+	return teamSkillUsers(ctx, s.pool, team, name)
+}
+
+// lockNamedSkills locks each skill entries name FOR KEY SHARE, which holds off
+// a concurrent delete until the transaction ends, and returns a
+// *MissingSkillError (an ErrSkillNotFound) naming the first entry, in name
+// order, that is not there. A global name is a row of the skill library. A
+// team: entry is a row of the skills of repo's owner team, read in the same
+// transaction; with no owner (or a nil repo, which the default list passes)
+// it is missing with NoOwner set. The library rows are locked, then the team
+// rows, each in name order, so two savers never deadlock.
+func lockNamedSkills(ctx context.Context, tx pgx.Tx, repo *RepoRef, entries []string) error {
+	if len(entries) == 0 {
 		return nil
 	}
-	want := slices.Clone(names)
+	want := slices.Clone(entries)
 	slices.Sort(want)
 	want = slices.Compact(want)
-	rows, err := tx.Query(ctx, `SELECT name FROM library_skills WHERE name = ANY ($1) ORDER BY name FOR KEY SHARE`, want)
-	if err != nil {
-		return err
-	}
+	global, team := splitEntries(want)
 	have := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
+	lock := func(prefix, sql string, args ...any) error {
+		rows, err := tx.Query(ctx, sql, args...)
+		if err != nil {
 			return err
 		}
-		have[name] = true
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return err
+			}
+			have[prefix+name] = true
+		}
+		return rows.Err()
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
+	if len(global) > 0 {
+		if err := lock("", `SELECT name FROM library_skills WHERE name = ANY ($1) ORDER BY name FOR KEY SHARE`, global); err != nil {
+			return err
+		}
 	}
-	for _, name := range want {
-		if !have[name] {
-			return &MissingSkillError{Name: name}
+	var owner int64
+	if len(team) > 0 {
+		var err error
+		if owner, err = ownerTeamTx(ctx, tx, repo); err != nil {
+			return err
+		}
+		if owner != 0 {
+			if err := lock(TeamSkillPrefix, `SELECT name FROM team_skills WHERE team_id = $1 AND name = ANY ($2)
+				ORDER BY name FOR KEY SHARE`, owner, team); err != nil {
+				return err
+			}
+		}
+	}
+	for _, entry := range want {
+		if !have[entry] {
+			_, isTeam := teamEntry(entry)
+			return &MissingSkillError{Name: entry, NoOwner: isTeam && owner == 0}
 		}
 	}
 	return nil
 }
 
-// ResolveLibrary reads the named skills, with their content, in one
-// repeatable-read transaction, so a concurrent edit gives the old set or the
-// new set and never a mix. Names that are not in the library are Missing,
-// each once, in the order given. nil names are the default list.
-func (s *Store) ResolveLibrary(ctx context.Context, names []string) (ResolvedLibrary, error) {
+// ResolveLibrary reads the skills of a list of entries, with their content,
+// in one repeatable-read transaction, so a concurrent edit gives the old set
+// or the new set and never a mix. A team: entry is read from the skills of
+// repo's owner team, read in the same transaction; with no owner, or a nil
+// repo, it is missing. Entries that can't be had are Missing, each once, in
+// the order given. nil names are the default list.
+func (s *Store) ResolveLibrary(ctx context.Context, repo *RepoRef, names []string) (ResolvedLibrary, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return ResolvedLibrary{}, err
@@ -537,28 +685,43 @@ func (s *Store) ResolveLibrary(ctx context.Context, names []string) (ResolvedLib
 		}
 	}
 	out := ResolvedLibrary{Skills: map[string]LibrarySkill{}}
-	rows, err := tx.Query(ctx, `SELECT name, version, content, octet_length(content), updated_at, updated_by, `+sourceColumns+`
-		FROM library_skills WHERE name = ANY ($1)`, names)
-	if err != nil {
-		return ResolvedLibrary{}, err
+	read := func(prefix, sql string, args ...any) error {
+		rows, err := tx.Query(ctx, sql, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				k                             LibrarySkill
+				kind                          *string
+				inst, src, url, ref, pth, cmt string
+			)
+			if err := rows.Scan(&k.Name, &k.Version, &k.Content, &k.Size, &k.UpdatedAt, &k.UpdatedBy,
+				&kind, &inst, &src, &url, &ref, &pth, &cmt); err != nil {
+				return err
+			}
+			k.Source = scanSource(kind, inst, src, url, ref, pth, cmt)
+			out.Skills[prefix+k.Name] = k
+		}
+		return rows.Err()
 	}
-	for rows.Next() {
-		var (
-			k                              LibrarySkill
-			kind                           *string
-			inst, repo, url, ref, pth, cmt string
-		)
-		if err := rows.Scan(&k.Name, &k.Version, &k.Content, &k.Size, &k.UpdatedAt, &k.UpdatedBy,
-			&kind, &inst, &repo, &url, &ref, &pth, &cmt); err != nil {
-			rows.Close()
+	const columns = `SELECT name, version, content, octet_length(content), updated_at, updated_by, ` + sourceColumns
+	global, team := splitEntries(names)
+	if len(global) > 0 {
+		if err := read("", columns+` FROM library_skills WHERE name = ANY ($1)`, global); err != nil {
 			return ResolvedLibrary{}, err
 		}
-		k.Source = scanSource(kind, inst, repo, url, ref, pth, cmt)
-		out.Skills[k.Name] = k
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return ResolvedLibrary{}, err
+	if len(team) > 0 {
+		if out.Owner, err = ownerTeamTx(ctx, tx, repo); err != nil {
+			return ResolvedLibrary{}, err
+		}
+		if out.Owner != 0 {
+			if err := read(TeamSkillPrefix, columns+` FROM team_skills WHERE team_id = $1 AND name = ANY ($2)`, out.Owner, team); err != nil {
+				return ResolvedLibrary{}, err
+			}
+		}
 	}
 	seen := map[string]bool{}
 	for _, n := range names {
@@ -570,12 +733,24 @@ func (s *Store) ResolveLibrary(ctx context.Context, names []string) (ResolvedLib
 	return out, nil
 }
 
-// LibrarySize is the total bytes of the named skills' text; a name that is
-// not in the library counts for nothing. nil names are the default list.
-func (s *Store) LibrarySize(ctx context.Context, names []string) (int, error) {
+// LibrarySize is the total bytes of the text of the skills a list of entries
+// names: global names in the skill library, team: entries in the skills of
+// repo's owner team. An entry that can't be had counts for nothing, and so
+// does every team: entry for a nil repo or one with no owner. nil names are
+// the default list.
+func (s *Store) LibrarySize(ctx context.Context, repo *RepoRef, names []string) (int, error) {
+	var instance, project *string
+	if repo != nil {
+		instance, project = &repo.Instance, &repo.Project
+	}
 	var n int
-	err := s.pool.QueryRow(ctx, `SELECT COALESCE(sum(octet_length(content)), 0)::int FROM library_skills
-		WHERE name = ANY (CASE WHEN $1::text[] IS NULL
-			THEN COALESCE((SELECT skills FROM repo_defaults WHERE id = 1), '{}') ELSE $1::text[] END)`, names).Scan(&n)
+	err := s.pool.QueryRow(ctx, `WITH l AS (SELECT CASE WHEN $1::text[] IS NULL
+				THEN COALESCE((SELECT skills FROM repo_defaults WHERE id = 1), '{}') ELSE $1::text[] END AS names)
+		SELECT (COALESCE((SELECT sum(octet_length(k.content)) FROM library_skills k, l WHERE k.name = ANY (l.names)), 0)
+			+ COALESCE((SELECT sum(octet_length(t.content)) FROM team_skills t, l
+				WHERE t.team_id = `+ownerTeamSQL("$2::text", "$3::text")+`
+					AND t.name = ANY (ARRAY(SELECT substr(e, length($4::text) + 1) FROM unnest(l.names) AS e
+						WHERE left(e, length($4::text)) = $4::text))), 0))::int`,
+		names, instance, project, TeamSkillPrefix).Scan(&n)
 	return n, err
 }

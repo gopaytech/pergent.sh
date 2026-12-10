@@ -83,7 +83,7 @@ func (d *dispatcher) dispatchAPI(ctx context.Context) error {
 	if len(client.Skills) == 0 {
 		return d.fail(ctx, reasonClientNoSkills)
 	}
-	resolved, err := e.Store.ResolveLibrary(ctx, client.Skills)
+	resolved, err := e.Store.ResolveLibrary(ctx, nil, client.Skills)
 	if err != nil {
 		return d.retry(ctx, fmt.Errorf("read the skill library: %w", err))
 	}
