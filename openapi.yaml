@@ -4598,6 +4598,147 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skill-fetches:
+    post:
+      operationId: startTeamSkillFetch
+      tags: [Skills]
+      summary: Read a skill source for a team
+      description: |
+        Maintainers of the team and admins. 403 `only maintainers of this team
+        change its skills` for a viewer of the team or a maintainer of another
+        team, 404 for anyone else. As `POST /api/admin/skill-fetches`, but a
+        team reads only a repository it owns (its owner team is this team) that
+        is switched on in pergent.sh, or a public https URL: anything else is
+        403 `a team installs only from repositories it owns, or a public URL`,
+        for an admin too. Poll `GET /api/teams/{id}/skill-fetches/{fid}`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StartSkillFetchRequest'}
+      responses:
+        '202':
+          description: The read was started.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillFetchStartedView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503':
+          description: Installing skills is not set up.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+  /api/teams/{id}/skill-fetches/{fid}:
+    get:
+      operationId: getTeamSkillFetch
+      tags: [Skills]
+      summary: Read a team's skill fetch
+      description: |
+        Maintainers of the team and admins, and only the person who started
+        the read, on this team's route: 404 for anyone else, for a read of
+        another team or of the global library, and after the read is no longer
+        kept. `taken` names the team's own skills.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/TeamFetchId'
+      responses:
+        '200':
+          description: The read.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SkillFetchView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skill-fetches/{fid}/install:
+    post:
+      operationId: installTeamSkills
+      tags: [Skills]
+      summary: Install skills into a team from a finished read
+      description: |
+        As `POST /api/admin/skill-fetches/{id}/install`, for the person who
+        started the team's read, into the team's own skills. The source is
+        checked again first (403 `a team installs only from repositories it
+        owns, or a public URL` when the owner tick has moved). A team holds at
+        most 200 skills. Audited as `skill_installed`, the detail led by
+        `team=<team name>`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/TeamFetchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InstallTeamSkillsRequest'}
+      responses:
+        '200':
+          description: One result for each name.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SkillFetchResultView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/skill-fetches/{fid}/update:
+    post:
+      operationId: updateTeamSkills
+      tags: [Skills]
+      summary: Update a team's installed skills from a finished check for updates
+      description: |
+        As `POST /api/admin/skill-fetches/{id}/update`, for the person who
+        started the team's read, on the team's own skills. The source is
+        checked again first, as for an install. Audited as
+        `skill_source_updated`, the detail led by `team=<team name>`.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/TeamFetchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateSkillsRequest'}
+      responses:
+        '200':
+          description: One result for each name.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/SkillFetchResultView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/audit:
     get:
       operationId: listAudit
@@ -6517,6 +6658,14 @@ components:
       schema:
         type: string
         format: uuid
+    TeamFetchId:
+      name: fid
+      in: path
+      required: true
+      description: The id of the team's skill fetch.
+      schema:
+        type: string
+        format: uuid
     NumericId:
       name: id
       in: path
@@ -7356,6 +7505,16 @@ components:
         addToDefaults:
           type: boolean
           default: false
+    InstallTeamSkillsRequest:
+      type: object
+      description: A team's install. There is no `addToDefaults`, because the default list names no team skill (400 when it is sent).
+      required: [names]
+      properties:
+        names:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: {type: string}
     UpdateSkillsRequest:
       type: object
       required: [names]

@@ -8,9 +8,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/inputs"
+	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
@@ -374,5 +377,263 @@ func TestTeamSkillAudit(t *testing.T) {
 	}
 	if strings.Contains(te.logs.String(), marker) {
 		t.Error("the log holds a skill's text")
+	}
+}
+
+const msgTeamSourceWant = "a team installs only from repositories it owns, or a public URL"
+
+// fetchStarter is a stand-in for the Jobs that read a public URL: it starts
+// nothing and records the URL of each.
+type fetchStarter struct {
+	mu   sync.Mutex
+	urls []string
+}
+
+func (l *fetchStarter) LaunchFetch(_ context.Context, p kube.FetchJobParams, _ string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.urls = append(l.urls, p.URL)
+	return nil
+}
+
+// teamFetches is the base of team's skill fetch routes.
+func teamFetches(team int64) string { return teamURL(team, "/skill-fetches") }
+
+// fetchDoneAt starts a read on base (a skill-fetches route) as c and waits
+// for it, wanting it done; it returns the read's ID and view.
+func (te *teamsEnv) fetchDoneAt(c *http.Cookie, base string, body map[string]any) (string, SkillFetchView) {
+	te.t.Helper()
+	started := decode[SkillFetchStartedView](te.t, te.sendJSON(c, "POST", base, body), "start a fetch on "+base, http.StatusAccepted)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		v := getJSON[SkillFetchView](te.env, c, base+"/"+started.ID)
+		if v.Status == store.FetchDone {
+			return started.ID, v
+		}
+		if v.Status != store.FetchRunning {
+			te.t.Fatalf("fetch = %+v; want done", v)
+		}
+		if time.Now().After(deadline) {
+			te.t.Fatalf("fetch %s still running", started.ID)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (te *teamsEnv) fetchCount() int {
+	te.t.Helper()
+	var n int
+	if err := te.db.QueryRow(ctx, `SELECT count(*) FROM skill_fetches`).Scan(&n); err != nil {
+		te.t.Fatal(err)
+	}
+	return n
+}
+
+// A team reads only a repository it owns that is switched on, or a public
+// URL: a repository it only covers is 403 with the exact text, and so is one
+// not switched on that its instance-wide owner tick answers for. The rule is
+// the team's, so it holds for an admin on the team's route too. Who may read
+// at all is the team's writers: a viewer and another team's maintainer 403,
+// anyone else 404. A refused read records nothing.
+func TestTeamInstallSource(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	files := map[string]string{"style.md": "Be kind."}
+	for _, repo := range []string{"acme/payments", "acme/widgets", "acme/skills"} {
+		te.skillRepo("main", repo, "v1.0", commitV1, files)
+	}
+	base := teamFetches(te.payments)
+	read := func(repo string) map[string]any {
+		return map[string]any{"instance": "main", "repo": repo, "ref": "v1.0"}
+	}
+
+	id, v := te.fetchDoneAt(te.maintainer, base, read("acme/payments"))
+	if len(v.Skills) != 1 || v.Skills[0].Name != "style" || v.Skills[0].Taken {
+		t.Errorf("read of acme/payments = %+v", v)
+	}
+	wantResults(t, decode[[]SkillFetchResultView](t, te.sendJSON(te.maintainer, "POST", base+"/"+id+"/install",
+		map[string]any{"names": []string{"style"}}), "install", http.StatusOK), SkillFetchResultView{Name: "style", OK: true})
+	sk, found := te.storedTeamSkill(te.payments, "style")
+	if !found || sk.Source == nil || sk.Source.Repo != "acme/payments" || sk.Source.Commit != commitV1 {
+		t.Errorf("installed = %+v, %v", sk, found)
+	}
+	// The repository's spelling does not matter.
+	te.fetchDoneAt(te.maintainer, base, read("ACME/Payments"))
+
+	before := te.fetchCount()
+	for name, c := range map[string]*http.Cookie{"maintainer": te.maintainer, "admin": te.admin} {
+		rec := te.sendJSON(c, "POST", base, read("acme/widgets"))
+		if rec.Code != http.StatusForbidden || errorOf(t, rec) != msgTeamSourceWant {
+			t.Errorf("%s reads a repository Payments only covers = %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	for name, c := range map[string]*http.Cookie{"viewer": te.viewer, "other maintainer": te.otherMaintainer} {
+		rec := te.sendJSON(c, "POST", base, read("acme/payments"))
+		if rec.Code != http.StatusForbidden || errorOf(t, rec) != msgTeamSkillWriteWant {
+			t.Errorf("%s reads for Payments = %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	wantCode(t, te.sendJSON(te.other, "POST", base, read("acme/payments")), "a person not on Payments", http.StatusNotFound)
+
+	// An instance-wide owner tick answers for every path on main, but a
+	// repository not switched on is still refused; a repository another team
+	// owns stays refused.
+	te.editTeam(te.payments, func(tm *store.Team) {
+		tm.Repos = append(tm.Repos, store.TeamRepo{Instance: "main", Project: "", Owner: true})
+	})
+	for _, repo := range []string{"acme/skills", "acme/widgets"} {
+		rec := te.sendJSON(te.maintainer, "POST", base, read(repo))
+		if rec.Code != http.StatusForbidden || errorOf(t, rec) != msgTeamSourceWant {
+			t.Errorf("read of %s = %d %s", repo, rec.Code, rec.Body)
+		}
+	}
+	if got := te.fetchCount(); got != before {
+		t.Errorf("refused reads recorded %d fetches", got-before)
+	}
+
+	// A public https URL is any team's.
+	starter := &fetchStarter{}
+	te.d.fetcher.Image, te.d.fetcher.Launcher = "pergent-sh:test", starter
+	started := decode[SkillFetchStartedView](t, te.sendJSON(te.maintainer, "POST", base,
+		map[string]any{"url": "https://example.com/skills.git", "ref": "main"}), "read a URL", http.StatusAccepted)
+	f, err := te.st.SkillFetch(ctx, started.ID)
+	if err != nil || f.Team != te.payments || f.Kind != store.SourceKindURL {
+		t.Errorf("URL read = %+v, %v; want Payments' URL read", f, err)
+	}
+	if len(starter.urls) != 1 || starter.urls[0] != "https://example.com/skills.git" {
+		t.Errorf("Jobs started for %q", starter.urls)
+	}
+}
+
+// The source is checked again on install and update: once the owner tick
+// moves to Widgets, Payments' finished reads of acme/payments install and
+// update nothing.
+func TestTeamInstallRecheck(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	te.skillRepo("main", "acme/payments", "v1.0", commitV1, map[string]string{"style.md": "Be kind.", "lint.md": "Lint."})
+	te.skillRepo("main", "acme/payments", "v1.1", commitV11, map[string]string{"style.md": "Be kinder.", "lint.md": "Lint."})
+	base := teamFetches(te.payments)
+	m := te.maintainer
+
+	first, _ := te.fetchDoneAt(m, base, map[string]any{"instance": "main", "repo": "acme/payments", "ref": "v1.0"})
+	wantResults(t, decode[[]SkillFetchResultView](t, te.sendJSON(m, "POST", base+"/"+first+"/install",
+		map[string]any{"names": []string{"style"}}), "install style", http.StatusOK), SkillFetchResultView{Name: "style", OK: true})
+	install, _ := te.fetchDoneAt(m, base, map[string]any{"instance": "main", "repo": "acme/payments", "ref": "v1.0"})
+	update, uv := te.fetchDoneAt(m, base, map[string]any{"instance": "main", "repo": "acme/payments", "ref": "v1.1",
+		"purpose": "update", "fromRef": "v1.0"})
+	if len(uv.Updates) != 1 || uv.Updates[0].Name != "style" || uv.Updates[0].State != updateChanged {
+		t.Errorf("updates = %+v", uv.Updates)
+	}
+
+	te.editTeam(te.payments, func(tm *store.Team) {
+		tm.Repos = []store.TeamRepo{{Instance: "main", Project: "acme/payments"}, {Instance: "main", Project: "acme/widgets"}}
+	})
+	te.editTeam(te.widgets, func(tm *store.Team) {
+		tm.Repos = []store.TeamRepo{{Instance: "main", Project: "acme/widgets", Owner: true}, {Instance: "main", Project: "acme/payments", Owner: true}}
+	})
+
+	for _, c := range []struct{ id, action, name string }{{install, "install", "lint"}, {update, "update", "style"}} {
+		rec := te.sendJSON(m, "POST", base+"/"+c.id+"/"+c.action, map[string]any{"names": []string{c.name}})
+		if rec.Code != http.StatusForbidden || errorOf(t, rec) != msgTeamSourceWant {
+			t.Errorf("%s after the tick moved = %d %s", c.action, rec.Code, rec.Body)
+		}
+	}
+	if _, found := te.storedTeamSkill(te.payments, "lint"); found {
+		t.Error("lint was installed after the owner tick moved")
+	}
+	if sk, _ := te.storedTeamSkill(te.payments, "style"); sk.Version != 1 || sk.Content != "Be kind." {
+		t.Errorf("style = v%d %q; want v1 unchanged", sk.Version, sk.Content)
+	}
+	if got := auditDetails(te.env, "skill_source_updated"); len(got) != 0 {
+		t.Errorf("skill_source_updated = %q; want none", got)
+	}
+}
+
+// A team's read is the team's: 404 on another team's routes and on the admin
+// routes, and a global read is 404 on a team's. Taken lists the scope's own
+// skills. Installing and updating add to Payments alone, audited with
+// `team=Payments `; a team install takes no addToDefaults.
+func TestTeamFetchIsTheTeams(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	te.skill("style", "Global style.")
+	te.teamSkill(te.payments, "lint", "Team lint.")
+	te.skillRepo("main", "acme/payments", "v1.0", commitV1, map[string]string{"style.md": "Be kind.", "lint.md": "Lint."})
+	te.skillRepo("main", "acme/payments", "v1.1", commitV11, map[string]string{"style.md": "Be kinder.", "lint.md": "Lint."})
+	body := map[string]any{"instance": "main", "repo": "acme/payments", "ref": "v1.0"}
+	base := teamFetches(te.payments)
+	globalBefore := viewNames(getJSON[[]LibrarySkillView](te.env, te.admin, "/api/skills"))
+
+	// An admin's team read and global read, side by side.
+	teamRead, tv := te.fetchDoneAt(te.admin, base, body)
+	globalRead, gv := te.fetchDoneAt(te.admin, "/api/admin/skill-fetches", body)
+	taken := func(v SkillFetchView) map[string]bool {
+		out := map[string]bool{}
+		for _, s := range v.Skills {
+			out[s.Name] = s.Taken
+		}
+		return out
+	}
+	if got := taken(tv); !got["lint"] || got["style"] {
+		t.Errorf("team read's taken = %v; want lint only", got)
+	}
+	if got := taken(gv); got["lint"] || !got["style"] {
+		t.Errorf("global read's taken = %v; want style only", got)
+	}
+	te.wantStatus(te.admin, teamFetches(te.widgets)+"/"+teamRead, http.StatusNotFound)
+	te.wantStatus(te.admin, "/api/admin/skill-fetches/"+teamRead, http.StatusNotFound)
+	te.wantStatus(te.admin, base+"/"+globalRead, http.StatusNotFound)
+	for _, action := range []string{"install", "update"} {
+		rec := te.sendJSON(te.admin, "POST", teamFetches(te.widgets)+"/"+teamRead+"/"+action, map[string]any{"names": []string{"style"}})
+		wantCode(t, rec, action+" on Widgets' route", http.StatusNotFound)
+		rec = te.sendJSON(te.admin, "POST", "/api/admin/skill-fetches/"+teamRead+"/"+action, map[string]any{"names": []string{"style"}})
+		wantCode(t, rec, action+" on the admin route", http.StatusNotFound)
+		rec = te.sendJSON(te.admin, "POST", base+"/"+globalRead+"/"+action, map[string]any{"names": []string{"style"}})
+		wantCode(t, rec, action+" of a global read on Payments' route", http.StatusNotFound)
+	}
+
+	// A maintainer's read is theirs: not the admin's, not another maintainer's.
+	mine, _ := te.fetchDoneAt(te.maintainer, base, body)
+	te.wantStatus(te.admin, base+"/"+mine, http.StatusNotFound)
+	te.wantStatus(te.maintainer, "/api/admin/skill-fetches/"+mine, http.StatusNotFound)
+	te.wantStatus(te.viewer, base+"/"+mine, http.StatusForbidden)
+
+	// No addToDefaults on a team's install.
+	rec := te.sendJSON(te.maintainer, "POST", base+"/"+mine+"/install", map[string]any{"names": []string{"style"}, "addToDefaults": false})
+	if rec.Code != http.StatusBadRequest || errorOf(t, rec) != `the body must be {"names": [the skills to install]}` {
+		t.Errorf("install with addToDefaults = %d %s", rec.Code, rec.Body)
+	}
+	wantResults(t, decode[[]SkillFetchResultView](t, te.sendJSON(te.maintainer, "POST", base+"/"+mine+"/install",
+		map[string]any{"names": []string{"style", "lint"}}), "install", http.StatusOK),
+		SkillFetchResultView{Name: "style", OK: true}, SkillFetchResultView{Name: "lint", Error: msgSkillExists})
+
+	update, uv := te.fetchDoneAt(te.maintainer, base, map[string]any{"instance": "main", "repo": "acme/payments", "ref": "v1.1",
+		"purpose": "update", "fromRef": "v1.0"})
+	if len(uv.Updates) != 1 || uv.Updates[0].Name != "style" || uv.Updates[0].State != updateChanged {
+		t.Errorf("updates = %+v; want Payments' style alone", uv.Updates)
+	}
+	wantResults(t, decode[[]SkillFetchResultView](t, te.sendJSON(te.maintainer, "POST", base+"/"+update+"/update",
+		map[string]any{"names": []string{"style"}}), "update", http.StatusOK), SkillFetchResultView{Name: "style", OK: true})
+
+	if sk, _ := te.storedTeamSkill(te.payments, "style"); sk.Version != 2 || sk.Content != "Be kinder." {
+		t.Errorf("Payments' style = v%d %q; want v2 from v1.1", sk.Version, sk.Content)
+	}
+	if sk, _ := te.storedSkill("style"); sk.Version != 1 || sk.Content != "Global style." || sk.Source != nil {
+		t.Errorf("global style = %+v; want unchanged", sk)
+	}
+	if got := viewNames(getJSON[[]LibrarySkillView](te.env, te.admin, "/api/skills")); !slices.Equal(got, globalBefore) {
+		t.Errorf("GET /api/skills = %v; want %v", got, globalBefore)
+	}
+	if got := te.teamSkillNames(te.widgets); len(got) != 0 {
+		t.Errorf("Widgets' skills = %v; want none", got)
+	}
+	if got := auditDetails(te.env, "skill_installed"); !slices.Equal(got,
+		[]string{"team=Payments style: installed from a repository on main at v1.0 (1111111), v1"}) {
+		t.Errorf("skill_installed = %q", got)
+	}
+	if got := auditDetails(te.env, "skill_source_updated"); !slices.Equal(got,
+		[]string{"team=Payments style: v1 -> v2 from a repository on main at v1.1 (2222222)"}) {
+		t.Errorf("skill_source_updated = %q", got)
 	}
 }
