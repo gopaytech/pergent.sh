@@ -170,7 +170,7 @@ func (d *Dashboard) skillFetch(w http.ResponseWriter, r *http.Request) {
 			Problem: file.Problem, Taken: taken[file.Name]})
 	}
 	if f.Purpose == store.FetchUpdate {
-		updates, err := d.Store.InstalledFrom(ctx, installedSource(f))
+		updates, err := d.Store.InstalledFrom(ctx, store.GlobalLibrary, installedSource(f))
 		if err != nil {
 			d.failed(w, r, "reading the installed skills", err)
 			return
@@ -468,7 +468,7 @@ func (d *Dashboard) updateSkills(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	installed, err := d.Store.InstalledFrom(ctx, installedSource(f))
+	installed, err := d.Store.InstalledFrom(ctx, store.GlobalLibrary, installedSource(f))
 	if err != nil {
 		d.failed(w, r, "reading the installed skills", err)
 		return
