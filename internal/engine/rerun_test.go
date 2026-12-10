@@ -156,19 +156,21 @@ func TestRerunFailedKeepsBaseRunID(t *testing.T) {
 }
 
 // The merged review records the hash of every skill: a kept skill keeps the
-// earlier run's, a re-run skill gets the new one.
+// earlier run's (which has to be the hash of its text now, or it is not
+// kept), a re-run skill gets the new one.
 func TestRerunFailedKeepsBaseHashes(t *testing.T) {
 	t.Parallel()
 	env, head, base := twoSkills(t, nil)
+	hashOfB := skillHashes(map[string][]byte{"b": []byte("---\nname: b\n---\nCheck b.\n")})["b"]
 	if err := env.Store.SetRunInputs(env.ctx, base, "m", 0,
 		map[string]string{"a": "library", "b": "library"}, map[string]int{"a": 1, "b": 1},
-		map[string]string{"a": "hash-of-old-a", "b": "hash-of-b"}); err != nil {
+		map[string]string{"a": "hash-of-old-a", "b": hashOfB}); err != nil {
 		t.Fatal(err)
 	}
 
 	r := dispatchRerun(t, env, head, base)
 
-	if r.SkillHashes["b"] != "hash-of-b" {
+	if r.SkillHashes["b"] != hashOfB {
 		t.Errorf("hash of the kept skill b = %q, want the earlier run's", r.SkillHashes["b"])
 	}
 	if h := r.SkillHashes["a"]; len(h) != 64 {
