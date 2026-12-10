@@ -449,6 +449,23 @@ func (s *Store) CreateLibrarySkill(ctx context.Context, sc SkillScope, n NewSkil
 	return version, tx.Commit(ctx)
 }
 
+// lockSkillTeam takes a team scope's team row FOR KEY SHARE before a skill
+// row is locked: the version insert takes the same lock on teams, and
+// DeleteTeam holds the row FOR UPDATE, so taking it first keeps the two from
+// waiting on each other (a deadlock). A team that is gone is
+// ErrSkillNotFound. The global scope has no team row: nothing is locked.
+func lockSkillTeam(ctx context.Context, tx pgx.Tx, sc SkillScope) error {
+	if !sc.isTeam() {
+		return nil
+	}
+	var one int
+	err := tx.QueryRow(ctx, `SELECT 1 FROM teams WHERE id = $1 FOR KEY SHARE`, sc.Team).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrSkillNotFound
+	}
+	return err
+}
+
 // lockSkillForUpdate reads a skill's version and whether it is installed,
 // holding its row until the transaction ends.
 func lockSkillForUpdate(ctx context.Context, tx pgx.Tx, sc SkillScope, name string) (installed bool, err error) {
@@ -471,6 +488,9 @@ func (s *Store) UpdateLibrarySkill(ctx context.Context, sc SkillScope, name, con
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
+	if err := lockSkillTeam(ctx, tx, sc); err != nil {
+		return 0, err
+	}
 	var kind *string
 	var current int
 	err = tx.QueryRow(ctx, `SELECT version, source_kind FROM `+sc.skills()+` WHERE name = $1`+sc.and(2)+` FOR UPDATE`,
@@ -512,6 +532,9 @@ func (s *Store) UpdateInstalledSkill(ctx context.Context, sc SkillScope, name, c
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
+	if err := lockSkillTeam(ctx, tx, sc); err != nil {
+		return 0, err
+	}
 	installed, err := lockSkillForUpdate(ctx, tx, sc, name)
 	if err != nil {
 		return 0, err
@@ -621,11 +644,21 @@ func (s *Store) TeamSkillUsers(ctx context.Context, team int64, name string) ([]
 // transaction; with no owner (or a nil repo, which the default list passes)
 // it is missing with NoOwner set. The library rows are locked, then the team
 // rows, each in name order, so two savers never deadlock.
-func lockNamedSkills(ctx context.Context, tx pgx.Tx, repo *RepoRef, entries []string) error {
-	if len(entries) == 0 {
+//
+// stored is the list the row holds now (nil for a new row). A team: entry in
+// it is not checked or locked again: an owner move, a release or a team
+// delete may leave it unresolved, and that must not block a save of the rest
+// of the row (or the removal of the entry). A review resolves the list again
+// and fails on it, so nothing passes that should not. Global names are all
+// checked.
+func lockNamedSkills(ctx context.Context, tx pgx.Tx, repo *RepoRef, entries, stored []string) error {
+	want := slices.DeleteFunc(slices.Clone(entries), func(e string) bool {
+		_, isTeam := teamEntry(e)
+		return isTeam && slices.Contains(stored, e)
+	})
+	if len(want) == 0 {
 		return nil
 	}
-	want := slices.Clone(entries)
 	slices.Sort(want)
 	want = slices.Compact(want)
 	global, team := splitEntries(want)

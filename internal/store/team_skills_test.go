@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTeamSkill(t *testing.T, s *Store, team int64, name, content string) {
@@ -153,6 +154,54 @@ func TestTeamDeleteRemovesSkills(t *testing.T) {
 		}
 		if n := count(table, b); n != 1 {
 			t.Errorf("%s rows of the other team = %d; want 1", table, n)
+		}
+	}
+}
+
+// A team skill's save takes the team row before the skill row, as a team
+// delete does, so the 2 never deadlock: a save that meets a delete waits
+// for it and then finds no skill.
+func TestTeamSkillSaveWaitsForTeamDelete(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	for _, installed := range []bool{false, true} {
+		team := newTeam(t, s, fmt.Sprintf("Alpha-%v", installed))
+		newTeamSkill(t, s, team, "sec", "text")
+		if installed {
+			if _, err := s.pool.Exec(ctx, `UPDATE team_skills SET source_kind = 'url', source_url = 'https://example.com/sec.md'
+				WHERE team_id = $1`, team); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A delete in progress: the team row is held FOR UPDATE, as
+		// DeleteTeam holds it.
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, team); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			var err error
+			if installed {
+				_, err = s.UpdateInstalledSkill(ctx, TeamLibrary(team), "sec", "new", "alice",
+					SkillSource{Kind: "url", URL: "https://example.com/sec.md"}, t0)
+			} else {
+				_, err = s.UpdateLibrarySkill(ctx, TeamLibrary(team), "sec", "new", "alice", 1, t0)
+			}
+			done <- err
+		}()
+		time.Sleep(200 * time.Millisecond) // the save waits on the team row
+		if _, err := tx.Exec(ctx, `DELETE FROM teams WHERE id = $1`, team); err != nil {
+			t.Fatalf("installed %v: deleting the team = %v; want nil (no deadlock)", installed, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, ErrSkillNotFound) {
+			t.Errorf("installed %v: the save after the delete = %v; want ErrSkillNotFound", installed, err)
 		}
 	}
 }
@@ -317,11 +366,19 @@ func TestSaveTeamEntries(t *testing.T) {
 	if err := s.DeleteLibrarySkill(ctx, TeamLibrary(b), "sec", nil); err != nil {
 		t.Fatal(err)
 	}
+	// A team: entry the row holds is not checked again (a review fails on
+	// it); one a save adds is.
 	if _, err := s.pool.Exec(ctx, `UPDATE dashboard_repos SET skills = '{team:sec}' WHERE project = 'acme/b'`); err != nil {
 		t.Fatal(err)
 	}
+	if err := set("acme/b", "team:sec"); err != nil {
+		t.Errorf("keeping team:sec on B's repository without B's sec = %v; want nil", err)
+	}
+	if err := set("acme/b"); err != nil {
+		t.Fatal(err)
+	}
 	if err := set("acme/b", "team:sec"); !errors.As(err, &missing) || *missing != (MissingSkillError{Name: "team:sec"}) {
-		t.Errorf("saving team:sec on B's repository without B's sec = %#v; want a MissingSkillError", err)
+		t.Errorf("adding team:sec on B's repository without B's sec = %#v; want a MissingSkillError", err)
 	}
 
 	want := []RepoRef{{Instance: "main", Project: "acme/a"}}
@@ -343,6 +400,83 @@ func TestSaveTeamEntries(t *testing.T) {
 	}
 	if err := s.DeleteLibrarySkill(ctx, TeamLibrary(a), "sec", nil); err != nil {
 		t.Errorf("deleting A's sec once only B's repository names team:sec = %v; want nil", err)
+	}
+}
+
+// After a release, a repository's stored team: entries no longer resolve.
+// A save checks only the team: entries it adds, so the rest of the row can
+// still change, the entries can be removed, and a paused repository can be
+// switched on again; a new team: entry still needs an owner.
+func TestStoredTeamEntriesNotCheckedAgain(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a, b := newTeam(t, s, "Alpha"), newTeam(t, s, "Bravo")
+	newTeamSkill(t, s, a, "sec", "alpha sec")
+	newSkill(t, s, "lint", "lint text")
+	ownedRepo(t, s, a, "acme/a")
+	update := func(apply func(*DashboardRepo)) error {
+		_, err := s.UpdateDashboardRepo(ctx, "main", "acme/a", apply)
+		return err
+	}
+	stored := func() DashboardRepo {
+		t.Helper()
+		r, found, err := s.AnyDashboardRepo(ctx, "main", "acme/a")
+		if err != nil || !found {
+			t.Fatalf("AnyDashboardRepo = %v, %v", found, err)
+		}
+		return r
+	}
+	if err := update(func(r *DashboardRepo) { r.Skills = []string{"team:sec"} }); err != nil {
+		t.Fatal(err)
+	}
+	if _, released, err := s.ReleaseOwner(ctx, "main", "acme/a", a); err != nil || !released {
+		t.Fatalf("ReleaseOwner = %v, %v", released, err)
+	}
+
+	turns := 7
+	if err := update(func(r *DashboardRepo) { r.MaxTurns = &turns }); err != nil {
+		t.Errorf("changing max turns with a stored team:sec and no owner = %v; want nil", err)
+	}
+	if r := stored(); r.MaxTurns == nil || *r.MaxTurns != 7 || !slices.Equal(r.Skills, []string{"team:sec"}) {
+		t.Errorf("after the save: maxTurns %v, skills %q; want 7, [team:sec]", r.MaxTurns, r.Skills)
+	}
+	if err := update(func(r *DashboardRepo) { r.Skills = []string{"lint", "team:sec"} }); err != nil {
+		t.Errorf("adding a global skill beside the stored team:sec = %v; want nil", err)
+	}
+	var missing *MissingSkillError
+	if err := update(func(r *DashboardRepo) { r.Skills = []string{"lint", "team:sec", "team:x"} }); !errors.As(err, &missing) ||
+		*missing != (MissingSkillError{Name: "team:x", NoOwner: true}) {
+		t.Errorf("adding team:x with no owner = %#v; want a MissingSkillError with NoOwner", err)
+	}
+	if err := update(func(r *DashboardRepo) { r.Skills = []string{"lint", "gone", "team:sec"} }); !errors.As(err, &missing) ||
+		*missing != (MissingSkillError{Name: "gone"}) {
+		t.Errorf("adding a global name not in the library = %#v; want a MissingSkillError", err)
+	}
+	if err := s.UpsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: "acme/a", Skills: []string{"team:sec"}}); err != nil {
+		t.Errorf("an upsert keeping team:sec = %v; want nil", err)
+	}
+
+	// Paused with the stored entry and no owner: it switches on again.
+	if _, _, err := s.SetDashboardRepoEnabled(ctx, "main", "acme/a", false); err != nil {
+		t.Fatal(err)
+	}
+	if found, resumed, err := s.ResumeDashboardRepo(ctx, "main", "acme/a", nil); err != nil || !found || !resumed {
+		t.Errorf("ResumeDashboardRepo = %v, %v, %v; want resumed", found, resumed, err)
+	}
+	if _, _, err := s.SetDashboardRepoEnabled(ctx, "main", "acme/a", false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.SwitchOnOwned(ctx, DashboardRepo{Instance: "main", Project: "acme/a"}, b, nil)
+	if err != nil || !res.Resumed {
+		t.Errorf("SwitchOnOwned by Bravo = %+v, %v; want resumed", res, err)
+	}
+	if r := stored(); !r.Enabled || !slices.Equal(r.Skills, []string{"team:sec"}) {
+		t.Errorf("after switching on: enabled %v, skills %q; want true, [team:sec]", r.Enabled, r.Skills)
+	}
+
+	// Removing the entry is always possible.
+	if err := update(func(r *DashboardRepo) { r.Skills = nil }); err != nil {
+		t.Errorf("removing team:sec = %v; want nil", err)
 	}
 }
 

@@ -316,17 +316,22 @@ func (s *Store) UpsertDashboardRepo(ctx context.Context, r DashboardRepo) error 
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
-	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: r.Instance, Project: r.Project}, skills); err != nil {
+	// The stored row first, locked as UpdateDashboardRepo locks it: its
+	// team: entries are not checked again.
+	var (
+		oldModel     *string
+		storedSkills []string
+	)
+	err = tx.QueryRow(ctx, `SELECT model_id, skills FROM dashboard_repos WHERE instance = $1 AND lower(project) = lower($2) FOR UPDATE`,
+		r.Instance, r.Project).Scan(&oldModel, &storedSkills)
+	existed := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: r.Instance, Project: r.Project}, skills, storedSkills); err != nil {
 		return err
 	}
 	if err := lockNamedRuleSets(ctx, tx, r.RuleSets); err != nil {
-		return err
-	}
-	var oldModel *string
-	err = tx.QueryRow(ctx, `SELECT model_id FROM dashboard_repos WHERE instance = $1 AND lower(project) = lower($2) FOR UPDATE`,
-		r.Instance, r.Project).Scan(&oldModel)
-	existed := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	// Only a model the save gives must be in the list: one kept may have
@@ -426,7 +431,7 @@ func insertDashboardRepoTx(ctx context.Context, tx pgx.Tx, r DashboardRepo) (cre
 	if err != nil {
 		return false, err
 	}
-	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: r.Instance, Project: r.Project}, skills); err != nil {
+	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: r.Instance, Project: r.Project}, skills, nil); err != nil {
 		return false, err
 	}
 	if err := lockNamedRuleSets(ctx, tx, r.RuleSets); err != nil {
@@ -551,7 +556,9 @@ func (s *Store) SwitchOnOwned(ctx context.Context, r DashboardRepo, teamID int64
 // (matched ignoring case) on, inside tx, which the caller commits or rolls
 // back. The stored row is locked, setup (when not nil) is applied to it, and
 // only enabled, skills, rule_sets and built_in_rule_names are written. The
-// named skills and rule sets are locked first. resumed is false, and nothing
+// named skills and rule sets are locked first; a team: entry the row holds
+// already is not checked again, so a paused repository whose owner team was
+// cleared can still be switched on. resumed is false, and nothing
 // is written, when there is no such row or it is on already; project is the
 // row's own spelling.
 func resumeDashboardRepoTx(ctx context.Context, tx pgx.Tx, instance, project string, setup func(*DashboardRepo)) (stored string, resumed bool, err error) {
@@ -563,11 +570,12 @@ func resumeDashboardRepoTx(ctx context.Context, tx pgx.Tx, instance, project str
 	if err != nil {
 		return "", false, err
 	}
+	kept := slices.Clone(r.Skills)
 	if setup != nil {
 		setup(&r)
 	}
 	skills := nilIfEmpty(r.Skills)
-	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: instance, Project: project}, skills); err != nil {
+	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: instance, Project: project}, skills, kept); err != nil {
 		return "", false, err
 	}
 	if err := lockNamedRuleSets(ctx, tx, r.RuleSets); err != nil {
@@ -613,8 +621,10 @@ func (s *Store) ResumeDashboardRepo(ctx context.Context, instance, project strin
 // of the row stays. found is false, and nothing is created, when there is no
 // such row. Each library skill the new Skills names is locked until the
 // change is stored, so it can't be deleted meanwhile; one that is not in the
-// library is ErrSkillNotFound and nothing is written. A changed ModelID is
-// locked the same way; one that is not in the list is ErrModelNotFound.
+// library is ErrSkillNotFound and nothing is written. Only the team: entries
+// the change adds are checked (lockNamedSkills): one the row holds already
+// stays even when it no longer resolves. A changed ModelID is locked the
+// same way; one that is not in the list is ErrModelNotFound.
 func (s *Store) UpdateDashboardRepo(ctx context.Context, instance, project string, apply func(*DashboardRepo)) (found bool, err error) {
 	return s.UpdateDashboardRepoChecked(ctx, instance, project, func(r *DashboardRepo) error {
 		apply(r)
@@ -644,6 +654,7 @@ func (s *Store) UpdateDashboardRepoChecked(ctx context.Context, instance, projec
 		v := *oldModel
 		oldModel = &v
 	}
+	stored := slices.Clone(r.Skills)
 	if err := apply(&r); err != nil {
 		return true, err
 	}
@@ -660,7 +671,7 @@ func (s *Store) UpdateDashboardRepoChecked(ctx context.Context, instance, projec
 	if err != nil {
 		return false, err
 	}
-	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: instance, Project: project}, skills); err != nil {
+	if err := lockNamedSkills(ctx, tx, &RepoRef{Instance: instance, Project: project}, skills, stored); err != nil {
 		return false, err
 	}
 	if err := lockNamedRuleSets(ctx, tx, r.RuleSets); err != nil {
