@@ -292,7 +292,10 @@ func TestTeamSkillDeleteInUse(t *testing.T) {
 	te := newTeamsEnv(t)
 	te.teamSkill(te.payments, "sec", "Sec text.")
 	te.dashboardRepo("main", "acme/payments", func(r *store.DashboardRepo) { r.Skills = []string{"team:sec"} })
-	// Widgets owns this one: its team:sec is Widgets' sec, not Payments'.
+	// Widgets owns this one: its team:sec is Widgets' own sec, not Payments'.
+	// A save checks a team: entry against the owner team's skills, so Widgets
+	// needs a sec of its own first.
+	te.teamSkill(te.widgets, "sec", "Widgets' sec text.")
 	te.dashboardRepo("main", "acme/widgets", func(r *store.DashboardRepo) { r.Skills = []string{"team:sec"} })
 	gen := te.d.inputs.generation()
 
