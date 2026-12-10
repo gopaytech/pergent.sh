@@ -46,7 +46,7 @@ may do everything.
 | Route | Body | Does |
 | --- | --- | --- |
 | `POST /api/teams/{id}/members` | `{"email": ..., "role": "viewer" or "maintainer"}` (role empty is viewer) | Adds or invites |
-| `PUT /api/teams/{id}/members/{accountId}` | `{"role": ...}` | Changes a member's role |
+| `PUT /api/teams/{id}/members/{accountId}` | `{"role": ...}` (role required; empty is 400) | Changes a member's role |
 | `DELETE /api/teams/{id}/members/{accountId}` | none | Removes a member |
 
 Each answers the team's members as the Members tab reads them.

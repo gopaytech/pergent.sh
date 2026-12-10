@@ -85,8 +85,8 @@ prefix. The prefix exists only in a repository's `skills` list. The global defau
 
 ## Routes
 
-Session routes, checked with `teamFor`: 404 for a person not on the team, 403 for a viewer on a write. An
-admin may do everything.
+Session routes, checked with `teamFor`: 404 for a person not on the team, 403 on a write for a viewer of the
+team or a maintainer of another team. An admin may do everything.
 
 | Route | Who |
 | --- | --- |
