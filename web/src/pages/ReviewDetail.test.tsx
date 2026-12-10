@@ -37,6 +37,7 @@ describe("ReviewDetail", () => {
       { ...run.skills[1], name: "agent-rules", source: ".claude/skills", version: 0 },
       { ...run.skills[1], name: "older", source: "repo", version: 0 },
       { ...run.skills[1], name: "unversioned", source: "library", version: 0 },
+      { ...run.skills[1], name: "from-team", source: "team", version: 3 },
     ];
     renderAndWait(run);
     const skills = await screen.findByRole("region", { name: "Skills" });
@@ -45,6 +46,7 @@ describe("ReviewDetail", () => {
     expect(row("agent-rules")).toHaveTextContent("repo (.claude/skills)");
     expect(row("older")).toHaveTextContent(/· repo$/);
     expect(row("unversioned")).toHaveTextContent(/· library$/);
+    expect(row("from-team")).toHaveTextContent(/· team v3$/);
   });
 
   it("says a failed skill's findings are missing, not zero, and opens the logs", async () => {

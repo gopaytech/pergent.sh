@@ -177,7 +177,7 @@ export type CheckView = { batch: number; section: string; name: string; status: 
 export type SkillView = {
   name: string;
   verdict: "no_blocking_issues" | "has_blocking_issues" | "failed";
-  // source is "library", the repository folder the skill was read from
+  // source is "library", "team", the repository folder the skill was read from
   // (".claude/skills"), "repo" for a run from before the folders, or null
   // when it wasn't recorded.
   source: string | null;
@@ -1016,7 +1016,7 @@ export type SettingsUpdate = Partial<{
 }>;
 
 // InputSkill is one skill of the set a review would run. source is
-// "library" or the repository folder; with a problem the review would fail on
+// "library", "team" or the repository folder; with a problem the review would fail on
 // the skill and source and content are empty. url is a repository skill's file
 // on the platform ("" for a library skill).
 export type InputSkill = {

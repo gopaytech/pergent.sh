@@ -483,6 +483,32 @@ func TestResolveLibrary(t *testing.T) {
 	}
 }
 
+// A team: entry that got into the default list is missing with no owner, even
+// for a repository that has an owner team; it counts for nothing in the size.
+func TestDefaultListNeverResolvesTeamEntry(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	newSkill(t, s, "b", "bravo")
+	if err := s.PutRepoDefaults(ctx, RepoDefaults{Skills: []string{"b"}}); err != nil {
+		t.Fatal(err)
+	}
+	// The save path refuses a team: entry, so write the row directly.
+	if _, err := s.pool.Exec(ctx, `UPDATE repo_defaults SET skills = $1 WHERE id = 1`, []string{"b", "team:x"}); err != nil {
+		t.Fatal(err)
+	}
+	repo := &RepoRef{Instance: "lab", Project: "acme/web"}
+	got, err := s.ResolveLibrary(ctx, repo, nil)
+	if err != nil || len(got.Skills) != 1 || !slices.Equal(got.Missing, []string{"team:x"}) || got.Owner != 0 {
+		t.Fatalf("ResolveLibrary(default) = %+v, %v; want b, and team:x missing with no owner", got, err)
+	}
+	if want := `skill "team:x" needs an owner team: this repository has none`; got.Problem() != want {
+		t.Errorf("Problem = %q, want %q", got.Problem(), want)
+	}
+	if n, err := s.LibrarySize(ctx, repo, nil); err != nil || n != 5 {
+		t.Errorf("LibrarySize(default) = %d, %v; want 5", n, err)
+	}
+}
+
 func TestLibrarySize(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)

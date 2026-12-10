@@ -1046,6 +1046,13 @@ func (c *Config) Validate() error {
 		if repo.Skills != nil && len(repo.Skills) == 0 {
 			add("repositories[%d] (%s): skills must be a list of skill names, or left out for the default list", i, repo.Project)
 		}
+		// A team skill belongs to the owner team a person sets in the dashboard;
+		// a config file has no team to read it from.
+		for _, name := range repo.Skills {
+			if strings.HasPrefix(name, "team:") {
+				add("repositories[%d].skills: %q: a config file can't name a team skill", i, name)
+			}
+		}
 		if repo.RuleSets != nil && len(repo.RuleSets) == 0 {
 			add("repositories[%d] (%s): rule_sets must be a list of rule-set names, or left out for the default list", i, repo.Project)
 		}

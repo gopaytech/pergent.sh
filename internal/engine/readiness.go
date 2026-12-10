@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -473,6 +474,35 @@ func (e *Engine) scanInput(ctx context.Context, instance, project string) ([]byt
 		in.Library = append(in.Library, readiness.ScopedSkill{Name: name, Paths: paths, Exclude: exclude,
 			Assigned: slices.Contains(assigned, name)})
 	}
+	// The team skills the repository's list names are scanned too, by plain
+	// name; only an assigned one is, as a team's other skills are not its.
+	var teamNames []string
+	for _, entry := range assigned {
+		if _, team := store.SplitEntry(entry); team {
+			teamNames = append(teamNames, entry)
+		}
+	}
+	if len(teamNames) > 0 {
+		tr, err := e.Store.ResolveLibrary(ctx, &store.RepoRef{Instance: instance, Project: project}, teamNames)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range teamNames {
+			sk, ok := tr.Skills[entry]
+			if !ok {
+				continue // not in the owner team: the checklist says not scanned
+			}
+			name, _ := store.SplitEntry(entry)
+			paths, exclude, err := inputs.SkillScope([]byte(sk.Content))
+			if err != nil {
+				e.log().Warn("readiness scan: a team skill's paths can't be read; it is not scanned",
+					"skill", name, "error", err.Error())
+				continue
+			}
+			in.Library = append(in.Library, readiness.ScopedSkill{Name: name, Paths: paths, Exclude: exclude,
+				Assigned: true, Team: true})
+		}
+	}
 	return json.Marshal(in)
 }
 
@@ -486,7 +516,12 @@ func (e *Engine) assignedSkills(ctx context.Context, skills []string) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	return d.Skills, nil
+	// The default list can't name a team skill; one that got in anyway means
+	// nothing to a repository.
+	return slices.DeleteFunc(slices.Clone(d.Skills), func(n string) bool {
+		_, team := store.SplitEntry(n)
+		return team
+	}), nil
 }
 
 // failScan ends a running scan as failed with reason, from the pod side.
@@ -717,7 +752,7 @@ func exactName(s string, limit int, secrets []string) bool {
 }
 
 // skillFolders are the folders a skill fit may name.
-var skillFolders = append([]string{inputs.SourceLibrary}, inputs.RepoFolders...)
+var skillFolders = append([]string{inputs.SourceLibrary, inputs.SourceTeam}, inputs.RepoFolders...)
 
 // noiseWhys are the reasons a noise file may give.
 var noiseWhys = []string{readiness.WhyGeneratedName, readiness.WhyBuildOutput, readiness.WhyLarge}
@@ -841,6 +876,13 @@ func (e *Engine) readinessItems(ctx context.Context, instance, project string, j
 	for _, s := range list {
 		sizes[s.Name] = s.Size
 	}
+	// A team: entry counts at the size of the owner team's skill.
+	teamSizes, err := e.Store.TeamEntrySizes(ctx, store.RepoRef{Instance: instance, Project: project}, library)
+	if err != nil {
+		log.Info("readiness scan: couldn't read the owner team's skills", "error", e.redact(err.Error()))
+		return
+	}
+	maps.Copy(sizes, teamSizes)
 	f := readiness.ComputeFlags(job, library, eff.RepoSkills, sizes)
 	e.toggleAttention(ctx, instance, project, attNoSkillCoverage, f.NoCoverage, noSkillCoverageNote)
 	e.toggleAttention(ctx, instance, project, attNoProjectContext, f.NoContext, noProjectContextNote)

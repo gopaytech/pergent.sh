@@ -124,6 +124,10 @@ func teamEntry(entry string) (string, bool) {
 	return strings.CutPrefix(entry, TeamSkillPrefix)
 }
 
+// SplitEntry is the plain name a list entry names, and whether it is a team:
+// entry.
+func SplitEntry(entry string) (name string, team bool) { return teamEntry(entry) }
+
 // MissingSkillMessage is what a person reads for a list entry that can't be
 // had: a global name not in the skill library, or a team: entry of a
 // repository with no owner team (noOwner) or whose owner team lacks it.
@@ -679,7 +683,8 @@ func (s *Store) ResolveLibrary(ctx context.Context, repo *RepoRef, names []strin
 		return ResolvedLibrary{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // read-only
-	if names == nil {
+	isDefault := names == nil
+	if isDefault {
 		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT skills FROM repo_defaults WHERE id = 1), '{}')`).Scan(&names); err != nil {
 			return ResolvedLibrary{}, err
 		}
@@ -713,7 +718,9 @@ func (s *Store) ResolveLibrary(ctx context.Context, repo *RepoRef, names []strin
 			return ResolvedLibrary{}, err
 		}
 	}
-	if len(team) > 0 {
+	// The default list can't name a team skill (the dashboard refuses it); one
+	// that got in anyway never resolves against the calling repository's owner.
+	if len(team) > 0 && !isDefault {
 		if out.Owner, err = ownerTeamTx(ctx, tx, repo); err != nil {
 			return ResolvedLibrary{}, err
 		}
@@ -733,11 +740,35 @@ func (s *Store) ResolveLibrary(ctx context.Context, repo *RepoRef, names []strin
 	return out, nil
 }
 
+// TeamEntrySizes is the byte size of each team: entry among entries, by entry,
+// read from repo's owner team. An entry the owner team lacks, or any team:
+// entry of a repository with no owner, is left out.
+func (s *Store) TeamEntrySizes(ctx context.Context, repo RepoRef, entries []string) (map[string]int, error) {
+	sizes := map[string]int{}
+	var team []string
+	for _, e := range entries {
+		if _, ok := teamEntry(e); ok {
+			team = append(team, e)
+		}
+	}
+	if len(team) == 0 {
+		return sizes, nil
+	}
+	resolved, err := s.ResolveLibrary(ctx, &repo, team)
+	if err != nil {
+		return nil, err
+	}
+	for entry, sk := range resolved.Skills {
+		sizes[entry] = sk.Size
+	}
+	return sizes, nil
+}
+
 // LibrarySize is the total bytes of the text of the skills a list of entries
 // names: global names in the skill library, team: entries in the skills of
 // repo's owner team. An entry that can't be had counts for nothing, and so
 // does every team: entry for a nil repo or one with no owner. nil names are
-// the default list.
+// the default list, where a team: entry counts for nothing.
 func (s *Store) LibrarySize(ctx context.Context, repo *RepoRef, names []string) (int, error) {
 	var instance, project *string
 	if repo != nil {
@@ -748,7 +779,7 @@ func (s *Store) LibrarySize(ctx context.Context, repo *RepoRef, names []string) 
 				THEN COALESCE((SELECT skills FROM repo_defaults WHERE id = 1), '{}') ELSE $1::text[] END AS names)
 		SELECT (COALESCE((SELECT sum(octet_length(k.content)) FROM library_skills k, l WHERE k.name = ANY (l.names)), 0)
 			+ COALESCE((SELECT sum(octet_length(t.content)) FROM team_skills t, l
-				WHERE t.team_id = `+ownerTeamSQL("$2::text", "$3::text")+`
+				WHERE $1::text[] IS NOT NULL AND t.team_id = `+ownerTeamSQL("$2::text", "$3::text")+`
 					AND t.name = ANY (ARRAY(SELECT substr(e, length($4::text) + 1) FROM unnest(l.names) AS e
 						WHERE left(e, length($4::text)) = $4::text))), 0))::int`,
 		names, instance, project, TeamSkillPrefix).Scan(&n)

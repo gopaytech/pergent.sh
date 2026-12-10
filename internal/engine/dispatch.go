@@ -597,12 +597,14 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	if err != nil {
 		return d.retry(ctx, fmt.Errorf("read the skill library: %w", err))
 	}
-	if len(resolved.Missing) > 0 {
-		return d.failSkills(ctx, repo, fmt.Sprintf("skill %q is not in the skill library", resolved.Missing[0]))
+	if problem := resolved.Problem(); problem != "" {
+		return d.failSkills(ctx, repo, problem)
 	}
+	// A review knows a skill by its plain name, a team: entry too.
 	lib := make(map[string]inputs.LibraryEntry, len(resolved.Skills))
-	for name, sk := range resolved.Skills {
-		lib[name] = inputs.LibraryEntry{Content: []byte(sk.Content), Version: sk.Version}
+	for entry, sk := range resolved.Skills {
+		name, team := store.SplitEntry(entry)
+		lib[name] = inputs.LibraryEntry{Content: []byte(sk.Content), Version: sk.Version, Team: team}
 	}
 	in, err := inputs.ResolveSkills(ctx, source{plat.Forge}, lib, repo.RepoSkills,
 		run.MR.ProjectID, mr.StartSHA, previous)
@@ -1284,10 +1286,15 @@ func (d *dispatcher) keptRun(ctx context.Context, in *inputs.Inputs, mr forge.Ch
 			continue
 		}
 		// A kept skill is at the same version, or in the repository's
-		// folder both times (no version).
+		// folder both times (no version), and from the same source: a
+		// library skill and a team skill of one name and version are not
+		// the same skill.
 		cur, curOK := in.Versions[name]
 		was, wasOK := base.SkillVersions[name]
 		if cur != was || curOK != wasOK {
+			return store.Run{}, "a skill changed since the earlier result", nil
+		}
+		if base.SkillSources != nil && base.SkillSources[name] != in.Sources[name] {
 			return store.Run{}, "a skill changed since the earlier result", nil
 		}
 	}

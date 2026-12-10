@@ -666,11 +666,11 @@ func checkSkills(ctx context.Context, cfg *config.Config, st skillChecker, log *
 			log.Warn("couldn't check the skills of a repository", "instance", repo.Instance(), "project", repo.Project, "error", err.Error())
 			continue
 		}
-		if len(resolved.Missing) == 0 {
+		reason := resolved.Problem()
+		if reason == "" {
 			continue
 		}
-		reason := fmt.Sprintf("skill %q is not in the skill library", resolved.Missing[0])
-		log.Warn("a repository names a skill the library lacks", "instance", repo.Instance(), "project", repo.Project, "skill", resolved.Missing[0])
+		log.Warn("a repository names a skill the library lacks", "instance", repo.Instance(), "project", repo.Project, "problem", reason)
 		if err := st.SetAttention(ctx, repo.Instance(), repo.Project, attSkillMissing, reason); err != nil {
 			log.Warn("couldn't record a missing skill for the dashboard", "instance", repo.Instance(), "project", repo.Project, "error", err.Error())
 		}

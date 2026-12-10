@@ -1689,13 +1689,24 @@ func (d *Dashboard) resolveInputs(ctx context.Context, repo settings.Effective, 
 	if err != nil {
 		return InputsView{}, err
 	}
+	// A review knows a skill by its plain name: a team: entry too. A name
+	// listed both ways is shown with the collision, as a review fails on it.
 	lib := make(map[string]inputs.LibraryEntry, len(resolved.Skills))
-	for name, sk := range resolved.Skills {
-		lib[name] = inputs.LibraryEntry{Content: []byte(sk.Content), Version: sk.Version}
-	}
 	problems := map[string]string{}
-	for _, name := range resolved.Missing {
-		problems[name] = msgSkillMissing(name)
+	for entry, sk := range resolved.Skills {
+		name, team := store.SplitEntry(entry)
+		if _, dup := lib[name]; dup {
+			delete(lib, name)
+			problems[name] = store.CollisionMessage(name)
+			continue
+		}
+		if _, bad := problems[name]; bad {
+			continue
+		}
+		lib[name] = inputs.LibraryEntry{Content: []byte(sk.Content), Version: sk.Version, Team: team}
+	}
+	for _, entry := range resolved.Missing {
+		problems[entry] = store.MissingSkillMessage(entry, resolved.Owner == 0)
 	}
 	on := slices.Clone(repo.RepoSkills)
 	var in *inputs.Inputs
@@ -1750,7 +1761,7 @@ func (d *Dashboard) resolveInputs(ctx context.Context, repo settings.Effective, 
 			continue
 		}
 		sk := InputSkill{Name: name, Source: in.Sources[name], Version: in.Versions[name], Content: string(in.Skills[name])}
-		if sk.Source != inputs.SourceLibrary {
+		if sk.Source != inputs.SourceLibrary && sk.Source != inputs.SourceTeam {
 			sk.Folder = sk.Source
 			sk.URL = repoSkillURL(inst, repo.Project, branch, in.Paths[name])
 		}

@@ -385,8 +385,8 @@ type SkillView struct {
 	Name string `json:"name"`
 	// Verdict is "no_blocking_issues", "has_blocking_issues" or "failed".
 	Verdict string `json:"verdict"`
-	// Source is "library" for a skill of pergent.sh's library, or the
-	// repository folder it was read from (".pergent/skills", ".agents/skills",
+	// Source is "library" for a skill of pergent.sh's library, "team" for a
+	// skill of the repository's owner team, or the repository folder it was read from (".pergent/skills", ".agents/skills",
 	// ".claude/skills" or ".github/skills"; also one replacing a library
 	// skill), as recorded when the review started; "repo" for a run from
 	// before the folders; null when it wasn't recorded.
@@ -686,10 +686,10 @@ type RuleEntryView struct {
 // InputSkill is one skill of the final set.
 type InputSkill struct {
 	Name string `json:"name"`
-	// Source is "library" or the repository folder the skill was read from
+	// Source is "library", "team" or the repository folder the skill was read from
 	// (also when it replaces a library skill); "" with a Problem.
 	Source string `json:"source"`
-	// Folder is the repository folder, "" for a library skill.
+	// Folder is the repository folder, "" for a library or team skill.
 	Folder string `json:"folder"`
 	// Version is the library skill's version, 0 for a repository skill.
 	Version int    `json:"version"`

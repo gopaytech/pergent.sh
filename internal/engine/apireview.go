@@ -87,8 +87,8 @@ func (d *dispatcher) dispatchAPI(ctx context.Context) error {
 	if err != nil {
 		return d.retry(ctx, fmt.Errorf("read the skill library: %w", err))
 	}
-	if len(resolved.Missing) > 0 {
-		return d.fail(ctx, fmt.Sprintf("skill %q is not in the skill library", resolved.Missing[0]))
+	if problem := resolved.Problem(); problem != "" {
+		return d.fail(ctx, problem)
 	}
 	if len(resolved.Skills) == 0 {
 		return d.fail(ctx, reasonClientNoSkills)

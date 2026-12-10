@@ -280,8 +280,8 @@ func (h *Handler) cannotReview(r *http.Request, client store.APIClient) (string,
 	if err != nil {
 		return "", err
 	}
-	if len(lib.Missing) > 0 {
-		return fmt.Sprintf("skill %q is not in the skill library", lib.Missing[0]), nil
+	if problem := lib.Problem(); problem != "" {
+		return problem, nil
 	}
 	ok := false
 	if client.ModelID == "" {

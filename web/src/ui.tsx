@@ -230,13 +230,14 @@ export function SkillSourceText({ source }: { source: SkillSource | null }) {
   );
 }
 
-// skillOrigin says where a skill a review used came from: "library v3" (the
-// version the review used, none when it wasn't recorded), "repo (.claude/skills)"
+// skillOrigin says where a skill a review used came from: "library v3" or
+// "team v3" (the version the review used, none when it wasn't recorded), "repo (.claude/skills)"
 // for a repository folder, "repo" for a run from before the folders, and
 // "source not recorded" for null.
 export function skillOrigin(source: string | null, version: number): string {
   if (source === null || source === "") return "source not recorded";
   if (source === "library") return version > 0 ? `library v${version}` : "library";
+  if (source === "team") return version > 0 ? `team v${version}` : "team";
   if (source === "repo") return "repo";
   return `repo (${source})`;
 }

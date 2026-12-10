@@ -7879,7 +7879,7 @@ components:
         name: {type: string}
         source:
           type: string
-          description: '"library" or the repository folder the skill was read from; "" with a problem.'
+          description: '"library", "team" or the repository folder the skill was read from; "" with a problem.'
         folder:
           type: string
           description: The repository folder, "" for a library skill.
@@ -9977,7 +9977,7 @@ components:
           enum: [no_blocking_issues, has_blocking_issues, failed]
         source:
           type: [string, 'null']
-          description: '"library", or the repository folder the skill was read from; "repo" for a run from
+          description: '"library", "team", or the repository folder the skill was read from; "repo" for a run from
             before the folders; null when not recorded.'
         version:
           type: integer
