@@ -563,7 +563,7 @@ func parseSwitchOnSetup(skills, ruleSets, builtInRules json.RawMessage) (edit fu
 	}{
 		{"builtInRules", builtInRules, builtInRulesSetting},
 		{"ruleSets", ruleSets, ruleSetsSetting},
-		{"skills", skills, skillsSetting},
+		{"skills", skills, switchOnSkillsSetting},
 	} {
 		if len(f.raw) == 0 {
 			continue
@@ -1174,19 +1174,61 @@ func (d *Dashboard) resetSettings(w http.ResponseWriter, r *http.Request) {
 	}, "settings reset", "settings_reset", detail)
 }
 
+// errTeamSkillsDenied ends a settings save that changes the team: entries
+// of a session that may not (canSetTeamSkills); nothing is written.
+var errTeamSkillsDenied = errors.New("dashboard: the team: entries need a maintainer of the owner team")
+
+// canSetTeamSkills reports whether se may change the team: entries of the
+// repository's skill list: an admin, or a maintainer of its owner team. A
+// team that only covers it may not.
+func (d *Dashboard) canSetTeamSkills(ctx context.Context, se Session, instance, project string) (bool, error) {
+	if se.Admin {
+		return true, nil
+	}
+	_, ok, err := d.ownerMaintainer(ctx, se, instance, project)
+	return ok, err
+}
+
+// teamEntries is the set of team: entries of a skill list.
+func teamEntries(list []string) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range list {
+		if _, team := store.SplitEntry(e); team {
+			out[e] = true
+		}
+	}
+	return out
+}
+
 // updateSettings applies edit to repo's stored settings, records action
 // with detail in the audit log and answers with its detail. A repository
 // switched off meanwhile is 404 and stays off. A change of its skills or
-// repository skills has its last readiness scan judged again.
+// repository skills has its last readiness scan judged again. A change of
+// the set of team: entries, against the stored row (a reset, or back to the
+// default list, drops them), is 403 unless canSetTeamSkills, and then
+// nothing is written.
 func (d *Dashboard) updateSettings(w http.ResponseWriter, r *http.Request, repo settings.Effective, edit func(*store.DashboardRepo),
 	what, action, detail string) {
 	ctx, se := r.Context(), session(r)
+	mayTeam, err := d.canSetTeamSkills(ctx, se, repo.Instance, repo.Project)
+	if err != nil {
+		d.failed(w, r, "reading the owner team", err)
+		return
+	}
 	var skillsChanged bool
-	found, err := d.Store.UpdateDashboardRepo(ctx, repo.Instance, repo.Project, func(row *store.DashboardRepo) {
+	found, err := d.Store.UpdateDashboardRepoChecked(ctx, repo.Instance, repo.Project, func(row *store.DashboardRepo) error {
 		skills, repoSkills := slices.Clone(row.Skills), slices.Clone(row.RepoSkills)
 		edit(row)
+		if !mayTeam && !maps.Equal(teamEntries(skills), teamEntries(row.Skills)) {
+			return errTeamSkillsDenied
+		}
 		skillsChanged = !slices.Equal(skills, row.Skills) || !slices.Equal(repoSkills, row.RepoSkills)
+		return nil
 	})
+	if errors.Is(err, errTeamSkillsDenied) {
+		writeError(w, http.StatusForbidden, msgNotOwnerMaintainer)
+		return
+	}
 	if msg, ok := skillMissing(err); ok {
 		writeError(w, http.StatusBadRequest, msg)
 		return
@@ -1384,10 +1426,32 @@ func blockingStatusSetting(raw json.RawMessage, null bool) (func(*store.Dashboar
 	return func(row *store.DashboardRepo) { row.BlockingStatus = v }, ""
 }
 
+const (
+	// msgDefaultTeamSkill is the 400 for a team: entry on the default list,
+	// which has no owner team to resolve it against.
+	msgDefaultTeamSkill = "the default skill list can't name a team skill"
+	// msgSwitchOnTeamSkill is the 400 for a team: entry sent with a Switch on.
+	msgSwitchOnTeamSkill = "add team skills in the repository's settings once it is on"
+)
+
 // skillsSetting takes null (the default list) or a non-empty list of
-// library skill names. A name the library lacks is refused by the save,
-// which locks the skills it names (see updateSettings).
+// library skill names and team: entries (the owner team's skills). A name
+// that can't be had is refused by the save, which locks the skills it names
+// (see updateSettings); so is a change of the team: entries by someone who
+// may not make it.
 func skillsSetting(raw json.RawMessage, null bool) (func(*store.DashboardRepo), string) {
+	return skillListSetting(raw, null, true, "")
+}
+
+// switchOnSkillsSetting is skillsSetting for a Switch on, which takes no
+// team: entry: the repository's owner team is settled by the Switch on.
+func switchOnSkillsSetting(raw json.RawMessage, null bool) (func(*store.DashboardRepo), string) {
+	return skillListSetting(raw, null, false, msgSwitchOnTeamSkill)
+}
+
+// skillListSetting is skillsSetting, with team: entries allowed (allowTeam)
+// or refused with refuseTeam.
+func skillListSetting(raw json.RawMessage, null, allowTeam bool, refuseTeam string) (func(*store.DashboardRepo), string) {
 	var v []string
 	if !null {
 		var names []string
@@ -1395,7 +1459,7 @@ func skillsSetting(raw json.RawMessage, null bool) (func(*store.DashboardRepo), 
 			return nil, "skills must be a non-empty list of skills from the library, or null for the default list"
 		}
 		var msg string
-		if v, msg = skillNames(names); msg != "" {
+		if v, msg = skillNames(names, allowTeam, refuseTeam); msg != "" {
 			return nil, msg
 		}
 	}
@@ -1471,17 +1535,30 @@ func ruleSetMissing(err error) (string, bool) {
 }
 
 // skillNames drops repeats from names, keeping the order, and refuses a name
-// that can't be a skill's with the message for a skill the library lacks.
-func skillNames(names []string) ([]string, string) {
+// that can't be a skill's with the message for a skill that can't be had. A
+// team: entry is refused with refuseTeam unless allowTeam; when allowed, the
+// name after the prefix must be a skill's, and a name listed both plainly
+// and as a team: entry is refused (CollisionMessage): a review knows a skill
+// by its plain name.
+func skillNames(names []string, allowTeam bool, refuseTeam string) ([]string, string) {
 	var out []string
 	seen := map[string]bool{}
 	for _, n := range names {
-		if !inputs.ValidName(n) {
+		name, team := store.SplitEntry(n)
+		if team && !allowTeam {
+			return nil, refuseTeam
+		}
+		if !inputs.ValidName(name) {
 			return nil, msgSkillMissing(n)
 		}
 		if !seen[n] {
 			seen[n] = true
 			out = append(out, n)
+		}
+	}
+	for _, n := range out {
+		if name, team := store.SplitEntry(n); !team && seen[store.TeamSkillPrefix+name] {
+			return nil, store.CollisionMessage(name)
 		}
 	}
 	return out, ""
@@ -1502,7 +1579,7 @@ func repoSkillsSetting(raw json.RawMessage, null bool) (func(*store.DashboardRep
 				return nil, msg
 			}
 		}
-		v, _ = skillNames(names)
+		v, _ = skillNames(names, false, msg)
 	}
 	return func(row *store.DashboardRepo) { row.RepoSkills = v }, ""
 }

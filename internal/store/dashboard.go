@@ -616,6 +616,16 @@ func (s *Store) ResumeDashboardRepo(ctx context.Context, instance, project strin
 // library is ErrSkillNotFound and nothing is written. A changed ModelID is
 // locked the same way; one that is not in the list is ErrModelNotFound.
 func (s *Store) UpdateDashboardRepo(ctx context.Context, instance, project string, apply func(*DashboardRepo)) (found bool, err error) {
+	return s.UpdateDashboardRepoChecked(ctx, instance, project, func(r *DashboardRepo) error {
+		apply(r)
+		return nil
+	})
+}
+
+// UpdateDashboardRepoChecked is UpdateDashboardRepo whose apply may refuse
+// the change after reading the stored row: its error ends the transaction
+// with nothing written, and is returned (found is true).
+func (s *Store) UpdateDashboardRepoChecked(ctx context.Context, instance, project string, apply func(*DashboardRepo) error) (found bool, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -634,7 +644,9 @@ func (s *Store) UpdateDashboardRepo(ctx context.Context, instance, project strin
 		v := *oldModel
 		oldModel = &v
 	}
-	apply(&r)
+	if err := apply(&r); err != nil {
+		return true, err
+	}
 	skills := nilIfEmpty(r.Skills)
 	links, err := linksParam(r.LinkedRepos)
 	if err != nil {

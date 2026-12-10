@@ -994,6 +994,7 @@ var openAPISchemas = map[string]schemaType{
 	"MyTeamView":              outputSchema(MyTeamView{}),
 	"TeamPageView":            outputSchema(TeamPageView{}),
 	"TeamEntryView":           outputSchema(TeamEntryView{}),
+	"TeamSkillOptionView":     outputSchema(TeamSkillOptionView{}),
 	"RepositoryChoicesView":   outputSchema(RepositoryChoicesView{}),
 	"RepositoryChoiceView":    outputSchema(RepositoryChoiceView{}),
 	"TeamModelsView":          outputSchema(TeamModelsView{}),

@@ -201,6 +201,15 @@ func (d *Dashboard) teamPage(w http.ResponseWriter, r *http.Request) {
 		}
 		v.Repos = append(v.Repos, e)
 	}
+	users, err := d.Store.TeamSkillUsers(ctx, t.ID, "")
+	if err != nil {
+		d.failed(w, r, "reading the team", err)
+		return
+	}
+	v.SkillUsers = make([]string, 0, len(users))
+	for _, u := range users {
+		v.SkillUsers = append(v.SkillUsers, u.Instance+"/"+u.Project)
+	}
 	writeJSON(w, http.StatusOK, v)
 }
 

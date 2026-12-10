@@ -546,6 +546,22 @@ type RepositoryDetailView struct {
 	// list the repository themselves, which a Remove takes it from. Empty
 	// (never null) unless the session may remove it.
 	CoveringTeams []string `json:"coveringTeams"`
+	// TeamSkills are the owner team's skills, which the skill list names as
+	// team:<name>; empty (never null) when the repository has no owner team.
+	// Anyone who sees the repository sees them, never their text.
+	TeamSkills []TeamSkillOptionView `json:"teamSkills"`
+	// CanSetTeamSkills is whether the session may change the team: entries
+	// of the skill list: an admin, or a maintainer of the owner team.
+	CanSetTeamSkills bool `json:"canSetTeamSkills"`
+}
+
+// TeamSkillOptionView is one of the owner team's skills, as the skill list
+// may name it: its name (without the team: prefix), its version and its
+// size in bytes.
+type TeamSkillOptionView struct {
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+	Size    int    `json:"size"`
 }
 
 // RepoActionsView says which owner-team actions the session's buttons show:
@@ -1362,6 +1378,10 @@ type TeamPageView struct {
 	CanManageMembers bool             `json:"canManageMembers"`
 	Members          []TeamMemberView `json:"members"`
 	Repos            []TeamEntryView  `json:"repos"`
+	// SkillUsers are the repositories the team owns whose skill list names
+	// one of its skills (a team: entry), as "instance/path", sorted; empty
+	// (never null) when none.
+	SkillUsers []string `json:"skillUsers"`
 }
 
 // TeamEntryView is an entry of a team: a repository, or a whole instance

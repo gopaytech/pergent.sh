@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/store"
@@ -682,4 +683,218 @@ func TestTeamFetchLimit(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	wantCode(t, start(te.maintainer, base, url), "a read after one ended", http.StatusAccepted)
+}
+
+// newTeamSkillsEnv is a teams env whose main/acme/payments and
+// main/acme/widgets are dashboard repositories, not the config file's, so
+// their settings can be changed.
+func newTeamSkillsEnv(t *testing.T) *teamsEnv {
+	t.Helper()
+	te := newTeamsEnvWith(t, func(c *config.Config) { c.Repositories = nil })
+	te.dashboardRepo("main", "acme/payments", nil)
+	te.dashboardRepo("main", "acme/widgets", nil)
+	return te
+}
+
+const paymentsRepoURL = "/api/repositories/main/acme/payments"
+
+// A repository's skill list names its owner team's skills as team:<name>.
+// Only a maintainer of the owner team or an admin changes which team:
+// entries it has: a maintainer of a covering team is 403 on a PUT or a reset
+// that would drop them, and may still change the rest. The detail carries
+// the owner team's skills for anyone who reads the repository.
+func TestRepoSettingsTeamEntries(t *testing.T) {
+	t.Parallel()
+	te := newTeamSkillsEnv(t)
+	te.skill("lint", "Lint text.")
+	te.teamSkill(te.payments, "sec", "Sec text.")
+	settingsURL := paymentsRepoURL + "/settings"
+	wantSec := []TeamSkillOptionView{{Name: "sec", Version: 1, Size: len("Sec text.")}}
+	stored := func() store.DashboardRepo {
+		t.Helper()
+		r, found := te.storedRepo("main", "acme/payments")
+		if !found {
+			t.Fatal("main/acme/payments is gone")
+		}
+		return r
+	}
+
+	v := decode[RepositoryDetailView](t, te.sendJSON(te.maintainer, "PUT", settingsURL,
+		map[string]any{"skills": []string{"lint", "team:sec"}}), "PUT as the owner team's maintainer", http.StatusOK)
+	if !slices.Equal(v.TeamSkills, wantSec) || !v.CanSetTeamSkills {
+		t.Errorf("maintainer: teamSkills = %+v, canSetTeamSkills = %v; want %+v, true", v.TeamSkills, v.CanSetTeamSkills, wantSec)
+	}
+	if got := stored().Skills; !slices.Equal(got, []string{"lint", "team:sec"}) {
+		t.Errorf("stored skills = %q", got)
+	}
+	for name, c := range map[string]*http.Cookie{"viewer": te.viewer, "covering maintainer": te.otherMaintainer} {
+		d := decode[RepositoryDetailView](t, te.get(c, paymentsRepoURL), "GET as "+name, http.StatusOK)
+		if !slices.Equal(d.TeamSkills, wantSec) || d.CanSetTeamSkills {
+			t.Errorf("%s: teamSkills = %+v, canSetTeamSkills = %v; want %+v, false", name, d.TeamSkills, d.CanSetTeamSkills, wantSec)
+		}
+	}
+
+	// The covering team's maintainer: dropping the entry, or the whole list
+	// back to the default, is 403 and nothing is written.
+	before := stored()
+	for what, body := range map[string]map[string]any{
+		"drop team:sec":    {"skills": []string{"lint"}},
+		"the default list": {"skills": nil},
+		"add another":      {"skills": []string{"lint", "team:sec", "team:other"}},
+	} {
+		rec := te.sendJSON(te.otherMaintainer, "PUT", settingsURL, body)
+		wantCode(t, rec, "covering maintainer: "+what, http.StatusForbidden)
+		if errorOf(t, rec) != msgNotOwnerMaintainer {
+			t.Errorf("%s: error = %q; want %q", what, errorOf(t, rec), msgNotOwnerMaintainer)
+		}
+	}
+	if after := stored(); !after.UpdatedAt.Equal(before.UpdatedAt) || !slices.Equal(after.Skills, before.Skills) {
+		t.Errorf("a refused PUT changed the row: %q", after.Skills)
+	}
+	// The same team: entries, or other settings, are the covering
+	// maintainer's to change.
+	decode[RepositoryDetailView](t, te.sendJSON(te.otherMaintainer, "PUT", settingsURL,
+		map[string]any{"maxTurns": 50}), "covering maintainer: maxTurns", http.StatusOK)
+	decode[RepositoryDetailView](t, te.sendJSON(te.otherMaintainer, "PUT", settingsURL,
+		map[string]any{"skills": []string{"team:sec"}, "approve": false}), "covering maintainer: same team: entries", http.StatusOK)
+	if got := stored().Skills; !slices.Equal(got, []string{"team:sec"}) {
+		t.Errorf("stored skills = %q; want [team:sec]", got)
+	}
+
+	// A reset drops the team: entries: the covering maintainer's is 403.
+	before = stored()
+	rec := te.send(te.otherMaintainer, "POST", paymentsRepoURL+"/settings/reset", "")
+	wantCode(t, rec, "covering maintainer: reset", http.StatusForbidden)
+	if errorOf(t, rec) != msgNotOwnerMaintainer {
+		t.Errorf("reset: error = %q", errorOf(t, rec))
+	}
+	if after := stored(); !after.UpdatedAt.Equal(before.UpdatedAt) || !slices.Equal(after.Skills, []string{"team:sec"}) {
+		t.Errorf("a refused reset changed the row: %q", after.Skills)
+	}
+	decode[RepositoryDetailView](t, te.send(te.maintainer, "POST", paymentsRepoURL+"/settings/reset", ""), "maintainer: reset", http.StatusOK)
+	if got := stored().Skills; got != nil {
+		t.Errorf("after the reset skills = %q; want the default list", got)
+	}
+
+	// The list's own 400s.
+	for _, c := range []struct {
+		skills []string
+		want   string
+	}{
+		{[]string{"lint", "team:lint"}, store.CollisionMessage("lint")},
+		{[]string{"team:lint", "lint"}, store.CollisionMessage("lint")},
+		{[]string{"team:nope"}, `skill "team:nope" is not in the owner team's skills`},
+		{[]string{"team:../x"}, `skill "team:../x" is not in the owner team's skills`},
+	} {
+		rec := te.sendJSON(te.maintainer, "PUT", settingsURL, map[string]any{"skills": c.skills})
+		wantCode(t, rec, fmt.Sprintf("PUT %q", c.skills), http.StatusBadRequest)
+		if errorOf(t, rec) != c.want {
+			t.Errorf("PUT %q: error = %q; want %q", c.skills, errorOf(t, rec), c.want)
+		}
+	}
+
+	// A repository with no owner team: no team skills to show, and a team:
+	// entry needs an owner.
+	te.dashboardRepo("main", "acme/gadgets", nil)
+	rec = te.sendJSON(te.admin, "PUT", "/api/repositories/main/acme/gadgets/settings", map[string]any{"skills": []string{"team:sec"}})
+	wantCode(t, rec, "PUT team:sec with no owner", http.StatusBadRequest)
+	if want := `skill "team:sec" needs an owner team: this repository has none`; errorOf(t, rec) != want {
+		t.Errorf("no owner: error = %q; want %q", errorOf(t, rec), want)
+	}
+	d := decode[RepositoryDetailView](t, te.get(te.admin, "/api/repositories/main/acme/gadgets"), "GET with no owner", http.StatusOK)
+	if d.TeamSkills == nil || len(d.TeamSkills) != 0 || !d.CanSetTeamSkills {
+		t.Errorf("no owner: teamSkills = %#v, canSetTeamSkills = %v; want [], true for an admin", d.TeamSkills, d.CanSetTeamSkills)
+	}
+}
+
+// A team: entry has no owner team to name outside a repository's settings:
+// the default list and a Switch on refuse it.
+func TestTeamEntryRefusedElsewhere(t *testing.T) {
+	t.Parallel()
+	te := newTeamSkillsEnv(t)
+	te.teamSkill(te.payments, "sec", "Sec text.")
+
+	rec := te.sendJSON(te.admin, "PUT", "/api/admin/defaults", map[string]any{"skills": []string{"team:sec"}})
+	wantCode(t, rec, "PUT the defaults with team:sec", http.StatusBadRequest)
+	if errorOf(t, rec) != msgDefaultTeamSkill {
+		t.Errorf("defaults: error = %q; want %q", errorOf(t, rec), msgDefaultTeamSkill)
+	}
+	if got := te.defaultSkills(); len(got) != 0 {
+		t.Errorf("default skills = %q", got)
+	}
+
+	rec = te.sendJSON(te.admin, "POST", "/api/repositories", map[string]any{"instance": "main", "project": "acme/new",
+		"ownerTeam": te.payments, "skills": []string{"team:sec"}})
+	wantCode(t, rec, "switch on with team:sec", http.StatusBadRequest)
+	if errorOf(t, rec) != msgSwitchOnTeamSkill {
+		t.Errorf("switch on: error = %q; want %q", errorOf(t, rec), msgSwitchOnTeamSkill)
+	}
+	if _, found := te.storedRepo("main", "acme/new"); found {
+		t.Error("a refused Switch on switched the repository on")
+	}
+}
+
+// The team page lists the repositories the team owns that name its skills;
+// a team whose skills no repository names lists none.
+func TestTeamPageSkillUsers(t *testing.T) {
+	t.Parallel()
+	te := newTeamSkillsEnv(t)
+	te.teamSkill(te.payments, "sec", "Sec text.")
+	decode[RepositoryDetailView](t, te.sendJSON(te.maintainer, "PUT", paymentsRepoURL+"/settings",
+		map[string]any{"skills": []string{"team:sec"}}), "PUT team:sec", http.StatusOK)
+
+	for name, c := range map[string]*http.Cookie{"viewer": te.viewer, "admin": te.admin} {
+		v := decode[TeamPageView](t, te.get(c, teamURL(te.payments, "")), "Payments as "+name, http.StatusOK)
+		if !slices.Equal(v.SkillUsers, []string{"main/acme/payments"}) {
+			t.Errorf("%s: Payments skillUsers = %q; want [main/acme/payments]", name, v.SkillUsers)
+		}
+	}
+	v := decode[TeamPageView](t, te.get(te.otherMaintainer, teamURL(te.widgets, "")), "Widgets", http.StatusOK)
+	if v.SkillUsers == nil || len(v.SkillUsers) != 0 {
+		t.Errorf("Widgets skillUsers = %#v; want []", v.SkillUsers)
+	}
+}
+
+// skillNames reads a list as the Settings tab, the default list and a Switch
+// on each take it: a team: entry only where it is allowed, its name a
+// skill's, and never a name listed both ways.
+func TestSkillNamesTeamEntries(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		names     []string
+		allowTeam bool
+		want      []string
+		msg       string
+	}{
+		{[]string{"lint", "team:sec", "lint", "team:sec"}, true, []string{"lint", "team:sec"}, ""},
+		{[]string{"lint", "team:lint"}, true, nil, store.CollisionMessage("lint")},
+		{[]string{"team:lint", "lint"}, true, nil, store.CollisionMessage("lint")},
+		{[]string{"team:"}, true, nil, `skill "team:" is not in the owner team's skills`},
+		{[]string{"team:a b"}, true, nil, `skill "team:a b" is not in the owner team's skills`},
+		{[]string{"team:team:x"}, true, nil, `skill "team:team:x" is not in the owner team's skills`},
+		{[]string{"../x"}, true, nil, `skill "../x" is not in the skill library`},
+		{[]string{"lint", "team:sec"}, false, nil, "refused"},
+		{[]string{"lint"}, false, []string{"lint"}, ""},
+	} {
+		got, msg := skillNames(c.names, c.allowTeam, "refused")
+		if msg != c.msg || !slices.Equal(got, c.want) {
+			t.Errorf("skillNames(%q, %v) = %q, %q; want %q, %q", c.names, c.allowTeam, got, msg, c.want, c.msg)
+		}
+	}
+	raw := []byte(`["team:sec"]`)
+	if _, msg := defaultSkillsSetting(raw, false); msg != msgDefaultTeamSkill {
+		t.Errorf("default list: %q", msg)
+	}
+	if _, _, msg := parseSwitchOnSetup(raw, nil, nil); msg != msgSwitchOnTeamSkill {
+		t.Errorf("switch on: %q", msg)
+	}
+	edit, msg := skillsSetting(raw, false)
+	if msg != "" {
+		t.Fatalf("settings: %q", msg)
+	}
+	var row store.DashboardRepo
+	edit(&row)
+	if !slices.Equal(row.Skills, []string{"team:sec"}) {
+		t.Errorf("settings stored %q", row.Skills)
+	}
 }

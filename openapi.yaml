@@ -2350,7 +2350,14 @@ paths:
         Any other key, or a value out of bounds, is 400 and nothing changes.
         A list of `skills` must name library skills (400 `skill "x" is not in
         the skill library`), and the texts of the list may not come to more
-        than 900 KiB.
+        than 900 KiB. It may name the owner team's skills as `team:<name>`
+        (400 `skill "team:x" is not in the owner team's skills`, or `skill
+        "team:x" needs an owner team: this repository has none`), but not a
+        name both ways (400 `skill "x" and "team:x" can't both be on: a review
+        knows a skill by its name`). Only an admin or a maintainer of the
+        owner team changes which `team:` entries the list has (403 `only
+        maintainers of the owner team and admins can do this`); null, back to
+        the default list, drops them.
       x-pergent-access: session
       x-pergent-pattern: PUT /api/repositories/{instance}/{rest...}
       security:
@@ -2387,7 +2394,10 @@ paths:
         maintainer's reset leaves the two re-run caps, `failureStatus` and
         `blockingStatus` as they are; only an admin of the repository resets
         those. A repository set up in the
-        config file is 409. Any POST to a repository path that is not one of
+        config file is 409. A reset of a skill list with `team:` entries is
+        403 `only maintainers of the owner team and admins can do this`, and
+        changes nothing, unless the session is an admin or a maintainer of
+        the owner team. Any POST to a repository path that is not one of
         the three below is 404.
       x-pergent-access: session
       x-pergent-pattern: POST /api/repositories/{instance}/{rest...}
@@ -7082,7 +7092,7 @@ components:
           description: The ID of the team to make the repository's owner in the same step. Left out or null for none.
         skills:
           type: [array, 'null']
-          description: A non-empty list of library skill names, or null for the default list. Checked as on the Settings tab, the review's skill budget included. Left out keeps the setting as it is.
+          description: A non-empty list of library skill names, or null for the default list. Checked as on the Settings tab, the review's skill budget included. Left out keeps the setting as it is. A `team:` entry is 400 `add team skills in the repository's settings once it is on`.
           minItems: 1
           items: {type: string}
         ruleSets:
@@ -7608,7 +7618,10 @@ components:
           description: The status of a review with blocking issues. `neutral` never sets a failed status; the review is still never approved.
         skills:
           type: [array, 'null']
-          description: A non-empty list of library skill names, or null for the default list.
+          description: |
+            A non-empty list of library skill names and `team:<name>` entries (the owner
+            team's skills), or null for the default list. Only an admin or a maintainer of
+            the owner team changes the `team:` entries.
           minItems: 1
           items: {type: string}
         repoSkills:
@@ -7811,7 +7824,7 @@ components:
           description: The status of a review with blocking issues. `neutral` never sets a failed status; the review is still never approved.
         skills:
           type: [array, 'null']
-          description: Library skill names. Null or empty clears the list.
+          description: Library skill names. Null or empty clears the list. A `team:` entry is 400 `the default skill list can't name a team skill`.
           items: {type: string}
         jobTimeoutSeconds:
           type: [integer, 'null']
@@ -9198,7 +9211,7 @@ components:
     RepositoryDetailView:
       description: A repository with its effective settings.
       type: object
-      required: [repo, settings, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams]
+      required: [repo, settings, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams, teamSkills, canSetTeamSkills]
       properties:
         repo: {$ref: '#/components/schemas/RepositoryView'}
         settings:
@@ -9252,6 +9265,21 @@ components:
           type: array
           items: {type: string}
           description: The names of the teams other than the owner team that list the repository themselves (not through the whole instance), which a Remove takes it from. Sorted. Empty unless the session may remove the repository.
+        teamSkills:
+          type: array
+          items: {$ref: '#/components/schemas/TeamSkillOptionView'}
+          description: The owner team's skills, by name, which the skill list names as `team:<name>`. Empty when the repository has no owner team. Never their text.
+        canSetTeamSkills:
+          type: boolean
+          description: The session may change the `team:` entries of the skill list (an admin, or a maintainer of the owner team).
+    TeamSkillOptionView:
+      description: One of the owner team's skills, as a repository's skill list may name it.
+      type: object
+      required: [name, version, size]
+      properties:
+        name: {type: string, description: The skill's name without the `team:` prefix.}
+        version: {type: integer}
+        size: {type: integer, description: The size of its text in bytes.}
     RepoActionsView:
       description: |
         The owner-team buttons the session may use on a repository now. Each is
@@ -10483,7 +10511,7 @@ components:
     TeamPageView:
       description: A team's page, as the session sees it.
       type: object
-      required: [team, role, canEdit, canManageMembers, members, repos]
+      required: [team, role, canEdit, canManageMembers, members, repos, skillUsers]
       properties:
         team: {$ref: '#/components/schemas/TeamRef'}
         role:
@@ -10502,6 +10530,10 @@ components:
         repos:
           type: array
           items: {$ref: '#/components/schemas/TeamEntryView'}
+        skillUsers:
+          type: array
+          items: {type: string}
+          description: The repositories the team owns whose skill list names one of its skills (a `team:` entry), as `instance/path`, sorted. Empty when none.
     TeamEntryView:
       description: A repository or a whole instance the team covers.
       type: object

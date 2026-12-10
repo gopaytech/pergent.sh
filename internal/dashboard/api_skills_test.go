@@ -154,6 +154,27 @@ func TestRepoSettingsSkillsBudget400(t *testing.T) {
 	wantCode(t, e.send(c, "PUT", target, `{"skills":["a"]}`), "PUT one big skill", http.StatusOK)
 }
 
+// A team: entry counts toward a review's budget at its owner team's skill's
+// size.
+func TestTeamSkillsBudget(t *testing.T) {
+	t.Parallel()
+	te := newTeamSkillsEnv(t)
+	te.skill("lint", strings.Repeat("x", 500*1024))
+	te.teamSkill(te.payments, "sec", strings.Repeat("y", 450*1024))
+	target := "/api/repositories/main/acme/payments/settings"
+
+	before, _ := te.storedRepo("main", "acme/payments")
+	rec := te.sendJSON(te.maintainer, "PUT", target, map[string]any{"skills": []string{"lint", "team:sec"}})
+	wantCode(t, rec, "PUT lint and team:sec", http.StatusBadRequest)
+	if want := "the library skills come to 950 KiB; a review takes at most 900 KiB"; errorOf(t, rec) != want {
+		t.Errorf("error = %q; want %q", errorOf(t, rec), want)
+	}
+	if after, _ := te.storedRepo("main", "acme/payments"); !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Error("a refused PUT changed the row")
+	}
+	wantCode(t, te.sendJSON(te.maintainer, "PUT", target, map[string]any{"skills": []string{"team:sec"}}), "PUT team:sec alone", http.StatusOK)
+}
+
 func TestRepoSettingsUnknownSkill400(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)

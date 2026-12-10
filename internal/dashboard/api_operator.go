@@ -1048,7 +1048,7 @@ func defaultRuleSetsSetting(raw json.RawMessage, null bool) (func(*store.Dashboa
 }
 
 // defaultSkillsSetting takes null, [] (no default skills) or a list of
-// library skill names.
+// library skill names; never a team: entry, which needs an owner team.
 func defaultSkillsSetting(raw json.RawMessage, null bool) (func(*store.DashboardRepo), string) {
 	var v []string
 	if !null {
@@ -1057,7 +1057,7 @@ func defaultSkillsSetting(raw json.RawMessage, null bool) (func(*store.Dashboard
 			return nil, "skills must be a list of skills from the library, or null for none"
 		}
 		var msg string
-		if v, msg = skillNames(names); msg != "" {
+		if v, msg = skillNames(names, false, msgDefaultTeamSkill); msg != "" {
 			return nil, msg
 		}
 	}

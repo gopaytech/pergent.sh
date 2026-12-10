@@ -1369,10 +1369,37 @@ func (d *Dashboard) detailView(ctx context.Context, se Session, repo settings.Ef
 	if err != nil {
 		return RepositoryDetailView{}, err
 	}
+	teamSkills, canSetTeam, err := d.teamSkillOptions(ctx, se, repo)
+	if err != nil {
+		return RepositoryDetailView{}, err
+	}
 	return RepositoryDetailView{Repo: views[0], Settings: settingsView, Attention: items, Role: role.String(), Waiting: wv,
 		InstanceTrustedAuthorsOnly: repo.InstanceTrustedAuthorsOnly, Model: model, MultiReview: multi,
 		Quota: d.quotaView(ctx, se, repo), Graph: gv, BuiltInRulesOff: builtInRulesOff(d.cfg.Jobs.Image),
-		OwnerTeam: views[0].OwnerTeam, Actions: actions, CoveringTeams: covering}, nil
+		OwnerTeam: views[0].OwnerTeam, Actions: actions, CoveringTeams: covering,
+		TeamSkills: teamSkills, CanSetTeamSkills: canSetTeam}, nil
+}
+
+// teamSkillOptions are the skills of repo's owner team, by name, never nil
+// (none without an owner), and whether se may change the team: entries of
+// its list (canSetTeamSkills).
+func (d *Dashboard) teamSkillOptions(ctx context.Context, se Session, repo settings.Effective) ([]TeamSkillOptionView, bool, error) {
+	out := []TeamSkillOptionView{}
+	owner, maintains, err := d.ownerMaintainer(ctx, se, repo.Instance, repo.Project)
+	if err != nil {
+		return nil, false, err
+	}
+	if owner == 0 {
+		return out, se.Admin, nil
+	}
+	list, err := d.Store.LibrarySkills(ctx, store.TeamLibrary(owner))
+	if err != nil {
+		return nil, false, err
+	}
+	for _, sk := range list {
+		out = append(out, TeamSkillOptionView{Name: sk.Name, Version: sk.Version, Size: sk.Size})
+	}
+	return out, se.Admin || maintains, nil
 }
 
 // coveringTeams are the names of the teams other than repo's owner team that
