@@ -11,7 +11,9 @@ export type MemberChange =
 
 // useMemberWrite makes one change of the team's members through the member
 // routes (add by email, change a role, remove), then reads again what it
-// moves: the page, the lists of teams and accounts, and the session.
+// moves: the page, the lists of teams and accounts, the session, and the
+// team's models, limits and chain. A maintainer who demotes or removes
+// themself loses canEdit, so every tab of the team reads it again.
 export function useMemberWrite(v: TeamPageView) {
   const client = useQueryClient();
   const write = useWrite();
@@ -31,6 +33,10 @@ export function useMemberWrite(v: TeamPageView) {
       client.invalidateQueries({ queryKey: ["my-teams"] });
       client.invalidateQueries({ queryKey: ["teams"] });
       client.invalidateQueries({ queryKey: ["users"] });
+      client.invalidateQueries({ queryKey: ["me"] });
+      client.invalidateQueries({ queryKey: ["team-models", v.team.id] });
+      client.invalidateQueries({ queryKey: ["team-limits", v.team.id] });
+      client.invalidateQueries({ queryKey: ["team-chain", v.team.id] });
     },
   });
 }

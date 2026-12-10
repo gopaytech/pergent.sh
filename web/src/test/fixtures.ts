@@ -1129,7 +1129,7 @@ export const teamPagePayments: TeamPageView = {
   team: { id: 2, name: "Payments" },
   role: "maintainer",
   canEdit: false,
-  canManageMembers: false,
+  canManageMembers: true,
   members: [
     { accountId: 11, username: "ana", email: "", role: "maintainer" },
     { accountId: 12, username: "bo", email: "", role: "viewer" },

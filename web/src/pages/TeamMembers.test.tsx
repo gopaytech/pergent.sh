@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TeamPageView, UserView } from "../api";
 import { fakeApi } from "../test/fakeApi";
-import { maintainer, myTeams, ssoAdmin, teamModelsPayments, teamPagePayments, chainTeam } from "../test/fixtures";
+import { maintainer, myTeams, ssoAdmin, teamModelsPayments, teamPagePayments, chainTeam, viewer } from "../test/fixtures";
 import { renderApp } from "../test/render";
 
 // Remove saves at once, so it asks first: the tests answer yes unless one
@@ -54,10 +54,11 @@ const routes = (me = ssoAdmin, page: TeamPageView = asAdmin) => ({
 });
 
 const asMaintainer: TeamPageView = { ...teamPagePayments, canEdit: false, canManageMembers: true };
+const asViewer: TeamPageView = { ...teamPagePayments, role: "viewer", canEdit: false, canManageMembers: false };
 
 describe("Team Members tab", () => {
-  it("a member sees usernames and roles, no controls, and no account list is read", async () => {
-    const fake = fakeApi(routes(maintainer, teamPagePayments));
+  it("a viewer sees usernames and roles, no controls, and no account list is read", async () => {
+    const fake = fakeApi(routes(viewer, asViewer));
     renderApp("/teams/2?tab=members");
     const list = await screen.findByRole("region", { name: "Team members" });
     expect(within(list).getByText("ana")).toBeInTheDocument();
@@ -132,10 +133,10 @@ describe("Team Members tab", () => {
       "POST /api/teams/2/members": { status: 403, body: { error: "this email may not sign in: ask an admin" } },
     });
     renderApp("/teams/2?tab=members");
-    await userEvent.type(await screen.findByLabelText("Add by email"), "bad@example.org");
+    await userEvent.type(await screen.findByLabelText("Add by email"), "bad@outside.test");
     await userEvent.click(screen.getByRole("button", { name: "Add email" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("this email may not sign in: ask an admin");
-    expect(screen.getByLabelText("Add by email")).toHaveValue("bad@example.org");
+    expect(screen.getByLabelText("Add by email")).toHaveValue("bad@outside.test");
   });
 });
 
