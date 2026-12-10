@@ -1666,12 +1666,15 @@ export type TeamTab = "repositories" | "members" | "models" | "limits" | "usage"
 // or being removed; the next save drops it.
 export type TeamEntryView = { instance: string; project: string; owner: boolean; paused: boolean; removed: boolean };
 
-// TeamPageView is GET /api/teams/{id}. canEdit is an admin only. A member's
-// email is "" unless the session is an admin.
+// TeamPageView is GET /api/teams/{id}. canEdit is an admin only (name and
+// repositories). canManageMembers is an admin or a maintainer of the team
+// (add, re-role and remove members). A member's email is "" unless the
+// session has canManageMembers.
 export type TeamPageView = {
   team: TeamRef;
   role: Role;
   canEdit: boolean;
+  canManageMembers: boolean;
   members: TeamMemberView[];
   repos: TeamEntryView[];
 };
@@ -1782,6 +1785,9 @@ export type SignInAdminView = {
 export type SignInBody = Omit<SignInAdminView, "source" | "editable" | "clientSecret" | "callbackURL"> & {
   clientSecret?: string;
 };
+
+// TeamMemberAdd is the body of POST /api/teams/{id}/members.
+export type TeamMemberAdd = { email: string; role: MemberRole };
 
 // TeamUpdate is the body of PUT /api/teams/{id}: it replaces everything.
 export type TeamUpdate = {
@@ -2049,6 +2055,8 @@ export const paths = {
   team: (id: number, tab?: TeamTab) =>
     `/teams/${seg(String(id))}${tab === undefined || tab === "repositories" ? "" : `?tab=${tab}`}`,
   apiTeam: (id: number) => `/api/teams/${seg(String(id))}`,
+  apiTeamMembers: (id: number) => `/api/teams/${seg(String(id))}/members`,
+  apiTeamMember: (id: number, accountId: number) => `/api/teams/${seg(String(id))}/members/${seg(String(accountId))}`,
   apiTeamUsage: (id: number, days: number) => `/api/teams/${seg(String(id))}/usage?days=${days}`,
   apiTeamRepositoryChoices: (id: number, search: string, page: number) =>
     `/api/teams/${seg(String(id))}/repository-choices?search=${encodeURIComponent(search)}&page=${page}`,

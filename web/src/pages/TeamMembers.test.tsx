@@ -17,7 +17,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const asAdmin: TeamPageView = { ...teamPagePayments, role: "admin", canEdit: true };
+const asAdmin: TeamPageView = { ...teamPagePayments, role: "admin", canEdit: true, canManageMembers: true };
 
 const account = (id: number, username: string, kind: UserView["kind"] = "sso"): UserView => ({
   id,
@@ -46,13 +46,14 @@ const routes = (me = ssoAdmin, page: TeamPageView = asAdmin) => ({
   "GET /api/teams/2/models": { body: teamModelsPayments },
   "GET /api/teams/2/chain": { body: chainTeam },
   "GET /api/users": { body: accounts },
-  "PUT /api/teams/2": { body: {} },
+  "POST /api/teams/2/members": { status: 201, body: [] },
+  "PUT /api/teams/2/members/11": { body: [] },
+  "PUT /api/teams/2/members/12": { body: [] },
+  "DELETE /api/teams/2/members/11": { body: [] },
+  "DELETE /api/teams/2/members/12": { body: [] },
 });
 
-const reposAsRead = [
-  { instance: "main", project: "acme/payments", owner: true },
-  { instance: "side", project: "", owner: false },
-];
+const asMaintainer: TeamPageView = { ...teamPagePayments, canEdit: false, canManageMembers: true };
 
 describe("Team Members tab", () => {
   it("a member sees usernames and roles, no controls, and no account list is read", async () => {
@@ -88,119 +89,53 @@ describe("Team Members tab", () => {
     expect(fake.find("GET", "/api/users")).toHaveLength(1);
   });
 
-  it("Add PUTs the new account as viewer, with the repositories as read", async () => {
+  it("an admin's search adds through the member route", async () => {
     const fake = fakeApi(routes());
     renderApp("/teams/2?tab=members");
     await userEvent.click(await screen.findByRole("button", { name: "Add member" }));
     const picker = screen.getByRole("region", { name: "Add member" });
     await userEvent.type(within(picker).getByRole("searchbox", { name: "Search" }), "carol");
     await userEvent.click(await within(picker).findByRole("button", { name: "Add carol" }));
-    await vi.waitFor(() => expect(fake.find("PUT", "/api/teams/2")).toHaveLength(1));
-    expect(fake.find("PUT", "/api/teams/2")[0].body).toEqual({
-      name: "Payments",
-      members: [
-        { accountId: 11, role: "maintainer" },
-        { accountId: 12, role: "viewer" },
-        { accountId: 22, role: "viewer" },
-      ],
-      repos: reposAsRead,
-    });
+    await vi.waitFor(() => expect(fake.find("POST", "/api/teams/2/members")).toHaveLength(1));
+    expect(fake.find("POST", "/api/teams/2/members")[0].body).toEqual({ email: "carol@example.com", role: "viewer" });
+    expect(fake.find("PUT", "/api/teams/2")).toHaveLength(0);
   });
 
-  it("a role change and Remove each PUT one change, repositories as read", async () => {
-    const fake = fakeApi(routes());
+  it("a maintainer adds by email, with a role, and no account list is read", async () => {
+    const fake = fakeApi(routes(maintainer, asMaintainer));
+    renderApp("/teams/2?tab=members");
+    await userEvent.type(await screen.findByLabelText("Add by email"), "bob@example.com");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Role of the new member" }), "maintainer");
+    await userEvent.click(screen.getByRole("button", { name: "Add email" }));
+    await vi.waitFor(() => expect(fake.find("POST", "/api/teams/2/members")).toHaveLength(1));
+    expect(fake.find("POST", "/api/teams/2/members")[0].body).toEqual({ email: "bob@example.com", role: "maintainer" });
+    expect(fake.find("GET", "/api/users")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Add member" })).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByLabelText("Add by email")).toHaveValue(""));
+  });
+
+  it("a maintainer changes a role and removes a member", async () => {
+    const fake = fakeApi(routes(maintainer, asMaintainer));
     renderApp("/teams/2?tab=members");
     const list = await screen.findByRole("region", { name: "Team members" });
-    await userEvent.selectOptions(within(list).getByRole("combobox", { name: "Role of bo" }), "maintainer");
-    await vi.waitFor(() => expect(fake.find("PUT", "/api/teams/2")).toHaveLength(1));
-    expect(fake.find("PUT", "/api/teams/2")[0].body).toEqual({
-      name: "Payments",
-      members: [
-        { accountId: 11, role: "maintainer" },
-        { accountId: 12, role: "maintainer" },
-      ],
-      repos: reposAsRead,
-    });
+    await userEvent.selectOptions(within(list).getByRole("combobox", { name: "Role of ana" }), "viewer");
+    await vi.waitFor(() => expect(fake.find("PUT", "/api/teams/2/members/11")).toHaveLength(1));
+    expect(fake.find("PUT", "/api/teams/2/members/11")[0].body).toEqual({ role: "viewer" });
     await userEvent.click(within(list).getByRole("button", { name: "Remove ana" }));
-    await vi.waitFor(() => expect(fake.find("PUT", "/api/teams/2")).toHaveLength(2));
-    expect(fake.find("PUT", "/api/teams/2")[1].body).toEqual({
-      name: "Payments",
-      members: [{ accountId: 12, role: "viewer" }],
-      repos: reposAsRead,
-    });
-  });
-
-  it("Add by email POSTs the email and the team, and makes no PUT", async () => {
-    const fake = fakeApi({ ...routes(), "POST /api/admin/users": { status: 201, body: account(30, "new") } });
-    renderApp("/teams/2?tab=members");
-    await userEvent.type(await screen.findByLabelText("Add by email"), "new@example.com");
-    await userEvent.click(screen.getByRole("button", { name: "Add email" }));
-    await vi.waitFor(() => expect(fake.find("POST", "/api/admin/users")).toHaveLength(1));
-    expect(fake.find("POST", "/api/admin/users")[0].body).toEqual({
-      email: "new@example.com",
-      teams: [{ teamId: 2, role: "viewer" }],
-    });
-    await vi.waitFor(() => expect(screen.getByLabelText("Add by email")).toHaveValue(""));
+    await vi.waitFor(() => expect(fake.find("DELETE", "/api/teams/2/members/11")).toHaveLength(1));
     expect(fake.find("PUT", "/api/teams/2")).toHaveLength(0);
   });
 
-  it("on a 409 it reads the accounts and PUTs the team with that account as viewer", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "POST /api/admin/users": { status: 409, body: { error: "this email is added already" } },
+  it("the server's refusal is shown", async () => {
+    fakeApi({
+      ...routes(maintainer, asMaintainer),
+      "POST /api/teams/2/members": { status: 403, body: { error: "this email may not sign in: ask an admin" } },
     });
     renderApp("/teams/2?tab=members");
-    await userEvent.type(await screen.findByLabelText("Add by email"), "Carol@Example.com");
+    await userEvent.type(await screen.findByLabelText("Add by email"), "bad@example.org");
     await userEvent.click(screen.getByRole("button", { name: "Add email" }));
-    await vi.waitFor(() => expect(fake.find("PUT", "/api/teams/2")).toHaveLength(1));
-    expect(fake.find("GET", "/api/users").length).toBeGreaterThan(0);
-    expect(fake.find("PUT", "/api/teams/2")[0].body).toEqual({
-      name: "Payments",
-      members: [
-        { accountId: 11, role: "maintainer" },
-        { accountId: 12, role: "viewer" },
-        { accountId: 22, role: "viewer" },
-      ],
-      repos: reposAsRead,
-    });
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("on a refusal that is not a 409, it shows the server's text and adds no one", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "POST /api/admin/users": { status: 400, body: { error: "that email is not allowed" } },
-    });
-    renderApp("/teams/2?tab=members");
-    await userEvent.type(await screen.findByLabelText("Add by email"), "bad@example.com");
-    await userEvent.click(screen.getByRole("button", { name: "Add email" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("that email is not allowed");
-    expect(fake.find("PUT", "/api/teams/2")).toHaveLength(0);
-  });
-
-  it("on a 409 for an account that is not found, it keeps the text, shows an error and makes no PUT", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "POST /api/admin/users": { status: 409, body: { error: "this email is added already" } },
-    });
-    renderApp("/teams/2?tab=members");
-    await userEvent.type(await screen.findByLabelText("Add by email"), "ghost@example.com");
-    await userEvent.click(screen.getByRole("button", { name: "Add email" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This email is added already, but its account was not found.");
-    expect(screen.getByLabelText("Add by email")).toHaveValue("ghost@example.com");
-    expect(fake.find("PUT", "/api/teams/2")).toHaveLength(0);
-  });
-
-  it("on a 409 for an account on the team already, it says so and makes no PUT", async () => {
-    const fake = fakeApi({
-      ...routes(),
-      "POST /api/admin/users": { status: 409, body: { error: "this email is added already" } },
-    });
-    renderApp("/teams/2?tab=members");
-    await userEvent.type(await screen.findByLabelText("Add by email"), "ana@example.com");
-    await userEvent.click(screen.getByRole("button", { name: "Add email" }));
-    expect(await screen.findByText("Already on this team.")).toBeInTheDocument();
-    expect(fake.find("PUT", "/api/teams/2")).toHaveLength(0);
+    expect(await screen.findByRole("alert")).toHaveTextContent("this email may not sign in: ask an admin");
+    expect(screen.getByLabelText("Add by email")).toHaveValue("bad@example.org");
   });
 });
 
@@ -212,6 +147,6 @@ describe("TeamMembers: Remove asks first", () => {
     const list = await screen.findByRole("region", { name: "Team members" });
     await userEvent.click(within(list).getByRole("button", { name: "Remove ana" }));
     expect(window.confirm).toHaveBeenCalledWith("Remove ana from this team? They lose the access it gives them now.");
-    expect(fake.find("PUT", "/api/teams/2")).toHaveLength(0);
+    expect(fake.find("DELETE", "/api/teams/2/members/11")).toHaveLength(0);
   });
 });

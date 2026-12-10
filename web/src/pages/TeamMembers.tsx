@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -9,27 +9,25 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { cn } from "@/lib/utils";
 
-import { api, ApiError, type AddUserBody, type MemberRole, type TeamMemberView, type TeamPageView, type UserView } from "../api";
-import { useWrite } from "../layout/write";
+import { api, type MemberRole, type TeamPageView, type UserView } from "../api";
 import { ErrorBox, Loading } from "../ui";
-import { useTeamSave } from "./teamSave";
+import { useMemberWrite } from "./teamMembersWrite";
 
 const memberRoles: MemberRole[] = ["viewer", "maintainer"];
 const MAX_RESULTS = 10;
-const asRead = (m: TeamMemberView) => ({ accountId: m.accountId, role: m.role });
 
 // row is one line of a list in a card: a person and what can be done to them.
 const row = "flex flex-wrap items-center gap-3 border-b px-4 py-3 text-sm last:border-b-0";
 
 // TeamMembers is the team page's Members tab: each member and role, and for
-// an admin a role select, Remove, Add member (a search over the accounts that
-// exist) and Add by email. Each change is one save of the team with the
-// repositories as read.
+// a maintainer of the team or an admin a role select, Remove and Add by email,
+// and for an admin also Add member (a search over the accounts that exist).
+// Each change is one call to a member route.
 export default function TeamMembers({ view }: { view: TeamPageView }) {
-  const save = useTeamSave(view);
+  const save = useMemberWrite(view);
   const [adding, setAdding] = useState(false);
-  const live = view.members.map(asRead);
-  const addViewer = (accountId: number) => save.mutate({ members: [...live, { accountId, role: "viewer" }] });
+  // The search lists accounts that have an email: add through the email route.
+  const addViewer = (email: string) => save.mutate({ kind: "add", email, role: "viewer" });
   return (
     <Card role="region" aria-label="Team members" className="gap-0 py-0">
       <CardHeader className="border-b py-4">
@@ -40,18 +38,16 @@ export default function TeamMembers({ view }: { view: TeamPageView }) {
         <div className={row} key={m.accountId}>
           <div className="min-w-0 grow">
             <span className="font-medium">{m.username}</span>
-            {view.canEdit && m.email !== "" && <span className="text-muted-foreground text-xs"> {m.email}</span>}
+            {view.canManageMembers && m.email !== "" && <span className="text-muted-foreground text-xs"> {m.email}</span>}
           </div>
-          {view.canEdit ? (
+          {view.canManageMembers ? (
             <>
               <NativeSelect
                 className="w-32"
                 aria-label={`Role of ${m.username}`}
                 value={m.role}
                 disabled={save.isPending}
-                onChange={(e) =>
-                  save.mutate({ members: live.map((x) => (x.accountId === m.accountId ? { ...x, role: e.target.value as MemberRole } : x)) })
-                }
+                onChange={(e) => save.mutate({ kind: "role", accountId: m.accountId, role: e.target.value as MemberRole })}
               >
                 {memberRoles.map((r) => (
                   <option key={r} value={r}>
@@ -68,7 +64,7 @@ export default function TeamMembers({ view }: { view: TeamPageView }) {
                 onClick={() => {
                   // It saves at once: ask first.
                   if (window.confirm(`Remove ${m.username} from this team? They lose the access it gives them now.`)) {
-                    save.mutate({ members: live.filter((x) => x.accountId !== m.accountId) });
+                    save.mutate({ kind: "remove", accountId: m.accountId });
                   }
                 }}
               >
@@ -93,9 +89,9 @@ export default function TeamMembers({ view }: { view: TeamPageView }) {
             </Button>
           </CardFooter>
           {adding && <Search view={view} onAdd={addViewer} busy={save.isPending} />}
-          <AddByEmail view={view} onKnown={addViewer} />
         </>
       )}
+      {view.canManageMembers && <AddByEmail write={save} teamId={view.team.id} />}
     </Card>
   );
 }
@@ -103,7 +99,7 @@ export default function TeamMembers({ view }: { view: TeamPageView }) {
 // Search filters the SSO accounts in the browser, by username or email. It
 // lists nothing until something is typed, and at most 10 accounts. Only an
 // admin gets here, so /api/users is read for an admin only.
-function Search({ view, onAdd, busy }: { view: TeamPageView; onAdd: (accountId: number) => void; busy: boolean }) {
+function Search({ view, onAdd, busy }: { view: TeamPageView; onAdd: (email: string) => void; busy: boolean }) {
   const [text, setText] = useState("");
   const users = useQuery({ queryKey: ["users"], queryFn: () => api.get<UserView[]>("/api/users"), enabled: view.canEdit });
   const q = text.trim().toLowerCase();
@@ -131,7 +127,7 @@ function Search({ view, onAdd, busy }: { view: TeamPageView; onAdd: (accountId: 
           <div className="min-w-0 grow">
             <span className="font-medium">{u.username}</span> <span className="text-muted-foreground text-xs">{u.email}</span>
           </div>
-          <Button type="button" variant="outline" size="sm" aria-label={`Add ${u.username}`} disabled={busy} onClick={() => onAdd(u.id)}>
+          <Button type="button" variant="outline" size="sm" aria-label={`Add ${u.username}`} disabled={busy} onClick={() => onAdd(u.email)}>
             Add
           </Button>
         </div>
@@ -140,60 +136,24 @@ function Search({ view, onAdd, busy }: { view: TeamPageView; onAdd: (accountId: 
   );
 }
 
-// AddByEmail makes the account (as invited) and puts it on this team in the
-// same request, so no save follows. A 409 says the email is added before: the
-// account is found in the list and the team is saved with it as a viewer.
-function AddByEmail({ view, onKnown }: { view: TeamPageView; onKnown: (accountId: number) => void }) {
-  const client = useQueryClient();
-  const write = useWrite();
+// AddByEmail adds a person by email, with a role, through the member route.
+// The server makes the account (as invited) when it is new. A refusal, such
+// as an email the allowlist does not accept, is shown and the box keeps the
+// email.
+function AddByEmail({ write, teamId }: { write: ReturnType<typeof useMemberWrite>; teamId: number }) {
   const [email, setEmail] = useState("");
-  // note says why a 409 added nobody: the box is not cleared then.
-  const [note, setNote] = useState<{ error: boolean; text: string } | null>(null);
-  const add = useMutation({
-    mutationFn: async (body: AddUserBody): Promise<UserView | null> => {
-      try {
-        return await write<UserView>("POST", "/api/admin/users", body);
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 409) return null;
-        throw err;
-      }
-    },
-    onSuccess: async (user, body) => {
-      if (user !== null) {
-        client.invalidateQueries({ queryKey: ["team", view.team.id] });
-        client.invalidateQueries({ queryKey: ["teams"] });
-        client.invalidateQueries({ queryKey: ["my-teams"] });
-        client.invalidateQueries({ queryKey: ["users"] });
-        setEmail("");
-        setNote(null);
-        return;
-      }
-      const fresh = await client.fetchQuery({ queryKey: ["users"], queryFn: () => api.get<UserView[]>("/api/users"), staleTime: 0 });
-      const found = fresh.find((u) => u.email.toLowerCase() === body.email.toLowerCase());
-      if (found === undefined) {
-        setNote({ error: true, text: "This email is added already, but its account was not found." });
-        return;
-      }
-      // Someone on the team already keeps their role.
-      if (view.members.some((m) => m.accountId === found.id)) {
-        setNote({ error: false, text: "Already on this team." });
-        return;
-      }
-      onKnown(found.id);
-      setEmail("");
-      setNote(null);
-    },
-  });
+  const [role, setRole] = useState<MemberRole>("viewer");
   const submit = () => {
     const typed = email.trim();
-    if (typed !== "") add.mutate({ email: typed, teams: [{ teamId: view.team.id, role: "viewer" }] });
+    if (typed === "" || write.isPending) return;
+    write.mutate({ kind: "add", email: typed, role }, { onSuccess: () => setEmail("") });
   };
   return (
     <div className="add-email grid gap-2 border-t px-4 py-4">
-      <Label htmlFor={`team-${view.team.id}-email`}>Add by email</Label>
+      <Label htmlFor={`team-${teamId}-email`}>Add by email</Label>
       <div className="flex items-center gap-2">
         <Input
-          id={`team-${view.team.id}-email`}
+          id={`team-${teamId}-email`}
           type="text"
           inputMode="email"
           autoComplete="off"
@@ -203,7 +163,7 @@ function AddByEmail({ view, onKnown }: { view: TeamPageView; onKnown: (accountId
           value={email}
           onChange={(e) => {
             setEmail(e.target.value);
-            setNote(null);
+            write.reset();
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -212,19 +172,20 @@ function AddByEmail({ view, onKnown }: { view: TeamPageView; onKnown: (accountId
             }
           }}
         />
-        <Button type="button" variant="outline" size="sm" disabled={add.isPending} onClick={submit}>
+        <NativeSelect className="w-32" aria-label="Role of the new member" value={role} onChange={(e) => setRole(e.target.value as MemberRole)}>
+          {memberRoles.map((r) => (
+            <option key={r} value={r}>
+              {r}
+            </option>
+          ))}
+        </NativeSelect>
+        <Button type="button" variant="outline" size="sm" disabled={write.isPending} onClick={submit}>
           Add email
         </Button>
       </div>
       <div className="text-muted-foreground text-xs">
-        A new email makes the account now, as invited, and puts it on this team as a viewer. It can sign in whatever the allowed domains say.
+        A new email makes the account now, as invited, and puts it on this team with the role you pick.
       </div>
-      {note !== null && (
-        <div className={note.error ? "text-bad text-sm" : "text-muted-foreground text-sm"} role={note.error ? "alert" : "status"}>
-          {note.text}
-        </div>
-      )}
-      {add.isError && <ErrorBox error={add.error} />}
     </div>
   );
 }
