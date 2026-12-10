@@ -311,18 +311,33 @@ func TestTeamLastMaintainer(t *testing.T) {
 	}
 }
 
-// With a second maintainer, a maintainer may leave the team, and then can't
-// see it any more.
+// With a second maintainer, a maintainer may leave the team, and loses it
+// at their next request: 404 for the team while they are on another team,
+// and the waiting 403 when they are on no team any more.
 func TestTeamMaintainerLeaves(t *testing.T) {
 	t.Parallel()
-	te := newMembersEnv(t)
-	te.sso("second@example.com")
-	decode[[]TeamMemberView](t, te.sendJSON(te.maintainer, "POST", teamURL(te.payments, "/members"),
-		map[string]any{"email": "second@example.com", "role": store.RoleMaintainer}), "POST second", http.StatusCreated)
-	me := te.accountID("maintainer@example.com")
-	got := decode[[]TeamMemberView](t, te.send(te.maintainer, "DELETE", memberURL(te.payments, me), ""), "leave", http.StatusOK)
-	if _, ok := memberOf(got, "maintainer@example.com"); ok {
-		t.Errorf("members = %+v", got)
+	for name, onWidgets := range map[string]bool{"on another team": true, "on no team": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			te := newMembersEnv(t)
+			te.sso("second@example.com")
+			decode[[]TeamMemberView](t, te.sendJSON(te.maintainer, "POST", teamURL(te.payments, "/members"),
+				map[string]any{"email": "second@example.com", "role": store.RoleMaintainer}), "POST second", http.StatusCreated)
+			if onWidgets {
+				decode[[]TeamMemberView](t, te.sendJSON(te.admin, "POST", teamURL(te.widgets, "/members"),
+					map[string]any{"email": "maintainer@example.com"}), "POST on Widgets", http.StatusCreated)
+			}
+			me := te.accountID("maintainer@example.com")
+			got := decode[[]TeamMemberView](t, te.send(te.maintainer, "DELETE", memberURL(te.payments, me), ""), "leave", http.StatusOK)
+			if _, ok := memberOf(got, "maintainer@example.com"); ok {
+				t.Errorf("members = %+v", got)
+			}
+			rec := te.get(te.maintainer, teamURL(te.payments, ""))
+			if onWidgets {
+				wantCode(t, rec, "GET after leaving", http.StatusNotFound)
+			} else {
+				wantWaiting(t, rec, "GET after leaving")
+			}
+		})
 	}
-	wantCode(t, te.get(te.maintainer, teamURL(te.payments, "")), "GET after leaving", http.StatusNotFound)
 }
