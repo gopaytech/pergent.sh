@@ -25,6 +25,9 @@ func (d *Dashboard) teamAPIRoutes(mux *http.ServeMux) {
 	route := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, d.Auth.Require(h)) }
 	route("GET /api/me/teams", d.myTeams)
 	route("GET /api/teams/{id}", d.teamPage)
+	route("POST /api/teams/{id}/members", d.addTeamMember)
+	route("PUT /api/teams/{id}/members/{accountId}", d.setTeamMemberRole)
+	route("DELETE /api/teams/{id}/members/{accountId}", d.removeTeamMember)
 	route("GET /api/teams/{id}/models", d.teamModels)
 	route("POST /api/teams/{id}/models", d.createTeamModel)
 	route("PUT /api/teams/{id}/models/{model}", d.updateTeamModel)

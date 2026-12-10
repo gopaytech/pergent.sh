@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
@@ -29,7 +30,14 @@ type teamsEnv struct {
 
 func newTeamsEnv(t *testing.T) *teamsEnv {
 	t.Helper()
-	e := newEnv(t, nil)
+	return newTeamsEnvWith(t, nil)
+}
+
+// newTeamsEnvWith is newTeamsEnv with mutate changing the config first, as
+// newEnv's does.
+func newTeamsEnvWith(t *testing.T, mutate func(*config.Config)) *teamsEnv {
+	t.Helper()
+	e := newEnv(t, mutate)
 	te := &teamsEnv{env: e}
 	viewer, maintainer := e.sso("viewer@example.com"), e.sso("maintainer@example.com")
 	otherMaintainer, other := e.sso("other-maintainer@example.com"), e.sso("other@example.com")
