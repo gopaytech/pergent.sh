@@ -65,23 +65,49 @@ func (s signIn) allowed(email string, claims map[string]any, added bool) bool {
 	if added {
 		return true
 	}
+	onList, byDomain := s.onLists(email)
+	if !onList {
+		return false
+	}
+	if byDomain && s.isGoogle() {
+		hd, _ := claims["hd"].(string)
+		at := strings.LastIndex(asciiLower(email), "@")
+		return hd != "" && asciiLower(hd) == asciiLower(email)[at+1:]
+	}
+	return true
+}
+
+// onLists reports whether email is on the allowlist: exactly on the email
+// list, or its part after the last "@" exactly on the domain list. byDomain
+// is true when only the domain list matched. It does not look at the Google
+// hd claim. allowed and mayInvite both use it, so they cannot drift apart.
+func (s signIn) onLists(email string) (onList, byDomain bool) {
 	email = asciiLower(email)
 	if slices.ContainsFunc(s.emails, func(e string) bool { return asciiLower(e) == email }) {
-		return true
+		return true, false
 	}
 	at := strings.LastIndex(email, "@")
 	if at < 1 || at == len(email)-1 {
-		return false
+		return false, false
 	}
 	domain := email[at+1:]
 	if !slices.ContainsFunc(s.domains, func(d string) bool { return asciiLower(d) == domain }) {
+		return false, false
+	}
+	return true, true
+}
+
+// mayInvite reports whether a team maintainer may invite email, an address
+// with no account yet: sign-in is on and the live allowlist already accepts
+// it. The Google hd claim is not checked here; sign-in checks it later. An
+// invite from a maintainer never sets Added, so it never goes around the
+// allowlist.
+func (s signIn) mayInvite(email string) bool {
+	if s.mode == "" {
 		return false
 	}
-	if s.isGoogle() {
-		hd, _ := claims["hd"].(string)
-		return hd != "" && asciiLower(hd) == domain
-	}
-	return true
+	onList, _ := s.onLists(email)
+	return onList
 }
 
 func (s signIn) isGoogle() bool { return strings.TrimSuffix(s.issuer, "/") == googleIssuer }

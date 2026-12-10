@@ -754,3 +754,31 @@ func TestSSOFirstSignInsRace(t *testing.T) {
 		t.Fatalf("sso rows = %d, %v; want 1", rows, err)
 	}
 }
+
+func TestInviteSSOAccount(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a, err := s.InviteSSOAccount(ctx, "Carol@Example.com", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Kind != AccountSSO || a.Email != "carol@example.com" || a.Added || a.LastSignInAt != nil || a.Role != RoleUser {
+		t.Fatalf("invited = %+v; want a plain SSO user, not Added, never signed in", a)
+	}
+	again, err := s.InviteSSOAccount(ctx, "carol@example.com", t0.Add(time.Hour))
+	if err != nil || again.ID != a.ID || again.Added {
+		t.Fatalf("invite again = %+v, %v; want the same row, Added false", again, err)
+	}
+	// An admin's invitation keeps its Added flag.
+	adm, err := s.AddSSOAccount(ctx, "dave@example.com", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := s.InviteSSOAccount(ctx, "dave@example.com", t0.Add(time.Hour))
+	if err != nil || kept.ID != adm.ID || !kept.Added {
+		t.Fatalf("invite of an added email = %+v, %v; want the same row, Added true", kept, err)
+	}
+	if _, err := s.InviteSSOAccount(ctx, "not-an-email", t0); err == nil {
+		t.Fatal("InviteSSOAccount(not-an-email) = nil; want an error")
+	}
+}

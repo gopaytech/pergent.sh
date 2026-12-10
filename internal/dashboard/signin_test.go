@@ -1740,3 +1740,39 @@ func TestTestButtonThroughTheAPI(t *testing.T) {
 		t.Errorf("sign_in_tested entries = %d after a user's refused test; want 2", n)
 	}
 }
+
+// TestMayInvite checks that a maintainer may invite only an email the live
+// sign-in lists already accept, and never when sign-in is off.
+func TestMayInvite(t *testing.T) {
+	t.Parallel()
+	base := signIn{mode: config.SignInOIDC, domains: []string{"example.com"}, emails: []string{"guest@outside.test"}}
+	google := base
+	google.issuer = googleIssuer
+	off := base
+	off.mode = ""
+	empty := signIn{mode: config.SignInOIDC}
+	tests := []struct {
+		name  string
+		s     signIn
+		email string
+		want  bool
+	}{
+		{"domain match", base, "bob@example.com", true},
+		{"mixed case", base, "Bob@Example.COM", true},
+		{"email list match", base, "guest@outside.test", true},
+		{"not listed", base, "eve@evil.test", false},
+		{"subdomain", base, "bob@sub.example.com", false},
+		{"not an email", base, "not-an-email", false},
+		{"google issuer needs no hd here", google, "bob@example.com", true},
+		{"sign-in off", off, "bob@example.com", false},
+		{"both lists empty", empty, "bob@example.com", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tt.s.mayInvite(tt.email); got != tt.want {
+				t.Fatalf("mayInvite(%q) = %v; want %v", tt.email, got, tt.want)
+			}
+		})
+	}
+}
