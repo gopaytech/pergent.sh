@@ -113,8 +113,10 @@ you opened, `the skill contains a secret pergent.sh holds`, 128 KiB per skill, t
 
 **Install source check.** The source is a repository whose `OwnerTeam` is this team, or a public `https`
 URL. Anything else is 403 `a team installs only from repositories it owns, or a public URL`. It is checked
-when the read starts and again on **Install** and **Update**. URL reads use the existing skill fetch Job and
-share the pod's 2 concurrent reads with admin reads.
+when the read starts and again on **Install** and **Update**. URL reads use the existing skill fetch Job. A
+team has at most 2 reads running at once (429 `this team has 2 skill reads running: try again when one is
+done`); the pod's own limit of 2 running reads still holds for all reads. Team maintainers can now start URL
+reads, so `jobEgress.cidrs` limits them too.
 
 **Delete in use.** 409 while a repository the team owns names `team:<name>`, listing those repositories.
 
@@ -129,6 +131,15 @@ share the pod's 2 concurrent reads with admin reads.
 - Only a maintainer of the owner team, or an admin, adds or removes `team:` entries. Others see them
   read-only. The server checks it: a `PUT .../settings` or `POST .../settings/reset` that changes `team:`
   entries is 403 `only maintainers of the owner team and admins can do this` for anyone else.
+- With **no owner team**, the `team:` entries can't resolve, so anyone who may edit the settings may remove
+  them (a switch turns off, not on). Adding one is 400 `skill "team:x" needs an owner team: this repository
+  has none`, for everyone.
+- A save checks and locks only the `team:` entries it adds. One the row holds already is not checked again,
+  so after a release, an owner move or a team delete the rest of the settings can still be saved, and a paused
+  repository can still be switched on. A review resolves the list again and fails on such an entry.
+- The **Skills & instructions** view shows a team skill's text only to admins and members (any role) of the
+  owner team. Other readers of the repository get the name and version with the text empty. Every owner
+  change clears the view's 5-minute cache.
 - The 900 KiB budget counts team skills. The picker's running total includes them.
 
 ## Team page
