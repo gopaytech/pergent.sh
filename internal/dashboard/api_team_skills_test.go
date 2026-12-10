@@ -637,3 +637,49 @@ func TestTeamFetchIsTheTeams(t *testing.T) {
 		t.Errorf("skill_source_updated = %q", got)
 	}
 }
+
+// A team has at most 2 reads running at once, of an instance or a URL: a
+// third is 429 with the exact text and records nothing. Another team and the
+// global library are not held back, and once a read ends the team may start
+// another.
+func TestTeamFetchLimit(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	te.skillRepo("main", "acme/payments", "v1.0", commitV1, map[string]string{"style.md": "Be kind."})
+	te.d.fetcher.Image, te.d.fetcher.Launcher = "pergent-sh:test", &fetchStarter{}
+	url := map[string]any{"url": "https://example.com/skills.git", "ref": "main"}
+	start := func(c *http.Cookie, base string, body map[string]any) *httptest.ResponseRecorder {
+		return te.sendJSON(c, "POST", base, body)
+	}
+	base := teamFetches(te.payments)
+
+	// URL reads stay running: no Job posts a result here.
+	var ids []string
+	for i := range 2 {
+		ids = append(ids, decode[SkillFetchStartedView](t, start(te.maintainer, base, url), fmt.Sprintf("read %d", i+1), http.StatusAccepted).ID)
+	}
+	before := te.fetchCount()
+	for name, body := range map[string]map[string]any{
+		"a URL": url, "an instance": {"instance": "main", "repo": "acme/payments", "ref": "v1.0"},
+	} {
+		for who, c := range map[string]*http.Cookie{"maintainer": te.maintainer, "admin": te.admin} {
+			rec := start(c, base, body)
+			if rec.Code != http.StatusTooManyRequests || errorOf(t, rec) != "this team has 2 skill reads running: try again when one is done" {
+				t.Errorf("third read (%s) by the %s = %d %s", name, who, rec.Code, rec.Body)
+			}
+		}
+	}
+	if got := te.fetchCount(); got != before {
+		t.Errorf("refused reads recorded %d fetches", got-before)
+	}
+
+	wantCode(t, start(te.otherMaintainer, teamFetches(te.widgets), url), "Widgets' read", http.StatusAccepted)
+	for i := range 3 {
+		wantCode(t, start(te.admin, "/api/admin/skill-fetches", url), fmt.Sprintf("global read %d", i+1), http.StatusAccepted)
+	}
+
+	if ok, err := te.st.CompleteSkillFetch(ctx, ids[0], nil, "", "it broke", nil, te.clock.now()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	wantCode(t, start(te.maintainer, base, url), "a read after one ended", http.StatusAccepted)
+}

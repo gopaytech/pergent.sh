@@ -169,6 +169,15 @@ func (s *Store) FailStaleSkillFetches(ctx context.Context, before time.Time) (in
 	return int(tag.RowsAffected()), nil
 }
 
+// RunningTeamSkillFetches counts team's reads still running and kept at now:
+// a team may have only a few at once. Global reads (no team) never count.
+func (s *Store) RunningTeamSkillFetches(ctx context.Context, team int64, now time.Time) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM skill_fetches
+		WHERE team_id = $1 AND status = 'running' AND expires_at > $2`, team, now).Scan(&n)
+	return n, err
+}
+
 // PruneSkillFetches deletes the fetches expired at now and returns how many.
 func (s *Store) PruneSkillFetches(ctx context.Context, now time.Time) (int, error) {
 	tag, err := s.pool.Exec(ctx, `DELETE FROM skill_fetches WHERE expires_at <= $1`, now)

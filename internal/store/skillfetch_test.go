@@ -206,6 +206,42 @@ func TestSkillFetchKeepsTeam(t *testing.T) {
 	}
 }
 
+// A team's running reads are counted for that team alone: done, failed and
+// expired reads, other teams' and global ones are not.
+func TestRunningTeamSkillFetches(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a, b := newTeam(t, s, "alpha"), newTeam(t, s, "beta")
+	newFetch(t, s, SkillFetch{Team: a}, nil)
+	newFetch(t, s, SkillFetch{Team: a, Kind: SourceKindURL, URL: "https://example.com/skills.git"}, []byte("h"))
+	done := newFetch(t, s, SkillFetch{Team: a}, nil)
+	failed := newFetch(t, s, SkillFetch{Team: a}, nil)
+	newFetch(t, s, SkillFetch{Team: a, CreatedAt: t0.Add(-2 * time.Hour), ExpiresAt: t0.Add(-time.Hour)}, nil)
+	newFetch(t, s, SkillFetch{Team: b}, nil)
+	newFetch(t, s, SkillFetch{}, nil)
+	newFetch(t, s, SkillFetch{}, nil)
+	newFetch(t, s, SkillFetch{}, nil)
+	if ok, err := s.CompleteSkillFetch(ctx, done, nil, "abc", "", nil, t0); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := s.CompleteSkillFetch(ctx, failed, nil, "", "it broke", nil, t0); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+
+	for _, c := range []struct {
+		team int64
+		want int
+	}{{a, 2}, {b, 1}, {b + 1000, 0}} {
+		if n, err := s.RunningTeamSkillFetches(ctx, c.team, t0); err != nil || n != c.want {
+			t.Errorf("RunningTeamSkillFetches(%d) = %d, %v; want %d", c.team, n, err, c.want)
+		}
+	}
+	// Once they expire, none are running.
+	if n, err := s.RunningTeamSkillFetches(ctx, a, t0.Add(time.Hour)); err != nil || n != 0 {
+		t.Errorf("after expiry = %d, %v; want 0", n, err)
+	}
+}
+
 // InstalledFrom lists only the skills of the scope it is asked for.
 func TestInstalledFromIsScoped(t *testing.T) {
 	t.Parallel()

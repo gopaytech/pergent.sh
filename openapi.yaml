@@ -4610,7 +4610,8 @@ paths:
         team reads only a repository it owns (its owner team is this team) that
         is switched on in pergent.sh, or a public https URL: anything else is
         403 `a team installs only from repositories it owns, or a public URL`,
-        for an admin too. Poll `GET /api/teams/{id}/skill-fetches/{fid}`.
+        for an admin too. A team has at most 2 reads running at once (429).
+        Poll `GET /api/teams/{id}/skill-fetches/{fid}`.
       x-pergent-access: session
       security:
         - sessionCookie: []
@@ -4633,6 +4634,11 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+        '429':
+          description: '`this team has 2 skill reads running: try again when one is done`'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
         '502': {$ref: '#/components/responses/BadGateway'}
         '503':
           description: Installing skills is not set up.

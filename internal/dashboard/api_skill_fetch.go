@@ -59,7 +59,15 @@ const (
 	// msgTeamSource is the 403 of a team read of a repository the team does
 	// not own, or one not switched on.
 	msgTeamSource = "a team installs only from repositories it owns, or a public URL"
+	// msgTeamReadsBusy is the 429 of a team's read while maxTeamReads of its
+	// reads run.
+	msgTeamReadsBusy = "this team has 2 skill reads running: try again when one is done"
 )
+
+// maxTeamReads is how many reads, of an instance or a URL, a team may have
+// running at once. A URL read is a Job, and any maintainer of any team may
+// start one, so a team gets few. msgTeamReadsBusy names the number.
+const maxTeamReads = 2
 
 // The states of an installed skill in a check for updates.
 const (
@@ -150,6 +158,20 @@ func (d *Dashboard) startSkillFetch(w http.ResponseWriter, r *http.Request, ls l
 	}
 	if !d.sourceAllowed(w, r, ls, kind, req.Instance, req.Repo) {
 		return
+	}
+	if ls.isTeam() {
+		// Counted, then started: 2 starts at the same moment may both see 1
+		// running and let a third read in. That is rare, and bounded by the
+		// team's maintainers; the limit is to stop a steady stream of Jobs.
+		running, err := d.Store.RunningTeamSkillFetches(ctx, ls.sc.Team, d.now())
+		if err != nil {
+			d.failed(w, r, "counting the team's skill reads", err)
+			return
+		}
+		if running >= maxTeamReads {
+			writeError(w, http.StatusTooManyRequests, msgTeamReadsBusy)
+			return
+		}
 	}
 	id, err := d.fetcher.Start(ctx, req)
 	switch {
