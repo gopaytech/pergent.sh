@@ -1254,7 +1254,7 @@ func (d *Dashboard) repository(w http.ResponseWriter, r *http.Request) {
 				d.failed(w, r, "loading a project", err)
 				return
 			}
-			d.repositoryInputs(w, r, repo, id)
+			d.repositoryInputs(w, r, se, repo, id)
 			return
 		}
 	}
@@ -1381,8 +1381,9 @@ func (d *Dashboard) detailView(ctx context.Context, se Session, repo settings.Ef
 }
 
 // teamSkillOptions are the skills of repo's owner team, by name, never nil
-// (none without an owner), and whether se may change the team: entries of
-// its list (canSetTeamSkills).
+// (none without an owner), and whether se may add and remove the team:
+// entries of its list: an admin, or a maintainer of the owner team
+// (teamEntriesCheck; with no owner, anyone who may edit removes them).
 func (d *Dashboard) teamSkillOptions(ctx context.Context, se Session, repo settings.Effective) ([]TeamSkillOptionView, bool, error) {
 	out := []TeamSkillOptionView{}
 	owner, maintains, err := d.ownerMaintainer(ctx, se, repo.Instance, repo.Project)
@@ -1618,8 +1619,10 @@ type inputsFlight struct {
 }
 
 // repositoryInputs serves repo's skills and instructions; id is the
-// platform ID of the project the user sees at its path.
-func (d *Dashboard) repositoryInputs(w http.ResponseWriter, r *http.Request, repo settings.Effective, id int64) {
+// platform ID of the project the user sees at its path. The text of a team
+// skill is only for an admin and the members of the owner team
+// (teamSkillText); the rest see its name and version.
+func (d *Dashboard) repositoryInputs(w http.ResponseWriter, r *http.Request, se Session, repo settings.Effective, id int64) {
 	v, err := d.cachedInputs(r.Context(), repo, id)
 	switch {
 	case errors.Is(err, errNotSynced):
@@ -1627,9 +1630,45 @@ func (d *Dashboard) repositoryInputs(w http.ResponseWriter, r *http.Request, rep
 	case err != nil:
 		writeError(w, http.StatusBadGateway, msgInputsFailed)
 	default:
+		if v.Skills, err = d.teamSkillText(r.Context(), se, repo, v.Skills); err != nil {
+			d.failed(w, r, "reading the owner team", err)
+			return
+		}
 		v.Rules = d.withBuiltInRules(v.Rules, repo)
 		writeJSON(w, http.StatusOK, v)
 	}
+}
+
+// teamSkillText is skills with the text of each team skill blanked, unless
+// se is an admin or a member (any role) of repo's owner team: a team's skill
+// text is for its own members, and a team that only covers the repository
+// sees the name and version. skills is a kept view's, so it is never
+// changed: a blanked list is a copy.
+func (d *Dashboard) teamSkillText(ctx context.Context, se Session, repo settings.Effective, skills []InputSkill) ([]InputSkill, error) {
+	isTeam := func(s InputSkill) bool { return s.Source == inputs.SourceTeam && s.Content != "" }
+	if se.Admin || !slices.ContainsFunc(skills, isTeam) {
+		return skills, nil
+	}
+	owner, _, err := d.Store.OwnerTeam(ctx, repo.Instance, repo.Project)
+	if err != nil {
+		return nil, err
+	}
+	if owner != 0 {
+		_, role, _, err := d.teamAccess(ctx, se, owner)
+		if err != nil {
+			return nil, err
+		}
+		if role >= RoleViewer {
+			return skills, nil
+		}
+	}
+	out := slices.Clone(skills)
+	for i := range out {
+		if isTeam(out[i]) {
+			out[i].Content = ""
+		}
+	}
+	return out, nil
 }
 
 // cachedInputs returns repo's resolved skills and instructions: kept ones

@@ -268,6 +268,7 @@ func (d *Dashboard) claimRepo(w http.ResponseWriter, r *http.Request) {
 		"team", change.After.Name, "by", se.Username)
 	d.audit(ctx, se, "repository_claimed", repo.Instance, repo.Project, change.After.Name)
 	d.auditOwners(ctx, se, change.Before, change.After)
+	d.inputs.invalidate() // the team: entries now name the new owner's skills
 	if !se.Admin {
 		// The session was read before the owner tick: the new owner's
 		// maintainer sees and runs the repository it just claimed.
@@ -346,6 +347,7 @@ func (d *Dashboard) releaseRepo(w http.ResponseWriter, r *http.Request) {
 		"team", change.After.Name, "by", se.Username)
 	d.audit(ctx, se, "repository_released", repo.Instance, repo.Project, change.After.Name)
 	d.auditOwners(ctx, se, change.Before, change.After)
+	d.inputs.invalidate() // the old owner's team skills are kept no more
 	d.writeDetail(w, r, se, repo.Instance, repo.Project)
 }
 

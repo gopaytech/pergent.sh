@@ -247,7 +247,7 @@ func TestInputsBuiltInRulesReadEachRequest(t *testing.T) {
 	d.inputs.entries["main\x00acme/widgets\x007"] = inputsEntry{view: kept, at: now}
 
 	rec := httptest.NewRecorder()
-	d.repositoryInputs(rec, httptest.NewRequest("GET", "/", nil), settings.Effective{Instance: "main", Project: "acme/widgets",
+	d.repositoryInputs(rec, httptest.NewRequest("GET", "/", nil), Session{}, settings.Effective{Instance: "main", Project: "acme/widgets",
 		BuiltInRules: []string{"go"}}, 7)
 	v := decode[InputsView](t, rec, "GET inputs", http.StatusOK)
 	if v.Branch != "main" || !slices.Equal(v.Rules.BuiltIn, []string{"go"}) || len(v.Rules.BuiltInEntries) != 1 ||

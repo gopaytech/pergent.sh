@@ -296,8 +296,9 @@ func TestTeamSkillDeleteInUse(t *testing.T) {
 	gen := te.d.inputs.generation()
 
 	got := decode[SkillInUseView](t, te.send(te.maintainer, "DELETE", teamURL(te.payments, "/skills/sec"), ""), "DELETE sec in use", http.StatusConflict)
-	if !slices.Equal(got.Repositories, []SkillUserRepoView{{Instance: "main", Project: "acme/payments"}}) || got.InDefaults || got.Error == "" {
-		t.Errorf("409 = %+v; want main/acme/payments only", got)
+	if !slices.Equal(got.Repositories, []SkillUserRepoView{{Instance: "main", Project: "acme/payments"}}) || got.InDefaults ||
+		got.Error != "the skill is in use: take it off the repositories that name it first" {
+		t.Errorf("409 = %+v; want main/acme/payments only, with the team text", got)
 	}
 	if _, found := te.storedTeamSkill(te.payments, "sec"); !found {
 		t.Error("a skill in use was deleted")
@@ -896,5 +897,119 @@ func TestSkillNamesTeamEntries(t *testing.T) {
 	edit(&row)
 	if !slices.Equal(row.Skills, []string{"team:sec"}) {
 		t.Errorf("settings stored %q", row.Skills)
+	}
+}
+
+// A team skill's text is for the members of the owner team and admins. A
+// team that only covers the repository sees the name and version in the
+// inputs view, never the text. An owner change clears the kept views, so
+// the old owner's text is not served after it.
+func TestTeamSkillTextInInputs(t *testing.T) {
+	t.Parallel()
+	te := newTeamSkillsEnv(t)
+	te.teamSkill(te.payments, "sec", "Sec text.")
+	if err := te.st.UpsertProject(ctx, store.Project{Instance: "main", ProjectID: testID("acme/payments"), Path: "acme/payments"}); err != nil {
+		t.Fatal(err)
+	}
+	decode[RepositoryDetailView](t, te.sendJSON(te.maintainer, "PUT", paymentsRepoURL+"/settings",
+		map[string]any{"skills": []string{"team:sec"}}), "PUT team:sec", http.StatusOK)
+	sec := func(c *http.Cookie) InputSkill {
+		t.Helper()
+		v := getJSON[InputsView](te.env, c, paymentsRepoURL+"/inputs")
+		i := slices.IndexFunc(v.Skills, func(s InputSkill) bool { return s.Name == "sec" || s.Name == "team:sec" })
+		if i < 0 {
+			t.Fatalf("no sec in %+v", v.Skills)
+		}
+		return v.Skills[i]
+	}
+
+	readers := []struct {
+		name string
+		c    *http.Cookie
+		text string
+	}{
+		{"Payments viewer", te.viewer, "Sec text."},
+		{"Payments maintainer", te.maintainer, "Sec text."},
+		{"admin", te.admin, "Sec text."},
+		{"Widgets viewer (covering)", te.other, ""},
+		{"Widgets maintainer (covering)", te.otherMaintainer, ""},
+		// Once more: the kept view still has the text.
+		{"Payments viewer again", te.viewer, "Sec text."},
+	}
+	for _, r := range readers {
+		s := sec(r.c)
+		if s.Name != "sec" || s.Source != inputs.SourceTeam || s.Version != 1 || s.Problem != "" || s.Content != r.text {
+			t.Errorf("%s: sec = %+v; want the team skill v1 with text %q", r.name, s, r.text)
+		}
+	}
+
+	// Released: the kept view is dropped, and the entry now needs an owner.
+	wantCode(t, te.send(te.maintainer, "POST", paymentsRepoURL+"/release", "{}"), "release", http.StatusOK)
+	want := `skill "team:sec" needs an owner team: this repository has none`
+	if s := sec(te.viewer); s.Content != "" || s.Problem != want {
+		t.Errorf("after the release: sec = %+v; want the problem %q", s, want)
+	}
+}
+
+// After a release, a repository's stored team: entries no longer resolve.
+// Anyone who may edit the settings can still change the rest and remove the
+// entries; nobody can add one (it needs an owner team); and the repository,
+// paused, can still be switched on again.
+func TestTeamEntriesWithNoOwner(t *testing.T) {
+	t.Parallel()
+	te := newTeamSkillsEnv(t)
+	te.skill("lint", "Lint text.")
+	te.teamSkill(te.payments, "sec", "Sec text.")
+	te.cat["main"].set("acme/payments")
+	settingsURL := paymentsRepoURL + "/settings"
+	stored := func() store.DashboardRepo {
+		t.Helper()
+		r, found := te.storedRepo("main", "acme/payments")
+		if !found {
+			t.Fatal("main/acme/payments is gone")
+		}
+		return r
+	}
+	decode[RepositoryDetailView](t, te.sendJSON(te.maintainer, "PUT", settingsURL,
+		map[string]any{"skills": []string{"lint", "team:sec"}}), "PUT team:sec", http.StatusOK)
+	wantCode(t, te.send(te.maintainer, "POST", paymentsRepoURL+"/release", "{}"), "release", http.StatusOK)
+
+	decode[RepositoryDetailView](t, te.sendJSON(te.otherMaintainer, "PUT", settingsURL,
+		map[string]any{"maxTurns": 50}), "covering maintainer: maxTurns", http.StatusOK)
+	if r := stored(); r.MaxTurns == nil || *r.MaxTurns != 50 || !slices.Equal(r.Skills, []string{"lint", "team:sec"}) {
+		t.Errorf("after maxTurns: maxTurns %v, skills %q; want 50, [lint team:sec]", r.MaxTurns, r.Skills)
+	}
+	wantAdd := `skill "team:x" needs an owner team: this repository has none`
+	for name, c := range map[string]*http.Cookie{"former owner maintainer": te.maintainer, "covering maintainer": te.otherMaintainer, "admin": te.admin} {
+		rec := te.sendJSON(c, "PUT", settingsURL, map[string]any{"skills": []string{"lint", "team:sec", "team:x"}})
+		wantCode(t, rec, name+": add team:x", http.StatusBadRequest)
+		if errorOf(t, rec) != wantAdd {
+			t.Errorf("%s: add team:x: error = %q; want %q", name, errorOf(t, rec), wantAdd)
+		}
+	}
+
+	// Paused, it switches on again: as it was, and with a new owner team.
+	for _, owner := range []any{nil, te.widgets} {
+		if _, _, err := te.st.SetDashboardRepoEnabled(ctx, "main", "acme/payments", false); err != nil {
+			t.Fatal(err)
+		}
+		body := map[string]any{"instance": "main", "project": "acme/payments"}
+		if owner != nil {
+			body["ownerTeam"] = owner
+		}
+		decode[RepositoryDetailView](t, te.sendJSON(te.admin, "POST", "/api/repositories", body),
+			fmt.Sprintf("switch on (owner %v)", owner), http.StatusOK)
+		if r := stored(); !r.Enabled || !slices.Equal(r.Skills, []string{"lint", "team:sec"}) {
+			t.Errorf("switch on (owner %v): enabled %v, skills %q; want on, [lint team:sec]", owner, r.Enabled, r.Skills)
+		}
+	}
+
+	// Widgets owns it now and releases it again; Payments, which only covers
+	// it, removes the entry.
+	wantCode(t, te.send(te.otherMaintainer, "POST", paymentsRepoURL+"/release", "{}"), "Widgets release", http.StatusOK)
+	decode[RepositoryDetailView](t, te.sendJSON(te.maintainer, "PUT", settingsURL,
+		map[string]any{"skills": []string{"lint"}}), "covering maintainer: remove team:sec", http.StatusOK)
+	if got := stored().Skills; !slices.Equal(got, []string{"lint"}) {
+		t.Errorf("after the removal skills = %q; want [lint]", got)
 	}
 }

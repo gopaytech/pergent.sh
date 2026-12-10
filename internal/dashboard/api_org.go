@@ -574,6 +574,9 @@ func (d *Dashboard) updateTeam(w http.ResponseWriter, r *http.Request) {
 		d.audit(ctx, se, "team_updated", "", "", after.Name+": "+strings.Join(parts, ", "))
 	}
 	d.auditOwners(ctx, se, before, after)
+	// An owner tick may have moved: the kept inputs views name the old
+	// owner's team skills.
+	d.inputs.invalidate()
 	t, found, err := d.Store.Team(ctx, id)
 	if err == nil && !found {
 		err = errors.New("the team changed isn't there")
@@ -717,6 +720,7 @@ func (d *Dashboard) deleteTeam(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Log.Info("dashboard: team removed", "team", name, "by", se.Username)
 	d.audit(ctx, se, "team_deleted", "", "", name)
+	d.inputs.invalidate() // its owner ticks and team skills are gone
 	if len(models) > 0 {
 		names := make([]string, 0, len(models))
 		for _, m := range models {
@@ -841,6 +845,7 @@ func (d *Dashboard) setTeamRepo(ctx context.Context, se Session, id int64, repo 
 		d.audit(ctx, se, "team_updated", repo.Instance, repo.Project, after.Name+": repos")
 	}
 	d.auditOwners(ctx, se, before, after)
+	d.inputs.invalidate() // the owner may have changed with the entry
 	return nil
 }
 

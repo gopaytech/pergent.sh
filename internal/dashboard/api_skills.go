@@ -254,6 +254,8 @@ const (
 	msgSkillStale       = "this skill changed since you opened it"
 	msgSkillInstalled   = "an installed skill can't be edited; copy it"
 	msgSkillInUse       = "the skill is in use: take it off the repositories and the default list that name it first"
+	// msgTeamSkillInUse is a team skill's: the default list can't name one.
+	msgTeamSkillInUse = "the skill is in use: take it off the repositories that name it first"
 )
 
 func msgLibraryFull() string {
@@ -550,7 +552,11 @@ func (d *Dashboard) deleteSkill(w http.ResponseWriter, r *http.Request, ls libSc
 	var inUse *store.SkillInUseError
 	switch {
 	case errors.As(err, &inUse):
-		writeJSON(w, http.StatusConflict, skillInUseView(inUse))
+		v := skillInUseView(inUse)
+		if ls.isTeam() {
+			v.Error = msgTeamSkillInUse
+		}
+		writeJSON(w, http.StatusConflict, v)
 		return
 	case errors.Is(err, store.ErrSkillNotFound):
 		notFound(w)
@@ -587,8 +593,9 @@ func (d *Dashboard) configReposNaming(name string) []store.RepoRef {
 }
 
 // skillInUseView is the 409's body: every repository that names the skill,
-// by instance and project. Only an admin deletes a skill, and an admin sees
-// every repository, so none is left out.
+// by instance and project. Only an admin deletes a global skill, and an
+// admin sees every repository, so none is left out. A team skill's lists
+// only the repositories the team owns, which its maintainers see.
 func skillInUseView(e *store.SkillInUseError) SkillInUseView {
 	v := SkillInUseView{Error: msgSkillInUse, Repositories: []SkillUserRepoView{}, InDefaults: e.InDefaults}
 	for _, repo := range e.Repos {

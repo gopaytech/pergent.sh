@@ -489,6 +489,7 @@ func (d *Dashboard) switchOn(w http.ResponseWriter, r *http.Request) {
 			d.audit(ctx, se, "team_updated", instance, name, owned.After.Name+": repos")
 		}
 		d.auditOwners(ctx, se, owned.Before, owned.After)
+		d.inputs.invalidate() // a resumed repository may have a new owner
 	}
 	d.reconcileSoon(instance, name)
 	repo, ok, err := d.Repos.Get(ctx, instance, name)
@@ -780,6 +781,7 @@ func (d *Dashboard) removeRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Log.Info("dashboard: repository removed", "instance", repo.Instance, "project", repo.Project, "by", se.Username)
 	d.audit(ctx, se, "repository_removed", repo.Instance, repo.Project, "")
+	d.inputs.invalidate() // its owner tick went with it
 	d.reconcileSoon(repo.Instance, repo.Project)
 	repo.Paused = false // gone: neither on nor paused
 	view, err := d.detailView(ctx, se, repo)
@@ -1175,18 +1177,38 @@ func (d *Dashboard) resetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // errTeamSkillsDenied ends a settings save that changes the team: entries
-// of a session that may not (canSetTeamSkills); nothing is written.
+// of a session that may not (teamEntriesCheck); nothing is written.
 var errTeamSkillsDenied = errors.New("dashboard: the team: entries need a maintainer of the owner team")
 
-// canSetTeamSkills reports whether se may change the team: entries of the
-// repository's skill list: an admin, or a maintainer of its owner team. A
-// team that only covers it may not.
-func (d *Dashboard) canSetTeamSkills(ctx context.Context, se Session, instance, project string) (bool, error) {
+// teamEntriesCheck is the rule for a settings save's change to the set of
+// team: entries, against the stored row. An admin and a maintainer of the
+// owner team may change them. With no owner team they can't resolve, so
+// anyone who may edit the settings may remove them, and an added one is the
+// 400 a review would fail with (needs an owner team). Otherwise a change is
+// errTeamSkillsDenied (403): a team that only covers the repository may not.
+func (d *Dashboard) teamEntriesCheck(ctx context.Context, se Session, instance, project string) (func(before, after []string) error, error) {
 	if se.Admin {
-		return true, nil
+		return func([]string, []string) error { return nil }, nil
 	}
-	_, ok, err := d.ownerMaintainer(ctx, se, instance, project)
-	return ok, err
+	owner, maintains, err := d.ownerMaintainer(ctx, se, instance, project)
+	if err != nil {
+		return nil, err
+	}
+	return func(before, after []string) error {
+		was, now := teamEntries(before), teamEntries(after)
+		switch {
+		case maintains || maps.Equal(was, now):
+			return nil
+		case owner != 0:
+			return errTeamSkillsDenied
+		}
+		for _, e := range after {
+			if now[e] && !was[e] {
+				return &store.MissingSkillError{Name: e, NoOwner: true}
+			}
+		}
+		return nil // only removed
+	}, nil
 }
 
 // teamEntries is the set of team: entries of a skill list.
@@ -1205,12 +1227,12 @@ func teamEntries(list []string) map[string]bool {
 // switched off meanwhile is 404 and stays off. A change of its skills or
 // repository skills has its last readiness scan judged again. A change of
 // the set of team: entries, against the stored row (a reset, or back to the
-// default list, drops them), is 403 unless canSetTeamSkills, and then
-// nothing is written.
+// default list, drops them), follows teamEntriesCheck: a refused one writes
+// nothing.
 func (d *Dashboard) updateSettings(w http.ResponseWriter, r *http.Request, repo settings.Effective, edit func(*store.DashboardRepo),
 	what, action, detail string) {
 	ctx, se := r.Context(), session(r)
-	mayTeam, err := d.canSetTeamSkills(ctx, se, repo.Instance, repo.Project)
+	checkTeam, err := d.teamEntriesCheck(ctx, se, repo.Instance, repo.Project)
 	if err != nil {
 		d.failed(w, r, "reading the owner team", err)
 		return
@@ -1219,8 +1241,8 @@ func (d *Dashboard) updateSettings(w http.ResponseWriter, r *http.Request, repo 
 	found, err := d.Store.UpdateDashboardRepoChecked(ctx, repo.Instance, repo.Project, func(row *store.DashboardRepo) error {
 		skills, repoSkills := slices.Clone(row.Skills), slices.Clone(row.RepoSkills)
 		edit(row)
-		if !mayTeam && !maps.Equal(teamEntries(skills), teamEntries(row.Skills)) {
-			return errTeamSkillsDenied
+		if err := checkTeam(skills, row.Skills); err != nil {
+			return err
 		}
 		skillsChanged = !slices.Equal(skills, row.Skills) || !slices.Equal(repoSkills, row.RepoSkills)
 		return nil

@@ -551,7 +551,9 @@ type RepositoryDetailView struct {
 	// Anyone who sees the repository sees them, never their text.
 	TeamSkills []TeamSkillOptionView `json:"teamSkills"`
 	// CanSetTeamSkills is whether the session may change the team: entries
-	// of the skill list: an admin, or a maintainer of the owner team.
+	// of the skill list: an admin, or a maintainer of the owner team. With
+	// no owner team, anyone who may edit the settings may still remove them
+	// (never add).
 	CanSetTeamSkills bool `json:"canSetTeamSkills"`
 }
 
@@ -708,7 +710,9 @@ type InputSkill struct {
 	// Folder is the repository folder, "" for a library or team skill.
 	Folder string `json:"folder"`
 	// Version is the library skill's version, 0 for a repository skill.
-	Version int    `json:"version"`
+	Version int `json:"version"`
+	// Content is the skill's text; "" for a team skill unless the session
+	// is an admin or a member of the owner team.
 	Content string `json:"content"`
 	// URL is where a repository skill is on the platform (its file at the
 	// default branch); "" for a library skill, and when the platform's web

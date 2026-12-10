@@ -2357,7 +2357,12 @@ paths:
         knows a skill by its name`). Only an admin or a maintainer of the
         owner team changes which `team:` entries the list has (403 `only
         maintainers of the owner team and admins can do this`); null, back to
-        the default list, drops them.
+        the default list, drops them. With no owner team, anyone who may edit
+        the settings may remove `team:` entries; adding one is 400 `skill
+        "team:x" needs an owner team: this repository has none`. Only the
+        `team:` entries a save adds are checked: one the list holds already
+        stays, even when it no longer resolves (a review fails on it until it
+        is removed).
       x-pergent-access: session
       x-pergent-pattern: PUT /api/repositories/{instance}/{rest...}
       security:
@@ -2397,7 +2402,7 @@ paths:
         config file is 409. A reset of a skill list with `team:` entries is
         403 `only maintainers of the owner team and admins can do this`, and
         changes nothing, unless the session is an admin or a maintainer of
-        the owner team. Any POST to a repository path that is not one of
+        the owner team, or the repository has no owner team. Any POST to a repository path that is not one of
         the three below is 404.
       x-pergent-access: session
       x-pergent-pattern: POST /api/repositories/{instance}/{rest...}
@@ -4490,7 +4495,8 @@ paths:
       tags: [Skills]
       summary: Delete a team skill
       description: |
-        As adding one. 409 while a repository the team owns names
+        As adding one. 409 `the skill is in use: take it off the repositories
+        that name it first` while a repository the team owns names
         `team:<name>`, with those repositories in the body. Audited as
         `skill_deleted`.
       x-pergent-access: session
@@ -8311,11 +8317,14 @@ components:
           description: '"library", "team" or the repository folder the skill was read from; "" with a problem.'
         folder:
           type: string
-          description: The repository folder, "" for a library skill.
+          description: The repository folder, "" for a library or team skill.
         version:
           type: integer
           description: The library skill's version, 0 for a repository skill.
-        content: {type: string}
+        content:
+          type: string
+          description: The skill's text. Empty for a team skill unless the session is an admin or a member of the
+            repository's owner team.
         url:
           type: string
           description: Where a repository skill is on the platform; "" for a library skill or when the web
@@ -9271,7 +9280,7 @@ components:
           description: The owner team's skills, by name, which the skill list names as `team:<name>`. Empty when the repository has no owner team. Never their text.
         canSetTeamSkills:
           type: boolean
-          description: The session may change the `team:` entries of the skill list (an admin, or a maintainer of the owner team).
+          description: The session may change the `team:` entries of the skill list (an admin, or a maintainer of the owner team). With no owner team, anyone who may edit the settings may still remove them, never add.
     TeamSkillOptionView:
       description: One of the owner team's skills, as a repository's skill list may name it.
       type: object
