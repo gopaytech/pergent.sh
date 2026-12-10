@@ -33,14 +33,18 @@ describe("Team skills", () => {
 
   it("a viewer sees the skills and no buttons, and a read-only editor", async () => {
     fakeApi({ ...routes("viewer"), "GET /api/teams/1/skills/payments-rules": { body: teamSkillWrittenDetail } });
-    const { unmount } = renderApp("/teams/1?tab=skills");
+    renderApp("/teams/1?tab=skills");
+    // The team page says the role, which decides the buttons: wait for it,
+    // so the checks below can't pass before it is read.
+    await screen.findByRole("heading", { name: "Payments" });
+    expect(screen.getByText("Your role: viewer")).toBeInTheDocument();
     await screen.findByRole("link", { name: "payments-rules" });
     for (const n of ["New skill", "Install from git", "Check for updates", "Edit"]) {
       expect(screen.queryByRole("link", { name: n })).not.toBeInTheDocument();
     }
     expect(screen.queryByRole("button", { name: "Copy from library" })).not.toBeInTheDocument();
-    unmount();
-    renderApp("/teams/1/skills/view/payments-rules");
+    // The editor, opened from the list, has the team page already read.
+    await userEvent.click(screen.getByRole("link", { name: "payments-rules" }));
     await screen.findByRole("region", { name: "Skill text" });
     expect(screen.queryByRole("form", { name: "Edit skill" })).not.toBeInTheDocument();
   });

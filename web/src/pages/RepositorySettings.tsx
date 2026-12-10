@@ -154,6 +154,7 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
         locked={locked}
         teamSkills={view.teamSkills}
         canSetTeamSkills={view.canSetTeamSkills}
+        noOwner={view.ownerTeam === null}
         // Only an admin of the repository changes its re-run caps.
         canSetCaps={view.role === "admin"}
         canSetLinks={canSetLinks}
@@ -540,6 +541,7 @@ function Form({
   locked,
   teamSkills,
   canSetTeamSkills,
+  noOwner,
   canSetCaps,
   canSetLinks,
   canSetTrust,
@@ -570,6 +572,9 @@ function Form({
   // may change those entries.
   teamSkills: TeamSkillOption[];
   canSetTeamSkills: boolean;
+  // noOwner: the repository has no owner team. Its team: entries can't
+  // resolve, so anyone who may edit the settings may remove them (never add).
+  noOwner: boolean;
   canSetCaps: boolean;
   canSetLinks: boolean;
   canSetTrust: boolean;
@@ -654,16 +659,22 @@ function Form({
     if (openFoldOf(el)) setTimeout(show, 0);
     else show();
   };
-  // Skills the repository names that the library no longer has: shown,
-  // but never sent back (the API would refuse them).
+  // Skills the repository names that the library, or the owner team, no
+  // longer has: shown, and dropped by a save of the skills when the session
+  // may remove them.
   const gone = skillsNow.filter((s) => !library.includes(s) && !teamNames.includes(s));
+  const goneGlobal = gone.filter((s) => !isTeamSkill(s));
+  const goneTeam = gone.filter(isTeamSkill);
   const skillNames = [...library, ...teamNames, ...gone];
   const disabled = locked || busy;
   // What the review would take of library text, the default list or the choice.
   const used = d.skillsMode === "default" ? defaultSkills : d.skills;
+  // Who may remove team: entries: an admin or a maintainer of the owner team,
+  // and, with no owner team, anyone who may edit the settings.
+  const mayRemoveTeam = canSetTeamSkills || noOwner;
   // The stored list holds team: entries this session can't remove: going back
   // to the global skills would drop them (null), which the server refuses.
-  const holdsTeamSkills = !canSetTeamSkills && initial.skillsMode === "choose" && initial.skills.some(isTeamSkill);
+  const holdsTeamSkills = !mayRemoveTeam && initial.skillsMode === "choose" && initial.skills.some(isTeamSkill);
   const total = used.reduce((sum, name) => sum + (sizeOf.get(name) ?? 0), 0);
 
   // The detected skills that can be turned on, then the names turned on that
@@ -734,8 +745,9 @@ function Form({
       if (initial.skillsMode === "choose") body.skills = null;
     } else if (initial.skillsMode === "default" || holdsTeamSkills || !sameSet(d.skills, initial.skills)) {
       // Choosing names the list, even when it holds what the default list does.
-      // The team: entries stay as stored unless the session may change them.
-      const teamKept = canSetTeamSkills ? teamNames.filter((s) => d.skills.includes(s)) : initial.skills.filter(isTeamSkill);
+      // The team: entries stay as stored unless the session may remove them;
+      // then those no longer in the owner team's skills are dropped.
+      const teamKept = mayRemoveTeam ? teamNames.filter((s) => d.skills.includes(s)) : initial.skills.filter(isTeamSkill);
       const kept = [...library.filter((s) => d.skills.includes(s)), ...teamKept];
       if (kept.length === 0) {
         refuse("Keep at least one library skill on.");
@@ -1129,23 +1141,39 @@ function Form({
               <Switch
                 label={`Skill ${s}`}
                 checked={used.includes(s)}
-                disabled={disabled || d.skillsMode === "default" || (isTeamSkill(s) && !canSetTeamSkills)}
+                // With no owner team, a team: entry can be switched off, not on.
+                disabled={
+                  disabled ||
+                  d.skillsMode === "default" ||
+                  (isTeamSkill(s) && !canSetTeamSkills && !(noOwner && d.skills.includes(s)))
+                }
                 onChange={(on) => set("skills", on ? [...d.skills, s] : d.skills.filter((x) => x !== s))}
               />
               <b className="min-w-0 grow font-semibold">{s}</b>
-              <Src>{library.includes(s) ? "library" : isTeamSkill(s) ? (teamNames.includes(s) ? "team" : "not in the team") : "not in the library"}</Src>
+              <Src>
+                {library.includes(s)
+                  ? "library"
+                  : isTeamSkill(s)
+                    ? teamNames.includes(s)
+                      ? "team"
+                      : noOwner
+                        ? "no owner team"
+                        : "not in the team"
+                    : "not in the library"}
+              </Src>
             </div>
           ))}
         <div className={cn(muted, total > skillBudget && "text-bad")}>
           Total {bytesText(total)} of {bytesText(skillBudget)}
           {total > skillBudget && ": a review takes at most that much library skill text."}
         </div>
-        {gone.length > 0 && (
+        {goneGlobal.length > 0 && (
           <div className={muted}>
-            {gone.join(", ")} {gone.length === 1 ? "is" : "are"} no longer in the library. Saving a change to the skills
-            removes {gone.length === 1 ? "it" : "them"} from this repository.
+            {goneGlobal.join(", ")} {goneGlobal.length === 1 ? "is" : "are"} no longer in the library. Saving a change to the
+            skills removes {goneGlobal.length === 1 ? "it" : "them"} from this repository.
           </div>
         )}
+        {goneTeam.length > 0 && <div className={muted}>{goneTeamNote(goneTeam, noOwner, mayRemoveTeam)}</div>}
       </FoldCard>
 
       <FoldCard
@@ -1433,4 +1461,17 @@ function Setting({ name, overridden, help, children }: { name: string; overridde
       <div className="grid gap-1.5">{children}</div>
     </div>
   );
+}
+
+// goneTeamNote says why team: entries the owner team doesn't have fail a
+// review, and who can remove them.
+function goneTeamNote(names: string[], noOwner: boolean, mayRemove: boolean): string {
+  const one = names.length === 1;
+  const why = noOwner
+    ? `${one ? "It is a team skill" : "They are team skills"}, and this repository has no owner team.`
+    : `${one ? "It is" : "They are"} not in the owner team's skills.`;
+  const fix = mayRemove
+    ? `Saving a change to the skills removes ${one ? "it" : "them"}.`
+    : `Only maintainers of the owner team and admins can remove ${one ? "it" : "them"}.`;
+  return `${names.join(", ")}: ${why} Reviews fail until ${one ? "it is" : "they are"} removed. ${fix}`;
 }

@@ -1023,7 +1023,8 @@ export type SettingsUpdate = Partial<{
 // InputSkill is one skill of the set a review would run. source is
 // "library", "team" or the repository folder; with a problem the review would fail on
 // the skill and source and content are empty. url is a repository skill's file
-// on the platform ("" for a library skill).
+// on the platform ("" for a library skill). A team skill's content is empty
+// unless the session is an admin or a member of the owner team.
 export type InputSkill = {
   name: string;
   source: string;

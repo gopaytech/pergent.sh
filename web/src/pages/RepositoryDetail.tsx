@@ -373,7 +373,13 @@ function Inputs({ instance, project, builtInsOff }: { instance: string; project:
               {s.problem && <span className="text-bad text-xs">{s.problem}</span>}
               {s.source !== "" && <Src>{skillOrigin(s.source, s.version)}</Src>}
             </Summary>
-            {!s.problem && <Markdown text={s.content} />}
+            {!s.problem &&
+              // A team skill's text is only for the owner team's members.
+              (s.source === "team" && s.content === "" ? (
+                <div className={muted}>Only members of the owner team and admins can read this skill.</div>
+              ) : (
+                <Markdown text={s.content} />
+              ))}
             {safeHref(s.url) && (
               <div className="text-muted-foreground [&_a]:text-primary px-4 pb-3 text-sm [&_a]:hover:underline">
                 <ExternalLink href={s.url}>View file</ExternalLink>
