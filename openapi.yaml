@@ -10064,7 +10064,7 @@ components:
     TeamPageView:
       description: A team's page, as the session sees it.
       type: object
-      required: [team, role, canEdit, members, repos]
+      required: [team, role, canEdit, canManageMembers, members, repos]
       properties:
         team: {$ref: '#/components/schemas/TeamRef'}
         role:
@@ -10072,11 +10072,14 @@ components:
           enum: [admin, maintainer, viewer]
         canEdit:
           type: boolean
-          description: The session may change the team (an admin only).
+          description: The session may change the team's name and repositories (an admin only).
+        canManageMembers:
+          type: boolean
+          description: The session may add, re-role and remove the team's members (an admin, or a maintainer of the team).
         members:
           type: array
           items: {$ref: '#/components/schemas/TeamMemberView'}
-          description: The email of a member is empty unless the session is an admin.
+          description: The email of a member is empty unless `canManageMembers` is true.
         repos:
           type: array
           items: {$ref: '#/components/schemas/TeamEntryView'}

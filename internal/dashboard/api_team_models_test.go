@@ -136,7 +136,7 @@ func TestTeamPage(t *testing.T) {
 	wantCode(t, te.get(te.admin, teamURL(99999, "")), "GET unknown team", http.StatusNotFound)
 
 	v := decode[TeamPageView](t, te.get(te.viewer, url), "GET as viewer", http.StatusOK)
-	if v.Team.ID != te.payments || v.Team.Name != "Payments" || v.Role != "viewer" || v.CanEdit || len(v.Members) != 2 {
+	if v.Team.ID != te.payments || v.Team.Name != "Payments" || v.Role != "viewer" || v.CanEdit || v.CanManageMembers || len(v.Members) != 2 {
 		t.Errorf("viewer: view = %+v", v)
 	}
 	for _, m := range v.Members {
@@ -145,12 +145,17 @@ func TestTeamPage(t *testing.T) {
 		}
 	}
 	m := decode[TeamPageView](t, te.get(te.maintainer, url), "GET as maintainer", http.StatusOK)
-	if m.Role != "maintainer" || m.CanEdit {
-		t.Errorf("maintainer: role = %q, canEdit = %v", m.Role, m.CanEdit)
+	if m.Role != "maintainer" || m.CanEdit || !m.CanManageMembers {
+		t.Errorf("maintainer: role = %q, canEdit = %v, canManageMembers = %v", m.Role, m.CanEdit, m.CanManageMembers)
+	}
+	for _, mm := range m.Members {
+		if mm.Email == "" {
+			t.Errorf("maintainer: member %q has no email", mm.Username)
+		}
 	}
 	a := decode[TeamPageView](t, te.get(te.admin, url), "GET as admin", http.StatusOK)
-	if a.Role != "admin" || !a.CanEdit {
-		t.Errorf("admin: role = %q, canEdit = %v", a.Role, a.CanEdit)
+	if a.Role != "admin" || !a.CanEdit || !a.CanManageMembers {
+		t.Errorf("admin: role = %q, canEdit = %v, canManageMembers = %v", a.Role, a.CanEdit, a.CanManageMembers)
 	}
 	for _, m := range a.Members {
 		if m.Email == "" {

@@ -151,7 +151,8 @@ func (d *Dashboard) myTeams(w http.ResponseWriter, r *http.Request) {
 // --- GET /api/teams/{id} ---
 
 // teamPage is the team page's read side, for its members and admins. Only an
-// admin may change the team, and only an admin sees the members' emails.
+// admin may change the team's name and repositories. An admin or a maintainer
+// of the team may manage its members, and only they see the members' emails.
 func (d *Dashboard) teamPage(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
 	t, role, ok := d.teamFor(w, r, RoleViewer)
@@ -172,12 +173,13 @@ func (d *Dashboard) teamPage(w http.ResponseWriter, r *http.Request) {
 	for _, e := range on {
 		paused[repoKey(e.Instance, e.Project)] = e.Paused
 	}
+	manage := se.Admin || role >= RoleMaintainer
 	v := TeamPageView{Team: TeamRef{ID: t.ID, Name: t.Name}, Role: role.String(), CanEdit: se.Admin,
-		Members: []TeamMemberView{}, Repos: []TeamEntryView{}}
+		CanManageMembers: manage, Members: []TeamMemberView{}, Repos: []TeamEntryView{}}
 	for _, m := range t.Members {
 		a := accounts[m.AccountID]
 		mv := TeamMemberView{AccountID: m.AccountID, Username: a.Username, Role: m.Role}
-		if se.Admin {
+		if manage {
 			mv.Email = a.Email
 		}
 		v.Members = append(v.Members, mv)
