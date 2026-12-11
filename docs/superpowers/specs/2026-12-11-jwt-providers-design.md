@@ -78,7 +78,7 @@ Rules, checked at load time:
 | Two providers may share a header name (two Teleport clusters both send `Teleport-Jwt-Assertion`) | |
 | `email_claim` defaults to `email` | |
 
-The old flat fields still load as one provider (label from `sign_in.label`, else `JWT 1`). The allowlist stays at `sign_in.allowed_domains` and `sign_in.allowed_emails`.
+The old flat fields still load as one provider (label from `sign_in.label`, else `JWT 1`), with no warning and no plan to remove them. The docs show `providers:` first. The allowlist stays at `sign_in.allowed_domains` and `sign_in.allowed_emails`.
 
 The issuer is unique because a session stores the issuer of the token that last vouched for it, and that issuer must name exactly one provider. It is also how a token finds its provider when two providers share a header.
 
@@ -173,6 +173,9 @@ Who may sign in (all providers)
 - **Add provider** and **Edit** open the same fields as today's JWT form, in the list row. **Add provider** is disabled at 10.
 - Changes are kept in the form until **Save**, with the unsaved guard the settings pages use.
 - **Remove** on the last provider is disabled: jwt mode needs one.
+- No reorder control. The list keeps the order the providers were added in; the config file keeps its own order. Order matters only when one request carries valid tokens for two providers.
+- Switching the mode to OIDC keeps the list stored; switching back shows it again.
+- The Users page does not change: the provider name shows on **Integrations** and in the audit log only.
 - Set in the config file: the list is read-only, with **Test** per row, as `SignInFacts` does today.
 
 ## Docs
@@ -207,3 +210,7 @@ Who may sign in (all providers)
 - The Go type names and where the provider loop lives (one helper used by both start and hold).
 - Whether the per-provider token verifiers are cached in a map keyed by issuer, audience and JWKS URL, like today's single cache.
 - The exact layout of the edit row.
+
+## Decisions the owner confirmed
+
+Shared header names picked by issuer; each issuer once; at most 10 providers; any provider keeps a session; only a removed or changed issuer ends sessions on save; flat fields kept with no warning; the old flat API body gets 400; the list survives a switch to OIDC; no reorder control; the provider name in the audit log only; the rollback rule above.
