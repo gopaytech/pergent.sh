@@ -442,7 +442,9 @@ func (d *Dashboard) finishSignIn(ctx context.Context, w http.ResponseWriter, r *
 // the account is an admin, or the code of the refusal (signInErrNotAllowed or
 // signInErrFailed), in which case no account was made and no session started
 // (and the request's own session is kept). email is normalised and proved;
-// claims are the token's.
+// claims are the token's. For JWT, s is the settings via the provider that
+// vouched (signIn.via): the session takes its issuer and the audit entry says
+// "jwt: <label>".
 func (a *Auth) beginSession(ctx context.Context, r *http.Request, s signIn, email string, claims map[string]any, how string) (store.Session, string, bool, string) {
 	existing, found, err := a.store.SSOAccountByEmail(ctx, email)
 	if err != nil {
@@ -477,7 +479,11 @@ func (a *Auth) beginSession(ctx context.Context, r *http.Request, s signIn, emai
 		a.log.Error("dashboard sign-in: storing the session failed", "error", err.Error())
 		return store.Session{}, "", false, signInErrFailed
 	}
-	a.audit(ctx, acc, "sign_in", how, now)
+	detail := how
+	if how == store.SignInJWT {
+		detail = how + ": " + s.label
+	}
+	a.audit(ctx, acc, "sign_in", detail, now)
 	return se, id, acc.Role == store.RoleAdmin, ""
 }
 

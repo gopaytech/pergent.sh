@@ -90,7 +90,7 @@ kubectl -n pergent-sh exec deploy/pergent-sh -- /pergent-sh admin reset-password
 
 Local admins sign in with a password (above). Everyone else signs in with **OIDC**, against one identity provider, and an **email allowlist** decides who may. Nothing is open until an admin sets it up: with no sign-in set, only local admins get in, and the sign-in page says `Sign-in isn't set up yet. Ask your admin.` Set it up on the admin **Integrations** page (the API is `GET` and `PUT /api/admin/sign-in`, described in [`openapi.yaml`](../../openapi.yaml)) or in the config file, below. Google Workspace is the provider built and tested first; another OIDC provider that follows the standard should work, but isn't promised yet.
 
-**The Sign-in section.** On the admin **Integrations** page the section has a **Mode** (none, OIDC or JWT) and then only the fields of that mode: for OIDC the label, issuer, client ID and client secret, for JWT the header, issuer, audience, JWKS URL and email claim, and for both the allowed domains and emails (one per line). The client secret is write-only: the page says `set` or `not set` and never shows it, and leaving the field empty keeps the stored one. In OIDC mode, changing the issuer needs the secret typed again, and the page says so beside the field. **Test** reads the discovery document or key set and shows only whether it worked. When `dashboard.sign_in` in the config file sets the sign-in, the section is read-only and says so.
+**The Sign-in section.** On the admin **Integrations** page the section has a **Mode** (none, OIDC or JWT) and then only the fields of that mode: for OIDC the label, issuer, client ID and client secret, for JWT a list of providers (each with a label, header, issuer, audience, JWKS URL and email claim), and for both the allowed domains and emails (one per line). The client secret is write-only: the page says `set` or `not set` and never shows it, and leaving the field empty keeps the stored one. In OIDC mode, changing the issuer needs the secret typed again, and the page says so beside the field. **Test** reads the discovery document or key set and shows only whether it worked. When `dashboard.sign_in` in the config file sets the sign-in, the section is read-only and says so.
 
 **How it goes.** The sign-in page (`/sign-in`) shows one button, `Sign in with <label>` (the label is yours, such as `Google`). It starts the authorization code flow with PKCE, scopes `openid email`, a state and a nonce, kept in a short-lived sealed cookie. When the provider sends the browser back, pergent.sh checks the ID token's signature, issuer, audience, expiry and nonce. Only asymmetric signature algorithms are accepted, so a token can't be signed with the client secret, and nothing skips the issuer or the audience check. The `email` claim must be one email address and `email_verified` must be true. Then the allowlist decides. Only after that is an account made, and a session begun, ending the one the browser had.
 
@@ -109,21 +109,57 @@ With the issuer `https://accounts.google.com` a **domain** rule also needs the t
 
 **The client secret** is sealed with `PERGENT_SH_SECRET_KEY`, like an instance's secrets, and write-only: the API says whether one is set, never what it is. Saving without a secret keeps the stored one; clearing the field removes it. A skill that contains it is refused, like any secret pergent.sh holds.
 
-**Changing it.** Changing the **mode** or the **issuer** ends every OIDC (and JWT) session in the same step, because a session records how it began; a local admin's session stays. In OIDC mode, changing the **issuer** also needs the client secret entered again, and a stored secret is dropped when the issuer changes: it is never sent to a new token endpoint. JWT mode uses no secret, so a new JWT issuer needs none. An OIDC issuer and the key-set URL must be `https` URLs; a discovery document that names an `http` endpoint is refused. A JWT issuer is not fetched, so it is any value with no spaces or control characters, at most 512 characters. A change made in the config file, or by going back to an older release, ends nothing by itself, so each start of pergent.sh ends the OIDC and JWT sessions whose sign-in mode or issuer is not the one in force, from the config file or the dashboard (all of them when no sign-in is set), before it serves; a local admin's session is never touched.
+**Changing it.** Changing the **mode** ends every OIDC and JWT session in the same step, because a session records how it began; a local admin's session stays. In JWT mode, a save ends the JWT sessions whose issuer is no longer on the provider list, and nothing else: a new label, header or audience ends nothing, because the next request is checked against the new values. In OIDC mode, changing the **issuer** ends the OIDC sessions. In OIDC mode, changing the **issuer** also needs the client secret entered again, and a stored secret is dropped when the issuer changes: it is never sent to a new token endpoint. JWT mode uses no secret, so a new JWT issuer needs none. An OIDC issuer and the key-set URL must be `https` URLs; a discovery document that names an `http` endpoint is refused. A JWT issuer is not fetched, so it is any value with no spaces or control characters, at most 512 characters. A change made in the config file, or by going back to an older release, ends nothing by itself, so each start of pergent.sh ends the OIDC and JWT sessions whose sign-in mode or issuer is not in force (a JWT session needs its issuer on the provider list), from the config file or the dashboard (all of them when no sign-in is set), before it serves; a local admin's session is never touched.
 
 **The test button** reads the provider's discovery document (OIDC) or key set (JWT) and answers only whether that worked. It tests the address typed in the field, or the saved one when the field is empty (the page says which); when the config file sets the sign-in it tests the address set there. It does not show the response, an error, or an address. A press that reaches the provider is written to the audit log (`sign_in_tested`) with who pressed it and the mode, and not the address or the answer.
 
-**JWT mode.** For an install behind something that has already logged the person in, such as an auth proxy, Istio or Cloudflare Access. Set the mode to `jwt` and give it the **header** that carries the token, the **issuer**, the **audience**, the `https` **JWKS URL** and the **email claim** (`email` when empty). The issuer is the exact value of the token's `iss` claim. It need not be a URL: it is never fetched, only compared, so a name such as `main` works. The audience must equal the token's `aud` (or one of its entries) exactly. The issuer and the audience are required, so a token meant for another app behind the same proxy is refused. A value of `Bearer <token>` or the bare token are both read. OIDC and JWT are alternatives: an install uses one, or neither. The allowlist applies as above, with no `hd` rule unless the issuer is Google's.
+**JWT mode.** For an install behind something that has already logged the person in, such as an auth proxy, Istio or Cloudflare Access. Set the mode to `jwt` and add one **provider** for each proxy that can sign people in (1 to 10). A provider has a **label**, the **header** that carries the token, the **issuer**, the **audience**, the `https` **JWKS URL** and the **email claim** (`email` when empty). See [Several providers](#several-providers). The issuer is the exact value of the token's `iss` claim. It need not be a URL: it is never fetched, only compared, so a name such as `main` works. The audience must equal the token's `aud` (or one of its entries) exactly. The issuer and the audience are required, so a token meant for another app behind the same proxy is refused. A value of `Bearer <token>` or the bare token are both read. OIDC and JWT are alternatives: an install uses one, or neither. One allowlist covers all providers. It applies as above, with no `hd` rule unless the issuer is Google's.
 
 - **Checks.** The signature, issuer, audience and expiry are checked on every request. `alg: none` and symmetric algorithms (`HS256`) are refused, and so is a request that carries the header twice. The email claim must be one email address (lower-cased with ASCII rules). `email_verified` is checked only when the claim is present: `false` refuses, a missing claim or `true` (also the string `"true"`) passes.
 - **Starting a session.** Only a `GET` of a page or of `/api/me`, with a valid token and no session, starts one. `/admin/sign-in` and its `GET /api/me?probe=1` never do, so a local admin behind the proxy can reach the form; anyone else follows that page's link to `/admin`. A write never does, and always needs an existing session's CSRF token, even when the header is valid: the proxy adds the header to any request the browser sends, so a cross-site `POST` must not start anything. The session is the same as an OIDC one (24 hours at most, 8 idle) and is written to the audit log as a `sign_in`.
-- **Each later request.** The cookie names the session, and the header must carry a valid token with the same email, or the session ends (401). A token for another person, a missing header, an expired token and a changed sign-in mode or issuer all end it. So the proxy stays in charge: someone disabled there is out at their next request. A person who is not allowed gets `401` with `"code": "not_allowed"` from `GET /api/me`; no account is made.
-- **An outage.** If the key set cannot be fetched and no key is cached, requests get `503` and no session ends because of it. A key that is cached keeps working.
+- **Each later request.** The cookie names the session, and the header of any provider must carry a valid token with the same email, or the session ends (401). It need not be the provider that began the session: if another provider's token vouches for the same email, the session holds and records that provider's issuer. A token for another person, a missing header, an expired token and a changed sign-in mode all end it, and so does an issuer that is no longer on the provider list. So the proxy stays in charge: someone disabled there is out at their next request. A person who is not allowed gets `401` with `"code": "not_allowed"` from `GET /api/me`; no account is made.
+- **An outage.** If no token passes and a key set that a token named cannot be fetched with no key cached, requests get `503` and no session ends because of it. A token that names no provider's issuer never fetches a key set, so it gets `401`, not `503`. A key that is cached keeps working.
 - **Local admins.** A local admin's session has no token and skips all of this, even when the header is present and invalid. The admin sign-in page starts no session either: loading `/admin/sign-in`, and the page's quiet read `GET /api/me?probe=1`, never sign a person in from the header, so a local admin whose proxy identity is allowed still gets the password form. A proxy that demands a login on every path locks a local admin out. Leave `/admin/sign-in`, `/auth/csrf`, `/auth/password`, `/assets/` and `/api/` out of its login rule (and forward the proxy's header whenever it has one), so the sign-in page, its CSRF token and password, the page's scripts and the API calls work with no header. Or keep the proxy's rule as it is and let local admins use a route that doesn't pass through it, such as `kubectl port-forward` to the Service. `admin reset-password` works from inside the pod either way.
 - **Sign-out** ends the session and goes to `/signed-out`, a page that starts nothing and never asks `/api/me`, even when the proxy adds a valid header. Signing out of the proxy itself is the proxy's business. If the proxy sends the header to `/signed-out`, the person is still signed out of pergent.sh; the next page they open signs them in again. That includes another tab left open: signing out in one tab doesn't stop a page load or a reload in another from signing the person in again while the proxy vouches for them. (The dashboard doesn't read `/api/me` on window focus for a JWT session, but any other call a tab makes, such as a list that refreshes, gets 401 with no session and sends that tab to `/sign-in`, where loading the page signs the person in again while the proxy vouches for them. From an admin page it goes to `/admin/sign-in`, which starts nothing and links on to `/admin`.)
 - **Cross-site requests.** A request the browser marks `Sec-Fetch-Site: cross-site` that is not a navigation (`Sec-Fetch-Mode` is not `navigate`), such as an image, a script or a `fetch` from another site, starts no session, even with a valid header.
 - **Unreadable settings.** If the sign-in settings can't be read (the database is down), a request with no session starts none and gets 401 from `/api/me`, as on an install that doesn't use a header; a session that jwt started is kept and the request gets `503`.
 - **Caching.** A page response that sets the session cookie is marked `Cache-Control: private, no-store`. A session row past its limit counts as no session, so the next page load starts a new one. A token whose issuer, audience or expiry can't pass is turned away from its claims alone, before the key set is asked for anything.
+
+**Several providers.** One install can sit behind more than one proxy, for example Teleport on one host and an in-house gateway on another. List each as a provider under `dashboard.sign_in.providers`. The allowlist stays at `sign_in` and covers every provider.
+
+| Rule | What it means |
+| --- | --- |
+| Count | 1 to 10 providers |
+| Issuer | Each issuer is used once. A session records the issuer that last vouched for it |
+| Header | Two providers may share a header name, such as two Teleport clusters. The token's `iss` picks the provider |
+| Order | Providers are tried in list order. A token whose `iss` fits a provider and then fails does not stop the search. The first token that passes wins |
+| Label | Names the provider on **Integrations** and in the audit log (`jwt: <label>`). `JWT N` when empty |
+| 503 or 401 | `503` only when no token passed and a provider's keys could not be fetched. Otherwise `401` |
+| Same person | One account per email. Two hosts give the person two sessions on that account |
+
+```yaml
+config:
+  dashboard:
+    url: https://pergent-dashboard.example.com
+    sign_in:
+      mode: jwt
+      allowed_domains: [example.com]
+      providers:
+        - label: Teleport                    # served at pergent.teleport.example.com
+          header: Teleport-Jwt-Assertion
+          issuer: main                       # the Teleport cluster name
+          audience: https://pergent.teleport.example.com
+          jwks_url: https://teleport.example.com/.well-known/jwks.json
+          email_claim: username
+        - label: Gateway                     # served at pergent.gateway.example.com
+          header: X-Gateway-Jwt
+          issuer: https://gateway.example.com
+          audience: pergent
+          jwks_url: https://gateway.example.com/jwks
+          email_claim: preferred_username
+```
+
+The single-provider fields (`header`, `issuer`, `audience`, `jwks_url`, `email_claim`) still work as one provider. Set `providers` or those fields, not both. In the dashboard, **Add provider** and **Edit** open the provider's fields, **Test** reads that provider's key set, and **Remove** is off for the last provider. Changes wait for **Save**. Switching to OIDC keeps the list, and switching back shows it again. A provider list set in the config file is read-only on the page, with **Test** on each row.
 
 **Behind Teleport.** Teleport app access sends each request to the app with a signed token (RS256) in the `Teleport-Jwt-Assertion` header. Its `iss` is the Teleport cluster name, not a URL, and its `aud` is the app's `uri` from the Teleport app config. It has no `email` claim: the user name is in `username`. Set the sign-in on the **Integrations** page, or in the config file:
 
@@ -133,12 +169,14 @@ config:
     url: https://pergent-dashboard.example.com
     sign_in:
       mode: jwt
-      header: Teleport-Jwt-Assertion
-      issuer: main                                    # the Teleport cluster name
-      audience: http://pergent-sh.pergent.svc:8080    # the app's uri in Teleport, exactly as written there
-      jwks_url: https://teleport.example.com/.well-known/jwks.json   # the Teleport proxy's public address
-      email_claim: username
       allowed_domains: [example.com]
+      providers:
+        - label: Teleport
+          header: Teleport-Jwt-Assertion
+          issuer: main                                    # the Teleport cluster name
+          audience: http://pergent-sh.pergent.svc:8080    # the app's uri in Teleport, exactly as written there
+          jwks_url: https://teleport.example.com/.well-known/jwks.json   # the Teleport proxy's public address
+          email_claim: username
 ```
 
 This works when Teleport user names are email addresses, as they are for people who sign in to Teleport with SSO. A Teleport user named `alice` has no email, so pergent.sh refuses that user. Teleport asks for a Teleport login on every path, so a local admin opens `/admin/sign-in` through Teleport too, which still shows the password form (see **Local admins** above), or uses `kubectl port-forward` to the Service.

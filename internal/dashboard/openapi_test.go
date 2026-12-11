@@ -1004,6 +1004,7 @@ var openAPISchemas = map[string]schemaType{
 	"TeamGlobalLimitView":     outputSchema(TeamGlobalLimitView{}),
 	"SignInAdminView":         outputSchema(SignInAdminView{}),
 	"SignInTestView":          outputSchema(SignInTestView{}),
+	"JWTProviderView":         outputSchema(JWTProviderView{}),
 	"ssoView":                 outputSchema(ssoView{}),
 	"APILimitsView":           outputSchema(APILimitsView{}),
 	"APIClientInput":          inputSchema(APIClientInput{}),

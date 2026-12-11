@@ -1586,12 +1586,13 @@ type AuditView struct {
 //     GET and PUT /api/teams/{id}/security/chain are the team's: members read,
 //     maintainers and admins write, with a team chain's entries.
 //   - GET /api/admin/sign-in: SignInAdminView (admins). PUT /api/admin/sign-in
-//     {"mode", "label", "issuer", "clientID", "clientSecret", "header",
-//     "audience", "jwksURL", "emailClaim", "allowedDomains", "allowedEmails"}
-//     (admins; 409 when dashboard.sign_in is set in the config file; a
-//     missing clientSecret keeps the stored one, "" removes it; a new issuer
-//     or mode ends every SSO session, and a new issuer needs the secret
-//     again): 200, SignInAdminView. POST /api/admin/sign-in/test reads the
+//     {"mode", "label", "issuer", "clientID", "clientSecret", "providers",
+//     "allowedDomains", "allowedEmails"} (admins; 409 when dashboard.sign_in
+//     is set in the config file; a missing clientSecret keeps the stored one,
+//     "" removes it; a new mode or OIDC issuer ends every SSO session, and a
+//     new issuer needs the secret again; in jwt mode "providers" is the list
+//     of 1 to 10 JWT providers, and a removed issuer ends its sessions):
+//     200, SignInAdminView. POST /api/admin/sign-in/test reads the
 //     provider's discovery document or key set: 200, SignInTestView.
 //   - GET /api/admin/defaults, PUT /api/admin/defaults (admins): DefaultsView
 //     for the repositories switched on in the dashboard; the PUT body has the
@@ -1622,20 +1623,29 @@ type SecretView struct {
 // "dashboard". The client secret is never sent, only whether one is set.
 // CallbackURL is the redirect URI to register at the identity provider.
 type SignInAdminView struct {
-	Source         string     `json:"source"`
-	Editable       bool       `json:"editable"`
-	Mode           string     `json:"mode"`
-	Label          string     `json:"label"`
-	Issuer         string     `json:"issuer"`
-	ClientID       string     `json:"clientID"`
-	ClientSecret   SecretView `json:"clientSecret"`
-	Header         string     `json:"header"`
-	Audience       string     `json:"audience"`
-	JWKSURL        string     `json:"jwksURL"`
-	EmailClaim     string     `json:"emailClaim"`
-	AllowedDomains []string   `json:"allowedDomains"`
-	AllowedEmails  []string   `json:"allowedEmails"`
-	CallbackURL    string     `json:"callbackURL"`
+	Source         string            `json:"source"`
+	Editable       bool              `json:"editable"`
+	Mode           string            `json:"mode"`
+	Label          string            `json:"label"`
+	Issuer         string            `json:"issuer"`
+	ClientID       string            `json:"clientID"`
+	ClientSecret   SecretView        `json:"clientSecret"`
+	Providers      []JWTProviderView `json:"providers"`
+	AllowedDomains []string          `json:"allowedDomains"`
+	AllowedEmails  []string          `json:"allowedEmails"`
+	CallbackURL    string            `json:"callbackURL"`
+}
+
+// JWTProviderView is one JWT provider in SignInAdminView, and one entry of
+// the PUT body's "providers". Providers is the stored list, used only in jwt mode, and in jwt
+// mode Label and Issuer of the view itself are empty: provider 1 holds them.
+type JWTProviderView struct {
+	Label      string `json:"label"`
+	Header     string `json:"header"`
+	Issuer     string `json:"issuer"`
+	Audience   string `json:"audience"`
+	JWKSURL    string `json:"jwksURL"`
+	EmailClaim string `json:"emailClaim"`
 }
 
 // SignInTestView is the answer of POST /api/admin/sign-in/test: whether the

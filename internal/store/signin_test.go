@@ -182,7 +182,7 @@ func TestDeleteStaleSSOSessionsKeepsPassword(t *testing.T) {
 	}
 
 	// No sign-in set: every SSO session goes, the password ones stay.
-	if n, err := s.DeleteStaleSSOSessions(ctx, "", ""); err != nil || n != 2 {
+	if n, err := s.DeleteStaleSSOSessions(ctx, "", nil); err != nil || n != 2 {
 		t.Fatalf("DeleteStaleSSOSessions with no sign-in = %d, %v; want 2", n, err)
 	}
 	for name, h := range map[string][]byte{"oidc": oidc, "jwt": jwt} {
@@ -195,7 +195,7 @@ func TestDeleteStaleSSOSessionsKeepsPassword(t *testing.T) {
 			t.Errorf("the %s session is gone", name)
 		}
 	}
-	if n, err := s.DeleteStaleSSOSessions(ctx, "", ""); err != nil || n != 0 {
+	if n, err := s.DeleteStaleSSOSessions(ctx, "", nil); err != nil || n != 0 {
 		t.Fatalf("DeleteStaleSSOSessions with none to delete = %d, %v", n, err)
 	}
 }
@@ -241,7 +241,7 @@ func TestDeleteStaleSSOSessions(t *testing.T) {
 	}
 
 	// OIDC against google: the other issuer and the JWT ones go.
-	if n, err := s.DeleteStaleSSOSessions(ctx, SignInModeOIDC, google); err != nil || n != 3 {
+	if n, err := s.DeleteStaleSSOSessions(ctx, SignInModeOIDC, []string{google}); err != nil || n != 3 {
 		t.Fatalf("DeleteStaleSSOSessions(oidc, google) = %d, %v; want 3", n, err)
 	}
 	check("oidc against google", pw, oidcGoogle)
@@ -249,7 +249,7 @@ func TestDeleteStaleSSOSessions(t *testing.T) {
 	// The settings switched to JWT: the OIDC session goes although its issuer
 	// is the same, which Require doesn't check for an OIDC session.
 	jwtAgain := mk(6, user.ID, SignInJWT, google)
-	if n, err := s.DeleteStaleSSOSessions(ctx, SignInModeJWT, google); err != nil || n != 1 {
+	if n, err := s.DeleteStaleSSOSessions(ctx, SignInModeJWT, []string{google}); err != nil || n != 1 {
 		t.Fatalf("DeleteStaleSSOSessions(jwt, google) = %d, %v; want the oidc session only", n, err)
 	}
 	if _, found, _ := s.Session(ctx, oidcGoogle); found {
@@ -462,5 +462,161 @@ func TestChangeSignInSettingsEndsSSOSessions(t *testing.T) {
 	}
 	if _, found, _ := s.Session(ctx, oidc2); !found {
 		t.Error("a refused change ended a session")
+	}
+}
+
+func jwtProviders() []JWTProvider {
+	return []JWTProvider{
+		{Label: "Proxy A", Header: "X-A", Issuer: "https://a.example.com", Audience: "aud-a", JWKSURL: "https://a.example.com/jwks", EmailClaim: "email"},
+		{Label: "Proxy B", Header: "X-B", Issuer: "https://b.example.com", Audience: "aud-b", JWKSURL: "https://b.example.com/jwks", EmailClaim: "mail"},
+	}
+}
+
+func TestSignInJWTProvidersRoundTrip(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	want := jwtProviders()
+	if err := s.PutSignInSettings(ctx, SignInSettings{Mode: SignInModeJWT, JWTProviders: want, UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SignInSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.JWTProviders, want) {
+		t.Fatalf("providers = %+v; want %+v", got.JWTProviders, want)
+	}
+	// The old columns hold provider 1, for a rollback.
+	var label, header, issuer, audience, jwks, claim string
+	if err := s.pool.QueryRow(ctx, `SELECT label, header, issuer, audience, jwks_url, email_claim
+		FROM sign_in_settings WHERE id = 1`).Scan(&label, &header, &issuer, &audience, &jwks, &claim); err != nil {
+		t.Fatal(err)
+	}
+	if (JWTProvider{label, header, issuer, audience, jwks, claim}) != want[0] {
+		t.Fatalf("old columns = %q %q %q %q %q %q; want provider 1", label, header, issuer, audience, jwks, claim)
+	}
+}
+
+func TestSignInJWTProvidersKeptOnOIDCSave(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	want := jwtProviders()
+	if err := s.PutSignInSettings(ctx, SignInSettings{Mode: SignInModeJWT, JWTProviders: want, UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	oidc := SignInSettings{Mode: SignInModeOIDC, Label: "Google", Issuer: "https://accounts.google.com",
+		ClientID: "id", ClientSecretSealed: []byte("s"), UpdatedAt: t0.Add(time.Minute)}
+	if err := s.PutSignInSettings(ctx, oidc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SignInSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != SignInModeOIDC || !slices.Equal(got.JWTProviders, want) {
+		t.Fatalf("settings = mode %q, providers %+v; want oidc and the 2 providers", got.Mode, got.JWTProviders)
+	}
+}
+
+// A release that does not know the list saves by the old columns and moves
+// updated_at. The stamp then differs, and the read falls back to the columns.
+func TestSignInJWTProvidersStaleStampUsesColumns(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	if err := s.PutSignInSettings(ctx, SignInSettings{Mode: SignInModeJWT, JWTProviders: jwtProviders(), UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE sign_in_settings SET updated_at = updated_at + interval '1 second', issuer = 'b'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SignInSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.JWTProviders) != 1 || got.JWTProviders[0].Issuer != "b" {
+		t.Fatalf("providers = %+v; want 1 provider with issuer b", got.JWTProviders)
+	}
+}
+
+func TestSignInJWTProvidersIssuerUnique(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	want := jwtProviders()
+	if err := s.PutSignInSettings(ctx, SignInSettings{Mode: SignInModeJWT, JWTProviders: want, UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	dup := jwtProviders()
+	dup[1].Issuer = dup[0].Issuer
+	dup[0].Label = "changed"
+	if err := s.PutSignInSettings(ctx, SignInSettings{Mode: SignInModeJWT, JWTProviders: dup, UpdatedAt: t0.Add(time.Minute)}); err == nil {
+		t.Fatal("a put with 2 equal issuers = nil error")
+	}
+	got, err := s.SignInSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.JWTProviders, want) || !got.UpdatedAt.Equal(t0) {
+		t.Fatalf("settings after the failed put = %+v; want them unchanged", got)
+	}
+}
+
+func TestDeleteStaleSSOSessionsIssuers(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	admin := mustPassword(t, s, "admin")
+	user := mustSSO(t, s, "alice@example.com")
+	mk := func(b byte, account int64, signIn, issuer string) []byte {
+		t.Helper()
+		se := Session{IDHash: bytes.Repeat([]byte{b}, 32), AccountID: account, Username: "u", CSRF: "csrf",
+			SignIn: signIn, Issuer: issuer, LastSeenAt: t0, CreatedAt: t0}
+		if err := s.CreateSession(ctx, se); err != nil {
+			t.Fatal(err)
+		}
+		return se.IDHash
+	}
+	pw := mk(1, admin.ID, SignInPassword, "")
+	a := mk(2, user.ID, SignInJWT, "a")
+	b := mk(3, user.ID, SignInJWT, "b")
+	c := mk(4, user.ID, SignInJWT, "c")
+	if n, err := s.DeleteStaleSSOSessions(ctx, SignInModeJWT, []string{"a", "c"}); err != nil || n != 1 {
+		t.Fatalf("DeleteStaleSSOSessions = %d, %v; want 1", n, err)
+	}
+	for name, h := range map[string][]byte{"a": a, "c": c, "password": pw} {
+		if _, found, _ := s.Session(ctx, h); !found {
+			t.Errorf("the %s session is gone", name)
+		}
+	}
+	if _, found, _ := s.Session(ctx, b); found {
+		t.Error("the session of issuer b is still there")
+	}
+}
+
+// A save that is not jwt mode must not bring a stale table back into force.
+func TestSignInJWTProvidersStaleTableClearedOnOIDCSave(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	if err := s.PutSignInSettings(ctx, SignInSettings{Mode: SignInModeJWT, JWTProviders: jwtProviders(), UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	// An older release saves by the old columns and moves updated_at.
+	if _, err := s.pool.Exec(ctx, `UPDATE sign_in_settings SET updated_at = updated_at + interval '1 second',
+		mode = 'oidc', issuer = 'https://accounts.example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	oidc := SignInSettings{Mode: SignInModeOIDC, Label: "Example", Issuer: "https://accounts.example.com",
+		ClientID: "id", ClientSecretSealed: []byte("s"), UpdatedAt: t0.Add(time.Minute)}
+	if err := s.PutSignInSettings(ctx, oidc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SignInSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.JWTProviders) != 0 {
+		t.Fatalf("providers = %+v; want none", got.JWTProviders)
+	}
+	var same bool
+	if err := s.pool.QueryRow(ctx, `SELECT providers_saved_at = updated_at FROM sign_in_settings WHERE id = 1`).Scan(&same); err != nil || !same {
+		t.Fatalf("stamp equals updated_at = %v, %v; want true", same, err)
 	}
 }

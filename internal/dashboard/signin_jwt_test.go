@@ -8,10 +8,12 @@ package dashboard
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -42,10 +44,10 @@ func jwtToken(f *fakeIssuer, now time.Time, edit func(c map[string]any)) string 
 	return f.sign(c)
 }
 
-// forgetJWTVerifier drops the verifier and the keys it cached.
+// forgetJWTVerifier drops the verifiers and the keys they cached.
 func (a *Auth) forgetJWTVerifier() {
 	a.jwt.mu.Lock()
-	a.jwt.v, a.jwt.key, a.jwt.hc = nil, "", nil
+	a.jwt.v, a.jwt.hc = nil, nil
 	a.jwt.mu.Unlock()
 }
 
@@ -302,24 +304,24 @@ func TestJWTEmailClaimDefaultsToEmailFromTheConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.emailClaim != "email" {
-		t.Errorf("email claim of a JWT config with none set = %q; want \"email\"", s.emailClaim)
+	if p := s.firstProvider(); p.emailClaim != "email" {
+		t.Errorf("email claim of a JWT config with none set = %q; want \"email\"", p.emailClaim)
 	}
 	rec := httptest.NewRecorder()
 	j.d.getSignIn(rec, httptest.NewRequest("GET", "/api/admin/sign-in", nil))
-	if v := decode[SignInAdminView](t, rec, "GET /api/admin/sign-in", http.StatusOK); v.EmailClaim != "email" {
-		t.Errorf("the view's emailClaim = %q; want \"email\"", v.EmailClaim)
+	if v := decode[SignInAdminView](t, rec, "GET /api/admin/sign-in", http.StatusOK); len(v.Providers) != 1 || v.Providers[0].EmailClaim != "email" {
+		t.Errorf("the view's providers = %+v; want one with emailClaim \"email\"", v.Providers)
 	}
 	email, st := j.read(j.token(nil))
 	wantHeader(t, "default claim", email, st, "alice@example.com", headerValid)
 	// A named claim is kept, and OIDC has no such default.
 	j = newJWTHarness(t, func(s *config.SignIn) { s.EmailClaim = "upn" })
-	if s, _ := j.d.signInSettings(ctx); s.emailClaim != "upn" {
-		t.Errorf("email claim = %q; want upn", s.emailClaim)
+	if s, _ := j.d.signInSettings(ctx); s.firstProvider().emailClaim != "upn" {
+		t.Errorf("email claim = %q; want upn", s.firstProvider().emailClaim)
 	}
 	o := newOIDCHarness(t, nil)
-	if s, _ := o.d.signInSettings(ctx); s.emailClaim != "" {
-		t.Errorf("an OIDC config got the email claim %q", s.emailClaim)
+	if s, _ := o.d.signInSettings(ctx); len(s.providers) != 0 {
+		t.Errorf("an OIDC config got JWT providers %+v", s.providers)
 	}
 }
 
@@ -582,10 +584,183 @@ func TestIsPagePath(t *testing.T) {
 	}
 }
 
+// --- several providers ---
+
+// trustingClient is a client that trusts the TLS certificate of every fake
+// issuer in fs.
+func trustingClient(fs ...*fakeIssuer) *http.Client {
+	pool := x509.NewCertPool()
+	for _, f := range fs {
+		pool.AddCert(f.srv.Certificate())
+	}
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+}
+
+// providersHarness is a dashboard with no store whose config file lists two
+// JWT providers, each with its own fake issuer. headers are their headers.
+func providersHarness(t *testing.T, header1, header2 string) (*Dashboard, *fakeIssuer, *fakeIssuer) {
+	t.Helper()
+	f1, f2 := newFakeIssuer(t), newFakeIssuer(t)
+	si := config.SignIn{Mode: config.SignInJWT, AllowedDomains: []string{"example.com"}, Providers: []config.JWTProvider{
+		{Label: "Gateway", Header: header1, Issuer: f1.url(), Audience: jwtAudience, JWKSURL: f1.url() + "/jwks"},
+		{Header: header2, Issuer: f2.url(), Audience: jwtAudience, JWKSURL: f2.url() + "/jwks"},
+	}}
+	d, err := New(Options{Config: &config.Config{Dashboard: config.Dashboard{URL: dashboardURL, SignIn: si}},
+		SecretKey: testKey(t), HTTPClient: trustingClient(f1, f2), Log: slog.New(slog.NewTextHandler(&lockedBuffer{}, nil))})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return d, f1, f2
+}
+
+// The loop over the providers, without a database: which provider's token
+// wins, and what the request comes to when none does.
+func TestJWTProvidersReadHeader(t *testing.T) {
+	d, f1, f2 := providersHarness(t, "X-Gateway-Jwt", "X-Other-Jwt")
+	read := func(set func(h http.Header)) (jwtProvider, string, headerStatus) {
+		req := httptest.NewRequest("GET", "/api/me", nil)
+		set(req.Header)
+		_, p, email, _, st := d.Auth.readHeader(req)
+		return p, email, st
+	}
+	want := func(what string, p jwtProvider, email string, st headerStatus, wantIssuer string, wantSt headerStatus) {
+		t.Helper()
+		wantEmail := ""
+		if wantSt == headerValid {
+			wantEmail = "alice@example.com"
+		}
+		if st != wantSt || p.issuer != wantIssuer || email != wantEmail {
+			t.Errorf("%s: readHeader = %q, %q, %d; want %q, %q, %d", what, p.issuer, email, st, wantIssuer, wantEmail, wantSt)
+		}
+	}
+	t1, t2 := jwtToken(f1, time.Now(), nil), jwtToken(f2, time.Now(), nil)
+
+	p, email, st := read(func(h http.Header) {})
+	want("no header", p, email, st, "", headerNone)
+	p, email, st = read(func(h http.Header) { h.Set("X-Other-Jwt", t2) })
+	want("provider 2's header only", p, email, st, f2.url(), headerValid)
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", t1); h.Set("X-Other-Jwt", t2) })
+	want("both", p, email, st, f1.url(), headerValid)
+	if p.label != "Gateway" {
+		t.Errorf("the winning provider's label = %q; want Gateway", p.label)
+	}
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", t2) })
+	want("provider 2's token in provider 1's header", p, email, st, "", headerInvalid)
+	p, email, st = read(func(h http.Header) { h.Add("X-Gateway-Jwt", t1); h.Add("X-Gateway-Jwt", t1); h.Set("X-Other-Jwt", t2) })
+	want("provider 1's header twice", p, email, st, f2.url(), headerValid)
+	p, email, st = read(func(h http.Header) { h.Add("X-Gateway-Jwt", t1); h.Add("X-Gateway-Jwt", t1) })
+	want("provider 1's header twice, alone", p, email, st, "", headerInvalid)
+	// A token that fits provider 1 and fails does not stop the search: the
+	// first token that passes wins.
+	f1.signWith = newFakeIssuer(t).key
+	forged := jwtToken(f1, time.Now(), nil)
+	f1.signWith = nil
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", forged); h.Set("X-Other-Jwt", t2) })
+	want("a forged token for provider 1, provider 2 good", p, email, st, f2.url(), headerValid)
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", forged) })
+	want("a forged token for provider 1, alone", p, email, st, "", headerInvalid)
+
+	// Provider 1's keys are down and nothing is cached.
+	d.Auth.forgetJWTVerifier()
+	f1.setJWKSDown(true)
+	hits := f1.jwksHits.Load()
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", "junk") })
+	want("junk while provider 1's keys are down", p, email, st, "", headerInvalid)
+	if f1.jwksHits.Load() != hits {
+		t.Error("a junk header made provider 1's key set be fetched")
+	}
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", t1) })
+	want("provider 1's token while its keys are down", p, email, st, "", headerUnavailable)
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", t1); h.Set("X-Other-Jwt", t2) })
+	want("provider 1's keys down, provider 2 good", p, email, st, f2.url(), headerValid)
+	// No token passed and provider 1 could not fetch its keys: an outage,
+	// even with provider 2's own token failing.
+	f2.signWith = newFakeIssuer(t).key
+	bad2 := jwtToken(f2, time.Now(), nil)
+	f2.signWith = nil
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", t1); h.Set("X-Other-Jwt", bad2) })
+	want("provider 1's keys down, provider 2's token fails", p, email, st, "", headerUnavailable)
+}
+
+// A token that fits a provider and fails is never checked against a second
+// key set: a later provider with the same issuer is skipped.
+func TestJWTProvidersFailedIssuerIsNotTriedAgain(t *testing.T) {
+	d, f1, _ := providersHarness(t, "X-Gateway-Jwt", "X-Other-Jwt")
+	// Provider 2 gets provider 1's issuer and audience, on another key set
+	// (as a list saved before issuers were checked could hold).
+	s, err := d.signInSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f3 := newFakeIssuer(t)
+	s.providers[1].issuer, s.providers[1].jwksURL = f1.url(), f3.url()+"/jwks"
+	d.Auth.settings = func(context.Context) (signIn, error) { return s, nil }
+	f1.signWith = newFakeIssuer(t).key
+	forged := jwtToken(f1, time.Now(), nil)
+	req := httptest.NewRequest("GET", "/api/me", nil)
+	req.Header.Set("X-Gateway-Jwt", forged)
+	req.Header.Set("X-Other-Jwt", forged)
+	if _, _, _, _, st := d.Auth.readHeader(req); st != headerInvalid {
+		t.Errorf("a forged token in both headers = %d; want headerInvalid", st)
+	}
+	if n := f3.jwksHits.Load(); n != 0 {
+		t.Errorf("the second key set was asked %d times for a token that failed on the first", n)
+	}
+}
+
+// Two providers can share a header, in any case: the token's iss picks the
+// provider.
+func TestJWTProvidersReadSharedHeader(t *testing.T) {
+	for name, headers := range map[string][2]string{
+		"same name":      {"Teleport-Jwt-Assertion", "Teleport-Jwt-Assertion"},
+		"different case": {"x-gateway-jwt", "X-Gateway-Jwt"},
+	} {
+		d, f1, f2 := providersHarness(t, headers[0], headers[1])
+		for i, f := range []*fakeIssuer{f1, f2} {
+			req := httptest.NewRequest("GET", "/api/me", nil)
+			req.Header.Set(headers[i], jwtToken(f, time.Now(), nil))
+			if _, p, email, _, st := d.Auth.readHeader(req); st != headerValid || p.issuer != f.url() || email != "alice@example.com" {
+				t.Errorf("%s, provider %d's token: readHeader = %q, %q, %d; want its issuer, alice, valid", name, i+1, p.issuer, email, st)
+			}
+		}
+	}
+}
+
+// The verifiers are kept per provider, start again with a new client, and do
+// not pile up.
+func TestJWTVerifierCache(t *testing.T) {
+	hc := &http.Client{}
+	a := &Auth{now: time.Now, idpClient: func() *http.Client { return hc }}
+	p := jwtProvider{issuer: "https://a.example.com", audience: "x", jwksURL: "https://a.example.com/jwks"}
+	v := a.jwtVerifierFor(p)
+	if a.jwtVerifierFor(p) != v {
+		t.Error("the same provider got a new verifier")
+	}
+	q := p
+	q.audience = "y"
+	if a.jwtVerifierFor(q) == v || a.jwtVerifierFor(p) != v {
+		t.Error("another audience shares a verifier, or replaced the first one")
+	}
+	for i := range 3 * maxJWTVerifiers {
+		r := p
+		r.issuer = fmt.Sprintf("https://%d.example.com", i)
+		a.jwtVerifierFor(r)
+		if n := len(a.jwt.v); n > maxJWTVerifiers {
+			t.Fatalf("the cache holds %d verifiers; want at most %d", n, maxJWTVerifiers)
+		}
+	}
+	v = a.jwtVerifierFor(p)
+	hc = &http.Client{}
+	if a.jwtVerifierFor(p) == v || len(a.jwt.v) != 1 {
+		t.Errorf("a new client kept the old verifiers (%d)", len(a.jwt.v))
+	}
+}
+
 // --- with a database [CI] ---
 
 // useJWT saves JWT settings in the dashboard against f (example.com
-// allowed) and points the dashboard at f. edit may change them.
+// allowed) and points the dashboard at f. edit may change them. In jwt mode
+// the flat fields, after edit, are the one provider unless edit set a list.
 func (e *env) useJWT(f *fakeIssuer, edit func(s *store.SignInSettings)) {
 	e.t.Helper()
 	f.now = e.clock.now
@@ -594,6 +769,14 @@ func (e *env) useJWT(f *fakeIssuer, edit func(s *store.SignInSettings)) {
 		Header: jwtHeader, AllowedDomains: []string{"example.com"}, UpdatedAt: e.clock.now()}
 	if edit != nil {
 		edit(&s)
+	}
+	if s.Mode == store.SignInModeJWT && s.JWTProviders == nil {
+		label := s.Label
+		if label == "" {
+			label = "JWT 1"
+		}
+		s.JWTProviders = []store.JWTProvider{{Label: label, Header: s.Header, Issuer: s.Issuer, Audience: s.Audience,
+			JWKSURL: s.JWKSURL, EmailClaim: s.EmailClaim}}
 	}
 	if err := e.st.PutSignInSettings(ctx, s); err != nil {
 		e.t.Fatal(err)
@@ -1083,5 +1266,269 @@ func TestJWTSignOut(t *testing.T) {
 	rec = e.jwtDo("POST", "/auth/logout", "Bearer "+e.jwtToken(f, "alice@example.com"), nil, nil)
 	if rec.Code != http.StatusNoContent || e.sessionCount() != 0 {
 		t.Errorf("POST /auth/logout with no session = %d, sessions %d; want 204 and none", rec.Code, e.sessionCount())
+	}
+}
+
+// --- several providers, with a database [CI] ---
+
+// jwtTestProvider is one provider of a test: its own fake issuer, the header
+// it reads and its label ("JWT N" when empty).
+type jwtTestProvider struct {
+	label, header string
+	f             *fakeIssuer
+}
+
+// useJWTProviders saves JWT settings in the dashboard with providers, in
+// their order (example.com allowed), and points the dashboard at a client that
+// trusts every provider's fake issuer.
+func (e *env) useJWTProviders(providers ...jwtTestProvider) {
+	e.t.Helper()
+	var (
+		list []store.JWTProvider
+		fs   []*fakeIssuer
+	)
+	for i, p := range providers {
+		p.f.now = e.clock.now
+		fs = append(fs, p.f)
+		label := p.label
+		if label == "" {
+			label = fmt.Sprintf("JWT %d", i+1)
+		}
+		list = append(list, store.JWTProvider{Label: label, Header: p.header, Issuer: p.f.url(), Audience: jwtAudience,
+			JWKSURL: p.f.url() + "/jwks", EmailClaim: "email"})
+	}
+	e.d.idp = idpClient(trustingClient(fs...))
+	if err := e.st.PutSignInSettings(ctx, store.SignInSettings{Mode: store.SignInModeJWT,
+		AllowedDomains: []string{"example.com"}, JWTProviders: list, UpdatedAt: e.clock.now()}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// jwtDoHeaders serves a request with headers set and no cookie.
+func (e *env) jwtDoHeaders(method, path string, headers map[string]string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	return e.jwtDo(method, path, "", nil, headers)
+}
+
+// twoProviders is provider 1 on X-Gateway-Jwt (labelled Gateway) and
+// provider 2 on X-Other-Jwt, saved in the dashboard.
+func twoProviders(e *env) (f1, f2 *fakeIssuer) {
+	e.t.Helper()
+	f1, f2 = newFakeIssuer(e.t), newFakeIssuer(e.t)
+	e.useJWTProviders(jwtTestProvider{label: "Gateway", header: "X-Gateway-Jwt", f: f1},
+		jwtTestProvider{header: "X-Other-Jwt", f: f2})
+	return f1, f2
+}
+
+// startedBy checks that rec started a session and that its issuer is f's.
+func startedBy(e *env, what string, rec *httptest.ResponseRecorder, f *fakeIssuer) *http.Cookie {
+	e.t.Helper()
+	c := cookie(rec, SessionCookieName)
+	if rec.Code != http.StatusOK || c == nil {
+		e.t.Fatalf("%s: GET /api/me = %d %s, cookie %v; want 200 and a session", what, rec.Code, rec.Body, c)
+	}
+	if se, found := e.storedSession(c); !found || se.SignIn != store.SignInJWT || se.Issuer != f.url() {
+		e.t.Errorf("%s: stored session = %+v, %v; want jwt with issuer %s", what, se, found, f.url())
+	}
+	return c
+}
+
+// A token for provider 2 in its own header starts a session, with provider
+// 2's issuer.
+func TestJWTProvidersSecondHeaderStarts(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	_, f2 := twoProviders(e)
+	rec := e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Other-Jwt": "Bearer " + e.jwtToken(f2, "alice@example.com")})
+	startedBy(e, "provider 2's token", rec, f2)
+}
+
+// Valid tokens in both headers: provider 1, first in the list, wins.
+func TestJWTProvidersFirstWins(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, f2 := twoProviders(e)
+	rec := e.jwtDoHeaders("GET", "/api/me", map[string]string{
+		"X-Gateway-Jwt": e.jwtToken(f1, "alice@example.com"), "X-Other-Jwt": e.jwtToken(f2, "alice@example.com")})
+	startedBy(e, "both tokens", rec, f1)
+}
+
+// Provider 2's token in provider 1's header is no one's token there.
+func TestJWTProvidersWrongHeader(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	_, f2 := twoProviders(e)
+	rec := e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Gateway-Jwt": e.jwtToken(f2, "alice@example.com")})
+	if rec.Code != http.StatusUnauthorized || cookie(rec, SessionCookieName) != nil || e.sessionCount() != 0 {
+		t.Errorf("provider 2's token in provider 1's header = %d %s, sessions %d; want 401 and none", rec.Code, rec.Body, e.sessionCount())
+	}
+}
+
+// Two providers on one header: the token's iss picks the provider.
+func TestJWTProvidersSharedHeader(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, f2 := newFakeIssuer(t), newFakeIssuer(t)
+	const h = "Teleport-Jwt-Assertion"
+	e.useJWTProviders(jwtTestProvider{header: h, f: f1}, jwtTestProvider{header: h, f: f2})
+	startedBy(e, "provider 1's token", e.jwtDoHeaders("GET", "/api/me", map[string]string{h: e.jwtToken(f1, "alice@example.com")}), f1)
+	startedBy(e, "provider 2's token", e.jwtDoHeaders("GET", "/api/me", map[string]string{h: e.jwtToken(f2, "bob@example.com")}), f2)
+}
+
+// Header names are compared without case: two spellings of one name are one
+// header, and each provider still gets its own tokens.
+func TestJWTProvidersSharedHeaderCase(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, f2 := newFakeIssuer(t), newFakeIssuer(t)
+	e.useJWTProviders(jwtTestProvider{header: "x-gateway-jwt", f: f1}, jwtTestProvider{header: "X-Gateway-Jwt", f: f2})
+	startedBy(e, "provider 1's token", e.jwtDoHeaders("GET", "/api/me", map[string]string{"x-gateway-jwt": e.jwtToken(f1, "alice@example.com")}), f1)
+	startedBy(e, "provider 2's token", e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-GATEWAY-JWT": e.jwtToken(f2, "bob@example.com")}), f2)
+}
+
+// Provider 1's header sent twice is invalid for provider 1 only: provider 2's
+// valid token still signs in.
+func TestJWTProvidersDuplicateHeaderSkipsOne(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, f2 := twoProviders(e)
+	req := httptest.NewRequest("GET", "/api/me", nil)
+	req.Header.Add("X-Gateway-Jwt", e.jwtToken(f1, "alice@example.com"))
+	req.Header.Add("X-Gateway-Jwt", e.jwtToken(f1, "mallory@example.com"))
+	req.Header.Set("X-Other-Jwt", e.jwtToken(f2, "alice@example.com"))
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	startedBy(e, "provider 1's header twice", rec, f2)
+}
+
+// Junk in provider 1's header while its keys are down is a bad token (401),
+// not an outage: its iss is no provider's, so no key set is asked.
+func TestJWTProvidersJunkHeaderWhileKeysDown(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, _ := twoProviders(e)
+	f1.setJWKSDown(true)
+	rec := e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Gateway-Jwt": "junk"})
+	if rec.Code != http.StatusUnauthorized || cookie(rec, SessionCookieName) != nil {
+		t.Errorf("junk while provider 1's keys are down = %d %s; want 401", rec.Code, rec.Body)
+	}
+	if n := f1.jwksHits.Load(); n != 0 {
+		t.Errorf("provider 1's key set was asked %d times for junk", n)
+	}
+}
+
+// A token whose iss is provider 1's while its keys are down: 503, nothing
+// starts.
+func TestJWTProvidersKeysDownIs503(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, _ := twoProviders(e)
+	f1.setJWKSDown(true)
+	rec := e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Gateway-Jwt": e.jwtToken(f1, "alice@example.com")})
+	if rec.Code != http.StatusServiceUnavailable || cookie(rec, SessionCookieName) != nil || e.sessionCount() != 0 {
+		t.Errorf("provider 1's token while its keys are down = %d %s, sessions %d; want 503 and none", rec.Code, rec.Body, e.sessionCount())
+	}
+}
+
+// A session that provider 1 started holds on provider 2's token for the same
+// email, and its issuer moves to provider 2's.
+func TestJWTProvidersSessionMovesProvider(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, f2 := twoProviders(e)
+	c := startedBy(e, "provider 1's token",
+		e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Gateway-Jwt": e.jwtToken(f1, "alice@example.com")}), f1)
+	rec := e.jwtDo("GET", "/api/me", "", c, map[string]string{"X-Other-Jwt": e.jwtToken(f2, "alice@example.com")})
+	if rec.Code != http.StatusOK || cookie(rec, SessionCookieName) != nil {
+		t.Fatalf("the session with provider 2's token = %d %s, cookie %v; want 200 and the same session", rec.Code, rec.Body, cookie(rec, SessionCookieName))
+	}
+	if se, found := e.storedSession(c); !found || se.Issuer != f2.url() {
+		t.Errorf("stored session = %+v, %v; want the issuer %s", se, found, f2.url())
+	}
+	if n := e.sessionCount(); n != 1 {
+		t.Errorf("sessions = %d; want 1", n)
+	}
+}
+
+// Provider 2's token for another email ends a session that provider 1
+// started.
+func TestJWTProvidersSessionOtherEmailEnds(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, f2 := twoProviders(e)
+	c := startedBy(e, "provider 1's token",
+		e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Gateway-Jwt": e.jwtToken(f1, "alice@example.com")}), f1)
+	rec := e.jwtDo("GET", "/api/me", "", c, map[string]string{"X-Other-Jwt": e.jwtToken(f2, "bob@example.com")})
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("alice's session with bob's token from provider 2 = %d %s; want 401", rec.Code, rec.Body)
+	}
+	if _, found := e.storedSession(c); found {
+		t.Error("the session survived another person's token")
+	}
+}
+
+// The sign_in audit entry names the provider by its label.
+func TestJWTProvidersAuditLabel(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, _ := twoProviders(e)
+	startedBy(e, "provider 1's token",
+		e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Gateway-Jwt": e.jwtToken(f1, "alice@example.com")}), f1)
+	entries, err := e.st.AuditLog(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var details []string
+	for _, a := range entries {
+		if a.Action == "sign_in" {
+			details = append(details, a.Detail)
+		}
+	}
+	if len(details) != 1 || details[0] != "jwt: Gateway" {
+		t.Errorf("sign_in audit details = %q; want [\"jwt: Gateway\"]", details)
+	}
+}
+
+// The start-up sweep keeps the JWT sessions of every provider in the list and
+// ends one whose issuer was removed.
+func TestEndStaleSSOSessionsKeepsListedIssuers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, f2 := twoProviders(e)
+	user := e.sso("carol@example.com")
+	one := e.ssoSession(user, store.SignInJWT, f1.url())
+	two := e.ssoSession(user, store.SignInJWT, f2.url())
+	removed := e.ssoSession(user, store.SignInJWT, "https://removed.example.com")
+	n, err := e.d.EndStaleSSOSessions(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("EndStaleSSOSessions = %d, %v; want 1", n, err)
+	}
+	for what, c := range map[string]*http.Cookie{"provider 1's": one, "provider 2's": two} {
+		if _, found := e.storedSession(c); !found {
+			t.Errorf("%s session was ended", what)
+		}
+	}
+	if _, found := e.storedSession(removed); found {
+		t.Error("the session of a removed issuer was kept")
+	}
+}
+
+// A session that provider 1 started, while provider 1's keys are down and the
+// request carries only provider 1's token: 503, and the session is kept.
+func TestJWTProvidersKeysDownKeepsTheSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, _ := twoProviders(e)
+	c := startedBy(e, "provider 1's token",
+		e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Gateway-Jwt": e.jwtToken(f1, "alice@example.com")}), f1)
+	e.d.Auth.forgetJWTVerifier() // nothing cached
+	f1.setJWKSDown(true)
+	rec := e.jwtDo("GET", "/api/me", "", c, map[string]string{"X-Gateway-Jwt": e.jwtToken(f1, "alice@example.com")})
+	if rec.Code != http.StatusServiceUnavailable || cookie(rec, SessionCookieName) != nil {
+		t.Errorf("the session with provider 1's keys down = %d %s, cookie %v; want 503 and the cookie untouched",
+			rec.Code, rec.Body, cookie(rec, SessionCookieName))
+	}
+	if _, found := e.storedSession(c); !found {
+		t.Error("the outage ended the session")
 	}
 }

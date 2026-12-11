@@ -5901,8 +5901,10 @@ paths:
       tags: [Instances and settings]
       summary: How people sign in
       description: |
-        Admins only. The OIDC or JWT settings in force and the allowlist. The
-        client secret is never sent, only whether one is set. `source` is
+        Admins only. The OIDC or JWT settings in force and the allowlist. In jwt
+        mode `providers` lists the JWT providers in order, and `label` and
+        `issuer` are empty. The client secret is never sent, only whether one is
+        set. `source` is
         `config` when `dashboard.sign_in` in the config file sets them: they are
         then read-only. `callbackURL` is the redirect URI to register at the
         identity provider.
@@ -5924,12 +5926,18 @@ paths:
       summary: Set how people sign in
       description: |
         Admins only; 409 when the config file sets `dashboard.sign_in`.
-        The JWKS URL and an OIDC issuer must be `https` URLs; a JWT issuer is any
-        value without spaces (at most 512 characters), compared exactly with the
-        token's `iss`. `clientSecret` is sealed and never
+        The JWKS URL of a provider and an OIDC issuer must be `https` URLs; a JWT
+        issuer is any value without spaces (at most 512 characters), compared
+        exactly with the token's `iss`. In jwt mode `providers` takes 1 to 10
+        entries, each issuer once, and the top-level `label` and `issuer` are
+        ignored. The old flat fields `header`, `audience`, `jwksURL` and
+        `emailClaim` are 400. `clientSecret` is sealed and never
         returned; leave it out to keep the stored one, send `""` to remove it.
-        OIDC needs one. Changing the mode or the issuer ends every OIDC and JWT
-        session (a local admin's stays), and in OIDC mode changing the issuer
+        OIDC needs one. Changing the mode, or the issuer in OIDC mode, ends every
+        OIDC and JWT session (a local admin's stays). In jwt mode a save ends
+        only the sessions of an issuer that is no longer in the list; changing a
+        label, header, audience, JWKS URL or email claim ends none. In OIDC mode
+        changing the issuer
         needs the client secret entered again: a stored secret is dropped when the issuer
         changes, so it is never sent to a new token endpoint. Emails are
         lower-cased (ASCII only) and domains too; lists hold at most 500 entries.
@@ -5962,8 +5970,10 @@ paths:
         Admins only. Reads the OIDC discovery document (mode `oidc`) or the JWKS
         (mode `jwt`) and says only whether that worked: nothing the other side
         sent comes back, no status, error text, document or address. The body is
-        optional; what it leaves out is taken from the settings in force.
-        A 400 is for an address that is not `https`, or nothing to test.
+        optional in OIDC mode; what it leaves out is taken from the settings in
+        force. In jwt mode the body must carry the `jwksURL` of one provider.
+        A 400 is for an address that is not `https`, nothing to test, or a jwt
+        test with no `jwksURL`.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -8399,7 +8409,7 @@ components:
     SignInAdminView:
       description: The sign-in settings in force. The client secret is never sent.
       type: object
-      required: [source, editable, mode, label, issuer, clientID, clientSecret, header, audience, jwksURL, emailClaim, allowedDomains, allowedEmails, callbackURL]
+      required: [source, editable, mode, label, issuer, clientID, clientSecret, providers, allowedDomains, allowedEmails, callbackURL]
       properties:
         source:
           type: string
@@ -8413,16 +8423,18 @@ components:
           description: Empty means only local admins sign in.
         label:
           type: string
-          description: 'The name on the button, "Sign in with <label>"; "SSO" when empty.'
-        issuer: {type: string}
+          description: 'The name on the button, "Sign in with <label>"; "SSO" when empty. Empty in jwt mode: the providers hold it.'
+        issuer:
+          type: string
+          description: The OIDC issuer. Empty in jwt mode, where the providers hold it.
         clientID: {type: string}
         clientSecret:
           $ref: '#/components/schemas/SecretView'
           description: Whether a secret is set. `updatedAt` is always null.
-        header: {type: string}
-        audience: {type: string}
-        jwksURL: {type: string}
-        emailClaim: {type: string}
+        providers:
+          type: array
+          description: The stored JWT providers in order. They are used only in jwt mode; the list stays after a switch to oidc.
+          items: {$ref: '#/components/schemas/JWTProviderView'}
         allowedDomains:
           type: array
           items: {type: string}
@@ -8432,6 +8444,29 @@ components:
         callbackURL:
           type: string
           description: dashboard.url and /auth/oidc/callback, the redirect URI to register.
+    JWTProviderView:
+      description: One JWT provider. Also an entry of the PUT body's `providers`.
+      type: object
+      required: [label, header, issuer, audience, jwksURL, emailClaim]
+      properties:
+        label:
+          type: string
+          description: The provider's name, at most 64 characters; "JWT N" when empty on save.
+        header:
+          type: string
+          description: The request header that carries the token.
+        issuer:
+          type: string
+          description: The exact `iss` a token must name. Each issuer once in the list.
+        audience:
+          type: string
+          description: The audience a token must name.
+        jwksURL:
+          type: string
+          description: An https URL.
+        emailClaim:
+          type: string
+          description: '"email" when empty on save.'
     SignInTestView:
       description: Whether the provider's discovery document or key set could be read.
       type: object
@@ -8454,19 +8489,15 @@ components:
         label: {type: string, maxLength: 64}
         issuer:
           type: string
-          description: An https URL in oidc mode. In jwt mode the exact `iss` a token must name, such as a Teleport cluster name.
+          description: An https URL in oidc mode. Ignored in jwt mode, where the providers hold the issuers.
         clientID: {type: string}
         clientSecret:
           type: [string, 'null']
           description: Absent or null keeps the stored secret, "" removes it, anything else replaces it (at most 16 KiB).
-        header: {type: string}
-        audience: {type: string}
-        jwksURL:
-          type: string
-          description: An https URL.
-        emailClaim:
-          type: string
-          description: '"email" when empty in jwt mode.'
+        providers:
+          type: array
+          description: Read in jwt mode only, 1 to 10 entries. Provider 1's label and issuer are stored as the top-level ones.
+          items: {$ref: '#/components/schemas/JWTProviderView'}
         allowedDomains:
           type: array
           items: {type: string}
@@ -8479,8 +8510,12 @@ components:
         mode:
           type: string
           enum: [oidc, jwt]
-        issuer: {type: string}
-        jwksURL: {type: string}
+        issuer:
+          type: string
+          description: OIDC mode.
+        jwksURL:
+          type: string
+          description: JWT mode, required there. The key set of one provider.
     ModelsAdminView:
       description: The list of models and how many repositories follow the default.
       type: object

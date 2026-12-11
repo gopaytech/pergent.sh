@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -8,9 +8,13 @@ import {
   instanceGitHub,
   instanceGitHubOneApp,
   instanceGitLab,
+  jwtGateway,
+  jwtProxy,
   operator,
   signInFromConfig,
   signInJWT,
+  signInJWTFromConfig,
+  signInJWTTwo,
   signInNone,
   signInOIDC,
 } from "../test/fixtures";
@@ -471,6 +475,8 @@ describe("Integrations: Sign-in", () => {
     "GET /api/admin/instances": { body: instances },
     "GET /api/admin/sign-in": { body: signIn },
   });
+  // rows is the provider rows of the Sign-in section.
+  const rows = (box: HTMLElement) => within(within(box).getByRole("list", { name: "Providers" })).getAllByRole("listitem");
   // The section once its settings are in.
   const section = async () => {
     const box = await screen.findByRole("region", { name: "Sign-in" });
@@ -510,17 +516,30 @@ describe("Integrations: Sign-in", () => {
     }
   });
 
-  it("shows the JWT fields and not the OIDC ones", async () => {
-    fakeApi(routes(signInJWT));
+  it("shows each provider as a row", async () => {
+    fakeApi(routes(signInJWTTwo));
     renderApp("/admin/integrations");
     const box = await section();
-    expect(within(box).getByLabelText("Header")).toHaveValue("X-Auth-Token");
-    expect(within(box).getByLabelText("Issuer")).toHaveValue("https://proxy.example.com");
-    expect(within(box).getByLabelText("Audience")).toHaveValue("pergent");
-    expect(within(box).getByLabelText("JWKS URL")).toHaveValue("https://proxy.example.com/keys");
-    expect(within(box).getByLabelText("Email claim")).toHaveValue("email");
-    for (const oidcOnly of ["Label", "Client ID", "Client secret"]) {
-      expect(within(box).queryByLabelText(oidcOnly)).not.toBeInTheDocument();
+    expect(within(box).getByRole("heading", { name: "Providers" })).toBeInTheDocument();
+    const items = rows(box);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("Proxy");
+    expect(items[0]).toHaveTextContent("https://proxy.example.com");
+    expect(items[0]).toHaveTextContent("X-Auth-Token");
+    expect(items[1]).toHaveTextContent("Gateway");
+    expect(items[1]).toHaveTextContent("https://gateway.example.com");
+    expect(items[1]).toHaveTextContent("X-Gateway-Jwt");
+    for (const item of items) {
+      for (const name of ["Test", "Edit", "Remove"]) {
+        expect(within(item).getByRole("button", { name })).toBeEnabled();
+      }
+    }
+    expect(within(box).getByRole("button", { name: "Add provider" })).toBeEnabled();
+    expect(within(box).getByRole("heading", { name: "Who may sign in (all providers)" })).toBeInTheDocument();
+    expect(within(box).getByLabelText("Allowed domains")).toHaveValue("example.com");
+    // The fields open only with Edit or Add provider.
+    for (const closed of ["Label", "Header", "Issuer", "Client ID", "Client secret"]) {
+      expect(within(box).queryByLabelText(closed)).not.toBeInTheDocument();
     }
   });
 
@@ -551,10 +570,7 @@ describe("Integrations: Sign-in", () => {
       label: "Google",
       issuer: "https://accounts.google.com",
       clientID: "123-abc.apps.googleusercontent.com",
-      header: "",
-      audience: "",
-      jwksURL: "",
-      emailClaim: "",
+      providers: [],
       allowedDomains: ["example.com", "Corp.Example"],
       allowedEmails: ["friend@example.org"],
     });
@@ -626,32 +642,193 @@ describe("Integrations: Sign-in", () => {
     expect(fake.find("PUT", "/api/admin/sign-in")).toHaveLength(0);
   });
 
-  it("saves JWT without the OIDC fields", async () => {
+  it("saves JWT without the OIDC fields, the first provider open from the start", async () => {
     const fake = fakeApi({ ...routes(signInNone), "PUT /api/admin/sign-in": { body: signInJWT } });
     renderApp("/admin/integrations");
     const box = await section();
     await userEvent.selectOptions(within(box).getByLabelText("Mode"), "jwt");
-    await userEvent.type(within(box).getByLabelText("Header"), "X-Auth-Token");
+    const first = within(box).getByRole("group", { name: "New provider" });
+    // jwt mode needs a provider: no Cancel on the first one.
+    expect(within(first).queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    await userEvent.type(within(first).getByLabelText("Label"), "Proxy");
+    await userEvent.type(within(first).getByLabelText("Header"), "X-Auth-Token");
     // A JWT issuer is only compared with the token's iss: a Teleport cluster
     // name is not an address.
-    expect(box).toHaveTextContent("The token's iss, exactly.");
-    await userEvent.type(within(box).getByLabelText("Issuer"), "main");
-    await userEvent.type(within(box).getByLabelText("Audience"), "pergent");
-    await userEvent.type(within(box).getByLabelText("JWKS URL"), "https://proxy.example.com/keys");
+    expect(first).toHaveTextContent("The token's iss, exactly.");
+    await userEvent.type(within(first).getByLabelText("Issuer"), "main");
+    await userEvent.type(within(first).getByLabelText("Audience"), "pergent");
+    await userEvent.type(within(first).getByLabelText("JWKS URL"), "https://proxy.example.com/keys");
+    expect(within(box).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(box).toHaveTextContent("Click Done or Cancel on the open provider before you save.");
+    await userEvent.click(within(first).getByRole("button", { name: "Done" }));
     await userEvent.type(within(box).getByLabelText("Allowed emails"), "a@example.org");
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fake.find("PUT", "/api/admin/sign-in")).toHaveLength(1));
     expect(fake.find("PUT", "/api/admin/sign-in")[0].body).toEqual({
       mode: "jwt",
       label: "",
-      issuer: "main",
+      issuer: "",
       clientID: "",
-      header: "X-Auth-Token",
-      audience: "pergent",
-      jwksURL: "https://proxy.example.com/keys",
-      emailClaim: "",
+      providers: [
+        { label: "Proxy", header: "X-Auth-Token", issuer: "main", audience: "pergent", jwksURL: "https://proxy.example.com/keys", emailClaim: "" },
+      ],
       allowedDomains: [],
       allowedEmails: ["a@example.org"],
     });
+  });
+
+  it("adds a provider and saves the list", async () => {
+    const fake = fakeApi({ ...routes(signInJWT), "PUT /api/admin/sign-in": { body: signInJWTTwo } });
+    const ask = vi.spyOn(window, "confirm");
+    renderApp("/admin/integrations");
+    const box = await section();
+    await userEvent.click(within(box).getByRole("button", { name: "Add provider" }));
+    const add = within(box).getByRole("group", { name: "New provider" });
+    await userEvent.type(within(add).getByLabelText("Label"), "Gateway");
+    await userEvent.type(within(add).getByLabelText("Header"), "X-Gateway-Jwt");
+    await userEvent.type(within(add).getByLabelText("Issuer"), "https://gateway.example.com");
+    await userEvent.type(within(add).getByLabelText("Audience"), "pergent-gateway");
+    await userEvent.type(within(add).getByLabelText("JWKS URL"), "https://gateway.example.com/keys");
+    await userEvent.type(within(add).getByLabelText("Email claim"), "mail");
+    expect(within(box).getByRole("button", { name: "Save" })).toBeDisabled();
+    await userEvent.click(within(add).getByRole("button", { name: "Done" }));
+    const items = rows(box);
+    expect(items).toHaveLength(2);
+    expect(items[1]).toHaveTextContent("Gateway");
+    await userEvent.click(within(box).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fake.find("PUT", "/api/admin/sign-in")).toHaveLength(1));
+    const [put] = fake.find("PUT", "/api/admin/sign-in");
+    expect(put.body).toEqual({
+      mode: "jwt",
+      label: "",
+      issuer: "",
+      clientID: "",
+      providers: [jwtProxy, jwtGateway],
+      allowedDomains: ["example.com"],
+      allowedEmails: [],
+    });
+    expect(put.body).not.toHaveProperty("header");
+    expect(ask).not.toHaveBeenCalled();
+    ask.mockRestore();
+  });
+
+  it("drops a new provider on Cancel", async () => {
+    const fake = fakeApi(routes(signInJWT));
+    renderApp("/admin/integrations");
+    const box = await section();
+    await userEvent.click(within(box).getByRole("button", { name: "Add provider" }));
+    const add = within(box).getByRole("group", { name: "New provider" });
+    await userEvent.type(within(add).getByLabelText("Label"), "Gateway");
+    await userEvent.click(within(add).getByRole("button", { name: "Cancel" }));
+    expect(within(box).queryByRole("group", { name: "New provider" })).not.toBeInTheDocument();
+    expect(rows(box)).toHaveLength(1);
+    expect(within(box).getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(fake.find("PUT", "/api/admin/sign-in")).toHaveLength(0);
+  });
+
+  it("edits and removes a provider", async () => {
+    const fake = fakeApi({ ...routes(signInJWTTwo), "PUT /api/admin/sign-in": { body: signInJWT } });
+    const ask = vi.spyOn(window, "confirm");
+    renderApp("/admin/integrations");
+    const box = await section();
+    await userEvent.click(within(rows(box)[1]).getByRole("button", { name: "Edit" }));
+    const edit = within(box).getByRole("group", { name: "Edit provider" });
+    expect(within(edit).getByLabelText("Label")).toHaveValue("Gateway");
+    expect(within(edit).getByLabelText("JWKS URL")).toHaveValue("https://gateway.example.com/keys");
+    // While a provider is open the other rows wait.
+    expect(within(box).getByRole("button", { name: "Add provider" })).toBeDisabled();
+    expect(within(rows(box)[0]).getByRole("button", { name: "Remove" })).toBeDisabled();
+    await userEvent.clear(within(edit).getByLabelText("Audience"));
+    await userEvent.type(within(edit).getByLabelText("Audience"), "pergent-new");
+    await userEvent.click(within(edit).getByRole("button", { name: "Done" }));
+    await userEvent.click(within(rows(box)[0]).getByRole("button", { name: "Remove" }));
+    const items = rows(box);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent("Gateway");
+    expect(items[0]).toHaveTextContent("pergent-new");
+    expect(box).toHaveTextContent("Saving ends the sessions that came through a removed provider or an old issuer.");
+    await userEvent.click(within(box).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fake.find("PUT", "/api/admin/sign-in")).toHaveLength(1));
+    expect((fake.find("PUT", "/api/admin/sign-in")[0].body as { providers: unknown }).providers).toEqual([
+      { ...jwtGateway, audience: "pergent-new" },
+    ]);
+    expect(ask).not.toHaveBeenCalled();
+    ask.mockRestore();
+  });
+
+  it("disables add at 10 and remove at 1", async () => {
+    const ten = {
+      ...signInJWT,
+      providers: Array.from({ length: 10 }, (_, i) => ({ ...jwtProxy, label: `P${i + 1}`, issuer: `https://p${i + 1}.example.com` })),
+    };
+    fakeApi(routes(ten));
+    const full = renderApp("/admin/integrations");
+    let box = await section();
+    expect(rows(box)).toHaveLength(10);
+    expect(within(box).getByRole("button", { name: "Add provider" })).toBeDisabled();
+    expect(box).toHaveTextContent("Sign-in takes at most 10 providers.");
+    expect(within(rows(box)[0]).getByRole("button", { name: "Remove" })).toBeEnabled();
+    full.unmount();
+
+    fakeApi(routes(signInJWT));
+    renderApp("/admin/integrations");
+    box = await section();
+    expect(rows(box)).toHaveLength(1);
+    expect(within(box).getByRole("button", { name: "Add provider" })).toBeEnabled();
+    expect(within(rows(box)[0]).getByRole("button", { name: "Remove" })).toBeDisabled();
+    expect(within(rows(box)[0]).getByRole("button", { name: "Edit" })).toBeEnabled();
+  });
+
+  it("tests one row", async () => {
+    const fake = fakeApi({ ...routes(signInJWTTwo), "POST /api/admin/sign-in/test": { body: { ok: true } } });
+    renderApp("/admin/integrations");
+    const box = await section();
+    await userEvent.click(within(rows(box)[1]).getByRole("button", { name: "Test" }));
+    expect(await within(rows(box)[1]).findByRole("status")).toHaveTextContent("It worked.");
+    expect(within(rows(box)[0]).queryByRole("status")).not.toBeInTheDocument();
+    expect(fake.find("POST", "/api/admin/sign-in/test")).toHaveLength(1);
+    expect(fake.find("POST", "/api/admin/sign-in/test")[0].body).toEqual({
+      mode: "jwt",
+      jwksURL: "https://gateway.example.com/keys",
+    });
+  });
+
+  it("keeps the list when switching to OIDC and back", async () => {
+    const fake = fakeApi(routes(signInJWTTwo));
+    renderApp("/admin/integrations");
+    const box = await section();
+    await userEvent.click(within(rows(box)[0]).getByRole("button", { name: "Remove" }));
+    await userEvent.selectOptions(within(box).getByLabelText("Mode"), "oidc");
+    expect(within(box).queryByRole("list", { name: "Providers" })).not.toBeInTheDocument();
+    expect(within(box).getByLabelText("Client secret")).toBeInTheDocument();
+    await userEvent.selectOptions(within(box).getByLabelText("Mode"), "jwt");
+    const items = rows(box);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent("Gateway");
+    expect(fake.find("PUT", "/api/admin/sign-in")).toHaveLength(0);
+  });
+
+  it("does not warn about ending sessions for a list kept from an earlier jwt mode", async () => {
+    fakeApi(routes({ ...signInJWTTwo, mode: "" }));
+    renderApp("/admin/integrations");
+    const box = await section();
+    await userEvent.selectOptions(within(box).getByLabelText("Mode"), "jwt");
+    await userEvent.click(within(rows(box)[0]).getByRole("button", { name: "Remove" }));
+    expect(rows(box)).toHaveLength(1);
+    expect(box).not.toHaveTextContent("Saving ends the sessions that came through a removed provider or an old issuer.");
+  });
+
+  it("asks before leaving with a provider change not saved", async () => {
+    fakeApi(routes(signInJWTTwo));
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { go } = renderApp("/admin/integrations");
+    const box = await section();
+    await userEvent.click(within(rows(box)[0]).getByRole("button", { name: "Remove" }));
+    await act(async () => go("/"));
+    await waitFor(() => expect(ask).toHaveBeenCalledWith("You have unsaved changes. Leave and lose them?"));
+    expect(screen.getByTestId("location")).toHaveTextContent("/admin/integrations");
+    expect(rows(box)).toHaveLength(1);
+    ask.mockRestore();
   });
 
   it("is read-only when the config file sets it, with the secret only set or not set", async () => {
@@ -690,19 +867,6 @@ describe("Integrations: Sign-in", () => {
     await userEvent.click(within(box).getByRole("button", { name: "Test" }));
     await vi.waitFor(() => expect(within(box).getByRole("status")).toHaveTextContent("It did not work."));
     expect(within(box).getByRole("status").textContent).toBe("It did not work.");
-  });
-
-  it("tests the key set in JWT mode", async () => {
-    const fake = fakeApi({ ...routes(signInJWT), "POST /api/admin/sign-in/test": { body: { ok: true } } });
-    renderApp("/admin/integrations");
-    const box = await section();
-    await userEvent.click(within(box).getByRole("button", { name: "Test" }));
-    await within(box).findByRole("status");
-    expect(fake.find("POST", "/api/admin/sign-in/test")[0].body).toEqual({
-      mode: "jwt",
-      issuer: "https://proxy.example.com",
-      jwksURL: "https://proxy.example.com/keys",
-    });
   });
 
   it("shows the server's text when a save is refused, and keeps what was typed", async () => {
@@ -755,5 +919,36 @@ describe("Integrations: Sign-in", () => {
     expect(await within(box).findByRole("status")).toHaveTextContent("It did not work.");
     expect(fake.find("POST", "/api/admin/sign-in/test")[0].body).toEqual({});
     expect(within(box).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  });
+
+  it("read-only list from the config file", async () => {
+    const fake = fakeApi({
+      ...routes(signInJWTFromConfig),
+      "POST /api/admin/sign-in/test": (call) => ({ body: { ok: (call.body as { jwksURL?: string }).jwksURL === jwtProxy.jwksURL } }),
+    });
+    renderApp("/admin/integrations");
+    const box = await section();
+    expect(box).toHaveTextContent("managed by the config file");
+    expect(box).toHaveTextContent("JWT from a proxy");
+    const items = rows(box);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("X-Auth-Token");
+    expect(items[1]).toHaveTextContent("https://gateway.example.com/keys");
+    for (const name of ["Add provider", "Edit", "Remove", "Save"]) {
+      expect(within(box).queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(within(box).queryByRole("textbox")).not.toBeInTheDocument();
+    for (const item of items) {
+      expect(within(item).getAllByRole("button")).toHaveLength(1);
+      expect(within(item).getByRole("button", { name: "Test" })).toBeEnabled();
+    }
+    await userEvent.click(within(items[0]).getByRole("button", { name: "Test" }));
+    expect(await within(rows(box)[0]).findByRole("status")).toHaveTextContent("It worked.");
+    await userEvent.click(within(rows(box)[1]).getByRole("button", { name: "Test" }));
+    expect(await within(rows(box)[1]).findByRole("status")).toHaveTextContent("It did not work.");
+    expect(fake.find("POST", "/api/admin/sign-in/test").map((c) => c.body)).toEqual([
+      { mode: "jwt", jwksURL: "https://proxy.example.com/keys" },
+      { mode: "jwt", jwksURL: "https://gateway.example.com/keys" },
+    ]);
   });
 });

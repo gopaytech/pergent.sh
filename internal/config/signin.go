@@ -47,6 +47,94 @@ type SignIn struct {
 	// list may sign in; so may one an admin added.
 	AllowedDomains []string `yaml:"allowed_domains"`
 	AllowedEmails  []string `yaml:"allowed_emails"`
+	// Providers is the list form of JWT sign-in: one entry for each proxy
+	// that can sign people in. It replaces the single-provider fields above
+	// (Header, Issuer, Audience, JWKSURL, EmailClaim); a config sets one or
+	// the other. A nil list is "not set"; an empty list is set, and refused.
+	Providers []JWTProvider `yaml:"providers"`
+}
+
+// MaxJWTProviders is the most entries Providers takes.
+const MaxJWTProviders = 10
+
+// JWTProvider is one proxy that signs people in with a JWT in a request
+// header. Its fields mean what the SignIn fields of the same name mean.
+type JWTProvider struct {
+	// Label is the name shown for this provider; "JWT N" when empty.
+	Label      string `yaml:"label"`
+	Header     string `yaml:"header"`
+	Issuer     string `yaml:"issuer"`
+	Audience   string `yaml:"audience"`
+	JWKSURL    string `yaml:"jwks_url"`
+	EmailClaim string `yaml:"email_claim"`
+}
+
+// JWTProviders returns the JWT providers of s with their defaults filled: the
+// Providers entries, or one provider made from the single-provider fields.
+// It is nil when the mode is not jwt.
+func (s SignIn) JWTProviders() []JWTProvider {
+	if s.Mode != SignInJWT {
+		return nil
+	}
+	list := s.Providers
+	if len(list) == 0 {
+		label := s.Label
+		if label == "" {
+			label = "JWT 1"
+		}
+		return []JWTProvider{{Label: label, Header: s.Header, Issuer: s.Issuer, Audience: s.Audience, JWKSURL: s.JWKSURL, EmailClaim: orDefault(s.EmailClaim, "email")}}
+	}
+	out := make([]JWTProvider, len(list))
+	for i, p := range list {
+		p.Label = orDefault(p.Label, fmt.Sprintf("JWT %d", i+1))
+		p.EmailClaim = orDefault(p.EmailClaim, "email")
+		out[i] = p
+	}
+	return out
+}
+
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+// flatJWTSet reports whether any single-provider field is set.
+func (s SignIn) flatJWTSet() bool {
+	return s.Header != "" || s.Issuer != "" || s.Audience != "" || s.JWKSURL != "" || s.EmailClaim != ""
+}
+
+// Problems lists what is wrong with the provider that is number n (1-based)
+// in providers. Each sentence starts with "providers[n].".
+func (p JWTProvider) Problems(n int) []string {
+	var out []string
+	pre := fmt.Sprintf("providers[%d].", n)
+	add := func(msg string) { out = append(out, pre+msg) }
+	if msg := labelProblem(p.Label); msg != "" {
+		add(msg)
+	}
+	if msg := plainValueProblem("issuer", p.Issuer); msg != "" {
+		add(msg)
+	}
+	if msg := plainValueProblem("audience", p.Audience); msg != "" {
+		add(msg)
+	}
+	if msg := jwksProblem(p.JWKSURL); msg != "" {
+		add(msg)
+	}
+	if msg := headerProblem(p.Header); msg != "" {
+		add(msg)
+	}
+	if msg := claimProblem(p.EmailClaim); msg != "" {
+		add(msg)
+	}
+	for _, r := range []struct{ name, v string }{{"header", p.Header}, {"issuer", p.Issuer}, {"audience", p.Audience}, {"jwks_url", p.JWKSURL}} {
+		if r.v == "" {
+			add(r.name + " is required")
+		}
+	}
+	return out
 }
 
 // Set reports whether the config file sets the sign-in: its mode is not empty.
@@ -79,33 +167,31 @@ func (s SignIn) Problems(fromFile bool) []string {
 	default:
 		add(`mode must be "oidc", "jwt" or empty`)
 	}
-	if n := utf8.RuneCountInString(s.Label); n > 64 || hasControl(s.Label) {
-		add("label must be at most 64 characters, with no control characters")
+	if msg := labelProblem(s.Label); msg != "" {
+		add(msg)
 	}
 	if s.Issuer != "" && s.Mode == SignInOIDC {
 		if err := CheckSignInURL(s.Issuer, true); err != nil {
 			add("issuer %v", err)
 		}
 	}
-	if s.JWKSURL != "" {
-		if err := CheckSignInURL(s.JWKSURL, false); err != nil {
-			add("jwks_url %v", err)
-		}
+	if msg := jwksProblem(s.JWKSURL); msg != "" {
+		add("%s", msg)
 	}
-	plain := map[string]string{"client_id": s.ClientID, "audience": s.Audience}
+	plain := []struct{ name, v string }{{"client_id", s.ClientID}, {"audience", s.Audience}}
 	if s.Mode != SignInOIDC {
-		plain["issuer"] = s.Issuer
+		plain = append(plain, struct{ name, v string }{"issuer", s.Issuer})
 	}
-	for field, v := range plain {
-		if len(v) > maxSignInField || hasControl(v) || strings.ContainsAny(v, " \t") {
-			add("%s must be at most %d characters, with no spaces or control characters", field, maxSignInField)
+	for _, f := range plain {
+		if msg := plainValueProblem(f.name, f.v); msg != "" {
+			add("%s", msg)
 		}
 	}
-	if s.Header != "" && !signInHeaderRE.MatchString(s.Header) {
-		add("header must be a header name: letters, digits and - (at most 128)")
+	if msg := headerProblem(s.Header); msg != "" {
+		add("%s", msg)
 	}
-	if s.EmailClaim != "" && !signInClaimRE.MatchString(s.EmailClaim) {
-		add("email_claim must be a claim name: letters, digits and _ . : / - (at most 128)")
+	if msg := claimProblem(s.EmailClaim); msg != "" {
+		add("%s", msg)
 	}
 	if len(s.AllowedDomains) > maxSignInList || len(s.AllowedEmails) > maxSignInList {
 		add("allowed_domains and allowed_emails take at most %d entries each", maxSignInList)
@@ -122,6 +208,13 @@ func (s SignIn) Problems(fromFile bool) []string {
 		}
 	}
 
+	if s.Providers != nil && s.Mode != SignInJWT {
+		add("providers is only for jwt")
+	}
+	if s.Providers != nil && s.Mode == SignInJWT && s.flatJWTSet() {
+		add("set providers or the single-provider fields, not both")
+	}
+
 	switch s.Mode {
 	case SignInOIDC:
 		if s.Issuer == "" {
@@ -134,6 +227,10 @@ func (s SignIn) Problems(fromFile bool) []string {
 			add("client_secret_env is required for oidc")
 		}
 	case SignInJWT:
+		if s.Providers != nil {
+			out = append(out, s.providerProblems()...)
+			break
+		}
 		if s.Issuer == "" {
 			add("issuer is required for jwt: a token meant for another app must be refused")
 		}
@@ -157,11 +254,72 @@ func (s SignIn) Problems(fromFile bool) []string {
 	return out
 }
 
+// providerProblems checks the Providers list: its size, each entry, and that
+// no issuer is used twice. The same header on two providers is fine.
+func (s SignIn) providerProblems() []string {
+	if len(s.Providers) < 1 || len(s.Providers) > MaxJWTProviders {
+		return []string{fmt.Sprintf("providers takes 1 to %d entries", MaxJWTProviders)}
+	}
+	var out []string
+	seen := map[string]int{}
+	for i, p := range s.Providers {
+		out = append(out, p.Problems(i+1)...)
+		if p.Issuer == "" {
+			continue
+		}
+		if first, ok := seen[p.Issuer]; ok {
+			out = append(out, fmt.Sprintf("providers[%d].issuer is also used by providers[%d]", i+1, first))
+		} else {
+			seen[p.Issuer] = i + 1
+		}
+	}
+	return out
+}
+
+func labelProblem(v string) string {
+	if utf8.RuneCountInString(v) > 64 || hasControl(v) {
+		return "label must be at most 64 characters, with no control characters"
+	}
+	return ""
+}
+
+// plainValueProblem checks a value the config only compares as text.
+func plainValueProblem(field, v string) string {
+	if len(v) > maxSignInField || hasControl(v) || strings.ContainsAny(v, " \t") {
+		return fmt.Sprintf("%s must be at most %d characters, with no spaces or control characters", field, maxSignInField)
+	}
+	return ""
+}
+
+func jwksProblem(v string) string {
+	if v == "" {
+		return ""
+	}
+	if err := CheckSignInURL(v, false); err != nil {
+		return fmt.Sprintf("jwks_url %v", err)
+	}
+	return ""
+}
+
+func headerProblem(v string) string {
+	if v != "" && !signInHeaderRE.MatchString(v) {
+		return "header must be a header name: letters, digits and - (at most 128)"
+	}
+	return ""
+}
+
+func claimProblem(v string) string {
+	if v != "" && !signInClaimRE.MatchString(v) {
+		return "email_claim must be a claim name: letters, digits and _ . : / - (at most 128)"
+	}
+	return ""
+}
+
 // empty reports whether nothing at all is set.
 func (s SignIn) empty() bool {
 	return s.Mode == "" && s.Label == "" && s.Issuer == "" && s.ClientID == "" && s.ClientSecretEnv == "" &&
 		s.Header == "" && s.Audience == "" && s.JWKSURL == "" && s.EmailClaim == "" &&
-		len(s.AllowedDomains) == 0 && len(s.AllowedEmails) == 0
+		len(s.AllowedDomains) == 0 && len(s.AllowedEmails) == 0 && s.Providers == nil
 }
 
 // CheckSignInURL requires an absolute https URL with a host, no credentials

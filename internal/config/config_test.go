@@ -2191,3 +2191,153 @@ func TestSecurityImageTagMatchesReviewImage(t *testing.T) {
 		t.Errorf("defaultSecurityImage = %q", defaultSecurityImage)
 	}
 }
+
+const jwtProvidersYAML = `
+  sign_in:
+    mode: jwt
+    providers:
+      - label: Proxy A
+        header: X-Auth-A
+        issuer: issuer-a
+        audience: pergent
+        jwks_url: https://a.example.com/keys
+      - header: X-Auth-B
+        issuer: issuer-b
+        audience: pergent
+        jwks_url: https://b.example.com/keys
+        email_claim: mail
+`
+
+func TestSignInProvidersLoad(t *testing.T) {
+	cfg, err := Load(writeConfig(t, dashboardYAML(t)+jwtProvidersYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got := cfg.Dashboard.SignIn.JWTProviders()
+	want := []JWTProvider{
+		{Label: "Proxy A", Header: "X-Auth-A", Issuer: "issuer-a", Audience: "pergent", JWKSURL: "https://a.example.com/keys", EmailClaim: "email"},
+		{Label: "JWT 2", Header: "X-Auth-B", Issuer: "issuer-b", Audience: "pergent", JWKSURL: "https://b.example.com/keys", EmailClaim: "mail"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("JWTProviders() = %+v, want %+v", got, want)
+	}
+	if (SignIn{Mode: SignInOIDC}).JWTProviders() != nil {
+		t.Error("JWTProviders() is not nil for oidc")
+	}
+}
+
+func TestSignInFlatFieldsAreOneProvider(t *testing.T) {
+	flat := dashboardYAML(t) + `
+  sign_in:
+    mode: jwt
+    label: Teleport
+    header: X-Auth-Token
+    issuer: main
+    audience: pergent
+    jwks_url: https://proxy.example.com/keys
+`
+	cfg, err := Load(writeConfig(t, flat))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got := cfg.Dashboard.SignIn.JWTProviders()
+	want := []JWTProvider{{Label: "Teleport", Header: "X-Auth-Token", Issuer: "main", Audience: "pergent", JWKSURL: "https://proxy.example.com/keys", EmailClaim: "email"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("JWTProviders() = %+v, want %+v", got, want)
+	}
+	s := cfg.Dashboard.SignIn
+	s.Label = ""
+	if got := s.JWTProviders(); got[0].Label != "JWT 1" {
+		t.Errorf("label = %q, want JWT 1", got[0].Label)
+	}
+}
+
+func TestSignInProvidersProblems(t *testing.T) {
+	prov := func(n int, issuer string) JWTProvider {
+		return JWTProvider{Header: "X-Auth", Issuer: fmt.Sprintf("%s%d", issuer, n), Audience: "pergent", JWKSURL: "https://k.example.com/keys"}
+	}
+	two := func() SignIn {
+		return SignIn{Mode: SignInJWT, Providers: []JWTProvider{prov(1, "i"), prov(2, "i")}}
+	}
+	tests := []struct {
+		name string
+		s    func() SignIn
+		want string // empty: no problem at all
+	}{
+		{"valid", two, ""},
+		{"same header, different issuers", func() SignIn {
+			s := two()
+			s.Providers[1].Header = s.Providers[0].Header
+			return s
+		}, ""},
+		{"oidc with providers", func() SignIn {
+			s := two()
+			s.Mode = SignInOIDC
+			return s
+		}, "providers is only for jwt"},
+		{"providers and a flat header", func() SignIn {
+			s := two()
+			s.Header = "X-Flat"
+			return s
+		}, "set providers or the single-provider fields, not both"},
+		{"11 providers", func() SignIn {
+			s := SignIn{Mode: SignInJWT}
+			for i := 1; i <= 11; i++ {
+				s.Providers = append(s.Providers, prov(i, "i"))
+			}
+			return s
+		}, "providers takes 1 to 10 entries"},
+		{"10 providers", func() SignIn {
+			s := SignIn{Mode: SignInJWT}
+			for i := 1; i <= 10; i++ {
+				s.Providers = append(s.Providers, prov(i, "i"))
+			}
+			return s
+		}, ""},
+		{"empty list", func() SignIn { return SignIn{Mode: SignInJWT, Providers: []JWTProvider{}} }, "providers takes 1 to 10 entries"},
+		{"same issuer", func() SignIn {
+			s := two()
+			s.Providers[1].Issuer = "i1"
+			return s
+		}, "providers[2].issuer is also used by providers[1]"},
+		{"no jwks_url", func() SignIn {
+			s := two()
+			s.Providers[1].JWKSURL = ""
+			return s
+		}, "providers[2].jwks_url is required"},
+		{"http jwks_url", func() SignIn {
+			s := two()
+			s.Providers[0].JWKSURL = "http://x"
+			return s
+		}, "providers[1].jwks_url must be an https URL"},
+		{"bad header", func() SignIn {
+			s := two()
+			s.Providers[0].Header = "X Auth"
+			return s
+		}, "providers[1].header must be a header name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.s().Problems(true)
+			if tt.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("Problems = %q, want none", got)
+				}
+				return
+			}
+			if !strings.Contains(strings.Join(got, "\n"), tt.want) {
+				t.Fatalf("Problems = %q, want one containing %q", got, tt.want)
+			}
+		})
+	}
+
+	// An absent list keeps the single-provider messages; an explicit empty
+	// list in the file is told apart from an absent one.
+	if got := (SignIn{Mode: SignInJWT}).Problems(true); !strings.Contains(strings.Join(got, "\n"), "header is required for jwt") {
+		t.Errorf("absent providers: Problems = %q", got)
+	}
+	empty := dashboardYAML(t) + "\n  sign_in:\n    mode: jwt\n    providers: []\n"
+	if _, err := Load(writeConfig(t, empty)); err == nil || !strings.Contains(err.Error(), "providers takes 1 to 10 entries") {
+		t.Errorf("Load with providers: [] = %v", err)
+	}
+}

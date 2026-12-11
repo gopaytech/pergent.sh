@@ -12,6 +12,7 @@ import type {
   CommentFooterView,
   DefaultsView,
   InstanceAdminView,
+  JWTProviderView,
   LibrarySkill,
   LinkableView,
   Me,
@@ -513,8 +514,8 @@ export const fetchUpdateDone: SkillFetch = {
   ],
 };
 
-// The sign-in settings: nothing set up, OIDC against Google, a JWT header, and
-// OIDC set in the config file.
+// The sign-in settings: nothing set up, OIDC against Google, one or two JWT
+// providers, and OIDC or JWT set in the config file.
 export const signInNone: SignInAdminView = {
   source: "dashboard",
   editable: true,
@@ -523,10 +524,7 @@ export const signInNone: SignInAdminView = {
   issuer: "",
   clientID: "",
   clientSecret: { set: false, updatedAt: null },
-  header: "",
-  audience: "",
-  jwksURL: "",
-  emailClaim: "",
+  providers: [],
   allowedDomains: [],
   allowedEmails: [],
   callbackURL: "https://dash.example.com/auth/oidc/callback",
@@ -543,16 +541,35 @@ export const signInOIDC: SignInAdminView = {
   allowedEmails: ["friend@example.org"],
 };
 
-export const signInJWT: SignInAdminView = {
-  ...signInNone,
-  mode: "jwt",
-  issuer: "https://proxy.example.com",
+// In jwt mode the providers hold the label and the issuer: the top-level ones
+// are empty.
+export const jwtProxy: JWTProviderView = {
+  label: "Proxy",
   header: "X-Auth-Token",
+  issuer: "https://proxy.example.com",
   audience: "pergent",
   jwksURL: "https://proxy.example.com/keys",
   emailClaim: "email",
+};
+
+export const jwtGateway: JWTProviderView = {
+  label: "Gateway",
+  header: "X-Gateway-Jwt",
+  issuer: "https://gateway.example.com",
+  audience: "pergent-gateway",
+  jwksURL: "https://gateway.example.com/keys",
+  emailClaim: "mail",
+};
+
+export const signInJWT: SignInAdminView = {
+  ...signInNone,
+  mode: "jwt",
+  providers: [jwtProxy],
   allowedDomains: ["example.com"],
 };
+
+// signInJWTTwo is JWT sign-in behind two proxies.
+export const signInJWTTwo: SignInAdminView = { ...signInJWT, providers: [jwtProxy, jwtGateway] };
 
 export const signInFromConfig: SignInAdminView = {
   ...signInOIDC,
@@ -560,6 +577,8 @@ export const signInFromConfig: SignInAdminView = {
   editable: false,
   clientSecret: { set: true, updatedAt: null },
 };
+
+export const signInJWTFromConfig: SignInAdminView = { ...signInJWTTwo, source: "config", editable: false };
 
 // The teams of acme/payments: one lists it, one covers the whole instance, one
 // has nothing to do with it.
