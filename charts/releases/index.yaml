@@ -2,8 +2,19 @@ apiVersion: v1
 entries:
   pergent-sh:
   - apiVersion: v2
+    appVersion: v0.34.0
+    created: "2026-12-11T08:16:32.523036+07:00"
+    description: pergent.sh runs pergent code reviews on GitLab merge requests and
+      GitHub pull requests as Kubernetes Jobs
+    digest: b1647301295af907ad7ce8569043fb518bb64a9c4591446fae1cb63410c645e2
+    name: pergent-sh
+    type: application
+    urls:
+    - pergent-sh-0.34.0.tgz
+    version: 0.34.0
+  - apiVersion: v2
     appVersion: v0.33.0
-    created: "2026-12-04T12:54:22.266053+07:00"
+    created: "2026-12-11T08:16:32.522758+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: dc6a92249af703d687a60a8e3b2f5dbbaedba816f3616b49a7f7ea8527b49e02
@@ -14,7 +25,7 @@ entries:
     version: 0.33.0
   - apiVersion: v2
     appVersion: v0.32.0
-    created: "2026-12-04T12:54:22.265772+07:00"
+    created: "2026-12-11T08:16:32.522318+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 7705c2d57b437af2e6022ec70e3e186ce46e4b97efa2d56cfaec34873f7d9320
@@ -25,7 +36,7 @@ entries:
     version: 0.32.0
   - apiVersion: v2
     appVersion: v0.31.0
-    created: "2026-12-04T12:54:22.264575+07:00"
+    created: "2026-12-11T08:16:32.521624+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: f5347432add7ef1c0287e12c578c5678eea4140ee5f8ea226bfdd6465f6b1e7d
@@ -36,7 +47,7 @@ entries:
     version: 0.31.0
   - apiVersion: v2
     appVersion: v0.30.0
-    created: "2026-12-04T12:54:22.264107+07:00"
+    created: "2026-12-11T08:16:32.521143+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 550ec8c39785ce7623162298a953fc8ae528a6af59e18bf40267845e7c9c82ba
@@ -47,7 +58,7 @@ entries:
     version: 0.30.0
   - apiVersion: v2
     appVersion: v0.29.0
-    created: "2026-12-04T12:54:22.263394+07:00"
+    created: "2026-12-11T08:16:32.520223+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: bbabe04bf50a4023090a9805503ea74286d1ed6d7b4a2c5d9624a91905ae5311
@@ -58,7 +69,7 @@ entries:
     version: 0.29.0
   - apiVersion: v2
     appVersion: v0.28.0
-    created: "2026-12-04T12:54:22.263097+07:00"
+    created: "2026-12-11T08:16:32.519914+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: fd1f8cb8903e361942b2180d40400e427428b8f22e621ac570edd8c816d61f69
@@ -69,7 +80,7 @@ entries:
     version: 0.28.0
   - apiVersion: v2
     appVersion: v0.27.0
-    created: "2026-12-04T12:54:22.26279+07:00"
+    created: "2026-12-11T08:16:32.519604+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 5e1fbd5dbf9dadeacdfd9b2ae3f2764e96d188a9fcb1b053fc101fe416ecca39
@@ -80,7 +91,7 @@ entries:
     version: 0.27.0
   - apiVersion: v2
     appVersion: v0.26.0
-    created: "2026-12-04T12:54:22.262487+07:00"
+    created: "2026-12-11T08:16:32.519293+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: fb3d9acb4fb25b1078e70885150db49407588856a80354e764c4a1cbac31331e
@@ -91,7 +102,7 @@ entries:
     version: 0.26.1
   - apiVersion: v2
     appVersion: v0.26.0
-    created: "2026-12-04T12:54:22.261529+07:00"
+    created: "2026-12-11T08:16:32.518552+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: c1648b3478f401fc28fbb22f13e095370a849dd59e377542509e3dd1a490f08a
@@ -102,7 +113,7 @@ entries:
     version: 0.26.0
   - apiVersion: v2
     appVersion: v0.25.0
-    created: "2026-12-04T12:54:22.261036+07:00"
+    created: "2026-12-11T08:16:32.518076+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 1a7704834221dc1b54bce8bf5d57b16a1edd97b73f04f58b2b71dfe5b0e70047
@@ -113,7 +124,7 @@ entries:
     version: 0.25.0
   - apiVersion: v2
     appVersion: v0.24.0
-    created: "2026-12-04T12:54:22.260635+07:00"
+    created: "2026-12-11T08:16:32.517255+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: b205774058719c563cb5a9de6ab8a792503ebc12ac2a77e928715e880321cd96
@@ -124,7 +135,7 @@ entries:
     version: 0.24.0
   - apiVersion: v2
     appVersion: v0.23.0
-    created: "2026-12-04T12:54:22.260193+07:00"
+    created: "2026-12-11T08:16:32.516858+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 20a0ca1481ce17a328813e05796b5f95b09763838b09456e6a0b4a8cb0a5530c
@@ -135,7 +146,7 @@ entries:
     version: 0.23.0
   - apiVersion: v2
     appVersion: v0.22.0
-    created: "2026-12-04T12:54:22.25962+07:00"
+    created: "2026-12-11T08:16:32.516432+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: d8d573af31d842702526b94da20047aef3bdb32073815c8b6c33d6f3749a7cea
@@ -146,7 +157,7 @@ entries:
     version: 0.22.0
   - apiVersion: v2
     appVersion: v0.21.0
-    created: "2026-12-04T12:54:22.259289+07:00"
+    created: "2026-12-11T08:16:32.515952+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 1ffe6b4bcb9f01f0142c0e15be88641aee7cadb7269ceea3db47a9ae803fcf64
@@ -157,7 +168,7 @@ entries:
     version: 0.21.0
   - apiVersion: v2
     appVersion: v0.20.0
-    created: "2026-12-04T12:54:22.258946+07:00"
+    created: "2026-12-11T08:16:32.515457+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: c0bfd70bd57c17134a111ba8cb0e840a027d0b1dc4cf8a0a40fd0383813729fa
@@ -168,7 +179,7 @@ entries:
     version: 0.20.0
   - apiVersion: v2
     appVersion: v0.19.0
-    created: "2026-12-04T12:54:22.258341+07:00"
+    created: "2026-12-11T08:16:32.514783+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: f91ac214ea47343b78014fa478ce5a3515457eaf26677b129843d0e97ac2e50d
@@ -179,7 +190,7 @@ entries:
     version: 0.19.0
   - apiVersion: v2
     appVersion: v0.18.0
-    created: "2026-12-04T12:54:22.257972+07:00"
+    created: "2026-12-11T08:16:32.514302+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 5c2b530c67472d2d7d74e715415b8edbb34e5b523917169f9d17ed6c550e9b1a
@@ -190,7 +201,7 @@ entries:
     version: 0.18.0
   - apiVersion: v2
     appVersion: v0.17.1
-    created: "2026-12-04T12:54:22.257058+07:00"
+    created: "2026-12-11T08:16:32.513758+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: a9f7fb107fc98081ca41d772962a872fde34366eb43b0e6ba79e4dd94f983030
@@ -201,7 +212,7 @@ entries:
     version: 0.17.1
   - apiVersion: v2
     appVersion: v0.17.0
-    created: "2026-12-04T12:54:22.256788+07:00"
+    created: "2026-12-11T08:16:32.513427+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 112e14c43919ea53cdd224e42908cd58b50eea512520c50ac086042e66ef4c62
@@ -212,7 +223,7 @@ entries:
     version: 0.17.0
   - apiVersion: v2
     appVersion: v0.16.0
-    created: "2026-12-04T12:54:22.256457+07:00"
+    created: "2026-12-11T08:16:32.513006+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: e263dbe065f7edc6a3268a4de9d26e83cd7f5df5979489f4d07f9855f8d4f8de
@@ -223,7 +234,7 @@ entries:
     version: 0.16.0
   - apiVersion: v2
     appVersion: v0.15.0
-    created: "2026-12-04T12:54:22.256123+07:00"
+    created: "2026-12-11T08:16:32.512705+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 2f5dc5bf3b5cbef83cd01f9835d5e84ec4f53d7fc18714de2cd18aeae6c0467a
@@ -234,7 +245,7 @@ entries:
     version: 0.15.0
   - apiVersion: v2
     appVersion: v0.14.0
-    created: "2026-12-04T12:54:22.255003+07:00"
+    created: "2026-12-11T08:16:32.512246+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 4a12f6a0b0699099d2ad137534ddb3536f00ce71919ccc30e2dec489f4d3fd3d
@@ -245,7 +256,7 @@ entries:
     version: 0.14.0
   - apiVersion: v2
     appVersion: v0.13.0
-    created: "2026-12-04T12:54:22.254262+07:00"
+    created: "2026-12-11T08:16:32.511866+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 22cb2d804a4c3213bad2ff856b65706300b70401ea65d62cba52fdb95c292620
@@ -256,7 +267,7 @@ entries:
     version: 0.13.0
   - apiVersion: v2
     appVersion: v0.12.0
-    created: "2026-12-04T12:54:22.253911+07:00"
+    created: "2026-12-11T08:16:32.511484+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: ebf691ef65f4bf10d96ed3cbcae1179ef62e74e4c5100687aede443cd6a2261d
@@ -267,7 +278,7 @@ entries:
     version: 0.12.0
   - apiVersion: v2
     appVersion: v0.11.0
-    created: "2026-12-04T12:54:22.253606+07:00"
+    created: "2026-12-11T08:16:32.511134+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 7890a7dfe2712558288360e8a81ec05d441538afd826a5f29f972ddb18c730c6
@@ -278,7 +289,7 @@ entries:
     version: 0.11.0
   - apiVersion: v2
     appVersion: v0.10.0
-    created: "2026-12-04T12:54:22.253227+07:00"
+    created: "2026-12-11T08:16:32.509819+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 480c6735a14b1899415eba5739f95366eecc6f2097408f65451575fdfdb16787
@@ -289,7 +300,7 @@ entries:
     version: 0.10.0
   - apiVersion: v2
     appVersion: v0.9.0
-    created: "2026-12-04T12:54:22.272898+07:00"
+    created: "2026-12-11T08:16:32.529629+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 9be9e869849d1fba0d4fe3d2e38ca9b5a0d34cfae0af7a8a25b1ccf8a4858780
@@ -300,7 +311,7 @@ entries:
     version: 0.9.0
   - apiVersion: v2
     appVersion: v0.8.2
-    created: "2026-12-04T12:54:22.272552+07:00"
+    created: "2026-12-11T08:16:32.529312+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: a76f652115d540a8f50532165213c748418380a86efe1d69de6590a19a7b5d46
@@ -311,7 +322,7 @@ entries:
     version: 0.8.2
   - apiVersion: v2
     appVersion: v0.8.1
-    created: "2026-12-04T12:54:22.271671+07:00"
+    created: "2026-12-11T08:16:32.528761+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: fd7531a80d02dd2d5b2ba100e7481423f83aa6c12a088b9fe0225f549b64fc1a
@@ -322,7 +333,7 @@ entries:
     version: 0.8.1
   - apiVersion: v2
     appVersion: v0.8.0
-    created: "2026-12-04T12:54:22.271345+07:00"
+    created: "2026-12-11T08:16:32.528428+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 3373c420ee6ec7f2735df476b266e3ad29dfc4f7ff3e7b6046f8a6983cfada62
@@ -333,7 +344,7 @@ entries:
     version: 0.8.0
   - apiVersion: v2
     appVersion: v0.7.1
-    created: "2026-12-04T12:54:22.271112+07:00"
+    created: "2026-12-11T08:16:32.528203+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 97c78e05d4e2556359bf2f5538ed88bd44ae555a98efc1ba16b35f43a1357fc1
@@ -344,7 +355,7 @@ entries:
     version: 0.7.1
   - apiVersion: v2
     appVersion: v0.7.0
-    created: "2026-12-04T12:54:22.270825+07:00"
+    created: "2026-12-11T08:16:32.527902+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 6aca34fb1056f835b6dff82fe32efe1b0ed0150ed3882967e091752a6a20ebe5
@@ -355,7 +366,7 @@ entries:
     version: 0.7.0
   - apiVersion: v2
     appVersion: v0.6.2
-    created: "2026-12-04T12:54:22.270437+07:00"
+    created: "2026-12-11T08:16:32.527455+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 0a4548ddb26e86691cbc178638d7571f2931d754eb803e4d268ee10a8e3ab4fd
@@ -366,7 +377,7 @@ entries:
     version: 0.6.2
   - apiVersion: v2
     appVersion: v0.6.0
-    created: "2026-12-04T12:54:22.269579+07:00"
+    created: "2026-12-11T08:16:32.526781+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: e1aec29ab96709ba6dbabfaaa06ddda3713c61bed9599fbc6f8b9e7f2141e727
@@ -377,7 +388,7 @@ entries:
     version: 0.6.0
   - apiVersion: v2
     appVersion: v0.5.4
-    created: "2026-12-04T12:54:22.268225+07:00"
+    created: "2026-12-11T08:16:32.525738+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 1db1cb5f9cb5faa81356edaaa60f0d6a9599a48476cdc1dc3a04ab922a59c08e
@@ -388,7 +399,7 @@ entries:
     version: 0.5.4
   - apiVersion: v2
     appVersion: v0.5.3
-    created: "2026-12-04T12:54:22.267893+07:00"
+    created: "2026-12-11T08:16:32.525207+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 5abb6388481e12cd6652901f6821716ca6a132dfab580ade09329ae0b5978112
@@ -399,7 +410,7 @@ entries:
     version: 0.5.3
   - apiVersion: v2
     appVersion: v0.5.2
-    created: "2026-12-04T12:54:22.267556+07:00"
+    created: "2026-12-11T08:16:32.524941+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 966eabf410ad90ed7478121a61d2fe51c1932aeae55b97b3ebfe230f83234cd6
@@ -410,7 +421,7 @@ entries:
     version: 0.5.2
   - apiVersion: v2
     appVersion: v0.5.1
-    created: "2026-12-04T12:54:22.267204+07:00"
+    created: "2026-12-11T08:16:32.524345+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: b3ff067c749e5362f0b6ce10ee4aa72544f1f3d6f8e044a1c254f4e4cf7fa473
@@ -421,7 +432,7 @@ entries:
     version: 0.5.1
   - apiVersion: v2
     appVersion: v0.5.0
-    created: "2026-12-04T12:54:22.266669+07:00"
+    created: "2026-12-11T08:16:32.52368+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: f45eda9cb9d238fe190cf90b11e51fa9670a1bc46c12870b240dac103ba940f0
@@ -432,7 +443,7 @@ entries:
     version: 0.5.0
   - apiVersion: v2
     appVersion: v0.4.0
-    created: "2026-12-04T12:54:22.266381+07:00"
+    created: "2026-12-11T08:16:32.523374+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: 672e6e3bc2dd591a676385028afc3c02242afb9ddcd50a204bcbfec638599ff4
@@ -443,7 +454,7 @@ entries:
     version: 0.4.0
   - apiVersion: v2
     appVersion: v0.3.0
-    created: "2026-12-04T12:54:22.263709+07:00"
+    created: "2026-12-11T08:16:32.520641+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: e6c40407cab484e6cb4ad8a10094be7d5c02aee26761996baad5c8b72f2006a9
@@ -454,7 +465,7 @@ entries:
     version: 0.3.0
   - apiVersion: v2
     appVersion: v0.2.0
-    created: "2026-12-04T12:54:22.258617+07:00"
+    created: "2026-12-11T08:16:32.515119+07:00"
     description: pergent.sh runs pergent code reviews on GitLab merge requests and
       GitHub pull requests as Kubernetes Jobs
     digest: cb3c3f4723d92d519704a74f2f7af34d66ebb5f95472597927f0b50e09a4dc0e
@@ -463,4 +474,4 @@ entries:
     urls:
     - pergent-sh-0.2.0.tgz
     version: 0.2.0
-generated: "2026-12-04T12:54:22.251753+07:00"
+generated: "2026-12-11T08:16:32.509098+07:00"
