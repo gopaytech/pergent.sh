@@ -34,14 +34,43 @@ const (
 
 // signIn is the sign-in settings in force: the config file's when it sets a
 // mode, else the ones saved in the dashboard. The lists are normalised (emails
-// and domains lower-cased, ASCII only).
+// and domains lower-cased, ASCII only). label and issuer are OIDC's; providers
+// are JWT's, in their order, filled in jwt mode only.
 type signIn struct {
 	mode, label, issuer, clientID, clientSecret string
-	header, audience, jwksURL, emailClaim       string
+	providers                                   []jwtProvider
 	domains, emails                             []string
 	// fromConfig: the config file sets it, and the dashboard shows it
 	// read-only.
 	fromConfig bool
+}
+
+// via is s for a sign-in that provider p vouched for: the session's issuer,
+// the label in the audit log and the Google hd rule of allowed follow p.
+func (s signIn) via(p jwtProvider) signIn {
+	s.issuer, s.label = p.issuer, p.label
+	return s
+}
+
+// issuers are the issuers that vouch for a session in force: every provider's
+// in jwt mode, else the one issuer.
+func (s signIn) issuers() []string {
+	if s.mode != config.SignInJWT {
+		return []string{s.issuer}
+	}
+	out := make([]string, 0, len(s.providers))
+	for _, p := range s.providers {
+		out = append(out, p.issuer)
+	}
+	return out
+}
+
+// firstProvider is provider 1, or none.
+func (s signIn) firstProvider() jwtProvider {
+	if len(s.providers) == 0 {
+		return jwtProvider{}
+	}
+	return s.providers[0]
 }
 
 // oidcReady reports whether OIDC sign-in can start: the mode, an issuer, a
@@ -145,8 +174,10 @@ func normalizedLists(domains, emails []string) (ds, es []string) {
 // from the config file as from the dashboard.
 func (d *Dashboard) signInSettings(ctx context.Context) (signIn, error) {
 	s, err := d.readSignIn(ctx)
-	if err == nil && s.mode == config.SignInJWT && s.emailClaim == "" {
-		s.emailClaim = defaultEmailClaim
+	for i := range s.providers {
+		if s.providers[i].emailClaim == "" {
+			s.providers[i].emailClaim = defaultEmailClaim
+		}
 	}
 	return s, err
 }
@@ -155,8 +186,11 @@ func (d *Dashboard) readSignIn(ctx context.Context) (signIn, error) {
 	if c := d.cfg.Dashboard.SignIn; c.Set() {
 		ds, es := normalizedLists(c.AllowedDomains, c.AllowedEmails)
 		s := signIn{mode: c.Mode, label: c.Label, issuer: c.Issuer, clientID: c.ClientID,
-			header: c.Header, audience: c.Audience, jwksURL: c.JWKSURL, emailClaim: c.EmailClaim,
 			domains: ds, emails: es, fromConfig: true}
+		for _, p := range c.JWTProviders() {
+			s.providers = append(s.providers, jwtProvider{label: p.Label, header: p.Header, issuer: p.Issuer,
+				audience: p.Audience, jwksURL: p.JWKSURL, emailClaim: p.EmailClaim})
+		}
 		if c.ClientSecretEnv != "" {
 			s.clientSecret = os.Getenv(c.ClientSecretEnv)
 		}
@@ -171,8 +205,13 @@ func (d *Dashboard) readSignIn(ctx context.Context) (signIn, error) {
 	}
 	ds, es := normalizedLists(row.AllowedDomains, row.AllowedEmails)
 	s := signIn{mode: row.Mode, label: row.Label, issuer: row.Issuer, clientID: row.ClientID,
-		header: row.Header, audience: row.Audience, jwksURL: row.JWKSURL, emailClaim: row.EmailClaim,
 		domains: ds, emails: es}
+	if row.Mode == config.SignInJWT {
+		for _, p := range row.JWTProviders {
+			s.providers = append(s.providers, jwtProvider{label: p.Label, header: p.Header, issuer: p.Issuer,
+				audience: p.Audience, jwksURL: p.JWKSURL, emailClaim: p.EmailClaim})
+		}
+	}
 	if len(row.ClientSecretSealed) > 0 {
 		plain, err := d.Auth.box.Open(row.ClientSecretSealed)
 		if err != nil {
@@ -186,8 +225,8 @@ func (d *Dashboard) readSignIn(ctx context.Context) (signIn, error) {
 
 // EndStaleSSOSessions ends the OIDC and JWT sessions that the sign-in settings
 // in force, from the config file or the dashboard, no longer vouch for: a
-// session whose sign-in is not the mode in force, or whose issuer is not the
-// issuer in force. Changing the settings in the dashboard ends them already; a
+// session whose sign-in is not the mode in force, or whose issuer is not an
+// issuer in force (in jwt mode, any provider's). Changing the settings in the dashboard ends them already; a
 // change in the config file, or a rollback, only shows at the next start, so
 // the server calls this once before it serves. A local admin's session is never
 // touched. It returns how many sessions it ended.
@@ -196,7 +235,7 @@ func (d *Dashboard) EndStaleSSOSessions(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return d.Store.DeleteStaleSSOSessions(ctx, s.mode, []string{s.issuer})
+	return d.Store.DeleteStaleSSOSessions(ctx, s.mode, s.issuers())
 }
 
 // ssoView is the sign-in page's button.
@@ -232,9 +271,13 @@ func (d *Dashboard) signInChoices(ctx context.Context) (sso *ssoView, jwt bool) 
 // is never in it, only whether one is set.
 func (d *Dashboard) signInView(s signIn) SignInAdminView {
 	v := SignInAdminView{Source: signInSourceBrowser, Editable: true, Mode: s.mode, Label: s.label, Issuer: s.issuer,
-		ClientID: s.clientID, Header: s.header, Audience: s.audience, JWKSURL: s.jwksURL, EmailClaim: s.emailClaim,
-		AllowedDomains: append([]string{}, s.domains...), AllowedEmails: append([]string{}, s.emails...),
+		ClientID: s.clientID, AllowedDomains: append([]string{}, s.domains...), AllowedEmails: append([]string{}, s.emails...),
 		ClientSecret: SecretView{Set: s.clientSecret != ""}, CallbackURL: d.callbackURL()}
+	// Shim until the view lists every provider: provider 1 fills the flat fields.
+	if s.mode == config.SignInJWT && len(s.providers) > 0 {
+		p := s.providers[0]
+		v.Label, v.Issuer, v.Header, v.Audience, v.JWKSURL, v.EmailClaim = p.label, p.issuer, p.header, p.audience, p.jwksURL, p.emailClaim
+	}
 	if s.fromConfig {
 		v.Source, v.Editable = signInSourceConfig, false
 	}
@@ -459,7 +502,8 @@ func (d *Dashboard) signInTest(w http.ResponseWriter, r *http.Request) string {
 		issuer = s.issuer
 	}
 	if jwks == "" {
-		jwks = s.jwksURL
+		// Shim until the test names a provider: provider 1's key set.
+		jwks = s.firstProvider().jwksURL
 	}
 	if mode != config.SignInOIDC && mode != config.SignInJWT {
 		writeError(w, http.StatusBadRequest, msgNothingToTest)

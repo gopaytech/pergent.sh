@@ -1609,7 +1609,9 @@ func TestStartupEndsSessionsTheSettingsNoLongerVouchFor(t *testing.T) {
 		jwtSame := e.ssoSession(user, store.SignInJWT, issuer)
 		jwtOld := e.ssoSession(user, store.SignInJWT, other)
 		if err := e.st.PutSignInSettings(ctx, store.SignInSettings{Mode: store.SignInModeJWT, Issuer: issuer,
-			Audience: "a", Header: "X-A", JWKSURL: issuer + "/jwks", UpdatedAt: e.clock.now()}); err != nil {
+			Audience: "a", Header: "X-A", JWKSURL: issuer + "/jwks", UpdatedAt: e.clock.now(),
+			JWTProviders: []store.JWTProvider{{Label: "JWT 1", Header: "X-A", Issuer: issuer, Audience: "a",
+				JWKSURL: issuer + "/jwks", EmailClaim: "email"}}}); err != nil {
 			t.Fatal(err)
 		}
 

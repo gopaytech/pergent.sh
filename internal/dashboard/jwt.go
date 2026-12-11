@@ -9,8 +9,10 @@ package dashboard
 //     starts a session. A write never does: the proxy adds the header to any
 //     request the browser sends, so a cross-site POST must start nothing.
 //   - A session that jwt started needs, on every request, a valid token for
-//     the same email. Otherwise it ends. A key set that cannot be fetched
-//     ends nothing: the request gets 503.
+//     the same email, from any of the providers. Otherwise it ends. A key set
+//     that cannot be fetched ends nothing: the request gets 503.
+//   - The providers are tried in their order. A token goes to the provider
+//     whose issuer its iss names; the first token that passes wins.
 //   - A local admin's session has no token and skips all of it.
 
 import (
@@ -67,26 +69,52 @@ const (
 	probeParam = "probe"
 )
 
-// jwtVerifier is the one verifier of the tokens, kept while the issuer, the
-// audience, the key set's URL and the client stay the same (its keys are
-// cached inside).
-type jwtVerifier struct {
-	mu  sync.Mutex
-	key string
-	hc  *http.Client
-	v   *tokenVerifier
+// jwtProvider is one proxy that signs people in with a token in a header:
+// the header, the issuer and audience the token must have, the key set that
+// signs it and the claim that holds the email. label names it in the audit
+// log.
+type jwtProvider struct {
+	label, header, issuer, audience, jwksURL, emailClaim string
 }
 
-func (a *Auth) jwtVerifierFor(s signIn) *tokenVerifier {
+// complete reports whether p can check a token. Without an issuer and an
+// audience a token meant for another app would pass.
+func (p jwtProvider) complete() bool {
+	return p.issuer != "" && p.audience != "" && p.jwksURL != ""
+}
+
+// maxJWTVerifiers bounds jwtVerifier.v. There are at most 10 providers, so
+// more entries than this are keys of providers that were changed or removed.
+// The map then starts again: that costs one fetch of each key set in use, and
+// it needs no copy of the provider list here.
+const maxJWTVerifiers = 20
+
+// jwtVerifier keeps one verifier for each provider, by its issuer, audience
+// and key set's URL (each caches its keys inside). The map starts again when
+// the client changes.
+type jwtVerifier struct {
+	mu sync.Mutex
+	hc *http.Client
+	v  map[string]*tokenVerifier
+}
+
+func (a *Auth) jwtVerifierFor(p jwtProvider) *tokenVerifier {
 	hc := a.idpClient()
-	key := s.issuer + "\x00" + s.audience + "\x00" + s.jwksURL
+	key := p.issuer + "\x00" + p.audience + "\x00" + p.jwksURL
 	a.jwt.mu.Lock()
 	defer a.jwt.mu.Unlock()
-	if a.jwt.v == nil || a.jwt.key != key || a.jwt.hc != hc {
-		a.jwt.key, a.jwt.hc = key, hc
-		a.jwt.v = newTokenVerifier(hc, s.issuer, s.audience, s.jwksURL, a.now)
+	if a.jwt.hc != hc {
+		a.jwt.hc, a.jwt.v = hc, nil
 	}
-	return a.jwt.v
+	if v, ok := a.jwt.v[key]; ok {
+		return v
+	}
+	if a.jwt.v == nil || len(a.jwt.v) >= maxJWTVerifiers {
+		a.jwt.v = map[string]*tokenVerifier{}
+	}
+	v := newTokenVerifier(hc, p.issuer, p.audience, p.jwksURL, a.now)
+	a.jwt.v[key] = v
+	return v
 }
 
 // headerToken is the token in a header value: "Bearer <token>" (the word in
@@ -99,36 +127,35 @@ func headerToken(v string) string {
 	return v
 }
 
-// rawHeader finds the token in the request without checking it. found is
-// true, with the token in raw, when there is one to check; otherwise st says
-// why not: headerNone (no header, or the mode is not jwt), headerInvalid (the
-// header is there twice, so the browser could have sent one of them) or
-// headerNoSettings (the settings could not be read).
-func (a *Auth) rawHeader(r *http.Request) (s signIn, raw string, found bool, st headerStatus) {
+// jwtSettings reads the sign-in settings for the header check. on is true when
+// the mode is jwt and there is a provider; otherwise st says why not:
+// headerNone (the header means nothing) or headerNoSettings (the settings could
+// not be read).
+func (a *Auth) jwtSettings(r *http.Request) (s signIn, on bool, st headerStatus) {
 	if a.settings == nil {
-		return signIn{}, "", false, headerNone
+		return signIn{}, false, headerNone
 	}
 	s, err := a.settings(r.Context())
 	if err != nil {
 		a.log.Error("dashboard JWT sign-in: reading the settings failed", "error", err.Error())
-		return signIn{}, "", false, headerNoSettings
+		return signIn{}, false, headerNoSettings
 	}
-	if s.mode != config.SignInJWT || s.header == "" {
-		return s, "", false, headerNone
+	return s, s.mode == config.SignInJWT && len(s.providers) > 0, headerNone
+}
+
+// tokenSent reports whether the mode is jwt and a provider's header holds one
+// token to check. It checks nothing else.
+func (a *Auth) tokenSent(r *http.Request) bool {
+	s, on, _ := a.jwtSettings(r)
+	if !on {
+		return false
 	}
-	values := r.Header.Values(s.header)
-	if len(values) == 0 {
-		return s, "", false, headerNone
+	for _, p := range s.providers {
+		if values := r.Header.Values(p.header); p.header != "" && len(values) == 1 && headerToken(values[0]) != "" {
+			return true
+		}
 	}
-	if len(values) > 1 {
-		a.log.Warn("dashboard JWT sign-in: the header came more than once; refused")
-		return s, "", false, headerInvalid
-	}
-	raw = headerToken(values[0])
-	if raw == "" {
-		return s, "", false, headerNone
-	}
-	return s, raw, true, headerNone
+	return false
 }
 
 // claimsFit reads the payload of raw WITHOUT checking its signature and
@@ -170,34 +197,30 @@ func claimsFit(raw, issuer, audience string, now time.Time) bool {
 	return false
 }
 
-// checkToken verifies raw for settings s and reads the email out of it. It
+// checkToken verifies raw for provider p and reads the email out of it. It
 // returns the email (normalised), the token's claims and headerValid, or
 // headerInvalid or headerUnavailable. Why a token is refused is logged without
 // the token.
-func (a *Auth) checkToken(r *http.Request, s signIn, raw string) (string, map[string]any, headerStatus) {
-	if s.issuer == "" || s.audience == "" || s.jwksURL == "" {
+func (a *Auth) checkToken(r *http.Request, p jwtProvider, raw string) (string, map[string]any, headerStatus) {
+	if !p.complete() {
 		// Without an issuer and an audience a token meant for another app
 		// would pass: refuse every token until they are set.
-		a.log.Warn("dashboard JWT sign-in: the issuer, the audience and the JWKS URL must all be set; every token is refused")
-		return "", nil, headerInvalid
-	}
-	if !claimsFit(raw, s.issuer, s.audience, a.now()) {
-		a.log.Debug("dashboard JWT sign-in: the token is for another issuer or audience, or has expired")
+		a.log.Warn("dashboard JWT sign-in: the issuer, the audience and the JWKS URL must all be set; every token is refused", "header", p.header)
 		return "", nil, headerInvalid
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), idpTimeout)
 	defer cancel()
-	claims, err := a.jwtVerifierFor(s).Verify(ctx, raw)
+	claims, err := a.jwtVerifierFor(p).Verify(ctx, raw)
 	if err != nil {
 		if errors.Is(err, errKeysUnavailable) {
-			a.log.Warn("dashboard JWT sign-in: the signing keys could not be fetched", "jwks", s.jwksURL)
+			a.log.Warn("dashboard JWT sign-in: the signing keys could not be fetched", "jwks", p.jwksURL)
 			return "", nil, headerUnavailable
 		}
 		a.log.Debug("dashboard JWT sign-in: the token was refused", "error", safeText(err))
 		return "", nil, headerInvalid
 	}
 	// email_verified is checked when present; a proxy's token may not carry it.
-	email, err := emailFrom(claims.Claims, s.emailClaim, false)
+	email, err := emailFrom(claims.Claims, p.emailClaim, false)
 	if err != nil {
 		a.log.Debug("dashboard JWT sign-in: the token's email was refused", "error", err.Error())
 		return "", nil, headerInvalid
@@ -205,14 +228,72 @@ func (a *Auth) checkToken(r *http.Request, s signIn, raw string) (string, map[st
 	return email, claims.Claims, headerValid
 }
 
-// readHeader is fromHeader with the settings and the token's claims too.
-func (a *Auth) readHeader(r *http.Request) (s signIn, email string, claims map[string]any, st headerStatus) {
-	s, raw, found, st := a.rawHeader(r)
-	if !found {
-		return s, "", nil, st
+// readHeader goes through the providers in their order and returns the first
+// one whose header holds a token that passes, with the email and the token's
+// claims (headerValid). A provider whose header is absent or empty is skipped.
+// A header sent twice is invalid for that provider only: the browser could
+// have sent one of them. A token whose iss, audience or expiry do not fit the
+// provider is not its token (claimsFit): skipped, without a fetch of any key
+// set. A token that fits and then fails ends the search with headerInvalid:
+// issuers are unique, so no other provider could take it.
+//
+// With no token that passes, st is headerUnavailable when a provider that the
+// token fitted could not fetch its keys, else headerInvalid when any provider's
+// header was there, else headerNone. It is headerNone when the mode is not jwt
+// too, and headerNoSettings when the settings could not be read.
+func (a *Auth) readHeader(r *http.Request) (s signIn, p jwtProvider, email string, claims map[string]any, st headerStatus) {
+	s, on, st := a.jwtSettings(r)
+	if !on {
+		return s, jwtProvider{}, "", nil, st
 	}
-	email, claims, st = a.checkToken(r, s, raw)
-	return s, email, claims, st
+	now := a.now()
+	sent, unavailable, loggedTwice := false, false, false
+	for _, p := range s.providers {
+		if p.header == "" {
+			continue
+		}
+		values := r.Header.Values(p.header)
+		if len(values) == 0 {
+			continue
+		}
+		if len(values) > 1 {
+			if !loggedTwice {
+				a.log.Warn("dashboard JWT sign-in: a header came more than once; refused for its provider", "header", p.header)
+				loggedTwice = true
+			}
+			sent = true
+			continue
+		}
+		raw := headerToken(values[0])
+		if raw == "" {
+			continue
+		}
+		sent = true
+		if !p.complete() {
+			a.log.Warn("dashboard JWT sign-in: the issuer, the audience and the JWKS URL must all be set; the provider is skipped", "header", p.header)
+			continue
+		}
+		if !claimsFit(raw, p.issuer, p.audience, now) {
+			continue
+		}
+		email, claims, st := a.checkToken(r, p, raw)
+		switch st {
+		case headerValid:
+			return s, p, email, claims, headerValid
+		case headerUnavailable:
+			unavailable = true
+		default:
+			return s, jwtProvider{}, "", nil, headerInvalid
+		}
+	}
+	switch {
+	case unavailable:
+		return s, jwtProvider{}, "", nil, headerUnavailable
+	case sent:
+		a.log.Debug("dashboard JWT sign-in: no provider took the token: another issuer or audience, or it has expired")
+		return s, jwtProvider{}, "", nil, headerInvalid
+	}
+	return s, jwtProvider{}, "", nil, headerNone
 }
 
 // fromHeader checks the proxy's header on r: the signature, issuer, audience
@@ -223,7 +304,7 @@ func (a *Auth) readHeader(r *http.Request) (s signIn, email string, claims map[s
 // headerUnavailable when the signing keys cannot be fetched and none is
 // cached. It never logs the header.
 func (a *Auth) fromHeader(r *http.Request) (email string, status headerStatus) {
-	_, email, _, status = a.readHeader(r)
+	_, _, email, _, status = a.readHeader(r)
 	return email, status
 }
 
@@ -289,7 +370,7 @@ func (a *Auth) startFromHeader(w http.ResponseWriter, r *http.Request) (store.Se
 	if crossSiteSubrequest(r) {
 		return store.Session{}, startNothing
 	}
-	s, email, claims, st := a.readHeader(r)
+	s, p, email, claims, st := a.readHeader(r)
 	switch st {
 	case headerUnavailable:
 		return store.Session{}, startUnavailable
@@ -297,7 +378,7 @@ func (a *Auth) startFromHeader(w http.ResponseWriter, r *http.Request) (store.Se
 	default:
 		return store.Session{}, startNothing
 	}
-	se, id, _, code := a.beginSession(r.Context(), r, s, email, claims, store.SignInJWT)
+	se, id, _, code := a.beginSession(r.Context(), r, s.via(p), email, claims, store.SignInJWT)
 	switch code {
 	case "":
 		a.setSessionCookie(w, id)
@@ -343,20 +424,26 @@ func (a *Auth) startOnAPI(w http.ResponseWriter, r *http.Request, staleCookie bo
 }
 
 // jwtSessionHolds reports, for a session that jwt started, whether the request
-// still proves it: the mode is still jwt, the issuer is the one that vouched
-// for the session, and the header carries a valid token for the session's
-// email. It returns false with headerUnavailable when it cannot tell (the
-// caller answers 503 and ends nothing); in every other false case the session
-// must end.
+// still proves it: the mode is still jwt and the first valid token (readHeader)
+// is for the session's email. The provider of that token need not be the one
+// that started the session: when it is another, the session's issuer becomes
+// its issuer (a failure to record that is logged, and the request goes on). It
+// returns false with headerUnavailable when it cannot tell (the caller answers
+// 503 and ends nothing); in every other false case the session must end.
 func (a *Auth) jwtSessionHolds(r *http.Request, se store.Session, accountEmail string) (bool, headerStatus) {
-	s, email, _, st := a.readHeader(r)
+	s, p, email, _, st := a.readHeader(r)
 	switch {
 	case st == headerUnavailable || st == headerNoSettings:
 		return false, headerUnavailable
-	case s.mode != config.SignInJWT || s.issuer != se.Issuer:
+	case s.mode != config.SignInJWT:
 		return false, st
 	case st != headerValid || accountEmail == "" || email != accountEmail:
 		return false, st
+	}
+	if p.issuer != se.Issuer {
+		if err := a.store.SetSessionIssuer(r.Context(), se.IDHash, p.issuer); err != nil {
+			a.log.Error("dashboard JWT sign-in: recording the session's new issuer failed", "error", err.Error())
+		}
 	}
 	return true, st
 }
@@ -381,7 +468,7 @@ func (a *Auth) pages(next http.Handler) http.Handler {
 // person and the request has no live session. It reports whether it did.
 func (a *Auth) startOnPage(w http.ResponseWriter, r *http.Request) bool {
 	// The cheap questions first: is jwt on, and is there a token at all?
-	if _, _, found, _ := a.rawHeader(r); !found {
+	if !a.tokenSent(r) {
 		return false
 	}
 	if hash, ok := sessionHash(r); ok {
