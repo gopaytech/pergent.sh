@@ -19,9 +19,20 @@ import {
   type SignInBody,
   type SignInMode,
 } from "../api";
+import JWTProvidersEditor, {
+  JWTProviderList,
+  TestResult,
+  emptyProvider,
+  shownEdit,
+  tidyProvider,
+  useSignInTest,
+  type ProviderEdit,
+  type ProviderRow,
+} from "../JWTProviders";
 import { useWrite } from "../layout/write";
 import { QuotaLine, parseQuota, quotaProblem, quotaText } from "../quota";
 import { CopyButton, ErrorBox, Loading, PageHeader, Pill, noFill, platformName, secretFill, secretText } from "../ui";
+import { useUnsavedGuard } from "../unsaved";
 
 // hint is the look of the line of help under a field.
 const hint = "text-muted-foreground text-sm";
@@ -607,16 +618,15 @@ function AddInstance({ platform, onClose }: { platform: Platform; onClose: () =>
 
 // SignInForm is what the Sign-in section edits. The lists are one entry per
 // line; the client secret is only what has been typed, never what is stored.
+// label and issuer are OIDC's; providers are JWT's, kept while another mode
+// is chosen.
 type SignInForm = {
   mode: SignInMode;
   label: string;
   issuer: string;
   clientID: string;
   clientSecret: string;
-  header: string;
-  audience: string;
-  jwksURL: string;
-  emailClaim: string;
+  providers: ProviderRow[];
   domains: string;
   emails: string;
 };
@@ -627,10 +637,7 @@ const formOf = (v: SignInAdminView): SignInForm => ({
   issuer: v.issuer,
   clientID: v.clientID,
   clientSecret: "",
-  header: v.header,
-  audience: v.audience,
-  jwksURL: v.jwksURL,
-  emailClaim: v.emailClaim,
+  providers: v.providers.map((p, id) => ({ id, p })),
   domains: v.allowedDomains.join("\n"),
   emails: v.allowedEmails.join("\n"),
 });
@@ -651,12 +658,9 @@ function bodyOf(f: SignInForm): SignInBody {
   return {
     mode: f.mode,
     label: oidc ? f.label.trim() : "",
-    issuer: oidc || jwt ? f.issuer.trim() : "",
+    issuer: oidc ? f.issuer.trim() : "",
     clientID: oidc ? f.clientID.trim() : "",
-    header: jwt ? f.header.trim() : "",
-    audience: jwt ? f.audience.trim() : "",
-    jwksURL: jwt ? f.jwksURL.trim() : "",
-    emailClaim: jwt ? f.emailClaim.trim() : "",
+    providers: jwt ? f.providers.map((r) => tidyProvider(r.p)) : [],
     allowedDomains: lines(f.domains),
     allowedEmails: lines(f.emails),
     ...(oidc && f.clientSecret !== "" ? { clientSecret: f.clientSecret } : {}),
@@ -704,6 +708,10 @@ function SignInSection() {
   );
 }
 
+// whoHeading is the heading over the allowed lists in jwt mode: they hold for
+// every provider.
+const whoHeading = <h3 className="text-sm font-semibold">Who may sign in (all providers)</h3>;
+
 // SignInFacts shows sign-in set in the config file.
 function SignInFacts({ v }: { v: SignInAdminView }) {
   const test = useSignInTest({});
@@ -724,46 +732,23 @@ function SignInFacts({ v }: { v: SignInAdminView }) {
       )}
       {v.mode === "jwt" && (
         <>
-          <div>Header: {v.header}</div>
-          <div>Issuer: {v.issuer}</div>
-          <div>Audience: {v.audience}</div>
-          <div>JWKS URL: {v.jwksURL}</div>
-          <div>Email claim: {v.emailClaim}</div>
+          <JWTProviderList providers={v.providers} />
+          {whoHeading}
         </>
       )}
       <div>Allowed domains: {list(v.allowedDomains)}</div>
       <div>Allowed emails: {list(v.allowedEmails)}</div>
       <div className={hint}>Sign-in is managed by the config file; change it there.</div>
-      {(v.mode === "oidc" || v.mode === "jwt") && (
+      {v.mode === "oidc" && (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" size="sm" disabled={test.isPending} onClick={() => test.mutate()}>
             Test
           </Button>
-          <span className={hint}>Reads {v.mode === "jwt" ? v.jwksURL : v.issuer}, the address set in the config file.</span>
+          <span className={hint}>Reads {v.issuer}, the address set in the config file.</span>
         </div>
       )}
       <TestResult test={test} />
     </div>
-  );
-}
-
-// useSignInTest is the test button: the body names what to test, {} the saved
-// settings. The answer is only whether it worked.
-function useSignInTest(body: { mode?: string; issuer?: string; jwksURL?: string }) {
-  const write = useWrite();
-  return useMutation({ mutationFn: () => write<{ ok: boolean }>("POST", "/api/admin/sign-in/test", body) });
-}
-
-function TestResult({ test }: { test: ReturnType<typeof useSignInTest> }) {
-  return (
-    <>
-      {test.isError && <ErrorBox error={test.error} />}
-      {test.isSuccess && (
-        <div role="status" className={test.data.ok ? "text-ok text-sm" : "text-bad text-sm"}>
-          {test.data.ok ? "It worked." : "It did not work."}
-        </div>
-      )}
-    </>
   );
 }
 
@@ -779,7 +764,10 @@ function SignInEditor({ current, setSaved }: { current: SignInAdminView; setSave
   const client = useQueryClient();
   const write = useWrite();
   const [f, setF] = useState<SignInForm>(() => formOf(current));
-  const set = (k: keyof SignInForm, v: string) => setF((old) => ({ ...old, [k]: v }));
+  // edit is the JWT provider open in its row, null for none.
+  const [edit, setEdit] = useState<ProviderEdit | null>(null);
+  const set = (k: "mode" | "label" | "issuer" | "clientID" | "clientSecret" | "domains" | "emails", v: string) =>
+    setF((old) => ({ ...old, [k]: v }));
   const oidc = f.mode === "oidc";
   const jwt = f.mode === "jwt";
   // A new issuer never gets the stored secret: it has to be typed again.
@@ -797,16 +785,28 @@ function SignInEditor({ current, setSaved }: { current: SignInAdminView; setSave
       setSaved(true);
     },
   });
-  const test = useSignInTest({ mode: f.mode, issuer: f.issuer.trim(), jwksURL: jwt ? f.jwksURL.trim() : "" });
-  // What the test reads: the typed address, or when it is blank the saved one.
-  const typedTarget = (jwt ? f.jwksURL : f.issuer).trim();
-  const savedTarget = jwt ? current.jwksURL : current.issuer;
+  const test = useSignInTest({ mode: f.mode, issuer: f.issuer.trim(), jwksURL: "" });
+  // What the OIDC test reads: the typed issuer, or when it is blank the saved one.
+  const typedTarget = f.issuer.trim();
+  const savedTarget = current.issuer;
+  // A provider still open in its row is not in the list yet: Done or Cancel
+  // first.
+  const open = jwt ? shownEdit(f.providers, edit) : null;
+  const body = bodyOf(f);
+  // Leaving asks while the form differs from what is saved, an open provider
+  // with changes included.
+  const editChanged =
+    jwt && edit !== null && JSON.stringify(edit.p) !== JSON.stringify(f.providers.find((r) => r.id === edit.at)?.p ?? emptyProvider);
+  useUnsavedGuard(JSON.stringify(body) !== JSON.stringify(bodyOf(formOf(current))) || editChanged);
   // A new mode or issuer ends every SSO session: say so once more, as a
   // question, before it happens.
-  const body = bodyOf(f);
   const endsSessions = current.mode !== "" && (body.mode !== current.mode || body.issuer !== current.issuer);
+  // In jwt mode on both sides, only the sessions of a removed issuer end.
+  const endsSomeSessions =
+    !endsSessions && jwt && current.providers.some((old) => !body.providers.some((p) => p.issuer === old.issuer));
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (open !== null) return;
     if (endsSessions) {
       const question =
         body.mode === ""
@@ -816,7 +816,7 @@ function SignInEditor({ current, setSaved }: { current: SignInAdminView; setSave
     }
     save.mutate(body);
   };
-  const field = (k: keyof SignInForm, label: string, help?: string) => (
+  const field = (k: "label" | "issuer" | "clientID", label: string, help?: string) => (
     <div className="grid gap-2">
       <Label htmlFor={`signin-${k}`}>{label}</Label>
       <Input
@@ -876,15 +876,13 @@ function SignInEditor({ current, setSaved }: { current: SignInAdminView; setSave
       )}
       {jwt && (
         <>
-          {field("header", "Header", "The request header that carries the token, such as X-Auth-Token.")}
-          {field(
-            "issuer",
-            "Issuer",
-            "The token's iss, exactly. It need not be an address: behind Teleport it is the cluster name.",
-          )}
-          {field("audience", "Audience", "A token meant for another app is refused.")}
-          {field("jwksURL", "JWKS URL", "An https address.")}
-          {field("emailClaim", "Email claim", "email when empty.")}
+          <JWTProvidersEditor
+            rows={f.providers}
+            onRows={(providers) => setF((old) => ({ ...old, providers }))}
+            edit={edit}
+            onEdit={setEdit}
+          />
+          {whoHeading}
         </>
       )}
       {(oidc || jwt) && (
@@ -920,10 +918,14 @@ function SignInEditor({ current, setSaved }: { current: SignInAdminView; setSave
       {endsSessions && (
         <div className="text-warn text-sm">Saving this mode or issuer ends every SSO session, yours too if you signed in that way.</div>
       )}
+      {endsSomeSessions && (
+        <div className="text-warn text-sm">Saving ends the sessions that came through a removed provider or an old issuer.</div>
+      )}
       {save.isError && <ErrorBox error={save.error} />}
-      <TestResult test={test} />
+      {oidc && <TestResult test={test} />}
+      {open !== null && <div className={hint}>Click Done or Cancel on the open provider before you save.</div>}
       <div className="flex justify-end gap-2">
-        {(oidc || jwt) && (
+        {oidc && (
           <Button
             type="button"
             variant="outline"
@@ -933,17 +935,17 @@ function SignInEditor({ current, setSaved }: { current: SignInAdminView; setSave
             Test
           </Button>
         )}
-        <Button type="submit" disabled={save.isPending}>
+        <Button type="submit" disabled={save.isPending || open !== null}>
           Save
         </Button>
       </div>
-      {(oidc || jwt) && (
+      {oidc && (
         <div className={hint}>
           {typedTarget !== ""
             ? `Test reads ${typedTarget}.`
             : savedTarget !== ""
               ? `The address above is empty, so Test reads the saved one: ${savedTarget}.`
-              : `Enter ${jwt ? "the JWKS URL" : "the issuer"} to test it.`}
+              : "Enter the issuer to test it."}
         </div>
       )}
     </form>

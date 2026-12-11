@@ -1777,9 +1777,21 @@ export type RepoTeamsView = { teams: RepoTeamView[] };
 // OIDC, or a JWT header a proxy adds.
 export type SignInMode = "" | "oidc" | "jwt";
 
+// JWTProviderView is one JWT provider of sign-in, in SignInAdminView and in
+// the PUT body.
+export type JWTProviderView = {
+  label: string;
+  header: string;
+  issuer: string;
+  audience: string;
+  jwksURL: string;
+  emailClaim: string;
+};
+
 // SignInAdminView is GET /api/admin/sign-in (and the answer of its PUT). The
 // client secret is never sent, only whether one is set. source is "config"
-// when the config file sets it: then editable is false.
+// when the config file sets it: then editable is false. label and issuer are
+// OIDC's; providers is filled in jwt mode only, in order, and empty otherwise.
 export type SignInAdminView = {
   source: "config" | "dashboard";
   editable: boolean;
@@ -1788,10 +1800,7 @@ export type SignInAdminView = {
   issuer: string;
   clientID: string;
   clientSecret: SecretView;
-  header: string;
-  audience: string;
-  jwksURL: string;
-  emailClaim: string;
+  providers: JWTProviderView[];
   allowedDomains: string[];
   allowedEmails: string[];
   callbackURL: string;
