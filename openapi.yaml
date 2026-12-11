@@ -8433,7 +8433,7 @@ components:
           description: Whether a secret is set. `updatedAt` is always null.
         providers:
           type: array
-          description: The JWT providers in order. Empty outside jwt mode.
+          description: The stored JWT providers in order. They are used only in jwt mode; the list stays after a switch to oidc.
           items: {$ref: '#/components/schemas/JWTProviderView'}
         allowedDomains:
           type: array

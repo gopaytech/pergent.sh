@@ -25,6 +25,28 @@ func TestMigration0061CopiesJWTRow(t *testing.T) {
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM sign_in_jwt_providers`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("provider rows = %d, %v; want 1", n, err)
 	}
+	var same bool
+	if err := s.pool.QueryRow(ctx, `SELECT providers_saved_at = updated_at FROM sign_in_settings WHERE id = 1`).Scan(&same); err != nil || !same {
+		t.Fatalf("providers_saved_at = updated_at is %v, %v; want true", same, err)
+	}
+}
+
+// A JWT row with no label and no email claim gets the defaults.
+func TestMigration0061DefaultsLabelAndClaim(t *testing.T) {
+	t.Parallel()
+	s := newStoreAt(t, 60)
+	if _, err := s.pool.Exec(ctx, `INSERT INTO sign_in_settings (id, mode, label, issuer, header, audience, jwks_url, email_claim, updated_at)
+		VALUES (1, 'jwt', '', 'https://a.example.com', 'X-A', 'aud', 'https://a.example.com/jwks', '', now())`); err != nil {
+		t.Fatal(err)
+	}
+	applyUpTo(t, s, 61)
+	var label, claim string
+	if err := s.pool.QueryRow(ctx, `SELECT label, email_claim FROM sign_in_jwt_providers`).Scan(&label, &claim); err != nil {
+		t.Fatal(err)
+	}
+	if label != "JWT 1" || claim != "email" {
+		t.Fatalf("label = %q, email_claim = %q; want \"JWT 1\" and \"email\"", label, claim)
+	}
 }
 
 // An OIDC row with a leftover JWT header gives no provider.

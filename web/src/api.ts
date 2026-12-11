@@ -1791,7 +1791,7 @@ export type JWTProviderView = {
 // SignInAdminView is GET /api/admin/sign-in (and the answer of its PUT). The
 // client secret is never sent, only whether one is set. source is "config"
 // when the config file sets it: then editable is false. label and issuer are
-// OIDC's; providers is filled in jwt mode only, in order, and empty otherwise.
+// OIDC's; providers is the stored list in order, used only in jwt mode.
 export type SignInAdminView = {
   source: "config" | "dashboard";
   editable: boolean;

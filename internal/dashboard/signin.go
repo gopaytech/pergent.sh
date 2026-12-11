@@ -66,14 +66,6 @@ func (s signIn) issuers() []string {
 	return out
 }
 
-// firstProvider is provider 1, or none.
-func (s signIn) firstProvider() jwtProvider {
-	if len(s.providers) == 0 {
-		return jwtProvider{}
-	}
-	return s.providers[0]
-}
-
 // oidcReady reports whether OIDC sign-in can start: the mode, an issuer, a
 // client ID and a secret.
 func (s signIn) oidcReady() bool {
@@ -207,11 +199,11 @@ func (d *Dashboard) readSignIn(ctx context.Context) (signIn, error) {
 	ds, es := normalizedLists(row.AllowedDomains, row.AllowedEmails)
 	s := signIn{mode: row.Mode, label: row.Label, issuer: row.Issuer, clientID: row.ClientID,
 		domains: ds, emails: es}
-	if row.Mode == config.SignInJWT {
-		for _, p := range row.JWTProviders {
-			s.providers = append(s.providers, jwtProvider{label: p.Label, header: p.Header, issuer: p.Issuer,
-				audience: p.Audience, jwksURL: p.JWKSURL, emailClaim: p.EmailClaim})
-		}
+	// The stored list is read in every mode, so the form shows it after an
+	// OIDC save. Only jwt mode uses it: every sign-in path checks the mode.
+	for _, p := range row.JWTProviders {
+		s.providers = append(s.providers, jwtProvider{label: p.Label, header: p.Header, issuer: p.Issuer,
+			audience: p.Audience, jwksURL: p.JWKSURL, emailClaim: p.EmailClaim})
 	}
 	if len(row.ClientSecretSealed) > 0 {
 		plain, err := d.Auth.box.Open(row.ClientSecretSealed)
@@ -458,15 +450,18 @@ func (d *Dashboard) putSignIn(w http.ResponseWriter, r *http.Request) {
 // is read by every admin and a secret is never in it.
 func changedSignIn(prev, now store.SignInSettings, secretTouched bool) []string {
 	var out []string
+	// In jwt mode on both sides, provider 1 is mirrored into label, issuer and
+	// the secret: "providers" already says it.
+	bothJWT := prev.Mode == config.SignInJWT && now.Mode == config.SignInJWT
 	for _, f := range []struct {
 		name string
 		same bool
 	}{
-		{"mode", prev.Mode == now.Mode}, {"label", prev.Label == now.Label}, {"issuer", prev.Issuer == now.Issuer},
+		{"mode", prev.Mode == now.Mode}, {"label", bothJWT || prev.Label == now.Label}, {"issuer", bothJWT || prev.Issuer == now.Issuer},
 		{"client_id", prev.ClientID == now.ClientID}, {"providers", now.Mode != config.SignInJWT || slices.Equal(prev.JWTProviders, now.JWTProviders)},
 		{"allowed_domains", slices.Equal(prev.AllowedDomains, now.AllowedDomains)},
 		{"allowed_emails", slices.Equal(prev.AllowedEmails, now.AllowedEmails)},
-		{"client_secret", !secretTouched},
+		{"client_secret", bothJWT || !secretTouched},
 	} {
 		if !f.same {
 			out = append(out, f.name)

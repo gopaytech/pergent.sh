@@ -1637,7 +1637,7 @@ type SignInAdminView struct {
 }
 
 // JWTProviderView is one JWT provider in SignInAdminView, and one entry of
-// the PUT body's "providers". Providers is empty outside jwt mode, and in jwt
+// the PUT body's "providers". Providers is the stored list, used only in jwt mode, and in jwt
 // mode Label and Issuer of the view itself are empty: provider 1 holds them.
 type JWTProviderView struct {
 	Label      string `json:"label"`

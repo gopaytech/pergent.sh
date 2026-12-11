@@ -91,7 +91,7 @@ func (s *Store) SignInSettings(ctx context.Context) (SignInSettings, error) {
 		}
 		return r, list.Err()
 	}
-	if r.Header != "" {
+	if r.Mode == SignInModeJWT && r.Header != "" {
 		p := JWTProvider{Label: r.Label, Header: r.Header, Issuer: r.Issuer, Audience: r.Audience,
 			JWKSURL: r.JWKSURL, EmailClaim: r.EmailClaim}
 		if p.Label == "" {

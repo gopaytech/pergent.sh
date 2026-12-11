@@ -1366,6 +1366,34 @@ func TestSignInSettingsRoundTripThroughTheAPI(t *testing.T) {
 	}
 }
 
+// The stored provider list stays after an OIDC save: GET shows it again, so
+// switching back to jwt shows it, but it signs nobody in while the mode is oidc.
+func TestGetSignInKeepsProvidersAfterOIDC(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.operator()
+	f1, f2 := newFakeIssuer(t), newFakeIssuer(t)
+	f1.now, f2.now = e.clock.now, e.clock.now
+	e.d.idp = idpClient(trustingClient(f1, f2))
+	rec := e.putSignIn(c, jwtBody(jwtEntry(f1.url(), f1.url()+"/jwks", "X-Gateway-Jwt"), jwtEntry(f2.url(), f2.url()+"/jwks", "X-Other-Jwt")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT jwt = %d %s", rec.Code, rec.Body)
+	}
+	rec = e.putSignIn(c, oidcBody(f1, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT oidc = %d %s", rec.Code, rec.Body)
+	}
+	v := getJSON[SignInAdminView](e, c, "/api/admin/sign-in")
+	if v.Mode != "oidc" || len(v.Providers) != 2 || v.Providers[0].Issuer != f1.url() || v.Providers[1].Issuer != f2.url() {
+		t.Fatalf("view after oidc = mode %q, providers %+v; want oidc and both providers", v.Mode, v.Providers)
+	}
+	rec = e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Gateway-Jwt": "Bearer " + e.jwtToken(f1, "alice@example.com")})
+	if rec.Code != http.StatusUnauthorized || cookie(rec, SessionCookieName) != nil || e.sessionCount() != 1 {
+		t.Errorf("provider 1's token in oidc mode = %d, cookie %v, sessions %d; want 401, no cookie and only the admin session",
+			rec.Code, cookie(rec, SessionCookieName), e.sessionCount())
+	}
+}
+
 func TestSignInSettingsAreHttpsOnly(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
