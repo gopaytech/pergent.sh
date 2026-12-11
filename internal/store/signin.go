@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The sign-in modes. An empty Mode is neither: only local admins sign in.
@@ -149,6 +152,20 @@ func (s *Store) ChangeSignInSettings(ctx context.Context, in SignInSettings, end
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	// A stale table (an older release saved after this one) is not in force.
+	// A save that is not jwt mode does not replace it, so it must clear it:
+	// the new stamp would bring it back.
+	var stale bool
+	err = tx.QueryRow(ctx, `SELECT providers_saved_at IS DISTINCT FROM updated_at
+		FROM sign_in_settings WHERE id = 1`).Scan(&stale)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if stale && in.Mode != SignInModeJWT {
+		if _, err := tx.Exec(ctx, `DELETE FROM sign_in_jwt_providers`); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO sign_in_settings (id, mode, label, issuer, client_id, client_secret_sealed,
 			header, audience, jwks_url, email_claim, allowed_domains, allowed_emails, updated_at, providers_saved_at)
 		VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $13, $13)

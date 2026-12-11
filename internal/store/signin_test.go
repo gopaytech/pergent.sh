@@ -590,3 +590,33 @@ func TestDeleteStaleSSOSessionsIssuers(t *testing.T) {
 		t.Error("the session of issuer b is still there")
 	}
 }
+
+// A save that is not jwt mode must not bring a stale table back into force.
+func TestSignInJWTProvidersStaleTableClearedOnOIDCSave(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	if err := s.PutSignInSettings(ctx, SignInSettings{Mode: SignInModeJWT, JWTProviders: jwtProviders(), UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	// An older release saves by the old columns and moves updated_at.
+	if _, err := s.pool.Exec(ctx, `UPDATE sign_in_settings SET updated_at = updated_at + interval '1 second',
+		mode = 'oidc', issuer = 'https://accounts.example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	oidc := SignInSettings{Mode: SignInModeOIDC, Label: "Example", Issuer: "https://accounts.example.com",
+		ClientID: "id", ClientSecretSealed: []byte("s"), UpdatedAt: t0.Add(time.Minute)}
+	if err := s.PutSignInSettings(ctx, oidc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SignInSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.JWTProviders) != 0 {
+		t.Fatalf("providers = %+v; want none", got.JWTProviders)
+	}
+	var same bool
+	if err := s.pool.QueryRow(ctx, `SELECT providers_saved_at = updated_at FROM sign_in_settings WHERE id = 1`).Scan(&same); err != nil || !same {
+		t.Fatalf("stamp equals updated_at = %v, %v; want true", same, err)
+	}
+}
