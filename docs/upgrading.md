@@ -1,7 +1,8 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.35.0
 
+- **The default Job images do not change:** `jobs.image` is still `ghcr.io/gopaytech/pergent:v0.15.0` and `jobs.security_image` is still `ghcr.io/gopaytech/pergent-security:v0.15.0`.
 - **JWT sign-in takes several providers.** Migration `0061` adds the table `sign_in_jwt_providers` and copies a saved JWT provider into position 1. The old columns stay for rollback. With one provider there is nothing to change: the single-provider fields in the config file still work. To add a second, move to `dashboard.sign_in.providers` (the fields are the same, and `label` is new) or press **Add provider** on **Integrations**. Each issuer is used once, and the allowlist stays at `sign_in`. See [Sign-in](concepts/dashboard.md#several-providers).
 - **New config key `dashboard.sign_in.providers`.** It breaks a rollback: the previous release refuses unknown keys, so go back to the single-provider fields before you roll back.
 - **Rolling back keeps provider 1 and loses providers 2 and up, unless nobody saves.** The previous release reads only the old columns, and this release keeps provider 1 there on every save. If nobody saves sign-in on the previous release, the full list is back after you upgrade again. A save there wins: this release then uses that one provider, and providers 2 and up must be added again.
