@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1300,6 +1301,16 @@ func oidcBody(f *fakeIssuer, edit func(m map[string]any)) map[string]any {
 	return m
 }
 
+// jwtEntry is one entry of the PUT body's providers.
+func jwtEntry(issuer, jwksURL, header string) map[string]any {
+	return map[string]any{"issuer": issuer, "audience": "pergent", "jwksURL": jwksURL, "header": header}
+}
+
+// jwtBody is a PUT body for jwt mode with these providers.
+func jwtBody(providers ...map[string]any) map[string]any {
+	return map[string]any{"mode": "jwt", "providers": providers, "allowedDomains": []string{"example.com"}}
+}
+
 func TestSignInSettingsRoundTripThroughTheAPI(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
@@ -1327,11 +1338,14 @@ func TestSignInSettingsRoundTripThroughTheAPI(t *testing.T) {
 	// JWT's fields are stored too; the email claim defaults. A JWT issuer is
 	// only compared with iss, so a plain name such as a Teleport cluster's is
 	// taken, and the new issuer needs no secret.
-	rec = e.putSignIn(c, map[string]any{"mode": "jwt", "issuer": "main", "audience": "pergent",
-		"jwksURL": "https://proxy.example.com/keys", "header": "X-Auth-Token"})
+	rec = e.putSignIn(c, jwtBody(jwtEntry("main", "https://proxy.example.com/keys", "X-Auth-Token")))
 	v = decode[SignInAdminView](t, rec, "PUT jwt", http.StatusOK)
-	if v.Mode != "jwt" || v.Issuer != "main" || v.EmailClaim != "email" || v.Audience != "pergent" || v.JWKSURL != "https://proxy.example.com/keys" || v.Header != "X-Auth-Token" {
-		t.Errorf("jwt view = %+v", v)
+	if v.Mode != "jwt" || v.Label != "" || v.Issuer != "" || len(v.Providers) != 1 {
+		t.Fatalf("jwt view = %+v", v)
+	}
+	if p := v.Providers[0]; p != (JWTProviderView{Label: "JWT 1", Header: "X-Auth-Token", Issuer: "main", Audience: "pergent",
+		JWKSURL: "https://proxy.example.com/keys", EmailClaim: "email"}) {
+		t.Errorf("provider 1 = %+v", p)
 	}
 	var jwtInst struct {
 		SSO *ssoView `json:"sso"`
@@ -1378,7 +1392,9 @@ func TestSignInSettingsAreHttpsOnly(t *testing.T) {
 			t.Errorf("%s: PUT = %d %s; want 400", name, rec.Code, rec.Body)
 		}
 	}
-	rec := e.putSignIn(c, map[string]any{"mode": "jwt", "issuer": "https://p.example.com", "jwksURL": "https://p.example.com/k", "header": "X-A"})
+	noAudience := jwtEntry("https://p.example.com", "https://p.example.com/k", "X-A")
+	delete(noAudience, "audience")
+	rec := e.putSignIn(c, jwtBody(noAudience))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(errorOf(t, rec), "audience") {
 		t.Errorf("jwt without an audience: %d %s; want 400 naming it", rec.Code, rec.Body)
 	}
@@ -1478,7 +1494,7 @@ func TestIssuerChangeNeedsSecretAgain(t *testing.T) {
 
 	// The detour: another issuer in jwt mode drops the stored secret, so
 	// coming back to OIDC on that issuer still needs a secret.
-	rec = e.putSignIn(c, map[string]any{"mode": "jwt", "issuer": g.url(), "audience": "a", "jwksURL": g.url() + "/jwks", "header": "X-A"})
+	rec = e.putSignIn(c, jwtBody(jwtEntry(g.url(), g.url()+"/jwks", "X-A")))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("jwt PUT = %d %s", rec.Code, rec.Body)
 	}
@@ -1530,7 +1546,7 @@ func TestIssuerChangeEndsSSOSessions(t *testing.T) {
 	}
 
 	b := sso()
-	if rec := e.putSignIn(c, map[string]any{"mode": "jwt", "issuer": g.url(), "audience": "a", "jwksURL": g.url() + "/jwks", "header": "X-A"}); rec.Code != http.StatusOK {
+	if rec := e.putSignIn(c, jwtBody(jwtEntry(g.url(), g.url()+"/jwks", "X-A"))); rec.Code != http.StatusOK {
 		t.Fatalf("PUT jwt = %d %s", rec.Code, rec.Body)
 	}
 	alive("after a new mode", b, false)
@@ -1776,5 +1792,181 @@ func TestMayInvite(t *testing.T) {
 				t.Fatalf("mayInvite(%q) = %v; want %v", tt.email, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestPutSignInProviders(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.operator()
+	second := jwtEntry("https://gateway.example.com", "https://gateway.example.com/keys", "X-Gateway-Jwt")
+	second["label"], second["emailClaim"] = "Gateway", "upn"
+	rec := e.putSignIn(c, jwtBody(jwtEntry("main", "https://proxy.example.com/keys", "Proxy-Jwt"), second))
+	v := decode[SignInAdminView](t, rec, "PUT 2 providers", http.StatusOK)
+	want := []JWTProviderView{
+		{Label: "JWT 1", Header: "Proxy-Jwt", Issuer: "main", Audience: "pergent", JWKSURL: "https://proxy.example.com/keys", EmailClaim: "email"},
+		{Label: "Gateway", Header: "X-Gateway-Jwt", Issuer: "https://gateway.example.com", Audience: "pergent", JWKSURL: "https://gateway.example.com/keys", EmailClaim: "upn"},
+	}
+	if !slices.Equal(v.Providers, want) {
+		t.Errorf("PUT view providers = %+v; want %+v", v.Providers, want)
+	}
+	got := getJSON[SignInAdminView](e, c, "/api/admin/sign-in")
+	if !slices.Equal(got.Providers, want) || got.Label != "" || got.Issuer != "" {
+		t.Errorf("GET view = %+v; want both providers and no top-level label or issuer", got)
+	}
+	// The top-level label and issuer are ignored in jwt mode.
+	body := jwtBody(jwtEntry("main", "https://proxy.example.com/keys", "Proxy-Jwt"))
+	body["label"], body["issuer"] = "Ignored", "also-ignored"
+	if rec := e.putSignIn(c, body); rec.Code != http.StatusOK {
+		t.Fatalf("PUT with a top-level label = %d %s", rec.Code, rec.Body)
+	}
+	row, err := e.st.SignInSettings(ctx)
+	if err != nil || row.Label != "JWT 1" || row.Issuer != "main" {
+		t.Errorf("stored label and issuer = %q, %q (%v); want provider 1's", row.Label, row.Issuer, err)
+	}
+	// Saving the same settings again changes nothing: label is not reported.
+	if rec := e.putSignIn(c, body); rec.Code != http.StatusOK {
+		t.Fatalf("PUT again = %d %s", rec.Code, rec.Body)
+	}
+	last := e.auditOf("sign_in_updated")
+	if len(last) == 0 || !strings.Contains(last[0].Detail, "nothing") {
+		t.Errorf("audit of an unchanged save = %+v; want nothing", last)
+	}
+}
+
+func TestPutSignInOldFlatBody(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.operator()
+	for _, field := range []string{"header", "audience", "jwksURL", "emailClaim"} {
+		body := jwtBody(jwtEntry("main", "https://proxy.example.com/keys", "X-A"))
+		body[field] = "x"
+		rec := e.putSignIn(c, body)
+		if rec.Code != http.StatusBadRequest || errorOf(t, rec) != msgBadSignIn {
+			t.Errorf("flat %s: %d %s; want 400 msgBadSignIn", field, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestPutSignInProviderProblems(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.operator()
+	var many []map[string]any
+	for i := range 11 {
+		many = append(many, jwtEntry(fmt.Sprintf("iss-%d", i), "https://p.example.com/keys", "X-A"))
+	}
+	rec := e.putSignIn(c, jwtBody(many...))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(errorOf(t, rec), "providers takes 1 to 10 entries") {
+		t.Errorf("11 providers: %d %s", rec.Code, rec.Body)
+	}
+	rec = e.putSignIn(c, jwtBody())
+	if rec.Code != http.StatusBadRequest || !strings.Contains(errorOf(t, rec), "providers takes 1 to 10 entries") {
+		t.Errorf("no providers: %d %s", rec.Code, rec.Body)
+	}
+	one := jwtEntry("main", "https://p.example.com/keys", "X-A")
+	rec = e.putSignIn(c, jwtBody(one, jwtEntry("main", "https://q.example.com/keys", "X-B")))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(errorOf(t, rec), "providers[2].issuer is also used by providers[1]") {
+		t.Errorf("repeated issuer: %d %s", rec.Code, rec.Body)
+	}
+	noKeys := jwtEntry("other", "", "X-B")
+	rec = e.putSignIn(c, jwtBody(one, noKeys))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(errorOf(t, rec), "providers[2].jwks_url is required") {
+		t.Errorf("provider 2 without keys: %d %s", rec.Code, rec.Body)
+	}
+	if row, err := e.st.SignInSettings(ctx); err != nil || row.Mode != "" {
+		t.Errorf("settings after the refusals = %+v, %v; want nothing stored", row, err)
+	}
+}
+
+func TestPutSignInRemovedProviderEndsItsSessions(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.operator()
+	a := jwtEntry("a", "https://a.example.com/keys", "X-A")
+	b := jwtEntry("b", "https://b.example.com/keys", "X-B")
+	if rec := e.putSignIn(c, jwtBody(a, b)); rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+	user := e.sso("carol@example.com")
+	onA, onB := e.ssoSession(user, store.SignInJWT, "a"), e.ssoSession(user, store.SignInJWT, "b")
+	if rec := e.putSignIn(c, jwtBody(a)); rec.Code != http.StatusOK {
+		t.Fatalf("PUT without b = %d %s", rec.Code, rec.Body)
+	}
+	if _, found := e.storedSession(onA); !found {
+		t.Error("the session of provider a ended")
+	}
+	if _, found := e.storedSession(onB); found {
+		t.Error("the session of the removed provider b stayed")
+	}
+	if _, found := e.storedSession(c); !found {
+		t.Error("the local admin's session ended")
+	}
+	last := e.auditOf("sign_in_updated")[0]
+	if !strings.Contains(last.Detail, "providers") || !strings.Contains(last.Detail, "SSO sessions ended") {
+		t.Errorf("audit detail = %q; want providers and the ended sessions", last.Detail)
+	}
+}
+
+func TestPutSignInAudienceChangeEndsNothing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.operator()
+	a := jwtEntry("a", "https://a.example.com/keys", "X-A")
+	b := jwtEntry("b", "https://b.example.com/keys", "X-B")
+	if rec := e.putSignIn(c, jwtBody(a, b)); rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+	user := e.sso("carol@example.com")
+	onA, onB := e.ssoSession(user, store.SignInJWT, "a"), e.ssoSession(user, store.SignInJWT, "b")
+	changed := jwtEntry("b", "https://b2.example.com/keys", "X-B2")
+	changed["audience"], changed["label"], changed["emailClaim"] = "other", "Renamed", "upn"
+	if rec := e.putSignIn(c, jwtBody(a, changed)); rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+	for name, cookie := range map[string]*http.Cookie{"a": onA, "b": onB} {
+		if _, found := e.storedSession(cookie); !found {
+			t.Errorf("the session of provider %s ended after a change that kept the issuers", name)
+		}
+	}
+	if last := e.auditOf("sign_in_updated")[0]; strings.Contains(last.Detail, "SSO sessions ended") {
+		t.Errorf("audit detail = %q; want no ended sessions", last.Detail)
+	}
+}
+
+func TestSignInTestNeedsJWKSURLInJWT(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.operator()
+	f := newFakeIssuer(t)
+	e.d.idp = idpClient(f.srv.Client())
+	rec := e.sendJSON(c, "POST", "/api/admin/sign-in/test", map[string]any{"mode": "jwt"})
+	if rec.Code != http.StatusBadRequest || errorOf(t, rec) != msgJWTTestNeedsURL {
+		t.Errorf("jwt test with no jwksURL = %d %s; want 400 %q", rec.Code, rec.Body, msgJWTTestNeedsURL)
+	}
+	rec = e.sendJSON(c, "POST", "/api/admin/sign-in/test", map[string]any{"mode": "jwt", "jwksURL": f.url() + "/jwks"})
+	if rec.Code != 200 || rec.Body.String() != "{\"ok\":true}\n" {
+		t.Errorf("jwt test with a jwksURL = %d %q", rec.Code, rec.Body)
+	}
+}
+
+func TestGetSignInFromConfigProviders(t *testing.T) {
+	f := newFakeIssuer(t)
+	j := newJWTHarness(t, func(s *config.SignIn) {
+		s.Issuer, s.Audience, s.Header, s.JWKSURL = "", "", "", ""
+		s.Providers = []config.JWTProvider{
+			{Header: "X-A", Issuer: "a", Audience: "aud-a", JWKSURL: f.url() + "/a"},
+			{Label: "Gateway", Header: "X-B", Issuer: "b", Audience: "aud-b", JWKSURL: f.url() + "/b", EmailClaim: "upn"},
+		}
+	})
+	rec := httptest.NewRecorder()
+	j.d.getSignIn(rec, httptest.NewRequest("GET", "/api/admin/sign-in", nil))
+	v := decode[SignInAdminView](t, rec, "GET /api/admin/sign-in", http.StatusOK)
+	want := []JWTProviderView{
+		{Label: "JWT 1", Header: "X-A", Issuer: "a", Audience: "aud-a", JWKSURL: f.url() + "/a", EmailClaim: "email"},
+		{Label: "Gateway", Header: "X-B", Issuer: "b", Audience: "aud-b", JWKSURL: f.url() + "/b", EmailClaim: "upn"},
+	}
+	if v.Source != "config" || v.Editable || v.Mode != "jwt" || v.Label != "" || v.Issuer != "" || !slices.Equal(v.Providers, want) {
+		t.Errorf("view = %+v; want config, read-only, providers %+v", v, want)
 	}
 }

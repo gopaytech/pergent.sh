@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	msgBadSignIn        = `the body must be {"mode": "oidc" or "jwt" or "", "label", "issuer", "clientID", "clientSecret", "header", "audience", "jwksURL", "emailClaim", "allowedDomains", "allowedEmails"}`
+	msgBadSignIn        = `the body must be {"mode": "oidc" or "jwt" or "", "label", "issuer", "clientID", "clientSecret", "providers", "allowedDomains", "allowedEmails"}`
 	msgConfigSignIn     = "sign-in is set in the config file; change it there"
 	msgSecretRequired   = "the client secret is required for OIDC"
 	msgNewIssuerSecret  = "a new issuer needs the client secret entered again: a stored secret is never sent to a new token endpoint"
-	msgBadTestBody      = `the body must be {} or {"mode": "oidc" or "jwt", "issuer", "jwksURL"}`
+	msgBadTestBody      = `the body must be {} or {"mode": "oidc", "issuer"} or {"mode": "jwt", "jwksURL"}`
 	msgNothingToTest    = "set an issuer (OIDC) or a JWKS URL (JWT) first"
+	msgJWTTestNeedsURL  = "in jwt mode the test needs the jwksURL of one provider"
 	msgTestNotHTTPS     = "the address to test must be an https URL: the issuer for OIDC, the JWKS URL for JWT"
 	msgSecretTooLong    = "clientSecret must be at most 16 KiB"
 	googleIssuer        = "https://accounts.google.com"
@@ -272,12 +273,16 @@ func (d *Dashboard) signInChoices(ctx context.Context) (sso *ssoView, jwt bool) 
 // is never in it, only whether one is set.
 func (d *Dashboard) signInView(s signIn) SignInAdminView {
 	v := SignInAdminView{Source: signInSourceBrowser, Editable: true, Mode: s.mode, Label: s.label, Issuer: s.issuer,
-		ClientID: s.clientID, AllowedDomains: append([]string{}, s.domains...), AllowedEmails: append([]string{}, s.emails...),
+		ClientID: s.clientID, Providers: []JWTProviderView{},
+		AllowedDomains: append([]string{}, s.domains...), AllowedEmails: append([]string{}, s.emails...),
 		ClientSecret: SecretView{Set: s.clientSecret != ""}, CallbackURL: d.callbackURL()}
-	// Shim until the view lists every provider: provider 1 fills the flat fields.
-	if s.mode == config.SignInJWT && len(s.providers) > 0 {
-		p := s.providers[0]
-		v.Label, v.Issuer, v.Header, v.Audience, v.JWKSURL, v.EmailClaim = p.label, p.issuer, p.header, p.audience, p.jwksURL, p.emailClaim
+	// In jwt mode the providers hold the label and the issuer.
+	if s.mode == config.SignInJWT {
+		v.Label, v.Issuer = "", ""
+	}
+	for _, p := range s.providers {
+		v.Providers = append(v.Providers, JWTProviderView{Label: p.label, Header: p.header, Issuer: p.issuer,
+			Audience: p.audience, JWKSURL: p.jwksURL, EmailClaim: p.emailClaim})
 	}
 	if s.fromConfig {
 		v.Source, v.Editable = signInSourceConfig, false
@@ -297,25 +302,25 @@ func (d *Dashboard) getSignIn(w http.ResponseWriter, r *http.Request) {
 // putSignInBody is the body of PUT /api/admin/sign-in. ClientSecret is
 // absent to keep the stored secret, "" to remove it, or the new secret.
 type putSignInBody struct {
-	Mode           string   `json:"mode"`
-	Label          string   `json:"label"`
-	Issuer         string   `json:"issuer"`
-	ClientID       string   `json:"clientID"`
-	ClientSecret   *string  `json:"clientSecret"`
-	Header         string   `json:"header"`
-	Audience       string   `json:"audience"`
-	JWKSURL        string   `json:"jwksURL"`
-	EmailClaim     string   `json:"emailClaim"`
-	AllowedDomains []string `json:"allowedDomains"`
-	AllowedEmails  []string `json:"allowedEmails"`
+	Mode         string  `json:"mode"`
+	Label        string  `json:"label"`
+	Issuer       string  `json:"issuer"`
+	ClientID     string  `json:"clientID"`
+	ClientSecret *string `json:"clientSecret"`
+	// Providers is the JWT providers, read in jwt mode only. The top-level
+	// Label and Issuer are ignored there: provider 1's are stored.
+	Providers      []JWTProviderView `json:"providers"`
+	AllowedDomains []string          `json:"allowedDomains"`
+	AllowedEmails  []string          `json:"allowedEmails"`
 }
 
 // putSignIn saves the sign-in settings (409 when the config file sets them).
-// Changing the mode or the issuer ends every OIDC and JWT session, in the same
-// transaction as the save. Changing the issuer also needs the client secret
-// entered again, and a stored one is dropped: it belongs to the old issuer
-// and must never be sent to a new token endpoint, not even after a detour
-// through another mode. A local admin's session is not touched.
+// Changing the mode or the OIDC issuer ends every OIDC and JWT session, in the
+// same transaction as the save. In jwt mode on both sides, a provider removed
+// or given a new issuer ends the sessions of its issuer. Changing the issuer
+// also needs the client secret entered again, and a stored one is dropped: it
+// belongs to the old issuer and must never be sent to a new token endpoint,
+// not even after a detour through another mode. A local admin's session is not touched.
 func (d *Dashboard) putSignIn(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
 	if d.cfg.Dashboard.SignIn.Set() {
@@ -329,12 +334,24 @@ func (d *Dashboard) putSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	row := store.SignInSettings{
 		Mode: strings.TrimSpace(in.Mode), Label: strings.TrimSpace(in.Label), Issuer: strings.TrimSpace(in.Issuer),
-		ClientID: strings.TrimSpace(in.ClientID), Header: strings.TrimSpace(in.Header), Audience: strings.TrimSpace(in.Audience),
-		JWKSURL: strings.TrimSpace(in.JWKSURL), EmailClaim: strings.TrimSpace(in.EmailClaim),
+		ClientID: strings.TrimSpace(in.ClientID),
 	}
-	if problems := (config.SignIn{Mode: row.Mode, Label: row.Label, Issuer: row.Issuer, ClientID: row.ClientID,
-		Header: row.Header, Audience: row.Audience, JWKSURL: row.JWKSURL, EmailClaim: row.EmailClaim,
-		AllowedDomains: in.AllowedDomains, AllowedEmails: in.AllowedEmails}).Problems(false); len(problems) > 0 {
+	check := config.SignIn{Mode: row.Mode, Label: row.Label, Issuer: row.Issuer, ClientID: row.ClientID,
+		AllowedDomains: in.AllowedDomains, AllowedEmails: in.AllowedEmails}
+	if row.Mode == config.SignInJWT {
+		// The providers hold the label and the issuer, and the list rules
+		// (1 to 10 entries, one issuer each) are config's.
+		row.Label, row.Issuer = "", ""
+		check.Label, check.Issuer = "", ""
+		check.Providers = []config.JWTProvider{}
+		for _, p := range in.Providers {
+			p = JWTProviderView{Label: strings.TrimSpace(p.Label), Header: strings.TrimSpace(p.Header), Issuer: strings.TrimSpace(p.Issuer),
+				Audience: strings.TrimSpace(p.Audience), JWKSURL: strings.TrimSpace(p.JWKSURL), EmailClaim: strings.TrimSpace(p.EmailClaim)}
+			check.Providers = append(check.Providers, config.JWTProvider{Label: p.Label, Header: p.Header, Issuer: p.Issuer,
+				Audience: p.Audience, JWKSURL: p.JWKSURL, EmailClaim: p.EmailClaim})
+		}
+	}
+	if problems := check.Problems(false); len(problems) > 0 {
 		writeError(w, http.StatusBadRequest, strings.Join(problems, "; "))
 		return
 	}
@@ -353,16 +370,15 @@ func (d *Dashboard) putSignIn(w http.ResponseWriter, r *http.Request) {
 			row.AllowedDomains = append(row.AllowedDomains, dom)
 		}
 	}
-	if row.Mode == config.SignInJWT && row.EmailClaim == "" {
-		row.EmailClaim = defaultEmailClaim
-	}
 	if row.Mode == config.SignInJWT {
-		label := row.Label
-		if label == "" {
-			label = "JWT 1"
+		// Defaults filled as config does; provider 1's label and issuer are
+		// the row's, so a save that changes nothing reports nothing.
+		filled := config.SignIn{Mode: config.SignInJWT, Providers: check.Providers}
+		for _, p := range filled.JWTProviders() {
+			row.JWTProviders = append(row.JWTProviders, store.JWTProvider{Label: p.Label, Header: p.Header, Issuer: p.Issuer,
+				Audience: p.Audience, JWKSURL: p.JWKSURL, EmailClaim: p.EmailClaim})
 		}
-		row.JWTProviders = []store.JWTProvider{{Label: label, Header: row.Header, Issuer: row.Issuer,
-			Audience: row.Audience, JWKSURL: row.JWKSURL, EmailClaim: row.EmailClaim}}
+		row.Label, row.Issuer = row.JWTProviders[0].Label, row.JWTProviders[0].Issuer
 	}
 
 	prev, err := d.Store.SignInSettings(ctx)
@@ -371,7 +387,9 @@ func (d *Dashboard) putSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	issuerChanged := prev.Issuer != row.Issuer
-	endSessions := prev.Mode != row.Mode || issuerChanged
+	// In jwt mode on both sides the issuers are checked after the save: only
+	// the sessions of a removed issuer end.
+	endSessions := prev.Mode != row.Mode || (row.Mode != config.SignInJWT && issuerChanged)
 
 	hasSecret := len(prev.ClientSecretSealed) > 0 && !issuerChanged
 	switch {
@@ -408,8 +426,25 @@ func (d *Dashboard) putSignIn(w http.ResponseWriter, r *http.Request) {
 	if endSessions {
 		detail += " (SSO sessions ended)"
 	}
+	var sweepErr error
+	if !endSessions && row.Mode == config.SignInJWT && prev.Mode == config.SignInJWT {
+		issuers := make([]string, 0, len(row.JWTProviders))
+		for _, p := range row.JWTProviders {
+			issuers = append(issuers, p.Issuer)
+		}
+		var n int
+		if n, sweepErr = d.Store.DeleteStaleSSOSessions(ctx, config.SignInJWT, issuers); n > 0 {
+			detail += " (SSO sessions ended)"
+		}
+	}
 	d.Log.Info("dashboard: sign-in settings updated", "fields", changed, "by", se.Username)
 	d.audit(ctx, se, "sign_in_updated", "", "", detail)
+	if sweepErr != nil {
+		// The save is in; the start-up sweep ends what is left.
+		d.Log.Error("dashboard: ending the sessions of removed JWT providers failed", "error", sweepErr.Error())
+		writeError(w, http.StatusInternalServerError, msgWriteFailed)
+		return
+	}
 
 	s, err := d.signInSettings(ctx)
 	if err != nil {
@@ -428,9 +463,7 @@ func changedSignIn(prev, now store.SignInSettings, secretTouched bool) []string 
 		same bool
 	}{
 		{"mode", prev.Mode == now.Mode}, {"label", prev.Label == now.Label}, {"issuer", prev.Issuer == now.Issuer},
-		{"client_id", prev.ClientID == now.ClientID}, {"header", prev.Header == now.Header},
-		{"audience", prev.Audience == now.Audience}, {"jwks_url", prev.JWKSURL == now.JWKSURL},
-		{"email_claim", prev.EmailClaim == now.EmailClaim},
+		{"client_id", prev.ClientID == now.ClientID}, {"providers", now.Mode != config.SignInJWT || slices.Equal(prev.JWTProviders, now.JWTProviders)},
 		{"allowed_domains", slices.Equal(prev.AllowedDomains, now.AllowedDomains)},
 		{"allowed_emails", slices.Equal(prev.AllowedEmails, now.AllowedEmails)},
 		{"client_secret", !secretTouched},
@@ -502,16 +535,17 @@ func (d *Dashboard) signInTest(w http.ResponseWriter, r *http.Request) string {
 	if issuer == "" {
 		issuer = s.issuer
 	}
-	if jwks == "" {
-		// Shim until the test names a provider: provider 1's key set.
-		jwks = s.firstProvider().jwksURL
-	}
 	if mode != config.SignInOIDC && mode != config.SignInJWT {
 		writeError(w, http.StatusBadRequest, msgNothingToTest)
 		return ""
 	}
 	target := issuer
 	if mode == config.SignInJWT {
+		// Each provider has its own key set: the body names it.
+		if jwks == "" {
+			writeError(w, http.StatusBadRequest, msgJWTTestNeedsURL)
+			return ""
+		}
 		target = jwks
 	}
 	if target == "" {

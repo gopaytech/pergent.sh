@@ -309,8 +309,8 @@ func TestJWTEmailClaimDefaultsToEmailFromTheConfig(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	j.d.getSignIn(rec, httptest.NewRequest("GET", "/api/admin/sign-in", nil))
-	if v := decode[SignInAdminView](t, rec, "GET /api/admin/sign-in", http.StatusOK); v.EmailClaim != "email" {
-		t.Errorf("the view's emailClaim = %q; want \"email\"", v.EmailClaim)
+	if v := decode[SignInAdminView](t, rec, "GET /api/admin/sign-in", http.StatusOK); len(v.Providers) != 1 || v.Providers[0].EmailClaim != "email" {
+		t.Errorf("the view's providers = %+v; want one with emailClaim \"email\"", v.Providers)
 	}
 	email, st := j.read(j.token(nil))
 	wantHeader(t, "default claim", email, st, "alice@example.com", headerValid)
