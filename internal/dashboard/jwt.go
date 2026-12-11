@@ -22,6 +22,7 @@ import (
 	"errors"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -205,7 +206,8 @@ func (a *Auth) checkToken(r *http.Request, p jwtProvider, raw string) (string, m
 	if !p.complete() {
 		// Without an issuer and an audience a token meant for another app
 		// would pass: refuse every token until they are set.
-		a.log.Warn("dashboard JWT sign-in: the issuer, the audience and the JWKS URL must all be set; every token is refused", "header", p.header)
+		a.log.Warn("dashboard JWT sign-in: the issuer, the audience and the JWKS URL must all be set; every token is refused",
+			"header", p.header)
 		return "", nil, headerInvalid
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), idpTimeout)
@@ -234,10 +236,11 @@ func (a *Auth) checkToken(r *http.Request, p jwtProvider, raw string) (string, m
 // A header sent twice is invalid for that provider only: the browser could
 // have sent one of them. A token whose iss, audience or expiry do not fit the
 // provider is not its token (claimsFit): skipped, without a fetch of any key
-// set. A token that fits and then fails ends the search with headerInvalid:
-// issuers are unique, so no other provider could take it.
+// set. A token that fits and then fails is not tried on another provider: a
+// later provider with the same issuer is skipped, so no token is checked
+// against a second key set. The search goes on with the other providers.
 //
-// With no token that passes, st is headerUnavailable when a provider that the
+// With no token that passes, st is headerUnavailable when a provider that a
 // token fitted could not fetch its keys, else headerInvalid when any provider's
 // header was there, else headerNone. It is headerNone when the mode is not jwt
 // too, and headerNoSettings when the settings could not be read.
@@ -247,9 +250,11 @@ func (a *Auth) readHeader(r *http.Request) (s signIn, p jwtProvider, email strin
 		return s, jwtProvider{}, "", nil, st
 	}
 	now := a.now()
-	sent, unavailable, loggedTwice := false, false, false
+	sent, unavailable, loggedTwice, misfit := false, false, false, false
+	// failed holds the issuers whose token fitted and then failed.
+	var failed []string
 	for _, p := range s.providers {
-		if p.header == "" {
+		if p.header == "" || slices.Contains(failed, p.issuer) {
 			continue
 		}
 		values := r.Header.Values(p.header)
@@ -258,7 +263,8 @@ func (a *Auth) readHeader(r *http.Request) (s signIn, p jwtProvider, email strin
 		}
 		if len(values) > 1 {
 			if !loggedTwice {
-				a.log.Warn("dashboard JWT sign-in: a header came more than once; refused for its provider", "header", p.header)
+				a.log.Warn("dashboard JWT sign-in: a header came more than once; refused for its provider",
+					"header", p.header)
 				loggedTwice = true
 			}
 			sent = true
@@ -270,10 +276,12 @@ func (a *Auth) readHeader(r *http.Request) (s signIn, p jwtProvider, email strin
 		}
 		sent = true
 		if !p.complete() {
-			a.log.Warn("dashboard JWT sign-in: the issuer, the audience and the JWKS URL must all be set; the provider is skipped", "header", p.header)
+			a.log.Warn("dashboard JWT sign-in: the issuer, the audience and the JWKS URL must all be set; the provider is skipped",
+				"header", p.header)
 			continue
 		}
 		if !claimsFit(raw, p.issuer, p.audience, now) {
+			misfit = true
 			continue
 		}
 		email, claims, st := a.checkToken(r, p, raw)
@@ -283,14 +291,16 @@ func (a *Auth) readHeader(r *http.Request) (s signIn, p jwtProvider, email strin
 		case headerUnavailable:
 			unavailable = true
 		default:
-			return s, jwtProvider{}, "", nil, headerInvalid
+			failed = append(failed, p.issuer)
 		}
 	}
 	switch {
 	case unavailable:
 		return s, jwtProvider{}, "", nil, headerUnavailable
 	case sent:
-		a.log.Debug("dashboard JWT sign-in: no provider took the token: another issuer or audience, or it has expired")
+		if misfit {
+			a.log.Debug("dashboard JWT sign-in: a token fitted no provider: another issuer or audience, or it has expired")
+		}
 		return s, jwtProvider{}, "", nil, headerInvalid
 	}
 	return s, jwtProvider{}, "", nil, headerNone

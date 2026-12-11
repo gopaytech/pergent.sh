@@ -226,10 +226,11 @@ func (d *Dashboard) readSignIn(ctx context.Context) (signIn, error) {
 // EndStaleSSOSessions ends the OIDC and JWT sessions that the sign-in settings
 // in force, from the config file or the dashboard, no longer vouch for: a
 // session whose sign-in is not the mode in force, or whose issuer is not an
-// issuer in force (in jwt mode, any provider's). Changing the settings in the dashboard ends them already; a
-// change in the config file, or a rollback, only shows at the next start, so
-// the server calls this once before it serves. A local admin's session is never
-// touched. It returns how many sessions it ended.
+// issuer in force (in jwt mode, any provider's). Changing the settings in the
+// dashboard ends them already; a change in the config file, or a rollback,
+// only shows at the next start, so the server calls this once before it
+// serves. A local admin's session is never touched. It returns how many
+// sessions it ended.
 func (d *Dashboard) EndStaleSSOSessions(ctx context.Context) (int, error) {
 	s, err := d.signInSettings(ctx)
 	if err != nil {

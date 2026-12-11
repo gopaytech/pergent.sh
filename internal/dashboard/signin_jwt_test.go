@@ -650,13 +650,15 @@ func TestJWTProvidersReadHeader(t *testing.T) {
 	want("provider 1's header twice", p, email, st, f2.url(), headerValid)
 	p, email, st = read(func(h http.Header) { h.Add("X-Gateway-Jwt", t1); h.Add("X-Gateway-Jwt", t1) })
 	want("provider 1's header twice, alone", p, email, st, "", headerInvalid)
-	// A token whose iss is provider 1's and that fails is not tried on
-	// provider 2, even with provider 2's header holding a good one.
+	// A token that fits provider 1 and fails does not stop the search: the
+	// first token that passes wins.
 	f1.signWith = newFakeIssuer(t).key
 	forged := jwtToken(f1, time.Now(), nil)
 	f1.signWith = nil
 	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", forged); h.Set("X-Other-Jwt", t2) })
-	want("a forged token for provider 1", p, email, st, "", headerInvalid)
+	want("a forged token for provider 1, provider 2 good", p, email, st, f2.url(), headerValid)
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", forged) })
+	want("a forged token for provider 1, alone", p, email, st, "", headerInvalid)
 
 	// Provider 1's keys are down and nothing is cached.
 	d.Auth.forgetJWTVerifier()
@@ -671,6 +673,39 @@ func TestJWTProvidersReadHeader(t *testing.T) {
 	want("provider 1's token while its keys are down", p, email, st, "", headerUnavailable)
 	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", t1); h.Set("X-Other-Jwt", t2) })
 	want("provider 1's keys down, provider 2 good", p, email, st, f2.url(), headerValid)
+	// No token passed and provider 1 could not fetch its keys: an outage,
+	// even with provider 2's own token failing.
+	f2.signWith = newFakeIssuer(t).key
+	bad2 := jwtToken(f2, time.Now(), nil)
+	f2.signWith = nil
+	p, email, st = read(func(h http.Header) { h.Set("X-Gateway-Jwt", t1); h.Set("X-Other-Jwt", bad2) })
+	want("provider 1's keys down, provider 2's token fails", p, email, st, "", headerUnavailable)
+}
+
+// A token that fits a provider and fails is never checked against a second
+// key set: a later provider with the same issuer is skipped.
+func TestJWTProvidersFailedIssuerIsNotTriedAgain(t *testing.T) {
+	d, f1, _ := providersHarness(t, "X-Gateway-Jwt", "X-Other-Jwt")
+	// Provider 2 gets provider 1's issuer and audience, on another key set
+	// (as a list saved before issuers were checked could hold).
+	s, err := d.signInSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f3 := newFakeIssuer(t)
+	s.providers[1].issuer, s.providers[1].jwksURL = f1.url(), f3.url()+"/jwks"
+	d.Auth.settings = func(context.Context) (signIn, error) { return s, nil }
+	f1.signWith = newFakeIssuer(t).key
+	forged := jwtToken(f1, time.Now(), nil)
+	req := httptest.NewRequest("GET", "/api/me", nil)
+	req.Header.Set("X-Gateway-Jwt", forged)
+	req.Header.Set("X-Other-Jwt", forged)
+	if _, _, _, _, st := d.Auth.readHeader(req); st != headerInvalid {
+		t.Errorf("a forged token in both headers = %d; want headerInvalid", st)
+	}
+	if n := f3.jwksHits.Load(); n != 0 {
+		t.Errorf("the second key set was asked %d times for a token that failed on the first", n)
+	}
 }
 
 // Two providers can share a header, in any case: the token's iss picks the
@@ -1475,5 +1510,25 @@ func TestEndStaleSSOSessionsKeepsListedIssuers(t *testing.T) {
 	}
 	if _, found := e.storedSession(removed); found {
 		t.Error("the session of a removed issuer was kept")
+	}
+}
+
+// A session that provider 1 started, while provider 1's keys are down and the
+// request carries only provider 1's token: 503, and the session is kept.
+func TestJWTProvidersKeysDownKeepsTheSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f1, _ := twoProviders(e)
+	c := startedBy(e, "provider 1's token",
+		e.jwtDoHeaders("GET", "/api/me", map[string]string{"X-Gateway-Jwt": e.jwtToken(f1, "alice@example.com")}), f1)
+	e.d.Auth.forgetJWTVerifier() // nothing cached
+	f1.setJWKSDown(true)
+	rec := e.jwtDo("GET", "/api/me", "", c, map[string]string{"X-Gateway-Jwt": e.jwtToken(f1, "alice@example.com")})
+	if rec.Code != http.StatusServiceUnavailable || cookie(rec, SessionCookieName) != nil {
+		t.Errorf("the session with provider 1's keys down = %d %s, cookie %v; want 503 and the cookie untouched",
+			rec.Code, rec.Body, cookie(rec, SessionCookieName))
+	}
+	if _, found := e.storedSession(c); !found {
+		t.Error("the outage ended the session")
 	}
 }
