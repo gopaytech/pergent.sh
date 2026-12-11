@@ -808,6 +808,16 @@ describe("Integrations: Sign-in", () => {
     expect(fake.find("PUT", "/api/admin/sign-in")).toHaveLength(0);
   });
 
+  it("does not warn about ending sessions for a list kept from an earlier jwt mode", async () => {
+    fakeApi(routes({ ...signInJWTTwo, mode: "" }));
+    renderApp("/admin/integrations");
+    const box = await section();
+    await userEvent.selectOptions(within(box).getByLabelText("Mode"), "jwt");
+    await userEvent.click(within(rows(box)[0]).getByRole("button", { name: "Remove" }));
+    expect(rows(box)).toHaveLength(1);
+    expect(box).not.toHaveTextContent("Saving ends the sessions that came through a removed provider or an old issuer.");
+  });
+
   it("asks before leaving with a provider change not saved", async () => {
     fakeApi(routes(signInJWTTwo));
     const ask = vi.spyOn(window, "confirm").mockReturnValue(false);

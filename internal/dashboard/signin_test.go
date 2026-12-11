@@ -1862,6 +1862,47 @@ func TestPutSignInProviders(t *testing.T) {
 	}
 }
 
+// TestPutSignInJWTSecretIsAudited: in jwt mode on both sides, a secret that
+// is sent, or a stored one that a new provider 1 issuer drops, is reported;
+// a new provider 1 issuer with no stored secret is not.
+func TestPutSignInJWTSecretIsAudited(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.operator()
+	lastDetail := func(what string) string {
+		t.Helper()
+		last := e.auditOf("sign_in_updated")
+		if len(last) == 0 {
+			t.Fatalf("%s: no sign_in_updated audit", what)
+		}
+		return last[0].Detail
+	}
+	put := func(what string, body map[string]any) {
+		t.Helper()
+		if rec := e.putSignIn(c, body); rec.Code != http.StatusOK {
+			t.Fatalf("%s: PUT = %d %s", what, rec.Code, rec.Body)
+		}
+	}
+	put("first", jwtBody(jwtEntry("main", "https://proxy.example.com/keys", "Proxy-Jwt")))
+
+	put("new issuer, no secret", jwtBody(jwtEntry("other", "https://proxy.example.com/keys", "Proxy-Jwt")))
+	if d := lastDetail("new issuer, no secret"); strings.Contains(d, "client_secret") {
+		t.Errorf("audit of a new issuer with no stored secret = %q; want no client_secret", d)
+	}
+
+	body := jwtBody(jwtEntry("other", "https://proxy.example.com/keys", "Proxy-Jwt"))
+	body["clientSecret"] = "s3cret"
+	put("secret sent", body)
+	if d := lastDetail("secret sent"); !strings.Contains(d, "client_secret") {
+		t.Errorf("audit of a sent secret = %q; want client_secret", d)
+	}
+
+	put("new issuer drops the secret", jwtBody(jwtEntry("third", "https://proxy.example.com/keys", "Proxy-Jwt")))
+	if d := lastDetail("new issuer drops the secret"); !strings.Contains(d, "client_secret") {
+		t.Errorf("audit of a dropped secret = %q; want client_secret", d)
+	}
+}
+
 func TestPutSignInOldFlatBody(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)

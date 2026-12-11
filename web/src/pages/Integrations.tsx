@@ -801,9 +801,10 @@ function SignInEditor({ current, setSaved }: { current: SignInAdminView; setSave
   // A new mode or issuer ends every SSO session: say so once more, as a
   // question, before it happens.
   const endsSessions = current.mode !== "" && (body.mode !== current.mode || body.issuer !== current.issuer);
-  // In jwt mode on both sides, only the sessions of a removed issuer end.
+  // In jwt mode on both sides, only the sessions of a removed issuer end. A
+  // list kept from an earlier jwt mode has no sessions left to end.
   const endsSomeSessions =
-    !endsSessions && jwt && current.providers.some((old) => !body.providers.some((p) => p.issuer === old.issuer));
+    !endsSessions && jwt && current.mode === "jwt" && current.providers.some((old) => !body.providers.some((p) => p.issuer === old.issuer));
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (open !== null) return;

@@ -36,7 +36,8 @@ const (
 // signIn is the sign-in settings in force: the config file's when it sets a
 // mode, else the ones saved in the dashboard. The lists are normalised (emails
 // and domains lower-cased, ASCII only). label and issuer are OIDC's; providers
-// are JWT's, in their order, filled in jwt mode only.
+// are JWT's, in their order. The config file fills providers in jwt mode only;
+// the dashboard keeps its stored list in every mode, and only jwt mode uses it.
 type signIn struct {
 	mode, label, issuer, clientID, clientSecret string
 	providers                                   []jwtProvider
@@ -413,7 +414,12 @@ func (d *Dashboard) putSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	d.forgetProvider()
 
-	changed := changedSignIn(prev, row, in.ClientSecret != nil || issuerChanged)
+	// The secret is touched when one is sent, or when a new issuer drops one.
+	// In jwt mode on both sides a new provider 1 issuer drops only a secret
+	// that was stored.
+	secretDropped := issuerChanged && (len(prev.ClientSecretSealed) > 0 ||
+		prev.Mode != config.SignInJWT || row.Mode != config.SignInJWT)
+	changed := changedSignIn(prev, row, in.ClientSecret != nil || secretDropped)
 	detail := strings.Join(changed, ", ")
 	if endSessions {
 		detail += " (SSO sessions ended)"
@@ -450,8 +456,8 @@ func (d *Dashboard) putSignIn(w http.ResponseWriter, r *http.Request) {
 // is read by every admin and a secret is never in it.
 func changedSignIn(prev, now store.SignInSettings, secretTouched bool) []string {
 	var out []string
-	// In jwt mode on both sides, provider 1 is mirrored into label, issuer and
-	// the secret: "providers" already says it.
+	// In jwt mode on both sides, provider 1 is mirrored into label and issuer:
+	// "providers" already says it.
 	bothJWT := prev.Mode == config.SignInJWT && now.Mode == config.SignInJWT
 	for _, f := range []struct {
 		name string
@@ -461,7 +467,7 @@ func changedSignIn(prev, now store.SignInSettings, secretTouched bool) []string 
 		{"client_id", prev.ClientID == now.ClientID}, {"providers", now.Mode != config.SignInJWT || slices.Equal(prev.JWTProviders, now.JWTProviders)},
 		{"allowed_domains", slices.Equal(prev.AllowedDomains, now.AllowedDomains)},
 		{"allowed_emails", slices.Equal(prev.AllowedEmails, now.AllowedEmails)},
-		{"client_secret", bothJWT || !secretTouched},
+		{"client_secret", !secretTouched},
 	} {
 		if !f.same {
 			out = append(out, f.name)
