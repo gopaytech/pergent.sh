@@ -1,5 +1,10 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+- **JWT sign-in takes several providers.** Migration `0061` adds the table `sign_in_jwt_providers` and copies a saved JWT provider into position 1. The old columns stay for rollback. With one provider there is nothing to change: the single-provider fields in the config file still work. To add a second, move to `dashboard.sign_in.providers` (the fields are the same, and `label` is new) or press **Add provider** on **Integrations**. Each issuer is used once, and the allowlist stays at `sign_in`. See [Sign-in](concepts/dashboard.md#several-providers).
+- **Rolling back keeps provider 1 and loses providers 2 and up.** The previous release reads only the old columns, and this release keeps provider 1 there on every save. Providers 2 and up come back only after a new save on this release. A save made on the previous release replaces the list the next time this release reads it.
+
 ## Upgrading to 0.34.0
 
 - **One migration, `0060`, and no new config key.** It adds 2 tables (`team_skills` and `team_skill_versions`) and a nullable `team_id` column on `skill_fetches`. It drops and renames nothing, so rolling back is safe. The previous release ignores team skills.
