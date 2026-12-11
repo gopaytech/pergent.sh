@@ -196,7 +196,7 @@ func (d *Dashboard) EndStaleSSOSessions(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return d.Store.DeleteStaleSSOSessions(ctx, s.mode, s.issuer)
+	return d.Store.DeleteStaleSSOSessions(ctx, s.mode, []string{s.issuer})
 }
 
 // ssoView is the sign-in page's button.
@@ -311,6 +311,14 @@ func (d *Dashboard) putSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	if row.Mode == config.SignInJWT && row.EmailClaim == "" {
 		row.EmailClaim = defaultEmailClaim
+	}
+	if row.Mode == config.SignInJWT {
+		label := row.Label
+		if label == "" {
+			label = "JWT 1"
+		}
+		row.JWTProviders = []store.JWTProvider{{Label: label, Header: row.Header, Issuer: row.Issuer,
+			Audience: row.Audience, JWKSURL: row.JWKSURL, EmailClaim: row.EmailClaim}}
 	}
 
 	prev, err := d.Store.SignInSettings(ctx)

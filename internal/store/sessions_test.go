@@ -364,3 +364,21 @@ func applyUpTo(t *testing.T, s *Store, version int) {
 		}
 	}
 }
+
+func TestSetSessionIssuer(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	user := mustSSO(t, s, "alice@example.com")
+	se := Session{IDHash: bytes.Repeat([]byte{7}, 32), AccountID: user.ID, Username: "u", CSRF: "csrf",
+		SignIn: SignInJWT, Issuer: "https://a.example.com", LastSeenAt: t0, CreatedAt: t0}
+	if err := s.CreateSession(ctx, se); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSessionIssuer(ctx, se.IDHash, "https://b.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := s.Session(ctx, se.IDHash)
+	if err != nil || !found || got.Issuer != "https://b.example.com" {
+		t.Fatalf("session = %+v, %v, %v; want issuer b", got, found, err)
+	}
+}

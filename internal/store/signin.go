@@ -20,13 +20,26 @@ const (
 //
 // ClientSecretSealed is the OIDC client secret, sealed by the caller with
 // PERGENT_SH_SECRET_KEY; the store only keeps the bytes.
+//
+// JWTProviders is the list of JWT providers, up to 10, in position order. It
+// is filled whatever the mode. When the stored list is stale (a release that
+// does not know the list saved the settings after it) it is the one provider
+// that the flat JWT fields hold, or none when Header is empty.
 type SignInSettings struct {
 	Mode, Label, Issuer, ClientID string
 	Header, Audience, JWKSURL     string
 	EmailClaim                    string
 	AllowedDomains, AllowedEmails []string
 	ClientSecretSealed            []byte
+	JWTProviders                  []JWTProvider
 	UpdatedAt                     time.Time
+}
+
+// JWTProvider is one JWT sign-in provider: the header that carries the token,
+// the issuer and audience it must have, the JWKS URL that signs it and the
+// claim that holds the email. Label is the name on the sign-in button.
+type JWTProvider struct {
+	Label, Header, Issuer, Audience, JWKSURL, EmailClaim string
 }
 
 // SignInSettings returns the sign-in settings. When none were ever put it
@@ -34,7 +47,8 @@ type SignInSettings struct {
 func (s *Store) SignInSettings(ctx context.Context) (SignInSettings, error) {
 	var r SignInSettings
 	rows, err := s.pool.Query(ctx, `SELECT mode, label, issuer, client_id, header, audience, jwks_url, email_claim,
-			allowed_domains, allowed_emails, client_secret_sealed, updated_at
+			allowed_domains, allowed_emails, client_secret_sealed, updated_at,
+			providers_saved_at IS NOT DISTINCT FROM updated_at
 		FROM sign_in_settings WHERE id = 1`)
 	if err != nil {
 		return SignInSettings{}, err
@@ -43,8 +57,13 @@ func (s *Store) SignInSettings(ctx context.Context) (SignInSettings, error) {
 	if !rows.Next() {
 		return SignInSettings{}, rows.Err()
 	}
+	var stamped bool
 	if err := rows.Scan(&r.Mode, &r.Label, &r.Issuer, &r.ClientID, &r.Header, &r.Audience, &r.JWKSURL, &r.EmailClaim,
-		&r.AllowedDomains, &r.AllowedEmails, &r.ClientSecretSealed, &r.UpdatedAt); err != nil {
+		&r.AllowedDomains, &r.AllowedEmails, &r.ClientSecretSealed, &r.UpdatedAt, &stamped); err != nil {
+		return SignInSettings{}, err
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return SignInSettings{}, err
 	}
 	if len(r.AllowedDomains) == 0 {
@@ -53,7 +72,34 @@ func (s *Store) SignInSettings(ctx context.Context) (SignInSettings, error) {
 	if len(r.AllowedEmails) == 0 {
 		r.AllowedEmails = nil
 	}
-	return r, rows.Err()
+	if stamped {
+		list, err := s.pool.Query(ctx, `SELECT label, header, issuer, audience, jwks_url, email_claim
+			FROM sign_in_jwt_providers ORDER BY position`)
+		if err != nil {
+			return SignInSettings{}, err
+		}
+		defer list.Close()
+		for list.Next() {
+			var p JWTProvider
+			if err := list.Scan(&p.Label, &p.Header, &p.Issuer, &p.Audience, &p.JWKSURL, &p.EmailClaim); err != nil {
+				return SignInSettings{}, err
+			}
+			r.JWTProviders = append(r.JWTProviders, p)
+		}
+		return r, list.Err()
+	}
+	if r.Header != "" {
+		p := JWTProvider{Label: r.Label, Header: r.Header, Issuer: r.Issuer, Audience: r.Audience,
+			JWKSURL: r.JWKSURL, EmailClaim: r.EmailClaim}
+		if p.Label == "" {
+			p.Label = "JWT 1"
+		}
+		if p.EmailClaim == "" {
+			p.EmailClaim = "email"
+		}
+		r.JWTProviders = []JWTProvider{p}
+	}
+	return r, nil
 }
 
 // PutSignInSettings stores the settings, replacing the earlier ones (UpdatedAt
@@ -91,25 +137,45 @@ func (s *Store) ChangeSignInSettings(ctx context.Context, in SignInSettings, end
 	if len(secret) == 0 {
 		secret = nil
 	}
+	// In jwt mode provider 1 also goes into the flat columns, which the
+	// previous release reads after a rollback.
+	if in.Mode == SignInModeJWT && len(in.JWTProviders) > 0 {
+		p := in.JWTProviders[0]
+		in.Label, in.Header, in.Issuer, in.Audience, in.JWKSURL, in.EmailClaim =
+			p.Label, p.Header, p.Issuer, p.Audience, p.JWKSURL, p.EmailClaim
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 	if _, err := tx.Exec(ctx, `INSERT INTO sign_in_settings (id, mode, label, issuer, client_id, client_secret_sealed,
-			header, audience, jwks_url, email_claim, allowed_domains, allowed_emails, updated_at)
-		VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $13)
+			header, audience, jwks_url, email_claim, allowed_domains, allowed_emails, updated_at, providers_saved_at)
+		VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $13, $13)
 		ON CONFLICT (id) DO UPDATE SET mode = EXCLUDED.mode, label = EXCLUDED.label, issuer = EXCLUDED.issuer,
 			client_id = EXCLUDED.client_id, header = EXCLUDED.header, audience = EXCLUDED.audience,
 			jwks_url = EXCLUDED.jwks_url, email_claim = EXCLUDED.email_claim,
 			allowed_domains = EXCLUDED.allowed_domains, allowed_emails = EXCLUDED.allowed_emails,
-			updated_at = EXCLUDED.updated_at,
+			updated_at = EXCLUDED.updated_at, providers_saved_at = EXCLUDED.providers_saved_at,
 			client_secret_sealed = CASE WHEN $12::boolean THEN EXCLUDED.client_secret_sealed
 				WHEN sign_in_settings.issuer <> EXCLUDED.issuer THEN NULL
 				ELSE sign_in_settings.client_secret_sealed END`,
 		in.Mode, in.Label, in.Issuer, in.ClientID, secret, in.Header, in.Audience, in.JWKSURL, in.EmailClaim,
 		domains, emails, secretGiven, at); err != nil {
 		return err
+	}
+	if in.Mode == SignInModeJWT {
+		if _, err := tx.Exec(ctx, `DELETE FROM sign_in_jwt_providers`); err != nil {
+			return err
+		}
+		for i, p := range in.JWTProviders {
+			if _, err := tx.Exec(ctx, `INSERT INTO sign_in_jwt_providers
+					(position, label, header, issuer, audience, jwks_url, email_claim)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+				i+1, p.Label, p.Header, p.Issuer, p.Audience, p.JWKSURL, p.EmailClaim); err != nil {
+				return err
+			}
+		}
 	}
 	if endSSOSessions {
 		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE sign_in IN ('oidc', 'jwt')`); err != nil {

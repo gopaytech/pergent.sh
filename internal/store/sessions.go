@@ -84,17 +84,26 @@ func (s *Store) DeleteSession(ctx context.Context, idHash []byte) error {
 }
 
 // DeleteStaleSSOSessions ends the sessions that began with OIDC or a JWT and
-// that the sign-in settings in force (mode and issuer) no longer vouch for: the
-// session's sign-in differs from mode, or its issuer from issuer. A mode that
-// is neither oidc nor jwt keeps none of them. A password session is never
-// touched. It returns how many sessions it ended.
-func (s *Store) DeleteStaleSSOSessions(ctx context.Context, mode, issuer string) (int, error) {
+// that the sign-in settings in force (mode and issuers) no longer vouch for: a
+// session stays only if its sign-in is mode and its issuer is one of issuers.
+// A mode that is neither oidc nor jwt keeps none of them. A password session is
+// never touched. It returns how many sessions it ended.
+func (s *Store) DeleteStaleSSOSessions(ctx context.Context, mode string, issuers []string) (int, error) {
+	if issuers == nil {
+		issuers = []string{}
+	}
 	tag, err := s.pool.Exec(ctx, `DELETE FROM sessions
-		WHERE sign_in IN ('oidc', 'jwt') AND NOT (sign_in = $1::text AND issuer = $2::text)`, mode, issuer)
+		WHERE sign_in IN ('oidc', 'jwt') AND NOT (sign_in = $1::text AND issuer = ANY($2::text[]))`, mode, issuers)
 	if err != nil {
 		return 0, err
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+// SetSessionIssuer replaces the issuer that vouches for the session.
+func (s *Store) SetSessionIssuer(ctx context.Context, idHash []byte, issuer string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE sessions SET issuer = $2 WHERE id_hash = $1`, idHash, issuer)
+	return err
 }
 
 // TouchSession records that the session was used at the given time.
