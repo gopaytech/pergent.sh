@@ -226,11 +226,12 @@ type RunJob struct{ Runner, JobName string }
 // DeleteAPIClient removes a client and, with it, its keys, its reviews, their
 // usage and callbacks, and its callback_failing item. found is false when
 // there is no such client. jobs are the Jobs of its reviews that were
-// running, each with the runner that started it, nil when there are none. An API review never runs multi review,
-// so it has no member Jobs. Its queued and running runs are locked (FOR
-// UPDATE) before the delete: ClaimQueued skips a locked queued run, and a
-// MarkDispatched on a locked run waits for the delete, then matches no row,
-// so no run gets a Job that jobs does not name.
+// running, each with the runner that started it, nil when there are none. An
+// API review never runs multi review, so it has no member Jobs. Its queued
+// and running runs are locked (FOR UPDATE) before the delete: ClaimQueued
+// skips a locked queued run, and a MarkDispatched on a locked run waits for
+// the delete, then matches no row, so no run gets a Job that jobs does not
+// name.
 func (s *Store) DeleteAPIClient(ctx context.Context, name string) (jobs []RunJob, found bool, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

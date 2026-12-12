@@ -100,8 +100,8 @@ func TestWatchUnknownRunnerExpired(t *testing.T) {
 
 // A reviewer whose runner is unknown waits until its token expires, then
 // fails with the reason; its run keeps waiting for its other reviewers.
+// Not parallel: newThreeReviewers writes a package global.
 func TestWatchMemberUnknownRunner(t *testing.T) {
-	t.Parallel()
 	e := newThreeReviewers(t)
 	env := e.env
 	id, ms := startReviewers(t, e, sha('a'))
