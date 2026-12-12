@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **No migration and no config change.** Rolling back is safe.
+- **One migration, no config change.** Migration 0062 adds a `runner` column to the `runs`, `review_members` and `security_scans` tables. Every row gets `kubernetes`, and every run is still a Job. The migration only adds a column, so rolling back to 0.35.0 still works.
 - **The audit log has a What filter.** It lists each action the log holds and keeps only the entries of the one you choose, together with the search. The new route `GET /api/audit/actions` lists the actions, and `GET /api/audit` takes `action`, an exact match. See [Audit log](concepts/dashboard.md#audit-log).
 - **Folded settings cards show only their title.** The text after a card's title, such as the model names or `approves clean reviews`, is gone on the repository, team and global pages. Open a card to see what it holds.
 - **The source badges are fewer and clearer.** A value set on the page's own level now shows `custom` (it was `set here`). A value from the global level shows no badge (it was `global`), because that is the normal case. `config file`, `team <name>` and `same as review models` stay. See [Dashboard](concepts/dashboard.md).
