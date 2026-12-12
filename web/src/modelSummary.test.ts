@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ChainEntryView, ChainView } from "./api";
-import { chainSource, modelNames } from "./modelSummary";
+import { chainSource } from "./modelSummary";
 
 const entry = (name: string) => ({ name }) as ChainEntryView;
 const view = (source: ChainView["source"], names: string[] = [], team = "", scope: ChainView["scope"] = "repo"): ChainView => ({
@@ -14,20 +14,8 @@ const view = (source: ChainView["source"], names: string[] = [], team = "", scop
   choices: [],
 });
 
-describe("modelNames", () => {
-  it("joins the names in order with an arrow", () => {
-    expect(modelNames(view("global", ["a", "b"]))).toBe("a → b");
-  });
-  it("says No models for an empty list", () => {
-    expect(modelNames(view("global"))).toBe("No models");
-  });
-  it("is empty while loading", () => {
-    expect(modelNames(undefined)).toBe("");
-  });
-});
-
 describe("chainSource", () => {
-  it("is set here for the list of the level that shows it", () => {
+  it("is here (a custom badge) for the list of the level that shows it", () => {
     expect(chainSource(view("repository"))).toBe("here");
     expect(chainSource(view("team", [], "Payments", "team"))).toBe("here");
     expect(chainSource(view("global", [], "", "global"))).toBe("here");

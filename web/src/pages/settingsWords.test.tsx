@@ -126,7 +126,9 @@ function subsequence(small: string[], big: string[]) {
   return true;
 }
 
-const sourceWords = /^(set here|global|config file|team .+|same as review models)$/;
+// A value from the global level is the normal case and has no badge, so
+// "global" is not one of the words.
+const sourceWords = /^(custom|config file|team .+|same as review models)$/;
 
 describe.each(pages)("settings words: $name", (p) => {
   it("no text or aria-label says chain", async () => {
@@ -137,13 +139,25 @@ describe.each(pages)("settings words: $name", (p) => {
     expect(labels.filter((l) => word.test(l))).toEqual([]);
   });
 
-  it("source badges use the 5 words only", async () => {
+  it("source badges use the 4 words only", async () => {
     await open(p);
     const words = [...document.querySelectorAll(".badge.source")].map((b) => (b.textContent ?? "").trim());
     expect(words.filter((w) => !sourceWords.test(w))).toEqual([]);
     // A badge in a row name or a card title says where a value comes from.
     const others = [...document.querySelectorAll(".set .name .badge, button[data-fold] .badge")].filter((b) => !b.classList.contains("source"));
     expect(others.map((b) => b.textContent)).toEqual([]);
+  });
+
+  it("a card title is its name, with a badge at most: no summary after it", async () => {
+    await open(p);
+    const cards = [...document.querySelectorAll<HTMLElement>("[data-fold-card]")];
+    expect(cards.length).toBeGreaterThan(0);
+    for (const card of cards) {
+      const head = card.querySelector<HTMLElement>(":scope > h2 [data-fold]");
+      let text = head?.textContent ?? "";
+      for (const b of head?.querySelectorAll(".badge") ?? []) text = text.replace(b.textContent ?? "", "");
+      expect(text.trim()).toBe(card.getAttribute("aria-label"));
+    }
   });
 
   it("the cards come in one order", async () => {

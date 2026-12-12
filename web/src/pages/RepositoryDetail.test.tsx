@@ -159,18 +159,18 @@ describe("RepositoryDetail", () => {
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
   });
 
-  it("shows each setting as set here or global", async () => {
+  it("shows custom on a setting set here, and no badge on one from the global settings", async () => {
     renderAt("/repos/main/acme/payments?tab=settings", base);
     const approve = (await screen.findByRole("switch", { name: "Approve clean reviews" })).closest(".set") as HTMLElement;
-    expect(within(approve).getByText("set here")).toHaveClass("badge");
+    expect(within(approve).getByText("custom")).toHaveClass("badge");
     expect(within(approve).getByRole("switch")).toBeChecked();
     const drafts = screen.getByRole("switch", { name: "Review drafts" }).closest(".set") as HTMLElement;
-    expect(within(drafts).getByText("global")).toHaveClass("badge", "cfg");
+    expect(drafts.querySelector(".badge")).toBeNull();
     expect(screen.getByRole("combobox", { name: "Status when a review can't run" })).toHaveValue("failed");
     expect(screen.getByRole("textbox", { name: "Timeout (seconds)" })).toHaveValue("600");
     const memory = screen.getByRole("textbox", { name: "Memory limit" });
     expect(memory).toHaveValue("6Gi");
-    expect(within(memory.closest(".set") as HTMLElement).getByText("set here")).toBeInTheDocument();
+    expect(within(memory.closest(".set") as HTMLElement).getByText("custom")).toBeInTheDocument();
     // skills null: the default list, no switches to choose with.
     expect(await screen.findByRole("radio", { name: "Use the global skills (code-review)" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Choose skills" })).not.toBeChecked();
@@ -228,7 +228,7 @@ describe("RepositoryDetail", () => {
     expect(put.body).toEqual({ approve: false, jobTimeoutSeconds: 900, skills: ["code-review", "security-review"] });
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     const timeoutRow = screen.getByRole("textbox", { name: "Timeout (seconds)" }).closest(".set") as HTMLElement;
-    expect(within(timeoutRow).getByText("set here")).toBeInTheDocument();
+    expect(within(timeoutRow).getByText("custom")).toBeInTheDocument();
   });
 
   it("shows Max steps with its help text and whether it is overridden", async () => {
@@ -237,7 +237,7 @@ describe("RepositoryDetail", () => {
     const steps = await screen.findByRole("textbox", { name: "Max steps" });
     expect(steps).toHaveValue("40");
     const row = steps.closest(".set") as HTMLElement;
-    expect(within(row).getByText("global")).toHaveClass("badge", "cfg");
+    expect(row.querySelector(".badge")).toBeNull();
     expect(
       within(row).getByText("Steps each review run may take before pergent stops it; each step can call several tools. Empty: the global value."),
     ).toBeInTheDocument();
@@ -254,7 +254,7 @@ describe("RepositoryDetail", () => {
     expect(fake.find("PUT", "/api/repositories/main/acme/payments/settings")[0].body).toEqual({ maxTurns: 120 });
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     const row = screen.getByRole("textbox", { name: "Max steps" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText("set here")).toBeInTheDocument();
+    expect(within(row).getByText("custom")).toBeInTheDocument();
   });
 
   it("sends an emptied Max steps as null, the default", async () => {
@@ -304,7 +304,7 @@ describe("RepositoryDetail", () => {
     const perRepo = screen.getByRole("spinbutton", { name: "Re-run cap per repository (per day)" });
     expect(perMR).toHaveValue(10);
     expect(perRepo).toHaveValue(50);
-    expect(within(perMR.closest(".set") as HTMLElement).getByText("global")).toBeInTheDocument();
+    expect((perMR.closest(".set") as HTMLElement).querySelector(".badge")).toBeNull();
     expect(perMR).not.toHaveAttribute("readonly");
     expect(perMR).toBeEnabled();
     expect(perRepo).not.toHaveAttribute("readonly");
@@ -327,7 +327,7 @@ describe("RepositoryDetail", () => {
     expect(put.body).toEqual({ rerunLimitPerRepo: 200 });
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     const row = screen.getByRole("spinbutton", { name: "Re-run cap per repository (per day)" }).closest(".set") as HTMLElement;
-    expect(within(row).getByText("set here")).toBeInTheDocument();
+    expect(within(row).getByText("custom")).toBeInTheDocument();
     expect(screen.getByRole("spinbutton", { name: "Re-run cap per repository (per day)" })).toHaveValue(200);
   });
 
@@ -913,12 +913,12 @@ describe("RepositoryDetail", () => {
     });
     renderApp("/repos/main/ACME/Payments?tab=settings", { unfolded: true });
     const drafts = await screen.findByRole("switch", { name: "Review drafts" });
-    expect(within(drafts.closest(".set") as HTMLElement).getByText("global")).toBeInTheDocument();
+    expect((drafts.closest(".set") as HTMLElement).querySelector(".badge")).toBeNull();
     await userEvent.click(drafts);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", "/api/repositories/main/acme/payments/settings")).toHaveLength(1);
     const row = (await screen.findByText("Saved.")) && screen.getByRole("switch", { name: "Review drafts" }).closest(".set");
-    expect(within(row as HTMLElement).getByText("set here")).toBeInTheDocument();
+    expect(within(row as HTMLElement).getByText("custom")).toBeInTheDocument();
   });
 
   it("drops skills no longer in the library when saving the skills", async () => {
@@ -1365,12 +1365,13 @@ describe("RepositorySettings: Linked repositories", () => {
     expect(fake.find("GET", linkablePath)).toHaveLength(0);
   });
 
-  it("says GitLab repositories can't have links, with no controls", async () => {
+  it("has no Linked repositories card on a GitLab repository, and asks for no list", async () => {
     const fake = fakeApi(base);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    const box = await section();
-    expect(box).toHaveTextContent("GitHub repositories only");
-    expect(within(box).queryByRole("switch")).not.toBeInTheDocument();
+    await screen.findByRole("switch", { name: "Approve clean reviews" });
+    expect(screen.queryByRole("region", { name: "Linked repositories" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Linked repositories" })).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("GitHub only");
     expect(fake.calls.some((c) => c.url.startsWith("/api/admin/linkable"))).toBe(false);
   });
 

@@ -62,14 +62,21 @@ describe("SecurityScanCard on the team page", () => {
   });
 
   it.each([
-    ["team", "set here"],
-    ["global", "global"],
+    ["team", "custom"],
     ["chain", "same as review models"],
   ] as const)("shows the badge for source %s", async (source, badge) => {
     fakeApi(teamRoutes(view(source, { team: "Payments" })));
     renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
     expect(await within(box).findByText(badge)).toBeInTheDocument();
+  });
+
+  it("shows no badge for the global list: it is the normal case", async () => {
+    fakeApi(teamRoutes(view("global", { team: "" })));
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const box = await teamCard();
+    expect(await within(box).findByRole("list", { name: "Security scan models" })).toBeInTheDocument();
+    expect(box.querySelector(".source")).toBeNull();
   });
 
   it("Save sends PUT with the entries", async () => {
@@ -120,7 +127,7 @@ describe("SecurityScanCard on the team page", () => {
     fakeApi(teamRoutes(view("team", { readOnly: true, choices: [] })));
     renderApp("/teams/2?tab=models", { unfolded: true });
     const box = await teamCard();
-    expect(await within(box).findByText("set here")).toBeInTheDocument();
+    expect(await within(box).findByText("custom")).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Edit scan models" })).not.toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Clear scan models" })).not.toBeInTheDocument();
   });
@@ -150,7 +157,7 @@ describe("SecurityScanCard on the repository Settings tab", () => {
     vi.stubGlobal("confirm", confirm);
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
-    expect(await within(box).findByText("set here")).toBeInTheDocument();
+    expect(await within(box).findByText("custom")).toBeInTheDocument();
     await userEvent.click(within(box).getByRole("button", { name: "Clear scan models" }));
     expect(confirm).toHaveBeenCalledWith("Clear these scan models? Scans then use the team's security scan models, or the global ones, or the review models.");
     await vi.waitFor(() => expect(fake.find("POST", `${scan}/reset`)).toHaveLength(1));
@@ -166,7 +173,8 @@ describe("SecurityScanCard on the repository Settings tab", () => {
     const box = await repoCard();
     await userEvent.click(await within(box).findByRole("button", { name: "Clear scan models" }));
     expect(confirm).toHaveBeenCalledWith("Clear these scan models? Scans then use the global security scan models, or the review models.");
-    expect(await within(box).findByText("global")).toBeInTheDocument();
+    // The global list is the normal case: the custom badge goes, and none takes its place.
+    await vi.waitFor(() => expect(box.querySelector(".source")).toBeNull());
   });
 
   it("Edit starts from the list shown, and Save sends PUT on the repository path", async () => {
@@ -192,7 +200,7 @@ describe("SecurityScanCard on the repository Settings tab", () => {
     fakeApi({ ...routes(chainRepoCustom), [`GET ${payments}`]: { body: paused } });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
-    expect(await within(box).findByText("set here")).toBeInTheDocument();
+    expect(await within(box).findByText("custom")).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Edit scan models" })).not.toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: "Clear scan models" })).not.toBeInTheDocument();
   });
@@ -216,10 +224,13 @@ describe("SecurityScanCard on the repository Settings tab", () => {
     expect(within(box).getByRole("button", { name: "Save scan settings" })).toBeInTheDocument();
   });
 
-  it("folds to the names in order", async () => {
+  it("folds to its title alone, with no model names", async () => {
     fakeApi(routes(chainRepoCustom));
     renderApp("/repos/main/acme/payments?tab=settings");
-    const head = within(await repoCard()).getByRole("button", { name: /^Security scan/ });
-    await vi.waitFor(() => expect(head).toHaveTextContent("Claude Opus"));
+    const box = await repoCard();
+    const head = within(box).getByRole("button", { name: /^Security scan/ });
+    // The folded card holds the list; the title does not name it.
+    await within(box).findAllByText("Claude Opus");
+    expect(head).toHaveTextContent(/^Security scan$/);
   });
 });

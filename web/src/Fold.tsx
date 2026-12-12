@@ -5,18 +5,17 @@ import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // FoldHead is a card's title as a button that folds and unfolds the card's
-// body, with a one-line summary of what is inside, so a long page reads at
-// a glance while every card is folded. children are buttons that sit on
-// the right of the title, such as Add model.
+// body. The title says only what the card is (with a badge where the value
+// does not come from the level above), so a folded page stays short and
+// calm. children are buttons that sit on the right of the title, such as
+// Add model.
 export function FoldHead({
   title,
-  summary,
   open,
   onToggle,
   children,
 }: {
   title: ReactNode;
-  summary?: ReactNode;
   open: boolean;
   onToggle: () => void;
   children?: ReactNode;
@@ -35,9 +34,6 @@ export function FoldHead({
           aria-hidden="true"
         />
         <span className="flex shrink-0 items-center gap-1.5">{title}</span>
-        {summary !== undefined && summary !== "" && (
-          <span className="text-muted-foreground min-w-0 truncate text-sm font-normal">{summary}</span>
-        )}
       </button>
       {children}
     </h2>
@@ -59,14 +55,12 @@ export const FoldsStartOpen = createContext(false);
 export function FoldCard({
   label,
   title,
-  summary,
   defaultOpen = false,
   actions,
   children,
 }: {
   label: string;
   title: ReactNode;
-  summary?: ReactNode;
   defaultOpen?: boolean;
   actions?: ReactNode;
   children: ReactNode;
@@ -85,7 +79,7 @@ export function FoldCard({
       data-fold-card=""
       data-slot="card"
     >
-      <FoldHead title={title} summary={summary} open={open} onToggle={() => setOpen(!open)}>
+      <FoldHead title={title} open={open} onToggle={() => setOpen(!open)}>
         {actions}
       </FoldHead>
       <div className="border-t" hidden={!open}>

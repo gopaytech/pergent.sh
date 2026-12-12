@@ -1,5 +1,13 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+- **No migration and no config change.** Rolling back is safe.
+- **The audit log has a What filter.** It lists each action the log holds and keeps only the entries of the one you choose, together with the search. The new route `GET /api/audit/actions` lists the actions, and `GET /api/audit` takes `action`, an exact match. See [Audit log](concepts/dashboard.md#audit-log).
+- **Folded settings cards show only their title.** The text after a card's title, such as the model names or `approves clean reviews`, is gone on the repository, team and global pages. Open a card to see what it holds.
+- **The source badges are fewer and clearer.** A value set on the page's own level now shows `custom` (it was `set here`). A value from the global level shows no badge (it was `global`), because that is the normal case. `config file`, `team <name>` and `same as review models` stay. See [Dashboard](concepts/dashboard.md).
+- **A GitLab repository has no Linked repositories card.** Linked repositories work on GitHub only, so the card that said `GitHub only` is gone.
+
 ## Upgrading to 0.35.0
 
 - **The default Job images do not change:** `jobs.image` is still `ghcr.io/gopaytech/pergent:v0.15.0` and `jobs.security_image` is still `ghcr.io/gopaytech/pergent-security:v0.15.0`.

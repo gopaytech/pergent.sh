@@ -6,10 +6,10 @@ import { cn } from "@/lib/utils";
 
 import { api, paths, type ChainEntryView, type ChainRef, type ChainView, type TeamModelsView, type TeamModelView } from "../api";
 import ChainEditor from "../ChainEditor";
-import { FoldCard, countText, openFoldOf } from "../Fold";
+import { FoldCard, openFoldOf } from "../Fold";
 import SecurityScanCard from "../SecurityScanCard";
-import SourceBadge from "../SourceBadge";
-import { chainSource, modelHelp, modelNames } from "../modelSummary";
+import SourceBadge, { hasBadge } from "../SourceBadge";
+import { chainSource, modelHelp } from "../modelSummary";
 import { useWrite } from "../layout/write";
 import MarkBanner, { markText } from "../MarkBanner";
 import { AddModelForm, EditModelForm, windowText } from "../ModelForms";
@@ -55,7 +55,6 @@ function ModelList({ team, v }: { team: number; v: TeamModelsView }) {
     <FoldCard
       label="Model list"
       title="Model list"
-      summary={countText(v.models.length, "model")}
       defaultOpen
       actions={
         v.canEdit &&
@@ -206,15 +205,11 @@ function TeamChain({ team }: { team: number }) {
   });
   const own = chain.data?.source === "team";
   return (
-    <FoldCard
-      label="Review models"
-      title="Review models"
-      summary={modelNames(chain.data)}
-    >
+    <FoldCard label="Review models" title="Review models">
       <div className={cn(pad, "text-muted-foreground text-sm")}>
         {modelHelp} They are used for the repositories this team owns, unless a repository has its own.
       </div>
-      {chain.isSuccess && (
+      {chain.isSuccess && hasBadge(chainSource(chain.data)) && (
         <div className={cn(pad, "pt-0")}>
           <SourceBadge source={chainSource(chain.data)} />
         </div>

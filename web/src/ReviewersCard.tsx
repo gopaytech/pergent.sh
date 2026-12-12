@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { api, paths, type ChainEntryView, type ChainRef, type ChainView, type MyTeamView, type ReviewersView } from "./api";
 import ChainEditor from "./ChainEditor";
 import { FoldCard } from "./Fold";
-import { modelHelp, modelNames } from "./modelSummary";
+import { modelHelp } from "./modelSummary";
 import { useWrite } from "./layout/write";
 import { addReviewer, costHint, draftOf, removeReviewer, setReviewer, type ReviewersDraft } from "./reviewers";
 import { ErrorBox, Loading } from "./ui";
@@ -107,12 +107,7 @@ export default function ReviewersCard({
   const judge = v?.judge ?? start;
 
   return (
-    <FoldCard
-      label="Review models"
-      title="Review models"
-      summary={[modelNames(one.data), reviewers === 1 ? "multi review off" : `${reviewers} reviewers and a judge`].filter((p) => p !== "").join(" · ")}
-      defaultOpen={defaultOpen}
-    >
+    <FoldCard label="Review models" title="Review models" defaultOpen={defaultOpen}>
       <div className="text-muted-foreground border-b px-4 py-3 text-sm">
         {modelHelp} With 2 or more reviewers, they all review each change at the same time, and a judge checks their findings and
         writes one result. Multi review is experimental.

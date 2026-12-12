@@ -140,7 +140,9 @@ describe("AdminSettings security scan", () => {
     renderApp("/admin/settings");
     const card = await scanCard();
     const head = within(card).getByRole("button", { name: /^Security scan/ });
-    await vi.waitFor(() => expect(head).toHaveTextContent("On · Claude Sonnet → Claude Opus"));
+    // The folded card holds the switch and the models, and its title is the title alone.
+    await within(card).findAllByText("Claude Opus");
+    expect(head).toHaveTextContent(/^Security scan$/);
     expect(screen.queryByRole("region", { name: "Security scans" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Security scan models" })).not.toBeInTheDocument();
     expect(screen.queryByRole("form", { name: "Security scans" })).not.toBeInTheDocument();
@@ -166,7 +168,7 @@ describe("AdminSettings security scan", () => {
     const card = await scanCard();
     expect(await within(card).findByRole("status")).toHaveTextContent("Scans are off.");
     expect(within(card).getByRole("switch", { name: "Allow scans" })).not.toBeChecked();
-    expect(within(card).getByRole("button", { name: /^Security scan/ })).toHaveTextContent(/Security scan\s*Off/);
+    expect(within(card).getByRole("button", { name: /^Security scan/ })).toHaveTextContent(/^Security scan$/);
     ask.mockRestore();
   });
 
@@ -236,7 +238,7 @@ describe("AdminSettings global page", () => {
     expect(labels.filter((l) => l?.startsWith("Security scan"))).toEqual(["Security scan"]);
   });
 
-  it("says config file or set here on each row", async () => {
+  it("says config file or custom on each row", async () => {
     const fake = fakeApi({
       ...routes(),
       "GET /api/admin/defaults": { body: { ...defaults, config: { ...defaults.config, maxTurns: 30 }, pinned: { maxTurns: true } } },
@@ -245,7 +247,7 @@ describe("AdminSettings global page", () => {
     await openSettings();
     const form = await settingsForm();
     const steps = rowOf(within(form).getByLabelText("Max steps"));
-    expect(within(steps).getByText("set here")).toHaveClass("badge", "source");
+    expect(within(steps).getByText("custom")).toHaveClass("badge", "source");
     expect(within(steps).getByText("The config file says 30.")).toBeInTheDocument();
     const timeout = rowOf(within(form).getByLabelText("Timeout (seconds)"));
     expect(within(timeout).getByText("config file")).toHaveClass("badge", "cfg");
@@ -534,7 +536,7 @@ describe("AdminSettings repository settings", () => {
     expect(await within(form).findByText("Saved.")).toBeInTheDocument();
     const after = within(form).getByRole("switch", { name });
     expectChecked(after, !was);
-    expect(within(rowOf(after)).getByText("set here")).toHaveClass("badge");
+    expect(within(rowOf(after)).getByText("custom")).toHaveClass("badge");
   });
 
   it("shows the linked repositories switch, off, and sends only the on/off value", async () => {
@@ -557,7 +559,7 @@ describe("AdminSettings repository settings", () => {
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     const after = screen.getByRole("region", { name: "Linked repositories" });
     expect(within(after).getByRole("switch", { name: "Linked repositories" })).toBeChecked();
-    expect(within(after).getAllByRole("heading")[0]).toHaveTextContent("set here");
+    expect(within(after).getAllByRole("heading")[0]).toHaveTextContent("custom");
     expect(after).toHaveTextContent("The config file says off.");
   });
 
@@ -588,7 +590,7 @@ describe("AdminSettings repository settings", () => {
     expect(fake.find("PUT", "/api/admin/defaults")[0].body).toMatchObject({ commentLayout: null });
   });
 
-  it("shows a saved layout as set here, and sends null for Use the built-in layout", async () => {
+  it("shows a saved layout as custom, and sends null for Use the built-in layout", async () => {
     const fake = fakeApi({
       ...routes(),
       "GET /api/admin/defaults": {
@@ -598,7 +600,7 @@ describe("AdminSettings repository settings", () => {
     });
     await openSettings();
     const card = screen.getByRole("region", { name: "Comment layout" });
-    expect(within(card).getAllByRole("heading")[0]).toHaveTextContent("set here");
+    expect(within(card).getAllByRole("heading")[0]).toHaveTextContent("custom");
     // The config file has no layout, so the card shows no config file value.
     expect(card).not.toHaveTextContent("The config file says");
     expect(within(card).queryByRole("button", { name: /^Use config file value/ })).not.toBeInTheDocument();
@@ -667,7 +669,7 @@ describe("AdminSettings repository settings", () => {
     const form = await settingsForm();
     const row = rowOf(within(form).getByLabelText("Timeout (seconds)"));
     expect(within(row).getByText("The config file says 1800.")).toBeInTheDocument();
-    expect(within(row).getByText("set here")).toHaveClass("badge");
+    expect(within(row).getByText("custom")).toHaveClass("badge");
     expect(within(form).getAllByRole("button", { name: /^Use config file value/ })).toHaveLength(1);
     expect(within(form).getByLabelText("Timeout (seconds)")).toHaveValue("600");
     await userEvent.click(within(row).getByRole("button", { name: "Use config file value for Timeout (seconds)" }));
@@ -1528,13 +1530,12 @@ describe("AdminSettings team limits", () => {
 describe("AdminSettings review models", () => {
   const chain: ChainView = { ...chainGlobal, entries: [entryConfig, entrySonnet], choices: [choice(entrySonnet), choice(entryOpus)] };
 
-  it("names the cards Review models and Model list, with the help line and the names in order folded", async () => {
+  it("names the cards Review models and Model list, with the help line, and no model names in the title", async () => {
     fakeApi({ ...routes(operator), "GET /api/admin/chain": { body: chain } });
     await openSettings();
     const review = await screen.findByRole("region", { name: "Review models" });
-    await vi.waitFor(() =>
-      expect(within(review).getByRole("button", { name: /^Review models/ })).toHaveTextContent("openai/gpt-5 → Claude Sonnet"),
-    );
+    await within(review).findAllByText("Claude Sonnet");
+    expect(within(review).getByRole("button", { name: /^Review models/ })).toHaveTextContent(/^Review models$/);
     expect(review).toHaveTextContent("Tried in order. If one fails or hits its limit, the next one is used.");
     const models = await screen.findByRole("region", { name: "Model list" });
     expect(models).not.toHaveTextContent("Tried in order");
@@ -1622,7 +1623,7 @@ describe("AdminSettings: no chain B", () => {
     const fake = fakeApi(routes(operator));
     await openSettings();
     const card = await screen.findByRole("region", { name: "Review models" });
-    // The folded summary and the list both name it.
+    // The list names it.
     expect((await within(card).findAllByText("Claude Sonnet")).length).toBeGreaterThan(0);
     expect(document.body).not.toHaveTextContent(/\bchain B\b/i);
     expect(fake.calls.filter((c) => c.url.includes("panel-chain"))).toHaveLength(0);
@@ -1639,26 +1640,25 @@ describe("AdminSettings folding", () => {
   };
   const title = (name: RegExp) => screen.getByRole("button", { name });
 
-  it("starts with Reviews open and the other cards folded, each with a one-line summary", async () => {
+  it("starts with Reviews open and the other cards folded, each with its title alone", async () => {
     fakeApi(routes(operator));
     await render();
     expect(title(/^Reviews/)).toHaveAttribute("aria-expanded", "true");
-    expect(title(/^Reviews/)).toHaveTextContent("approves clean reviews · blocking issues: failed");
     // Nothing changed yet: no save bar.
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
     for (const card of ["Linked repositories", "Comment layout", "Skills", "Rule sets", "Review Job", "Review models"]) {
       expect(title(new RegExp(`^${card}`))).toHaveAttribute("aria-expanded", "false");
     }
-    expect(title(/^Linked repositories/)).toHaveTextContent("off");
-    expect(title(/^Comment layout/)).toHaveTextContent("the built-in blocks");
-    expect(title(/^Skills/)).toHaveTextContent("1 skill");
-    expect(title(/^Rule sets/)).toHaveTextContent("0 rule sets");
-    expect(title(/^Review Job/)).toHaveTextContent("timeout 600s · 40 steps");
     expect(title(/^Comment footer/)).toHaveAttribute("aria-expanded", "false");
     expect(title(/^Model list/)).toHaveAttribute("aria-expanded", "false");
-    expect(title(/^Comment footer/)).toHaveTextContent("The built-in text");
-    expect(title(/^Model list/)).toHaveTextContent("2 models · default Claude Sonnet");
-    expect(await screen.findByRole("button", { name: /^Review models/ })).toHaveTextContent("Claude Sonnet");
+    // No summary after a title: only a badge where the config file gives the value.
+    expect(title(/^Linked repositories/)).toHaveTextContent(/^Linked repositories\s*config file$/);
+    expect(title(/^Comment layout/)).toHaveTextContent(/^Comment layout\s*config file$/);
+    for (const card of ["Reviews", "Skills", "Rule sets", "Review Job", "Comment footer", "Model list"]) {
+      expect(title(new RegExp(`^${card}`))).toHaveTextContent(new RegExp(`^${card}$`));
+    }
+    await within(screen.getByRole("region", { name: "Review models" })).findAllByText("Claude Sonnet");
+    expect(title(/^Review models/)).toHaveTextContent(/^Review models$/);
     // A folded card's fields are out of reach until it is opened.
     expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeInTheDocument();
     await userEvent.click(title(/^Comment footer/));
@@ -1735,7 +1735,9 @@ describe("AdminSettings security scan models", () => {
     await screen.findByRole("heading", { name: "Global settings", level: 1 });
     const card = await scanCard();
     const head = within(card).getByRole("button", { name: /^Security scan/ });
-    await vi.waitFor(() => expect(head).toHaveTextContent("On · Claude Sonnet → Claude Opus"));
+    // The folded card holds the switch and the models, and its title is the title alone.
+    await within(card).findAllByText("Claude Opus");
+    expect(head).toHaveTextContent(/^Security scan$/);
     const review = await screen.findByRole("region", { name: "Review models" });
     expect(review.nextElementSibling).toBe(card);
   });
@@ -1759,8 +1761,8 @@ describe("AdminSettings security scan models", () => {
         { source: "global", id: "m-sonnet" },
         { source: "global", id: "m-opus" },
       ],
-    });    // The global page's own scan list is set here.
-    expect(await within(card).findByText("set here")).toBeInTheDocument();
+    });    // The global page's own scan list is custom.
+    expect(await within(card).findByText("custom")).toBeInTheDocument();
     // Clear's confirm names the next step: there is no level above global.
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);

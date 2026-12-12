@@ -44,18 +44,13 @@ const two = reviewersWith([[entryOpus]], [entryOpus]);
 const four = reviewersWith([[entryOpus], [entrySonnet], [entryConfig, entryOpus]], [entryOpus]);
 
 describe("ReviewersCard", () => {
-  it("folds to the names of reviewer 1 and says whether multi review is on", async () => {
-    fakeApi(routes());
-    renderApp("/repos/main/acme/payments?tab=settings");
-    const head = await screen.findByRole("button", { name: /^Review models/ });
-    await vi.waitFor(() => expect(head).toHaveTextContent("qwen3.5 → Claude Sonnet · multi review off"));
-  });
-
-  it("folds to the number of reviewers and a judge with 2 or more", async () => {
+  it("folds to its title alone: no model names and no reviewer count", async () => {
     fakeApi(routes(two));
     renderApp("/repos/main/acme/payments?tab=settings");
     const head = await screen.findByRole("button", { name: /^Review models/ });
-    await vi.waitFor(() => expect(head).toHaveTextContent("qwen3.5 → Claude Sonnet · 2 reviewers and a judge"));
+    // The models are read (the folded body holds them), and the title stays alone.
+    await within(await card()).findAllByText(/Claude Sonnet/);
+    expect(head).toHaveTextContent(/^Review models$/);
   });
 
   it("starts with the help line", async () => {

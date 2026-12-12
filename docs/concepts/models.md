@@ -108,7 +108,7 @@ Security scans have their own models, in the **Security scan** card. It follows 
 
 ### A repository's own chain
 
-On the repository's **Settings** tab, under **Review models**, in the part **Reviewer 1**. A viewer has no Settings tab and sees the same card, read-only, on **Skills & instructions**. The card shows the models in effect and a badge for where they come from: `set here`, `team <name>` or `global`. **Edit** starts from the models in effect. **Clear** drops the repository's own models, after a confirm. Reviewer 1 then uses the team's models, or the global review models when no team owns the repository. Reviewers 2 to 5 and the judge stay.
+On the repository's **Settings** tab, under **Review models**, in the part **Reviewer 1**. A viewer has no Settings tab and sees the same card, read-only, on **Skills & instructions**. The card shows the models in effect and a badge for where they come from: `custom` for the repository's own models, or `team <name>`. The global review models show no badge, because they are the normal case. **Edit** starts from the models in effect. **Clear** drops the repository's own models, after a confirm. Reviewer 1 then uses the team's models, or the global review models when no team owns the repository. Reviewers 2 to 5 and the judge stay.
 
 | Who | May put in it |
 | --- | --- |
