@@ -442,10 +442,10 @@ func (s *Store) SetReviewMemberEntry(ctx context.Context, id string, e RunEntry,
 		id, e.Source, e.ID, cutText(e.Name), e.TeamID, e.Position, e.Length, e.FallbackClass, cutText(provider), cutText(model))
 }
 
-// MarkReviewMemberDispatched records the member's Job, the runner that started it and the SHA-256 of its
-// result token, valid until expires; first is true when no other member of
-// its review had a Job yet. ErrNotRunning when the member is not running or
-// its run no longer waits for it.
+// MarkReviewMemberDispatched records the member's Job, the runner that
+// started it and the SHA-256 of its result token, valid until expires; first
+// is true when no other member of its review had a Job yet. ErrNotRunning
+// when the member is not running or its run no longer waits for it.
 func (s *Store) MarkReviewMemberDispatched(ctx context.Context, id, jobName, runner string, tokenHash []byte, expires, now time.Time) (first bool, err error) {
 	if !validUUID(id) {
 		return false, ErrNotRunning

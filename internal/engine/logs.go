@@ -95,6 +95,12 @@ func memberLogKey(id string) string { return "member:" + id }
 // captureJobLog is captureLogWithin for any Job j.
 func (e *Engine) captureJobLog(ctx context.Context, j jobLog, obs kube.Observation, log *slog.Logger, timeout time.Duration) {
 	failed := obs.Failure.Reason != "" || obs.Stuck.Reason != ""
+	// The runner first: with none, the one log try is not used up.
+	runner, err := e.agentRunner(j.runner)
+	if err != nil {
+		log.Debug("not keeping the review job's log: its runner can't be used", "runner", j.runner, "error", e.redact(err.Error()))
+		return
+	}
 	takeLog := e.firstLogTry(j.key)
 	takeDiag := (failed || obs.Finished && j.linked) && e.firstLogTry(diagKey(j.key))
 	if !takeLog && !takeDiag {
@@ -103,11 +109,6 @@ func (e *Engine) captureJobLog(ctx context.Context, j jobLog, obs kube.Observati
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	runner, err := e.agentRunner(j.runner)
-	if err != nil {
-		log.Info("not keeping the review job's log: its runner can't be used", "runner", j.runner, "error", e.redact(err.Error()))
-		return
-	}
 	hide, err := e.jobHide(ctx, runner, j.jobName)
 	if err != nil {
 		log.Info("not keeping the review job's log: its secrets can't be read", "error", e.redact(err.Error()))
@@ -309,7 +310,7 @@ func (e *Engine) captureReportedLogs(ctx context.Context, now time.Time) error {
 			"mr", run.MR.IID, "head", run.HeadSHA, "job", run.JobName)
 		runner, err := e.agentRunner(run.Runner)
 		if err != nil {
-			log.Info("couldn't inspect the review job for its log", "runner", run.Runner, "error", e.redact(err.Error()))
+			log.Debug("couldn't inspect the review job for its log", "runner", run.Runner, "error", e.redact(err.Error()))
 			continue
 		}
 		obs, err := runner.Inspect(ctx, run.JobName, now)
@@ -348,7 +349,7 @@ func (e *Engine) captureReportedMemberLogs(ctx context.Context, now time.Time) e
 		log := e.log().With("run", m.RunID, "member", m.ID, "reviewer", m.Reviewer, "job", m.JobName)
 		runner, err := e.agentRunner(m.Runner)
 		if err != nil {
-			log.Info("couldn't inspect the member's job for its log", "runner", m.Runner, "error", e.redact(err.Error()))
+			log.Debug("couldn't inspect the member's job for its log", "runner", m.Runner, "error", e.redact(err.Error()))
 			continue
 		}
 		obs, err := runner.Inspect(ctx, m.JobName, now)

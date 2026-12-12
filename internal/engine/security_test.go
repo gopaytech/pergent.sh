@@ -659,6 +659,18 @@ func TestSecuritySweep(t *testing.T) {
 			t.Errorf("log of the timed-out scan = %q, %v, %v; want it stored", text, found, err)
 		}
 	})
+	t.Run("unknown runner", func(t *testing.T) {
+		sc := launched(t)
+		rawExec(t, env, "UPDATE security_scans SET runner = 'substrate' WHERE id = '"+sc.ID+"'")
+		// Before its deadline the scan waits: its Job may still post.
+		env.SetNow(sc.Deadline.Add(-time.Second))
+		secSweep(env)
+		wantEnded(t, sc.ID, store.SecurityRunning, "")
+		// After it no Job can be read, so the scan is lost.
+		env.SetNow(sc.Deadline.Add(time.Second))
+		secSweep(env)
+		wantEnded(t, sc.ID, store.SecurityFailed, "the scan stopped before its Job started; start it again")
+	})
 	t.Run("cancel with no post", func(t *testing.T) {
 		sc := launched(t)
 		if _, err := env.Engine.CancelSecurityScan(env.ctx, testInstance, testProjectPath, sc.ID); err != nil {

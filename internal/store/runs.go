@@ -1117,8 +1117,9 @@ func cutText(s string) string {
 }
 
 // MarkDispatched records the Job started for a running run, the runner that
-// started it and the SHA-256 of its result token, valid until expires. It returns ErrNotRunning when the run
-// is not in state running (for example it was superseded after it was claimed).
+// started it and the SHA-256 of its result token, valid until expires. It
+// returns ErrNotRunning when the run is not in state running (for example it
+// was superseded after it was claimed).
 func (s *Store) MarkDispatched(ctx context.Context, id, jobName, runner, baseSHA, startSHA string, tokenHash []byte, expires, now time.Time) error {
 	if !validUUID(id) {
 		return ErrNotRunning

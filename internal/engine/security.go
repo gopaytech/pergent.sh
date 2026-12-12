@@ -794,6 +794,10 @@ func (e *Engine) sweepSecurityScan(ctx context.Context, sc store.SecurityScan, n
 	runner, err := e.agentRunner(sc.Runner)
 	if err != nil {
 		log.Info("security scan: couldn't read the Job", "runner", sc.Runner, "error", e.redact(err.Error()))
+		// No Job can be read, so no result comes after the deadline.
+		if late {
+			e.failSecurityScan(ctx, sc, msgSecurityLost)
+		}
 		return
 	}
 	obs, err := runner.Inspect(ctx, sc.JobName, now)
@@ -853,7 +857,7 @@ func (e *Engine) captureSecurityLogs(ctx context.Context, now time.Time) {
 		log := e.log().With("scan", sc.ID, "job", sc.JobName)
 		runner, err := e.agentRunner(sc.Runner)
 		if err != nil {
-			log.Info("security scan: couldn't inspect the Job for its log", "runner", sc.Runner, "error", e.redact(err.Error()))
+			log.Debug("security scan: couldn't inspect the Job for its log", "runner", sc.Runner, "error", e.redact(err.Error()))
 			continue
 		}
 		obs, err := runner.Inspect(ctx, sc.JobName, now)

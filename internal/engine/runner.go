@@ -35,8 +35,10 @@ var _ AgentRunner = (*kube.Launcher)(nil)
 var errNoLauncher = errors.New("no Kubernetes launcher is set")
 
 // agentRunner is the runner that started a Job, by the name its row holds.
-// "" is a row from before the column, and it is Kubernetes. A name it can't
-// build gives an error; the caller does what it does when a launch fails.
+// "" is Kubernetes too: no stored row has it (the column is NOT NULL with a
+// default), but a zero-value row built in a test or in code before dispatch
+// does. A name it can't build gives an error; the caller does what it does
+// when a launch fails.
 // With no Launcher the result is a nil interface, never a nil pointer inside
 // one.
 func (e *Engine) agentRunner(name string) (AgentRunner, error) {
@@ -49,4 +51,16 @@ func (e *Engine) agentRunner(name string) (AgentRunner, error) {
 	default:
 		return nil, fmt.Errorf("unknown runner %q", name)
 	}
+}
+
+// DeleteAgentJob deletes the Job name of the runner that started it. It is
+// for callers outside the engine, such as the removal of an API client. An
+// error is returned when the runner can't be built, so the Job is not
+// forgotten silently.
+func (e *Engine) DeleteAgentJob(ctx context.Context, runner, name string) error {
+	r, err := e.agentRunner(runner)
+	if err != nil {
+		return err
+	}
+	return r.Delete(ctx, name)
 }

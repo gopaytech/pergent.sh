@@ -2200,4 +2200,15 @@ func TestRunnerCheck(t *testing.T) {
 	if err := s.MarkDispatched(ctx, id, "job-1", "docker", "base", "start", hash("tok"), t0.Add(time.Hour), t0); err == nil {
 		t.Error("MarkDispatched with runner docker = nil; want the CHECK constraint to refuse it")
 	}
+
+	// The CHECK is on review_members and security_scans too.
+	root := multiRun(t, s, mr2, "bbb", multiSplit(1, nil))
+	m := reviewerOf(t, s, root, 1)
+	if _, err := s.pool.Exec(ctx, `UPDATE review_members SET runner = 'docker' WHERE id = $1::uuid`, m.ID); err == nil {
+		t.Error("review_members runner = docker accepted; want the CHECK constraint to refuse it")
+	}
+	sc := queueSecurity(t, s, scanRequest("main", "acme/api"), t0)
+	if _, err := s.pool.Exec(ctx, `UPDATE security_scans SET runner = 'docker' WHERE id = $1::uuid`, sc.ID); err == nil {
+		t.Error("security_scans runner = docker accepted; want the CHECK constraint to refuse it")
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -23,6 +24,9 @@ const (
 
 	reasonDisappeared    = "the review job disappeared before sending a result"
 	reasonFinishedNoSend = "the review job finished without sending a result"
+	// reasonRunnerGone is for a row whose runner this build can't use (for
+	// example after a rollback), once its result token has expired.
+	reasonRunnerGone = "the runner that started this review is not available"
 )
 
 // WatchOnce looks at the Job of every running run and turns a Job that can no
@@ -104,8 +108,13 @@ func (e *Engine) watch(ctx context.Context, run store.Run, now time.Time) (bool,
 		"mr", run.MR.IID, "head", run.HeadSHA, "job", run.JobName)
 	runner, err := e.agentRunner(run.Runner)
 	if err != nil {
-		log.Warn("couldn't inspect the review job; will look again", "runner", run.Runner, "error", e.redact(err.Error()))
-		return false, nil
+		if !tokenExpired(run.TokenExpiresAt, now) {
+			log.Warn("couldn't inspect the review job; will look again", "runner", run.Runner, "error", e.redact(err.Error()))
+			return false, nil
+		}
+		// No result can come any more: end the run, never as a pass.
+		log.Warn("the review job's runner can't be used and its token expired", "runner", run.Runner, "error", e.redact(err.Error()))
+		return e.reportLostRun(ctx, run, kube.Failure{Step: kube.StepUnknown, Reason: reasonRunnerGone}, now, log)
 	}
 	obs, err := runner.Inspect(ctx, run.JobName, now)
 	if err != nil {
@@ -186,6 +195,17 @@ func (e *Engine) watch(ctx context.Context, run store.Run, now time.Time) (bool,
 		return false, nil
 	}
 
+	return e.reportLostRun(ctx, run, f, now, log)
+}
+
+// tokenExpired reports whether a result token with expiry exp has expired.
+// A zero exp (no token recorded) has not.
+func tokenExpired(exp, now time.Time) bool { return !exp.IsZero() && now.After(exp) }
+
+// reportLostRun reports run, whose Job can send no result, as failed with f,
+// and does what follows a failed run. It reports whether it reported the run.
+func (e *Engine) reportLostRun(ctx context.Context, run store.Run, f kube.Failure, now time.Time, log *slog.Logger) (bool, error) {
+	isAPI := run.Kind == store.KindAPI
 	if isAPI {
 		// The Job can't read them any more; its deletion would remove them
 		// only later.
@@ -267,8 +287,13 @@ func (e *Engine) watchMember(ctx context.Context, m store.ReviewMember, run stor
 		"project", run.ProjectPath, "mr", run.MR.IID, "head", run.HeadSHA, "job", m.JobName)
 	runner, err := e.agentRunner(m.Runner)
 	if err != nil {
-		log.Warn("couldn't inspect the member's job; will look again", "runner", m.Runner, "error", e.redact(err.Error()))
-		return false, nil
+		if !tokenExpired(m.TokenExpiresAt, now) {
+			log.Warn("couldn't inspect the member's job; will look again", "runner", m.Runner, "error", e.redact(err.Error()))
+			return false, nil
+		}
+		// No result can come any more: end the member, never as a pass.
+		log.Warn("the member job's runner can't be used and its token expired", "runner", m.Runner, "error", e.redact(err.Error()))
+		return e.reportLostMember(ctx, m, kube.Failure{Step: kube.StepUnknown, Reason: reasonRunnerGone}, now, log)
 	}
 	obs, err := runner.Inspect(ctx, m.JobName, now)
 	if err != nil {
@@ -325,6 +350,12 @@ func (e *Engine) watchMember(ctx context.Context, m store.ReviewMember, run stor
 		return false, nil
 	}
 
+	return e.reportLostMember(ctx, m, f, now, log)
+}
+
+// reportLostMember reports member m, whose Job can send no result, as failed
+// with f. It reports whether it reported the member.
+func (e *Engine) reportLostMember(ctx context.Context, m store.ReviewMember, f kube.Failure, now time.Time, log *slog.Logger) (bool, error) {
 	changed, err := e.Store.ReportReviewMemberFailure(ctx, m.ID, store.Failure{Reason: f.Reason, Step: f.Step, Detail: f.Detail}, now)
 	if err != nil {
 		return false, fmt.Errorf("report member failure: %w", err)
