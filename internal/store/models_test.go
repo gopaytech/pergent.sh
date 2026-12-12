@@ -694,7 +694,7 @@ func TestSetRunModel(t *testing.T) {
 	}
 
 	tok := "tok-model"
-	if err := s.MarkDispatched(ctx, id, "job-"+id, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+id, RunnerKubernetes, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, tok, []byte(`{"status":"completed"}`), t0.Add(time.Minute)); err != nil || out != ResultStored {

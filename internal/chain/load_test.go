@@ -116,7 +116,7 @@ func spent(t *testing.T, st *store.Store, iid int64, ref store.EntryRef, tokens 
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte("tok-" + id))
-	if err := st.MarkDispatched(ctx, id, "job-"+id, "base", "start", sum[:], now.Add(time.Hour), now); err != nil {
+	if err := st.MarkDispatched(ctx, id, "job-"+id, store.RunnerKubernetes, "base", "start", sum[:], now.Add(time.Hour), now); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := st.StoreResult(ctx, id, "tok-"+id, []byte(`{"schema_version":1,"status":"completed","skills":[]}`), now); err != nil || out != store.ResultStored {

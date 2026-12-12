@@ -76,6 +76,9 @@ type SecurityScan struct {
 	Categories                                         []string
 	Mode, ContinuedFrom, ContinueNote                  string
 	ContinuedFromNumber                                int64
+	// Runner is what launched the scan's Job (RunnerKubernetes before it
+	// has one).
+	Runner string
 }
 
 // SecurityScanRequest is what a person's Start asks for: the repository, the
@@ -108,6 +111,8 @@ type SecurityJobStart struct {
 	Provider, Model string
 	TokenBudget     *int64
 	ContinueNote    string
+	// Runner is what launches the Job: RunnerKubernetes or RunnerSubstrate.
+	Runner string
 }
 
 const securityColumns = `id::text, run_id::text, number, instance, project, project_id, branch, commit, state, reason,
@@ -115,7 +120,7 @@ const securityColumns = `id::text, run_id::text, number, instance, project, proj
 	model, entry_name, max_steps, subagent_max_steps, timeout_seconds, token_budget, skill_name, skill_commit,
 	skill_updated, coverage_done, coverage_planned, usage_source, new_count, fixed_count, sarif IS NOT NULL, categories,
 	mode, COALESCE(continued_from::text, ''), continue_note,
-	COALESCE((SELECT c.number FROM security_scans c WHERE c.id = security_scans.continued_from), 0)`
+	COALESCE((SELECT c.number FROM security_scans c WHERE c.id = security_scans.continued_from), 0), runner`
 
 // securityDest are the fields of sc that securityColumns scan into, in order.
 func securityDest(sc *SecurityScan) []any {
@@ -124,7 +129,7 @@ func securityDest(sc *SecurityScan) []any {
 		&sc.CancelRequestedAt, &sc.JobName, &sc.Provider, &sc.Model, &sc.EntryName, &sc.MaxSteps, &sc.SubagentMaxSteps,
 		&sc.TimeoutSeconds, &sc.TokenBudget, &sc.SkillName, &sc.SkillCommit, &sc.SkillUpdated, &sc.CoverageDone,
 		&sc.CoveragePlanned, &sc.UsageSource, &sc.NewCount, &sc.FixedCount, &sc.HasSARIF, &sc.Categories, &sc.Mode,
-		&sc.ContinuedFrom, &sc.ContinueNote, &sc.ContinuedFromNumber}
+		&sc.ContinuedFrom, &sc.ContinueNote, &sc.ContinuedFromNumber, &sc.Runner}
 }
 
 func scanSecurity(row pgx.Row) (SecurityScan, error) {
@@ -289,12 +294,12 @@ func (s *Store) StartSecurityJob(ctx context.Context, id string, j SecurityJobSt
 	provider, model := cutText(j.Provider), cutText(j.Model)
 	var runID string
 	err = tx.QueryRow(ctx, `UPDATE security_scans SET job_name = $2, token_hash = $3, deadline = $4, provider = $5,
-			model = $6, entry_name = $7, token_budget = $8, continue_note = $9
+			model = $6, entry_name = $7, token_budget = $8, continue_note = $9, runner = $10
 		WHERE id = $1::uuid AND state = 'running' AND cancel_requested_at IS NULL
 			AND COALESCE((SELECT security_scans_enabled FROM repo_defaults WHERE id = 1), true)
 		RETURNING run_id::text`,
 		id, j.JobName, j.TokenHash, j.Deadline, provider, model, cutText(j.Entry.Name), j.TokenBudget,
-		cutText(j.ContinueNote)).Scan(&runID)
+		cutText(j.ContinueNote), j.Runner).Scan(&runID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSecurityScanNotFound
 	}

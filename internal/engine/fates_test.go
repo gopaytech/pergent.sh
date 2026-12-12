@@ -569,7 +569,7 @@ func decide(t *testing.T, env *testEnv, mr store.MRKey, path, head string, res [
 	if _, err := env.Store.ClaimQueued(env.ctx, 100, env.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Store.MarkDispatched(env.ctx, id, "job-"+id, sha('b'), sha('5'), hashToken("seed-token"), env.Now().Add(time.Hour), env.Now()); err != nil {
+	if err := env.Store.MarkDispatched(env.ctx, id, "job-"+id, store.RunnerKubernetes, sha('b'), sha('5'), hashToken("seed-token"), env.Now().Add(time.Hour), env.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := env.Store.StoreResult(env.ctx, id, "seed-token", res, env.Now()); err != nil || out != store.ResultStored {

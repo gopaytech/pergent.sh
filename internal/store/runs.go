@@ -152,6 +152,9 @@ type Run struct {
 	// left out of the run (its image can't load only those), recorded with
 	// the rules hash; "" when they were not.
 	BuiltInRulesNote string
+	// Runner is what launched the run's Job (RunnerKubernetes before it has
+	// one).
+	Runner string
 	// Quiet is whether the run was started quiet, recorded when it started
 	// (SetRunQuiet). False for a run from before the column, or one that
 	// never started: the column is NULL there.
@@ -305,7 +308,7 @@ const runColumns = `id::text, instance, project_id, mr_iid, project_path, head_s
 	linked_repos, provider, failure_step, failure_detail, pod_name, checkout_seen, quota_checked, kind, api_client_id,
 	ci_checked, ci_deadline, ci_jobs, attempt_of::text, COALESCE(chain_position, 0), COALESCE(chain_length, 0),
 	COALESCE(model_source, ''), model_team_id, COALESCE(model_entry_id, ''), COALESCE(model_entry_name, ''),
-	COALESCE(status_ref, 0), fallback_class, rules_hash, COALESCE(built_in_rules_note, '')`
+	COALESCE(status_ref, 0), fallback_class, rules_hash, COALESCE(built_in_rules_note, ''), runner`
 
 func scanRun(row pgx.Row) (Run, error) {
 	var (
@@ -324,7 +327,7 @@ func scanRun(row pgx.Row) (Run, error) {
 		&versions, &r.SkipReason, &r.MaxTurns, &r.Incremental, &hashes, &quiet, &r.CommentLayout, &links, &r.Provider,
 		&r.FailureStep, &r.FailureDetail, &r.PodName, &r.CheckoutSeen, &r.QuotaChecked, &r.Kind, &r.APIClientID,
 		&r.CIChecked, &r.CIDeadline, &ciJobs, &r.AttemptOf, &r.ChainPosition, &r.ChainLength,
-		&r.ModelSource, &r.ModelTeamID, &r.ModelEntryID, &r.ModelEntryName, &r.StatusRef, &r.FallbackClass, &r.RulesHash, &r.BuiltInRulesNote)
+		&r.ModelSource, &r.ModelTeamID, &r.ModelEntryID, &r.ModelEntryName, &r.StatusRef, &r.FallbackClass, &r.RulesHash, &r.BuiltInRulesNote, &r.Runner)
 	if err != nil {
 		return Run{}, err
 	}
@@ -1113,16 +1116,16 @@ func cutText(s string) string {
 	return s
 }
 
-// MarkDispatched records the Job started for a running run and the SHA-256 of
-// its result token, valid until expires. It returns ErrNotRunning when the run
+// MarkDispatched records the Job started for a running run, the runner that
+// started it and the SHA-256 of its result token, valid until expires. It returns ErrNotRunning when the run
 // is not in state running (for example it was superseded after it was claimed).
-func (s *Store) MarkDispatched(ctx context.Context, id, jobName, baseSHA, startSHA string, tokenHash []byte, expires, now time.Time) error {
+func (s *Store) MarkDispatched(ctx context.Context, id, jobName, runner, baseSHA, startSHA string, tokenHash []byte, expires, now time.Time) error {
 	if !validUUID(id) {
 		return ErrNotRunning
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE runs SET job_name = $2, base_sha = $3, start_sha = $4,
-		token_hash = $5, token_expires_at = $6, dispatched_at = $7 WHERE id = $1::uuid AND state = 'running'`,
-		id, jobName, baseSHA, startSHA, tokenHash, expires, now)
+	tag, err := s.pool.Exec(ctx, `UPDATE runs SET job_name = $2, runner = $3, base_sha = $4, start_sha = $5,
+		token_hash = $6, token_expires_at = $7, dispatched_at = $8 WHERE id = $1::uuid AND state = 'running'`,
+		id, jobName, runner, baseSHA, startSHA, tokenHash, expires, now)
 	if err != nil {
 		return err
 	}

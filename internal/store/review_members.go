@@ -82,12 +82,15 @@ type ReviewMember struct {
 	Entry                                          RunEntry
 	Attempts                                       int
 	CreatedAt, DispatchedAt, ReportedAt, NotBefore time.Time
+	// Runner is what launched the member's Job (RunnerKubernetes before it
+	// has one).
+	Runner string
 }
 
 const reviewMemberColumns = `id::text, run_id::text, reviewer, attempt_of::text, state, chain, job_name, token_expires_at,
 	result, failure_reason, failure_step, failure_detail, pod_name, checkout_seen, provider, model,
 	model_source, model_entry_id, model_entry_name, COALESCE(model_team_id, 0), chain_position, chain_length,
-	fallback_class, attempts, created_at, dispatched_at, reported_at, not_before`
+	fallback_class, attempts, created_at, dispatched_at, reported_at, not_before, runner`
 
 func scanReviewMember(row pgx.Row) (ReviewMember, error) {
 	var (
@@ -99,7 +102,7 @@ func scanReviewMember(row pgx.Row) (ReviewMember, error) {
 	err := row.Scan(&m.ID, &m.RunID, &m.Reviewer, &m.AttemptOf, &state, &chain, &m.JobName, &tokenExp,
 		&m.Result, &m.FailureReason, &m.FailureStep, &m.FailureDetail, &m.PodName, &m.CheckoutSeen, &m.Provider, &m.Model,
 		&m.Entry.Source, &m.Entry.ID, &m.Entry.Name, &m.Entry.TeamID, &m.Entry.Position, &m.Entry.Length,
-		&m.Entry.FallbackClass, &m.Attempts, &m.CreatedAt, &dispatched, &rep, &notBefore)
+		&m.Entry.FallbackClass, &m.Attempts, &m.CreatedAt, &dispatched, &rep, &notBefore, &m.Runner)
 	if err != nil {
 		return ReviewMember{}, err
 	}
@@ -439,11 +442,11 @@ func (s *Store) SetReviewMemberEntry(ctx context.Context, id string, e RunEntry,
 		id, e.Source, e.ID, cutText(e.Name), e.TeamID, e.Position, e.Length, e.FallbackClass, cutText(provider), cutText(model))
 }
 
-// MarkReviewMemberDispatched records the member's Job and the SHA-256 of its
+// MarkReviewMemberDispatched records the member's Job, the runner that started it and the SHA-256 of its
 // result token, valid until expires; first is true when no other member of
 // its review had a Job yet. ErrNotRunning when the member is not running or
 // its run no longer waits for it.
-func (s *Store) MarkReviewMemberDispatched(ctx context.Context, id, jobName string, tokenHash []byte, expires, now time.Time) (first bool, err error) {
+func (s *Store) MarkReviewMemberDispatched(ctx context.Context, id, jobName, runner string, tokenHash []byte, expires, now time.Time) (first bool, err error) {
 	if !validUUID(id) {
 		return false, ErrNotRunning
 	}
@@ -468,8 +471,8 @@ func (s *Store) MarkReviewMemberDispatched(ctx context.Context, id, jobName stri
 	} else if !found {
 		return false, ErrNotRunning
 	}
-	tag, err := tx.Exec(ctx, `UPDATE review_members SET job_name = $2, token_hash = $3, token_expires_at = $4, dispatched_at = $5
-		WHERE id = $1::uuid AND state = 'running'`, id, jobName, tokenHash, expires, now)
+	tag, err := tx.Exec(ctx, `UPDATE review_members SET job_name = $2, runner = $3, token_hash = $4, token_expires_at = $5, dispatched_at = $6
+		WHERE id = $1::uuid AND state = 'running'`, id, jobName, runner, tokenHash, expires, now)
 	if err != nil {
 		return false, err
 	}

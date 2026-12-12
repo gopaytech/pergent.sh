@@ -84,7 +84,7 @@ func dispatchReviewer(t *testing.T, s *Store, id, token string) {
 	if _, err := s.ClaimQueuedReviewMembers(ctx, 10, t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.MarkReviewMemberDispatched(ctx, id, "job-"+token, hash(token), t0.Add(time.Hour), t0); err != nil {
+	if _, err := s.MarkReviewMemberDispatched(ctx, id, "job-"+token, RunnerKubernetes, hash(token), t0.Add(time.Hour), t0); err != nil {
 		t.Fatalf("MarkReviewMemberDispatched: %v", err)
 	}
 }
@@ -566,7 +566,7 @@ func TestReviewMembersToSettle(t *testing.T) {
 	id := multiRun(t, s, mr1, "a1", multiSplit(2, nil))
 	a, b := reviewerOf(t, s, id, 1), reviewerOf(t, s, id, 2)
 	dispatchReviewer(t, s, a.ID, "tok-a")
-	if _, err := s.MarkReviewMemberDispatched(ctx, b.ID, "job-b", hash("tok-b"), t0.Add(time.Hour), t0); err != nil {
+	if _, err := s.MarkReviewMemberDispatched(ctx, b.ID, "job-b", RunnerKubernetes, hash("tok-b"), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreReviewMemberResult(ctx, a.RunID, a.ID, "tok-a", []byte(`{}`), t0); err != nil || out != ResultStored {
@@ -791,14 +791,14 @@ func TestMarkReviewMemberDispatchedFirst(t *testing.T) {
 	s := newStore(t)
 	id := multiRun(t, s, mr1, "a1", multiSplit(3, nil))
 	a, b, c := reviewerOf(t, s, id, 1), reviewerOf(t, s, id, 2), reviewerOf(t, s, id, 3)
-	if _, err := s.MarkReviewMemberDispatched(ctx, a.ID, "job-a", hash("ta"), t0.Add(time.Hour), t0); !errors.Is(err, ErrNotRunning) {
+	if _, err := s.MarkReviewMemberDispatched(ctx, a.ID, "job-a", RunnerKubernetes, hash("ta"), t0.Add(time.Hour), t0); !errors.Is(err, ErrNotRunning) {
 		t.Errorf("MarkReviewMemberDispatched of a queued member = %v; want ErrNotRunning", err)
 	}
 	if _, err := s.ClaimQueuedReviewMembers(ctx, 10, t0); err != nil {
 		t.Fatal(err)
 	}
 	for i, m := range []ReviewMember{b, a, c} {
-		first, err := s.MarkReviewMemberDispatched(ctx, m.ID, "job-"+m.ID, hash("t"+m.ID), t0.Add(time.Hour), t0.Add(time.Second))
+		first, err := s.MarkReviewMemberDispatched(ctx, m.ID, "job-"+m.ID, RunnerKubernetes, hash("t"+m.ID), t0.Add(time.Hour), t0.Add(time.Second))
 		if err != nil || first != (i == 0) {
 			t.Errorf("MarkReviewMemberDispatched %d = %v, %v; want first %v", i, first, err, i == 0)
 		}
@@ -818,10 +818,10 @@ func TestMarkReviewMemberDispatchedFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	enqueue(t, s, mr2, "b2")
-	if _, err := s.MarkReviewMemberDispatched(ctx, oa.ID, "job", hash("t"), t0.Add(time.Hour), t0); !errors.Is(err, ErrNotRunning) {
+	if _, err := s.MarkReviewMemberDispatched(ctx, oa.ID, "job", RunnerKubernetes, hash("t"), t0.Add(time.Hour), t0); !errors.Is(err, ErrNotRunning) {
 		t.Errorf("MarkReviewMemberDispatched with the run gone = %v; want ErrNotRunning", err)
 	}
-	if _, err := s.MarkReviewMemberDispatched(ctx, "bad", "job", hash("t"), t0.Add(time.Hour), t0); !errors.Is(err, ErrNotRunning) {
+	if _, err := s.MarkReviewMemberDispatched(ctx, "bad", "job", RunnerKubernetes, hash("t"), t0.Add(time.Hour), t0); !errors.Is(err, ErrNotRunning) {
 		t.Errorf("MarkReviewMemberDispatched of a bad id = %v; want ErrNotRunning", err)
 	}
 }
@@ -832,7 +832,7 @@ func TestReviewMemberResultToken(t *testing.T) {
 	id := multiRun(t, s, mr1, "a1", multiSplit(2, nil))
 	a, b := reviewerOf(t, s, id, 1), reviewerOf(t, s, id, 2)
 	dispatchReviewer(t, s, a.ID, "tok-a")
-	if _, err := s.MarkReviewMemberDispatched(ctx, b.ID, "job-b", hash("tok-b"), t0.Add(time.Hour), t0); err != nil {
+	if _, err := s.MarkReviewMemberDispatched(ctx, b.ID, "job-b", RunnerKubernetes, hash("tok-b"), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -913,7 +913,7 @@ func TestReviewMemberResultDiscardedAfterSupersede(t *testing.T) {
 	id := multiRun(t, s, mr1, "a1", multiSplit(2, nil))
 	a, b := reviewerOf(t, s, id, 1), reviewerOf(t, s, id, 2)
 	dispatchReviewer(t, s, a.ID, "tok-a")
-	if _, err := s.MarkReviewMemberDispatched(ctx, b.ID, "job-b", hash("tok-b"), t0.Add(time.Hour), t0); err != nil {
+	if _, err := s.MarkReviewMemberDispatched(ctx, b.ID, "job-b", RunnerKubernetes, hash("tok-b"), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	enqueue(t, s, mr1, "a2")
@@ -1094,7 +1094,7 @@ func TestReviewerResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The token check reads the wall clock.
-	if err := s.MarkDispatched(ctx, id, "job-p", "base", "start", hash("tok-p"), time.Now().Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-p", RunnerKubernetes, "base", "start", hash("tok-p"), time.Now().Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	for n, want := range map[int]string{2: `{"reviewer": 2}`, 3: `{"reviewer": 3}`} {
@@ -1185,7 +1185,7 @@ func TestEnqueueJudgeRetry(t *testing.T) {
 	if _, created, err := s.EnqueueJudgeRetry(ctx, getRun(t, s, id)); err != nil || created {
 		t.Errorf("EnqueueJudgeRetry of a running run = %v, %v; want nothing", created, err)
 	}
-	if err := s.MarkDispatched(ctx, id, "job-p", "base-sha", "start-sha", hash("tok-p"), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-p", RunnerKubernetes, "base-sha", "start-sha", hash("tok-p"), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, "tok-p", []byte(`{}`), t0); err != nil || out != ResultStored {
@@ -1405,7 +1405,7 @@ func TestRecordMultiReviewOffOnce(t *testing.T) {
 		t.Errorf("MultiReviewOffReason after a claim with no off = %q, %v, %v; want none", got, ok, err)
 	}
 	// A later attempt's off row is its review's.
-	if err := s.MarkDispatched(ctx, id, "job", "base", "start", hash("t"), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job", RunnerKubernetes, "base", "start", hash("t"), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, "t", []byte(`{}`), t0); err != nil || out != ResultStored {
@@ -1542,7 +1542,7 @@ func TestReviewMemberDispatchAndResultRaces(t *testing.T) {
 			wg.Add(1)
 			go func(j int, m ReviewMember) {
 				defer wg.Done()
-				firsts[j], errs[j] = s.MarkReviewMemberDispatched(ctx, m.ID, "job", hash("tok-"+strconv.Itoa(m.Reviewer)), t0.Add(time.Hour), t0)
+				firsts[j], errs[j] = s.MarkReviewMemberDispatched(ctx, m.ID, "job", RunnerKubernetes, hash("tok-"+strconv.Itoa(m.Reviewer)), t0.Add(time.Hour), t0)
 			}(j, m)
 		}
 		wg.Wait()
@@ -1596,7 +1596,7 @@ func TestInheritMultiReviewSplit(t *testing.T) {
 	if err := s.InheritMultiReviewSplit(ctx, root); err == nil {
 		t.Error("InheritMultiReviewSplit of the first run succeeded")
 	}
-	if err := s.MarkDispatched(ctx, root, "job-p", "base-sha", "start-sha", hash("tok-p"), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, root, "job-p", RunnerKubernetes, "base-sha", "start-sha", hash("tok-p"), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, root, "tok-p", []byte(`{}`), t0); err != nil || out != ResultStored {
@@ -1722,7 +1722,7 @@ func reportAttemptToRunning(t *testing.T, s *Store, id, token string) {
 	if _, err := s.ClaimQueued(ctx, 10, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkDispatched(ctx, id, "job-"+token, "base", "start", hash(token), time.Now().Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+token, RunnerKubernetes, "base", "start", hash(token), time.Now().Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1757,5 +1757,24 @@ func TestReviewMemberEntryName(t *testing.T) {
 	}
 	if got := frozenEntryName([]byte("not json"), 1, "recorded"); got != "recorded" {
 		t.Errorf("frozenEntryName of a bad chain = %q; want recorded", got)
+	}
+}
+
+func TestMarkReviewMemberDispatchedStoresRunner(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	id := multiRun(t, s, mr1, "a1", multiSplit(2, nil))
+	a := reviewerOf(t, s, id, 1)
+	if got := a.Runner; got != "kubernetes" {
+		t.Errorf("Runner before dispatch = %q; want kubernetes", got)
+	}
+	if _, err := s.ClaimQueuedReviewMembers(ctx, 10, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkReviewMemberDispatched(ctx, a.ID, "job-a", RunnerSubstrate, hash("ta"), t0.Add(time.Hour), t0); err != nil {
+		t.Fatalf("MarkReviewMemberDispatched: %v", err)
+	}
+	if got := reviewerOf(t, s, id, 1).Runner; got != "substrate" {
+		t.Errorf("Runner = %q; want substrate", got)
 	}
 }

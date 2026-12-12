@@ -1019,9 +1019,9 @@ func (d *dispatcher) launch(ctx context.Context, plat Platform, repo settings.Ef
 
 	first := true
 	if d.isMember() {
-		first, err = e.Store.MarkReviewMemberDispatched(ctx, d.member.ID, name, tokenHash, expires, now)
+		first, err = e.Store.MarkReviewMemberDispatched(ctx, d.member.ID, name, store.RunnerKubernetes, tokenHash, expires, now)
 	} else {
-		err = e.Store.MarkDispatched(ctx, run.ID, name, mr.BaseSHA, mr.StartSHA, tokenHash, expires, now)
+		err = e.Store.MarkDispatched(ctx, run.ID, name, store.RunnerKubernetes, mr.BaseSHA, mr.StartSHA, tokenHash, expires, now)
 	}
 	if errors.Is(err, store.ErrNotRunning) {
 		d.log.Info("run was superseded while its job started; deleting the job", "job", name)

@@ -607,7 +607,7 @@ func TestSecuritySweep(t *testing.T) {
 			t.Fatalf("claim = %v, %v", ok, err)
 		}
 		// Its name is stored, and the launch has not created the Job yet.
-		if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{JobName: kube.SecurityJobName(sc.ID),
+		if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{Runner: store.RunnerKubernetes, JobName: kube.SecurityJobName(sc.ID),
 			TokenHash: hashToken("t"), Deadline: env.Now().Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
@@ -743,7 +743,7 @@ func TestSecurityRemoveCancels(t *testing.T) {
 		t.Fatalf("claim = %v, %v", ok, err)
 	}
 	name := kube.SecurityJobName(sc.ID)
-	if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{JobName: name, TokenHash: hashToken("t"),
+	if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{Runner: store.RunnerKubernetes, JobName: name, TokenHash: hashToken("t"),
 		Deadline: env.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}

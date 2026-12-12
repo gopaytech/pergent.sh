@@ -238,7 +238,7 @@ func TestRunsToLog(t *testing.T) {
 		if _, err := s.ClaimQueued(ctx, 100, now.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.MarkDispatched(ctx, id, "job-"+head, "b", "s", hash("tok"), now.Add(time.Hour), now); err != nil {
+		if err := s.MarkDispatched(ctx, id, "job-"+head, RunnerKubernetes, "b", "s", hash("tok"), now.Add(time.Hour), now); err != nil {
 			t.Fatal(err)
 		}
 		finish(id)

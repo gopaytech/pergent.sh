@@ -469,7 +469,7 @@ func TestRemoveClientDeletesLiveJobs(t *testing.T) {
 	}
 	const token = "result-token-example"
 	sum := sha256.Sum256([]byte(token))
-	if err := e.st.MarkDispatched(ctx, id, "pergent-review-live", "base", "", sum[:], time.Now().Add(time.Hour), time.Now()); err != nil {
+	if err := e.st.MarkDispatched(ctx, id, "pergent-review-live", store.RunnerKubernetes, "base", "", sum[:], time.Now().Add(time.Hour), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 

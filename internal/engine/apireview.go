@@ -294,7 +294,7 @@ func (d *dispatcher) launchAPI(ctx context.Context, client store.APIClient, defa
 	// MarkDispatched matches no row once the run was superseded, or its client
 	// removed (DeleteAPIClient locks the run first): the Job is deleted then,
 	// as for a merge request.
-	err = e.Store.MarkDispatched(ctx, run.ID, name, run.BaseSHA, "", tokenHash, expires, now)
+	err = e.Store.MarkDispatched(ctx, run.ID, name, store.RunnerKubernetes, run.BaseSHA, "", tokenHash, expires, now)
 	if errors.Is(err, store.ErrNotRunning) {
 		d.log.Info("review was superseded or its client removed while its job started; deleting the job", "job", name)
 		d.deleteJob(ctx, name)

@@ -175,7 +175,7 @@ func TestSecurityScanScopeColumns(t *testing.T) {
 			t.Fatalf("claim = %v, %v", ok, err)
 		}
 		note := "the changed files are unknown: nothing was skipped"
-		if err := s.StartSecurityJob(ctx, queued.ID, SecurityJobStart{JobName: "pergent-security-2",
+		if err := s.StartSecurityJob(ctx, queued.ID, SecurityJobStart{Runner: RunnerKubernetes, JobName: "pergent-security-2",
 			TokenHash: hash("tok"), Deadline: t0.Add(3 * time.Hour), ContinueNote: note}); err != nil {
 			t.Fatalf("StartSecurityJob: %v", err)
 		}

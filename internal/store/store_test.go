@@ -61,7 +61,7 @@ func dispatched(t *testing.T, s *Store, mr MRKey, head, token string) string {
 	if err != nil || len(claimed) == 0 {
 		t.Fatalf("ClaimQueued: %v %v", claimed, err)
 	}
-	if err := s.MarkDispatched(ctx, id, "job-"+head, "base-"+head, "start-"+head, hash(token), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+head, RunnerKubernetes, "base-"+head, "start-"+head, hash(token), t0.Add(time.Hour), t0); err != nil {
 		t.Fatalf("MarkDispatched: %v", err)
 	}
 	return id
@@ -1138,7 +1138,7 @@ func TestMarkDispatchedRequiresRunning(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	mark := func(id string) error {
-		return s.MarkDispatched(ctx, id, "job", "b", "s", hash("tok"), t0.Add(time.Hour), t0)
+		return s.MarkDispatched(ctx, id, "job", RunnerKubernetes, "b", "s", hash("tok"), t0.Add(time.Hour), t0)
 	}
 	queued := enqueue(t, s, mr1, "A")
 	if err := mark(queued); !errors.Is(err, ErrNotRunning) {
@@ -1397,7 +1397,7 @@ func published(t *testing.T, s *Store, mr MRKey, head, target string) string {
 		t.Fatal(err)
 	}
 	tok := "tok-" + head + "-" + target
-	if err := s.MarkDispatched(ctx, id, "job-"+id, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+id, RunnerKubernetes, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, tok, []byte(`{"status":"completed"}`), t0.Add(time.Minute)); err != nil || out != ResultStored {
@@ -1807,7 +1807,7 @@ func TestRepublishNewestSameHeadRerun(t *testing.T) {
 	if _, err := s.ClaimQueued(ctx, 10, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkDispatched(ctx, id, "job-"+id, "base", "start", hash("tok-rerun"), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+id, RunnerKubernetes, "base", "start", hash("tok-rerun"), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, "tok-rerun", []byte(`{"status":"completed"}`), t0.Add(time.Minute)); err != nil || out != ResultStored {
@@ -2160,5 +2160,44 @@ func TestPendingWithdrawalsFailClosedOnPublishFailed(t *testing.T) {
 	}
 	if n(s) != 0 {
 		t.Error("an approval is owed while a newer run is in flight")
+	}
+}
+
+func TestMarkDispatchedStoresRunner(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	id := enqueue(t, s, mr1, "aaa")
+	if claimed, err := s.ClaimQueued(ctx, 10, t0); err != nil || len(claimed) == 0 {
+		t.Fatalf("ClaimQueued: %v %v", claimed, err)
+	}
+	if err := s.MarkDispatched(ctx, id, "job-1", RunnerSubstrate, "base", "start", hash("tok"), t0.Add(time.Hour), t0); err != nil {
+		t.Fatalf("MarkDispatched: %v", err)
+	}
+	if got := getRun(t, s, id).Runner; got != "substrate" {
+		t.Errorf("Runner = %q; want substrate", got)
+	}
+}
+
+// A run that was never dispatched reads back as a Kubernetes run: the column
+// default.
+func TestRunRunnerDefault(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	id := enqueue(t, s, mr1, "aaa")
+	if got := getRun(t, s, id).Runner; got != "kubernetes" {
+		t.Errorf("Runner = %q; want kubernetes", got)
+	}
+}
+
+// The CHECK constraint refuses a runner the service does not know.
+func TestRunnerCheck(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	id := enqueue(t, s, mr1, "aaa")
+	if claimed, err := s.ClaimQueued(ctx, 10, t0); err != nil || len(claimed) == 0 {
+		t.Fatalf("ClaimQueued: %v %v", claimed, err)
+	}
+	if err := s.MarkDispatched(ctx, id, "job-1", "docker", "base", "start", hash("tok"), t0.Add(time.Hour), t0); err == nil {
+		t.Error("MarkDispatched with runner docker = nil; want the CHECK constraint to refuse it")
 	}
 }

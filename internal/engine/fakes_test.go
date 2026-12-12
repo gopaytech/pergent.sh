@@ -485,7 +485,7 @@ func (e *testEnv) Dispatched(iid int64, head string) string {
 		e.t.Fatal(err)
 	}
 	h := hashToken("seed-token")
-	if err := e.Store.MarkDispatched(e.ctx, id, kube.JobName(id), sha('b'), sha('5'), h, e.Now().Add(time.Hour), e.Now()); err != nil {
+	if err := e.Store.MarkDispatched(e.ctx, id, kube.JobName(id), store.RunnerKubernetes, sha('b'), sha('5'), h, e.Now().Add(time.Hour), e.Now()); err != nil {
 		e.t.Fatal(err)
 	}
 	return id

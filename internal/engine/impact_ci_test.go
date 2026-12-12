@@ -45,7 +45,7 @@ func ghReportLinked(t *testing.T, env *testEnv, n int64, head string, res []byte
 	if err := env.Store.SetRunLinks(env.ctx, id, []store.Link{{Target: linkedTarget, CanBlock: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Store.MarkDispatched(env.ctx, id, "job-"+id[:8], sha('b'), sha('5'), hashToken("seed-token"), env.Now().Add(3600e9), env.Now()); err != nil {
+	if err := env.Store.MarkDispatched(env.ctx, id, "job-"+id[:8], store.RunnerKubernetes, sha('b'), sha('5'), hashToken("seed-token"), env.Now().Add(3600e9), env.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := env.Store.StoreResult(env.ctx, id, "seed-token", res, env.Now()); err != nil || out != store.ResultStored {

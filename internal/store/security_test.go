@@ -148,7 +148,7 @@ func TestSecurityStartSetsCarrierEntry(t *testing.T) {
 	tm := newTeamModel(t, s, team, "Team key", nil)
 	queued := queueSecurity(t, s, scanRequest("main", "acme/api"), t0)
 	budget := int64(5000)
-	start := SecurityJobStart{JobName: "pergent-security-1", TokenHash: hash("tok"), Deadline: t0.Add(3 * time.Hour),
+	start := SecurityJobStart{Runner: RunnerKubernetes, JobName: "pergent-security-1", TokenHash: hash("tok"), Deadline: t0.Add(3 * time.Hour),
 		Entry:    RunEntry{Source: SourceTeam, ID: tm.ID, Name: "Team key", TeamID: team, Position: 1, Length: 2},
 		Provider: "openai", Model: "gpt-5", TokenBudget: &budget}
 
@@ -616,5 +616,28 @@ func TestSecurityScansToLog(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID != want.ID || got[0].RunID != want.RunID {
 		t.Fatalf("SecurityScansToLog = %+v; want only %s", got, want.ID)
+	}
+}
+
+func TestStartSecurityJobStoresRunner(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	queued := queueSecurity(t, s, scanRequest("main", "acme/api"), t0)
+	if got := queued.Runner; got != "kubernetes" {
+		t.Errorf("Runner of a queued scan = %q; want kubernetes", got)
+	}
+	if _, ok, err := s.ClaimSecurityScan(ctx, 1, t0, t0.Add(time.Hour)); err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	start := SecurityJobStart{Runner: RunnerSubstrate, JobName: "pergent-security-1", TokenHash: hash("tok"), Deadline: t0.Add(3 * time.Hour)}
+	if err := s.StartSecurityJob(ctx, queued.ID, start); err != nil {
+		t.Fatalf("StartSecurityJob: %v", err)
+	}
+	got, err := s.SecurityScan(ctx, queued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Runner != "substrate" {
+		t.Errorf("Runner = %q; want substrate", got.Runner)
 	}
 }

@@ -108,7 +108,7 @@ func seedRowOn(t *testing.T, st *store.Store, instance string, projectID, iid in
 	}
 	token := "tok-" + id
 	sum := sha256.Sum256([]byte(token))
-	if err := st.MarkDispatched(ctx, id, "job-"+id, "base", "start", sum[:], at.Add(time.Hour), at); err != nil {
+	if err := st.MarkDispatched(ctx, id, "job-"+id, store.RunnerKubernetes, "base", "start", sum[:], at.Add(time.Hour), at); err != nil {
 		t.Fatalf("MarkDispatched: %v", err)
 	}
 	if entry != nil {

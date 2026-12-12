@@ -509,6 +509,7 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	// makes.
 	jobDeadline := timeout + securityDeadlineGrace
 	err = e.Store.StartSecurityJob(ctx, sc.ID, store.SecurityJobStart{
+		Runner:  store.RunnerKubernetes,
 		JobName: name, TokenHash: hash, Deadline: e.now().Add(jobDeadline + securityCancelGrace),
 		Entry: runEntry(dec), Provider: dec.Entry.LLM.Provider, Model: dec.Entry.LLM.Model, TokenBudget: sc.TokenBudget,
 		ContinueNote: note,
