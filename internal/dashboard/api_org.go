@@ -22,28 +22,29 @@ const (
 	// maxTeamName is the longest team name, in characters.
 	maxTeamName = 100
 
-	msgBadUsername    = "the username must be 1 to 64 letters, digits, \".\", \"_\" or \"-\""
-	msgUsernameTaken  = "this username is taken"
-	msgBusy           = "the server is busy, please try again"
-	msgBadTeamBody    = `the body must be {"name": ...}`
-	msgBadTeamUpdate  = `the body must be {"name": ..., "members": [{"accountId": ..., "role": "viewer" or "maintainer"}], "repos": [{"instance": ..., "project": ..., "owner": ...}]}`
-	msgBadTeamName    = "the team needs a name of at most 100 characters"
-	msgBadMemberRole  = `a member's role must be "viewer" or "maintainer"`
-	msgTeamNameTaken  = "a team with this name exists already"
-	msgMembers        = "members must be accounts that sign in with SSO"
-	msgRepoNotOn      = "every repository must be switched on, or name a whole instance with project \"\""
-	msgBadBefore      = "before must be the ID of an audit entry"
-	msgAuditQLong     = "q must be at most 200 characters"
-	msgDeleteSelf     = "you can't remove your own account"
-	msgOwnRole        = "you can't change your own role"
-	msgBadAccountRole = `the body must be {"role": "admin" or "user"}`
-	msgLocalRole      = "a local admin is always an admin"
-	msgBadEmail       = "that is not an email address"
-	msgBadAddUser     = `the body must be {"email": ..., "teams": [{"teamId": ..., "role": "viewer" or "maintainer"}]}`
-	msgNoTeam         = "every team must be a team that exists"
-	msgTeamFilter     = "team must be a team's id or none"
-	msgUserAdded      = "this email is added already"
-	msgBadRepoTeams   = `the body must be {"teams": [<team id>, ...]}`
+	msgBadUsername     = "the username must be 1 to 64 letters, digits, \".\", \"_\" or \"-\""
+	msgUsernameTaken   = "this username is taken"
+	msgBusy            = "the server is busy, please try again"
+	msgBadTeamBody     = `the body must be {"name": ...}`
+	msgBadTeamUpdate   = `the body must be {"name": ..., "members": [{"accountId": ..., "role": "viewer" or "maintainer"}], "repos": [{"instance": ..., "project": ..., "owner": ...}]}`
+	msgBadTeamName     = "the team needs a name of at most 100 characters"
+	msgBadMemberRole   = `a member's role must be "viewer" or "maintainer"`
+	msgTeamNameTaken   = "a team with this name exists already"
+	msgMembers         = "members must be accounts that sign in with SSO"
+	msgRepoNotOn       = "every repository must be switched on, or name a whole instance with project \"\""
+	msgBadBefore       = "before must be the ID of an audit entry"
+	msgAuditQLong      = "q must be at most 200 characters"
+	msgAuditActionLong = "action must be at most 100 characters"
+	msgDeleteSelf      = "you can't remove your own account"
+	msgOwnRole         = "you can't change your own role"
+	msgBadAccountRole  = `the body must be {"role": "admin" or "user"}`
+	msgLocalRole       = "a local admin is always an admin"
+	msgBadEmail        = "that is not an email address"
+	msgBadAddUser      = `the body must be {"email": ..., "teams": [{"teamId": ..., "role": "viewer" or "maintainer"}]}`
+	msgNoTeam          = "every team must be a team that exists"
+	msgTeamFilter      = "team must be a team's id or none"
+	msgUserAdded       = "this email is added already"
+	msgBadRepoTeams    = `the body must be {"teams": [<team id>, ...]}`
 )
 
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
@@ -63,6 +64,7 @@ func (d *Dashboard) orgRoutes(mux *http.ServeMux) {
 	d.adminRoute(mux, "GET /api/teams/{id}/repository-choices", d.teamRepositoryChoices)
 	d.adminRoute(mux, "DELETE /api/teams/{id}", d.deleteTeam)
 	d.adminRoute(mux, "GET /api/audit", d.auditLog)
+	d.adminRoute(mux, "GET /api/audit/actions", d.auditActions)
 }
 
 // audit records what the session's user did; a failure to is logged, not
@@ -892,7 +894,7 @@ func (d *Dashboard) auditOwners(ctx context.Context, se Session, before, after s
 
 // auditLog answers up to auditPageSize entries, newest first, older than
 // ?before= when given, and the before of the page after (0 when the log ends
-// here).
+// here). ?q= and ?action= narrow the entries, and the pages stay within them.
 func (d *Dashboard) auditLog(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var before int64
@@ -910,7 +912,13 @@ func (d *Dashboard) auditLog(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msgAuditQLong)
 		return
 	}
-	entries, err := d.Store.SearchAudit(ctx, before, q, auditPageSize)
+	// action keeps the entries of that one action (an exact match).
+	action := r.URL.Query().Get("action")
+	if utf8.RuneCountInString(action) > 100 {
+		writeError(w, http.StatusBadRequest, msgAuditActionLong)
+		return
+	}
+	entries, err := d.Store.SearchAudit(ctx, before, q, action, auditPageSize)
 	if err != nil {
 		d.failed(w, r, "reading the audit log", err)
 		return
@@ -924,4 +932,15 @@ func (d *Dashboard) auditLog(w http.ResponseWriter, r *http.Request) {
 		page.Next = entries[len(entries)-1].ID
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// auditActions answers each action the audit log holds, sorted: the choices
+// of the audit log page's What filter.
+func (d *Dashboard) auditActions(w http.ResponseWriter, r *http.Request) {
+	actions, err := d.Store.AuditActions(r.Context())
+	if err != nil {
+		d.failed(w, r, "reading the audit actions", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, AuditActionsView{Actions: actions})
 }

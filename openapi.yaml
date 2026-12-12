@@ -4771,8 +4771,9 @@ paths:
         when given. `next` is the `before` of the page after, 0 at the end of
         the log. Every admin sees every entry. `detail` never holds a secret.
         With `q`, only the entries whose actor, action (its underscores read
-        as spaces too), `instance/project` or detail hold it, ignoring case;
-        `next` then pages within those.
+        as spaces too), `instance/project` or detail hold it, ignoring case.
+        With `action`, only the entries of that action. `next` then pages
+        within those.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -4790,6 +4791,12 @@ paths:
           schema:
             type: string
             maxLength: 200
+        - name: action
+          in: query
+          description: An action, such as `team_created`, matched exactly. Empty matches every entry.
+          schema:
+            type: string
+            maxLength: 100
       responses:
         '200':
           description: One page.
@@ -4797,6 +4804,26 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AuditPageView'}
         '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/audit/actions:
+    get:
+      operationId: listAuditActions
+      tags: [Organization]
+      summary: The actions the audit log holds
+      description: |
+        Admins only. Each action the audit log holds, once, sorted: the
+        choices of the audit log page's What filter.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: The actions.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuditActionsView'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -7960,6 +7987,14 @@ components:
         updatedAt:
           type: string
           format: date-time
+    AuditActionsView:
+      description: Each action the audit log holds, once, sorted.
+      type: object
+      required: [actions]
+      properties:
+        actions:
+          type: array
+          items: {type: string}
     AuditPageView:
       description: A page of the audit log.
       type: object

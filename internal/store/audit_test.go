@@ -45,56 +45,74 @@ func TestSearchAudit(t *testing.T) {
 		{Actor: "bob (password)", Action: "user_added", Detail: "carol@example.com"},
 		{Actor: "alice", Action: "settings_updated", Instance: "main", Project: "acme/gadgets", Detail: "skills"},
 		{Actor: "dave", Action: "team_updated", Detail: "100%_done"},
+		{Actor: "alice", Action: "settings_updated", Instance: "main", Project: "acme/widgets", Detail: "approve"},
 	} {
 		e.At = t0.Add(time.Duration(i) * time.Minute)
 		if err := s.Audit(ctx, e); err != nil {
 			t.Fatal(err)
 		}
 	}
-	actions := func(text string, before int64) []string {
+	details := func(text, action string, before int64) []string {
 		t.Helper()
-		got, err := s.SearchAudit(ctx, before, text, 10)
+		got, err := s.SearchAudit(ctx, before, text, action, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var out []string
 		for _, e := range got {
-			out = append(out, e.Action)
+			out = append(out, e.Action+":"+e.Detail)
 		}
 		return out
 	}
 	for _, c := range []struct {
-		text string
-		want []string
+		text, action string
+		want         []string
 	}{
-		{"", []string{"team_updated", "settings_updated", "user_added", "command_refused"}},
-		{"ALICE", []string{"settings_updated", "command_refused"}},
-		{"command refused", []string{"command_refused"}},
-		{"main/acme/widgets", []string{"command_refused"}},
-		{"acme/", []string{"settings_updated", "command_refused"}},
-		{"carol@", []string{"user_added"}},
-		{"password", []string{"user_added"}},
-		{"%", []string{"team_updated"}},
-		{"_done", []string{"team_updated"}},
-		{"nobody", nil},
+		{"", "", []string{"settings_updated:approve", "team_updated:100%_done", "settings_updated:skills", "user_added:carol@example.com",
+			"command_refused:mr=12 command=dismiss"}},
+		{"ALICE", "", []string{"settings_updated:approve", "settings_updated:skills", "command_refused:mr=12 command=dismiss"}},
+		{"command refused", "", []string{"command_refused:mr=12 command=dismiss"}},
+		{"main/acme/widgets", "", []string{"settings_updated:approve", "command_refused:mr=12 command=dismiss"}},
+		{"carol@", "", []string{"user_added:carol@example.com"}},
+		{"password", "", []string{"user_added:carol@example.com"}},
+		{"%", "", []string{"team_updated:100%_done"}},
+		{"_done", "", []string{"team_updated:100%_done"}},
+		{"nobody", "", nil},
+		// action is an exact match, alone or with the text.
+		{"", "settings_updated", []string{"settings_updated:approve", "settings_updated:skills"}},
+		{"widgets", "settings_updated", []string{"settings_updated:approve"}},
+		{"alice", "user_added", nil},
+		{"", "settings", nil},
+		{"", "SETTINGS_UPDATED", nil},
+		{"", "settings_%", nil},
 	} {
-		if got := actions(c.text, 0); strings.Join(got, ",") != strings.Join(c.want, ",") {
-			t.Errorf("SearchAudit(%q) = %v, want %v", c.text, got, c.want)
+		if got := details(c.text, c.action, 0); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("SearchAudit(%q, %q) = %v, want %v", c.text, c.action, got, c.want)
 		}
 	}
-	// The search pages like the log: older than before.
-	all, err := s.SearchAudit(ctx, 0, "alice", 1)
-	if err != nil || len(all) != 1 {
-		t.Fatal(all, err)
+	// The search pages like the log: older than before, with the action too.
+	newest, err := s.SearchAudit(ctx, 0, "alice", "settings_updated", 1)
+	if err != nil || len(newest) != 1 || newest[0].Detail != "approve" {
+		t.Fatal(newest, err)
 	}
-	if got := actions("alice", all[0].ID); strings.Join(got, ",") != "command_refused" {
-		t.Errorf("SearchAudit(alice, before newest) = %v", got)
+	if got := details("alice", "settings_updated", newest[0].ID); strings.Join(got, ",") != "settings_updated:skills" {
+		t.Errorf("SearchAudit(alice, settings_updated, before newest) = %v", got)
+	}
+
+	// AuditActions lists each action once, sorted.
+	actions, err := s.AuditActions(ctx)
+	if err != nil || strings.Join(actions, ",") != "command_refused,settings_updated,team_updated,user_added" {
+		t.Errorf("AuditActions = %v, %v", actions, err)
 	}
 }
 
 func TestAuditLogBigintCursor(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
+	// With no entry, AuditActions is an empty list, not nil.
+	if got, err := s.AuditActions(ctx); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("AuditActions on an empty log = %#v, %v; want []", got, err)
+	}
 	if err := s.Audit(ctx, AuditEntry{At: t0, Actor: "admin", Action: "x"}); err != nil {
 		t.Fatal(err)
 	}

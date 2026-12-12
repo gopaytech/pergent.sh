@@ -958,6 +958,7 @@ var openAPISchemas = map[string]schemaType{
 	"TeamView":                outputSchema(TeamView{}),
 	"TeamMemberView":          outputSchema(TeamMemberView{}),
 	"TeamRepoView":            outputSchema(TeamRepoView{}),
+	"AuditActionsView":        outputSchema(AuditActionsView{}),
 	"AuditPageView":           outputSchema(AuditPageView{}),
 	"AuditView":               outputSchema(AuditView{}),
 	"UsageTokensView":         outputSchema(UsageTokensView{}),

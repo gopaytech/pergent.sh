@@ -1,12 +1,14 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-import { api, paths, query, type AuditPageView, type AuditView } from "../api";
+import { api, paths, query, type AuditActionsView, type AuditPageView, type AuditView } from "../api";
 import { ErrorBox, Loading, PageHeader, Pill, SearchField, type Tone } from "../ui";
 import { useSearchText } from "../useSearchText";
 
@@ -94,15 +96,42 @@ function Detail({ e }: { e: AuditView }) {
   );
 }
 
+// emptyText says why the table is empty: nothing recorded, or nothing that
+// matches the search and the What filter.
+const emptyText = (q: string, action: string) => {
+  if (q === "" && action === "") return "Nothing is recorded yet.";
+  if (action === "") return `No entry holds "${q}". Try a shorter search, or clear it.`;
+  if (q === "") return `No entry is "${what(action)}". Choose All in What to see every entry.`;
+  return `No "${what(action)}" entry holds "${q}". Try a shorter search, or choose All in What.`;
+};
+
 // AuditLog is the record of who changed what, newest first, a day at a
-// time; the search looks through the whole log on the server, and Load more
-// reads the page before the last one shown.
+// time; the search and the What filter look through the whole log on the
+// server, and Load more reads the page before the last one shown. Both stay
+// in the address.
 export default function AuditLog() {
   const [typed, setTyped, q] = useSearchText();
+  const [params, setParams] = useSearchParams();
+  const action = params.get("action") ?? "";
+  // A change is a new history entry, as with the other filters: Back goes to
+  // the choice before.
+  const setAction = (v: string) =>
+    setParams((old) => {
+      const next = new URLSearchParams(old);
+      if (v === "") next.delete("action");
+      else next.set("action", v);
+      return next;
+    });
+  // The What choices are the actions the log holds. If they cannot be read,
+  // the filter offers All (and the action in the address) and the log still
+  // shows: the table reports its own errors.
+  const actions = useQuery({ queryKey: ["audit-actions"], queryFn: () => api.get<AuditActionsView>("/api/audit/actions") });
+  const known = actions.data?.actions ?? [];
+  const choices = action !== "" && !known.includes(action) ? [...known, action].sort() : known;
   const log = useInfiniteQuery({
-    queryKey: ["audit", q],
+    queryKey: ["audit", q, action],
     queryFn: ({ pageParam }) =>
-      api.get<AuditPageView>(`/api/audit${query([["q", q], ["before", pageParam || undefined]])}`),
+      api.get<AuditPageView>(`/api/audit${query([["q", q], ["action", action], ["before", pageParam || undefined]])}`),
     initialPageParam: 0,
     // A next of 0 is the end of the log.
     getNextPageParam: (last) => last.next || undefined,
@@ -121,13 +150,24 @@ export default function AuditLog() {
             value={typed}
             onChange={setTyped}
           />
+          <span className="flex items-center gap-2">
+            <Label htmlFor="audit-what">What</Label>
+            <NativeSelect id="audit-what" className="w-56" value={action} onChange={(e) => setAction(e.target.value)}>
+              <option value="">All</option>
+              {choices.map((a) => (
+                <option key={a} value={a}>
+                  {what(a)}
+                </option>
+              ))}
+            </NativeSelect>
+          </span>
         </div>
         {log.isPending && <Loading />}
         {log.isError && !log.isFetchNextPageError && <ErrorBox error={log.error} onRetry={() => log.refetch()} />}
         {log.data &&
           (entries.length === 0 && !log.hasNextPage ? (
             <div className="text-muted-foreground px-4 py-8 text-center text-sm">
-              {q === "" ? "Nothing is recorded yet." : `No entry holds "${q}". Try a shorter search, or clear it.`}
+              {emptyText(q, action)}
             </div>
           ) : (
             <Table>

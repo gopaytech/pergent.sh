@@ -1836,6 +1836,9 @@ export type AuditView = {
 // after, 0 at the end. A short page with a next is not the last.
 export type AuditPageView = { entries: AuditView[]; next: number };
 
+// AuditActionsView is each action the audit log holds, once, sorted.
+export type AuditActionsView = { actions: string[] };
+
 // AvailableView is one page (50 at most) of the repositories the picker
 // shows; hasMore says a later page may hold more. Each item has its state and
 // its owner team's name ("" for none); instanceOwner is the team that owns

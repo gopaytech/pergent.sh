@@ -29,14 +29,14 @@ func (s *Store) Audit(ctx context.Context, e AuditEntry) error {
 // AuditLog returns up to limit entries, newest first, older than the entry
 // with ID beforeID (0 starts at the newest).
 func (s *Store) AuditLog(ctx context.Context, beforeID int64, limit int) ([]AuditEntry, error) {
-	return s.SearchAudit(ctx, beforeID, "", limit)
+	return s.SearchAudit(ctx, beforeID, "", "", limit)
 }
 
 // SearchAudit is AuditLog for the entries whose actor, action (with its
 // underscores read as spaces too), instance/project or detail holds text,
-// ignoring case. Empty text matches every entry; % and _ in it are plain
-// characters.
-func (s *Store) SearchAudit(ctx context.Context, beforeID int64, text string, limit int) ([]AuditEntry, error) {
+// ignoring case, and whose action is action exactly. Empty text and an empty
+// action match every entry; % and _ in text are plain characters.
+func (s *Store) SearchAudit(ctx context.Context, beforeID int64, text, action string, limit int) ([]AuditEntry, error) {
 	pattern := ""
 	if text != "" {
 		pattern = "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(text) + "%"
@@ -45,11 +45,22 @@ func (s *Store) SearchAudit(ctx context.Context, beforeID int64, text string, li
 		WHERE ($1::bigint = 0 OR id < $1::bigint)
 		AND ($3 = '' OR actor ILIKE $3 OR action ILIKE $3 OR replace(action, '_', ' ') ILIKE $3
 			OR (instance || '/' || project) ILIKE $3 OR detail ILIKE $3)
-		ORDER BY id DESC LIMIT $2`, beforeID, limit, pattern)
+		AND ($4 = '' OR action = $4)
+		ORDER BY id DESC LIMIT $2`, beforeID, limit, pattern, action)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[AuditEntry])
+}
+
+// AuditActions returns each action the log holds once, sorted: the choices
+// of the audit log's What filter.
+func (s *Store) AuditActions(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT action FROM audit_log ORDER BY action`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // PruneAudit deletes the entries from before the given time and returns how

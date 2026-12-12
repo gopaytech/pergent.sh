@@ -84,7 +84,7 @@ A maintainer gets 404 on all of these.
 | Skill library and rule sets: write, install, copy, delete | `/api/admin/skills`, `/api/admin/skill-fetches`, `/api/admin/rule-sets` |
 | Sign-in | `/api/admin/sign-in` |
 | API clients | `/api/admin/api-clients`, `/api/admin/api-reviews` |
-| Audit log and usage | `GET /api/audit`, `/api/admin/usage` |
+| Audit log and usage | `GET /api/audit`, `/api/audit/actions`, `/api/admin/usage` |
 
 Teams that may onboard repositories do not change these admin-only repository settings: the re-run caps, trusted authors, linked repositories, the commit status settings and the per-repository token quota.
 

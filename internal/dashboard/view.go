@@ -1290,10 +1290,12 @@ type AvailableRepo struct {
 //     team.
 //   - DELETE /api/teams/{id}: removes the team (not its members' accounts).
 //     204.
-//   - GET /api/audit?before=<id>: AuditPageView, 100 entries at most,
-//     newest first, older than the entry before when given. Its next is
+//   - GET /api/audit?before=<id>&q=<text>&action=<action>: AuditPageView,
+//     100 entries at most, newest first, older than the entry before when
+//     given, holding q and of exactly that action when given. Its next is
 //     the before of the page after, 0 at the end of the log (the page after
 //     can still be empty when the log ends just there).
+//   - GET /api/audit/actions: AuditActionsView, each action the log holds.
 
 // UserView is one account. Role is "admin" or "user". Invited is set for an SSO
 // account an admin added that has not signed in yet.
@@ -1501,6 +1503,11 @@ type RepoTeamView struct {
 type AuditPageView struct {
 	Entries []AuditView `json:"entries"`
 	Next    int64       `json:"next"`
+}
+
+// AuditActionsView is each action the audit log holds once, sorted.
+type AuditActionsView struct {
+	Actions []string `json:"actions"`
 }
 
 // AuditView is one audit entry. Instance and Project are "" when it isn't
