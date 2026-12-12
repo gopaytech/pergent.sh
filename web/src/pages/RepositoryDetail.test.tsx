@@ -27,6 +27,14 @@ import { renderApp } from "../test/render";
 
 afterEach(() => vi.unstubAllGlobals());
 
+// removeButton is the card's Remove repository action: the card's fold
+// button in the title has the same name.
+const removeButton = (card: HTMLElement) =>
+  within(card)
+    .getAllByRole("button", { name: "Remove repository" })
+    .find((b) => !b.hasAttribute("data-fold")) as HTMLElement;
+
+
 const payments = repoDetail(repoPayments);
 const widgets = repoDetail(repoWidgets);
 
@@ -1470,13 +1478,13 @@ describe("RepositoryDetail while paused, and Remove", () => {
     expect(card).toHaveTextContent(
       "Its settings and team links are deleted, and its webhook and clone credentials are removed. This cannot be undone.",
     );
-    expect(within(card).getByRole("button", { name: "Remove repository" })).toBeEnabled();
+    expect(removeButton(card)).toBeEnabled();
   });
 
   it("puts Remove in the last card of the Settings tab of a running repository", async () => {
     renderAt("/repos/main/acme/payments?tab=settings", base);
     const card = await removeCard();
-    expect(within(card).getByRole("button", { name: "Remove repository" })).toBeInTheDocument();
+    expect(removeButton(card)).toBeInTheDocument();
   });
 
   it("removes a repository after the confirm, and goes back to the list", async () => {
@@ -1488,7 +1496,7 @@ describe("RepositoryDetail while paused, and Remove", () => {
       "GET /api/repositories": { body: [] },
     });
     renderApp("/repos/main/acme/tools?tab=settings", { unfolded: true });
-    await userEvent.click(within(await removeCard()).getByRole("button", { name: "Remove repository" }));
+    await userEvent.click(removeButton(await removeCard()));
     expect(confirm).toHaveBeenCalledWith(
       "Remove acme/tools from pergent? Its settings and team links are deleted, and its webhook and clone credentials are removed. This can't be undone.",
     );
@@ -1500,7 +1508,7 @@ describe("RepositoryDetail while paused, and Remove", () => {
     vi.stubGlobal("confirm", vi.fn(() => false));
     const fake = fakeApi(pausedRoutes);
     renderApp("/repos/main/acme/tools?tab=settings", { unfolded: true });
-    await userEvent.click(within(await removeCard()).getByRole("button", { name: "Remove repository" }));
+    await userEvent.click(removeButton(await removeCard()));
     expect(fake.find("DELETE", "/api/repositories/main/acme/tools")).toHaveLength(0);
   });
 

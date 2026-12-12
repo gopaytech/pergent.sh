@@ -30,6 +30,14 @@ import { renderApp } from "../test/render";
 
 afterEach(() => vi.unstubAllGlobals());
 
+// removeButton is the card's Remove repository action: the card's fold
+// button in the title has the same name.
+const removeButton = (card: HTMLElement) =>
+  within(card)
+    .getAllByRole("button", { name: "Remove repository" })
+    .find((b) => !b.hasAttribute("data-fold")) as HTMLElement;
+
+
 const noInputs = { branch: "main", skills: [], detected: [], instructions: "" };
 
 const base = {
@@ -763,13 +771,13 @@ describe("RepositorySettings: Remove follows the actions flag", () => {
     vi.stubGlobal("confirm", confirm);
     fakeApi(withRemove(true, ["Core", "Platform"]));
     const first = renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    await userEvent.click(within(await card()).getByRole("button", { name: "Remove repository" }));
+    await userEvent.click(removeButton(await card()));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("These teams also lose it: Core, Platform."));
     first.unmount();
     confirm.mockClear();
     fakeApi(withRemove(true));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    await userEvent.click(within(await card()).getByRole("button", { name: "Remove repository" }));
+    await userEvent.click(removeButton(await card()));
     expect(confirm).toHaveBeenCalledWith(expect.not.stringContaining("also lose it"));
   });
 });
