@@ -102,7 +102,12 @@ func (e *Engine) WatchOnce(ctx context.Context) error {
 func (e *Engine) watch(ctx context.Context, run store.Run, now time.Time) (bool, error) {
 	log := e.log().With("run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath,
 		"mr", run.MR.IID, "head", run.HeadSHA, "job", run.JobName)
-	obs, err := e.Launcher.Inspect(ctx, run.JobName, now)
+	runner, err := e.agentRunner(run.Runner)
+	if err != nil {
+		log.Warn("couldn't inspect the review job; will look again", "runner", run.Runner, "error", e.redact(err.Error()))
+		return false, nil
+	}
+	obs, err := runner.Inspect(ctx, run.JobName, now)
 	if err != nil {
 		log.Warn("couldn't inspect the review job; will look again", "error", e.redact(err.Error()))
 		return false, nil
@@ -125,7 +130,7 @@ func (e *Engine) watch(ctx context.Context, run store.Run, now time.Time) (bool,
 	// is done.
 	isAPI := run.Kind == store.KindAPI
 	if isAPI && run.CheckoutSeen < 2 && seen >= 2 {
-		e.deleteFiles(ctx, run.JobName, log)
+		e.deleteFiles(ctx, run.Runner, run.JobName, log)
 	}
 	if obs.Failure.Deadline {
 		if obs.Failure.Step == kube.StepClone {
@@ -158,8 +163,8 @@ func (e *Engine) watch(ctx context.Context, run store.Run, now time.Time) (bool,
 		// redact the detail, first.
 		e.captureLog(ctx, run, obs, log)
 		f = obs.Stuck
-		f.Detail = e.redactDetail(ctx, run.JobName, f.Detail, log)
-		if err := e.Launcher.Delete(ctx, run.JobName); err != nil {
+		f.Detail = e.redactDetail(ctx, run.Runner, run.JobName, f.Detail, log)
+		if err := runner.Delete(ctx, run.JobName); err != nil {
 			log.Warn("couldn't delete the stuck review job; will try again", "reason", f.Reason, "error", e.redact(err.Error()))
 			return false, nil
 		}
@@ -176,7 +181,7 @@ func (e *Engine) watch(ctx context.Context, run store.Run, now time.Time) (bool,
 		if f.Reason == "" {
 			f = kube.Failure{Step: kube.StepDelivery, Reason: reasonFinishedNoSend}
 		}
-		f.Detail = e.redactDetail(ctx, run.JobName, f.Detail, log)
+		f.Detail = e.redactDetail(ctx, run.Runner, run.JobName, f.Detail, log)
 	default:
 		return false, nil
 	}
@@ -184,7 +189,7 @@ func (e *Engine) watch(ctx context.Context, run store.Run, now time.Time) (bool,
 	if isAPI {
 		// The Job can't read them any more; its deletion would remove them
 		// only later.
-		e.deleteFiles(ctx, run.JobName, log)
+		e.deleteFiles(ctx, run.Runner, run.JobName, log)
 	}
 	changed, err := e.Store.ReportFailure(ctx, run.ID, store.Failure{Reason: f.Reason, Step: f.Step, Detail: f.Detail}, now)
 	if err != nil {
@@ -260,7 +265,12 @@ func (e *Engine) watchMembers(ctx context.Context, now time.Time) (bool, error) 
 func (e *Engine) watchMember(ctx context.Context, m store.ReviewMember, run store.Run, now time.Time) (bool, error) {
 	log := e.log().With("run", run.ID, "member", m.ID, "reviewer", m.Reviewer, "instance", run.MR.Instance,
 		"project", run.ProjectPath, "mr", run.MR.IID, "head", run.HeadSHA, "job", m.JobName)
-	obs, err := e.Launcher.Inspect(ctx, m.JobName, now)
+	runner, err := e.agentRunner(m.Runner)
+	if err != nil {
+		log.Warn("couldn't inspect the member's job; will look again", "runner", m.Runner, "error", e.redact(err.Error()))
+		return false, nil
+	}
+	obs, err := runner.Inspect(ctx, m.JobName, now)
 	if err != nil {
 		log.Warn("couldn't inspect the member's job; will look again", "error", e.redact(err.Error()))
 		return false, nil
@@ -292,8 +302,8 @@ func (e *Engine) watchMember(ctx context.Context, m store.ReviewMember, run stor
 	case obs.Stuck.Reason != "":
 		e.captureJobLog(ctx, job, obs, log, logTimeout)
 		f = obs.Stuck
-		f.Detail = e.redactDetail(ctx, m.JobName, f.Detail, log)
-		if err := e.Launcher.Delete(ctx, m.JobName); err != nil {
+		f.Detail = e.redactDetail(ctx, m.Runner, m.JobName, f.Detail, log)
+		if err := runner.Delete(ctx, m.JobName); err != nil {
 			log.Warn("couldn't delete the member's stuck job; will try again", "reason", f.Reason, "error", e.redact(err.Error()))
 			return false, nil
 		}
@@ -310,7 +320,7 @@ func (e *Engine) watchMember(ctx context.Context, m store.ReviewMember, run stor
 		if f.Reason == "" {
 			f = kube.Failure{Step: kube.StepDelivery, Reason: reasonFinishedNoSend}
 		}
-		f.Detail = e.redactDetail(ctx, m.JobName, f.Detail, log)
+		f.Detail = e.redactDetail(ctx, m.Runner, m.JobName, f.Detail, log)
 	default:
 		return false, nil
 	}

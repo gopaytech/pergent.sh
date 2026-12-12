@@ -16,7 +16,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/gopaytech/pergent.sh/internal/chain"
@@ -226,6 +225,9 @@ type dispatcher struct {
 	entry   chain.Decision
 	scope   string
 	attempt int
+	// runner is the runner that starts and later deletes this dispatch's Job
+	// (store.Runner*). launch and launchAPI set it before they start the Job.
+	runner string
 	// api is true for an API review (dispatchAPI sets it). Its failure
 	// reasons reach the caller, so a retry that gives up says only that the
 	// review couldn't start; the cause is logged.
@@ -886,6 +888,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 func (d *dispatcher) launch(ctx context.Context, plat Platform, repo settings.Effective, project store.Project,
 	mr forge.Change, in *inputs.Inputs, links linkPlan, gitToken []byte, gitUser string) error {
 	e, run := d.e, d.run
+	d.runner = store.RunnerKubernetes
 	llm, llmKey := d.entry.Entry.LLM, d.entry.Entry.Key
 	token, tokenHash, err := mintToken()
 	if err != nil {
@@ -1008,24 +1011,28 @@ func (d *dispatcher) launch(ctx context.Context, plat Platform, repo settings.Ef
 			return d.retry(ctx, fmt.Errorf("record the member's model entry: %w", err))
 		}
 	}
-	if err := e.Launcher.Launch(ctx, params, secrets); err != nil {
-		if apierrors.IsAlreadyExists(err) {
+	runner, err := e.agentRunner(d.runner)
+	if err != nil {
+		return d.retry(ctx, fmt.Errorf("launch job: %w", err))
+	}
+	if err := runner.Launch(ctx, params, secrets); err != nil {
+		if errors.Is(err, kube.ErrAlreadyExists) {
 			// A Job left over from an earlier attempt of this run that never
 			// got recorded: remove it so the next attempt can start afresh.
-			d.deleteJob(ctx, name)
+			d.deleteJob(ctx, d.runner, name)
 		}
 		return d.retry(ctx, fmt.Errorf("launch job: %w", err))
 	}
 
 	first := true
 	if d.isMember() {
-		first, err = e.Store.MarkReviewMemberDispatched(ctx, d.member.ID, name, store.RunnerKubernetes, tokenHash, expires, now)
+		first, err = e.Store.MarkReviewMemberDispatched(ctx, d.member.ID, name, d.runner, tokenHash, expires, now)
 	} else {
-		err = e.Store.MarkDispatched(ctx, run.ID, name, store.RunnerKubernetes, mr.BaseSHA, mr.StartSHA, tokenHash, expires, now)
+		err = e.Store.MarkDispatched(ctx, run.ID, name, d.runner, mr.BaseSHA, mr.StartSHA, tokenHash, expires, now)
 	}
 	if errors.Is(err, store.ErrNotRunning) {
 		d.log.Info("run was superseded while its job started; deleting the job", "job", name)
-		d.deleteJob(ctx, name)
+		d.deleteJob(ctx, d.runner, name)
 		if d.isMember() {
 			// As for a moved head: back to the queue, so the member holds no
 			// slot until the sweep supersedes it.
@@ -1036,7 +1043,7 @@ func (d *dispatcher) launch(ctx context.Context, plat Platform, repo settings.Ef
 	if err != nil {
 		// The Job's result token isn't stored, so its result would be
 		// refused: stop it and try again later.
-		d.deleteJob(ctx, name)
+		d.deleteJob(ctx, d.runner, name)
 		return d.retry(ctx, fmt.Errorf("record dispatch: %w", err))
 	}
 	d.log.Info("review job started", "job", name)
@@ -1594,10 +1601,15 @@ func (d *dispatcher) postpone(ctx context.Context, notBefore time.Time) error {
 	return nil
 }
 
-func (d *dispatcher) deleteJob(ctx context.Context, name string) {
+func (d *dispatcher) deleteJob(ctx context.Context, runner, name string) {
+	r, err := d.e.agentRunner(runner)
+	if err != nil {
+		d.log.Warn("couldn't delete the job", "job", name, "error", d.redact(err.Error()))
+		return
+	}
 	sctx, cancel := settleCtx(ctx)
 	defer cancel()
-	if err := d.e.Launcher.Delete(sctx, name); err != nil {
+	if err := r.Delete(sctx, name); err != nil {
 		d.log.Warn("couldn't delete the job", "job", name, "error", d.redact(err.Error()))
 	}
 }
