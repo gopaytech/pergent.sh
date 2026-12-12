@@ -312,7 +312,7 @@ ALTER TABLE api_clients ADD COLUMN run_backend text CHECK (run_backend IN ('kube
 - Modify: `internal/engine/apireview.go` (`client.RunBackend`), `internal/engine/multi_review.go` (members and the judge take the run's runner), `internal/engine/security.go` (the repo's value; `ErrNoCapacity` gives `Store.UnclaimSecurityScan`; `SourceURL` and `ResultURL` from `actor_callback_url`)
 - Modify: the periodic loop that calls `watch` (`internal/engine/watch.go`): call `Substrate.(*substrate.Runner).Sweep` at most every 5 minutes when `e.Substrate != nil`
 - Modify: `cmd/pergent-sh/main.go` (when `cfg.Substrate != nil`: `substrate.Dial`, build the `Runner`, set `Engine.Substrate`, `Server.Actors`, `Dashboard.SubstrateConfigured`)
-- Modify: `internal/engine/runner_test.go` (part 2's `TestWatchUnknownRunnerWaits` becomes `TestWatchSubstrateNotConfiguredWaits`: runner `substrate`, `e.Substrate == nil` gives watch waits)
+- Modify: `internal/engine/runner_test.go` (part 2's `TestWatchUnknownRunnerWaits` becomes `TestWatchSubstrateNotConfiguredWaits`: runner `substrate`, `e.Substrate == nil` gives watch waits while the token is valid; keep part 2's expired-token failure tests passing with `e.Substrate == nil`; `Engine.DeleteAgentJob` from part 2 gets the substrate case through `agentRunner`, so removing an API client deletes its actors)
 - Test: `internal/engine/runner_test.go`, `dispatch_test.go`, `security_test.go`
 - [ ] **Step 1: Write the failing tests**
   - `TestResolveRunner` (table): `("substrate", true, true)` gives `substrate`; `("substrate", false, true)`, `("substrate", true, false)`, `("", true, true)`, `("kubernetes", true, true)` gives `kubernetes`.

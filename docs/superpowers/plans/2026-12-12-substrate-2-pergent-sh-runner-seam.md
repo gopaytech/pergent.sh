@@ -43,7 +43,7 @@ type AgentRunner interface {
 
 ## Review Focus
 
-1. **A run whose stored runner is unknown** (a DB written by a later release, then rolled back to this one): watch must log and leave the run for the next pass, not panic or fail the run. Test in Task 2.
+1. **A run whose stored runner is unknown** (a DB written by a later release, then rolled back to this one): watch logs and leaves the run for the next pass while its result token is valid; after the token expires (a security scan: after its deadline) the row fails with `the runner that started this review is not available` (a scan: the lost-scan message). Never a panic, never a hang. Tests in Task 2 and the final fix wave.
 2. **Readiness scan and graph Jobs** must still be deleted through `e.Launcher.Delete`: only review, member and security paths change. Test in Task 2 (a readiness delete still hits the fake clientset).
 3. **The leftover-Job path on launch** (`AlreadyExists`) must still delete the old Job and retry, through the new sentinel. Test in Task 2.
 4. **A security scan and a review member** must carry the runner too, as well as the run row: the member's Job is watched by `watchMember`, the scan by its own loop. Tests in Task 1.
