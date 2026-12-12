@@ -372,7 +372,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		// Start scan and Cancel on the Security tab.
 		SecurityScans: eng,
 		// Removing an API client ends its live reviews: their Jobs go.
-		DeleteJob: launcher.Delete,
+		DeleteJob: eng.DeleteAgentJob,
 		// Send test callback goes the way a real callback does: the engine's
 		// sender and client, which never follows a redirect.
 		SendCallback: func(ctx context.Context, url string, body []byte, delivery string, secrets ...string) store.CallbackAttempt {

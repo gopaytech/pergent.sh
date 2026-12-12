@@ -92,9 +92,9 @@ type Options struct {
 	// Graphs is the engine's side of the Code graph switch. Nil, or one that
 	// is not GraphsOn, refuses turning the switch on (409).
 	Graphs Graphs
-	// DeleteJob deletes a Kubernetes Job by name; removing an API client
+	// DeleteJob deletes the Job name of the runner; removing an API client
 	// calls it for each live review the client had. Nil deletes none.
-	DeleteJob func(ctx context.Context, name string) error
+	DeleteJob func(ctx context.Context, runner, name string) error
 	// SendCallback sends a callback to an API client's URL, signed, and
 	// returns the attempt (engine.SendCallback with the engine's client). Nil
 	// answers Send test callback 503.
@@ -219,7 +219,7 @@ type Dashboard struct {
 	readiness     Readiness
 	securityScans SecurityScans
 	graphs        Graphs
-	deleteJob     func(ctx context.Context, name string) error
+	deleteJob     func(ctx context.Context, runner, name string) error
 	sendCallback  func(ctx context.Context, url string, body []byte, delivery string, secrets ...string) store.CallbackAttempt
 	// loadLLM reads the LLM saved in the dashboard again
 	// (instances.Registry.LoadLLM); a field so a test can make it fail.
