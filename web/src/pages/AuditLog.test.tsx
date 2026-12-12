@@ -94,6 +94,55 @@ describe("AuditLog", () => {
     expect(fake.find("GET", "/api/audit")).toHaveLength(0);
   });
 
+  it("filters by What on the server, with the actions the log holds as words", async () => {
+    const fake = fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/audit/actions": { body: { actions: ["account_deleted", "repository_on", "team_created"] } },
+      "GET /api/audit": { body: auditPage1 },
+      "GET /api/audit?action=repository_on": { body: { entries: [auditPage1.entries[1]], next: 0 } },
+    });
+    renderApp("/admin/audit");
+    await screen.findByText("Team created", { selector: ".pill" });
+    const select = screen.getByRole("combobox", { name: "What" });
+    await waitFor(() => expect(within(select).getAllByRole("option")).toHaveLength(4));
+    expect(within(select).getAllByRole("option").map((o) => [o.textContent, (o as HTMLOptionElement).value])).toEqual([
+      ["All", ""],
+      ["Account deleted", "account_deleted"],
+      ["Repository on", "repository_on"],
+      ["Team created", "team_created"],
+    ]);
+    await userEvent.selectOptions(select, "repository_on");
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/admin/audit?action=repository_on"));
+    await waitFor(() => expect(entryRows()).toHaveLength(1));
+    expect(entryRows()[0]).toHaveTextContent("Repository on");
+    expect(fake.find("GET", "/api/audit?action=repository_on")).toHaveLength(1);
+    // All goes back to every entry.
+    await userEvent.selectOptions(select, "");
+    await waitFor(() => expect(entryRows()).toHaveLength(2));
+  });
+
+  it("sends What with the search and with Load more, and says when nothing matches", async () => {
+    const fake = fakeApi({
+      "GET /api/me": { body: operator },
+      "GET /api/audit/actions": { body: { actions: ["team_created"] } },
+      "GET /api/audit?q=payments&action=repository_on": { body: { entries: [auditPage1.entries[1]], next: 29 } },
+      "GET /api/audit?q=payments&action=repository_on&before=29": { body: { entries: [], next: 0 } },
+      "GET /api/audit?action=team_created": { body: { entries: [], next: 0 } },
+      "GET /api/audit?q=payments&action=team_created": { body: { entries: [], next: 0 } },
+    });
+    renderApp("/admin/audit?q=payments&action=repository_on");
+    expect(await screen.findByText("Repository on", { selector: ".pill" })).toBeInTheDocument();
+    // An action in the address the list does not hold is still a choice, and chosen.
+    const select = screen.getByRole("combobox", { name: "What" });
+    await waitFor(() => expect(select).toHaveValue("repository_on"));
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(fake.find("GET", "/api/audit?q=payments&action=repository_on&before=29")).toHaveLength(1));
+    await userEvent.selectOptions(select, "team_created");
+    expect(await screen.findByText('No "Team created" entry holds "payments". Try a shorter search, or choose All in What.')).toBeInTheDocument();
+    await userEvent.clear(screen.getByRole("searchbox", { name: "Search the audit log" }));
+    expect(await screen.findByText('No entry is "Team created". Choose All in What to see every entry.')).toBeInTheDocument();
+  });
+
   it("pages back with before, until the log ends", async () => {
     const fake = fakeApi({
       "GET /api/me": { body: operator },

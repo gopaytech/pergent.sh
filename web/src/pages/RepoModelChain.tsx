@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { paths, type ChainEntryView, type ChainRef, type ChainView } from "../api";
 import ChainEditor from "../ChainEditor";
 import { chainSource } from "../modelSummary";
-import SourceBadge from "../SourceBadge";
+import SourceBadge, { hasBadge } from "../SourceBadge";
 import { useWrite } from "../layout/write";
 import ReviewersCard, { repoChainQuery, useClearMark } from "../ReviewersCard";
 import { ErrorBox, Loading } from "../ui";
@@ -174,9 +174,11 @@ function ChainBody({
   const editing = !chain.readOnly && asked;
   return (
     <>
-      <div className="text-muted-foreground px-4 pb-3 text-sm">
-        <SourceBadge source={chainSource(chain)} />
-      </div>
+      {hasBadge(chainSource(chain)) && (
+        <div className="text-muted-foreground px-4 pb-3 text-sm">
+          <SourceBadge source={chainSource(chain)} />
+        </div>
+      )}
       {own && chain.savedByAdmin && <div className="text-muted-foreground px-4 pb-3 text-sm">An admin saved these models.</div>}
       <ChainEditor
         // A new answer from the server, or the start of an edit, starts the editor again.

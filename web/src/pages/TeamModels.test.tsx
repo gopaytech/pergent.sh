@@ -58,7 +58,7 @@ describe("TeamModels", () => {
     expect(list).not.toHaveTextContent("Tried in order");
   });
 
-  it("folds its cards in order: Model list open, Review models and Security scan folded", async () => {
+  it("folds its cards in order: Model list open, Review models and Security scan folded, each with its title alone", async () => {
     fakeApi(routes());
     renderApp("/teams/2?tab=models");
     const list = await screen.findByRole("region", { name: "Model list" });
@@ -70,9 +70,17 @@ describe("TeamModels", () => {
     const reviewHead = within(review).getByRole("button", { name: /Review models/ });
     expect(listHead).toHaveAttribute("aria-expanded", "true");
     expect(reviewHead).toHaveAttribute("aria-expanded", "false");
-    expect(within(scan).getByRole("button", { name: /Security scan/ })).toHaveAttribute("aria-expanded", "false");
-    expect(listHead).toHaveTextContent("1 model");
-    await vi.waitFor(() => expect(reviewHead).toHaveTextContent("qwen3.5 → Claude Sonnet"));
+    const scanHead = within(scan).getByRole("button", { name: /Security scan/ });
+    expect(scanHead).toHaveAttribute("aria-expanded", "false");
+    // The lists are read (the folded cards hold them), and no title counts
+    // the models or names them.
+    await within(review).findAllByText("Claude Sonnet");
+    await within(scan).findAllByText("Claude Sonnet");
+    expect(listHead).toHaveTextContent(/^Model list$/);
+    expect(reviewHead).toHaveTextContent(/^Review models$/);
+    expect(scanHead).toHaveTextContent(/^Security scan$/);
+    // The Add model button stays beside the title.
+    expect(within(list).getByRole("button", { name: "Add model" })).toBeInTheDocument();
   });
 
   it("adds a model inside the Model list, with no card Add a model", async () => {
@@ -87,20 +95,22 @@ describe("TeamModels", () => {
     expect(screen.queryByRole("form", { name: "Add a model" })).not.toBeInTheDocument();
   });
 
-  it("shows the source badge of Review models: set here when own", async () => {
+  it("shows the source badge of Review models: custom when own", async () => {
     fakeApi(routes());
     renderApp("/teams/2?tab=models", { unfolded: true });
     const own = await screen.findByRole("region", { name: "Review models" });
-    expect(await within(own).findByText("set here")).toBeInTheDocument();
+    expect(await within(own).findByText("custom")).toBeInTheDocument();
     expect(within(own).queryByText(/^team /)).toBeNull();
   });
 
-  it("shows the global badge while the team has no models of its own", async () => {
+  it("shows no source badge while the team uses the global models: it is the normal case", async () => {
     const none: ChainView = { ...chainGlobal, scope: "team", entries: [entryConfig, entrySonnet], choices: [] };
     fakeApi(routes(maintainer, teamModelsPayments, none));
     renderApp("/teams/2?tab=models", { unfolded: true });
     const card = await screen.findByRole("region", { name: "Review models" });
-    expect(await within(card).findByText("global")).toBeInTheDocument();
+    expect(await within(card).findByText(/This team has no models of its own/)).toBeInTheDocument();
+    expect(within(card).queryByText("global")).toBeNull();
+    expect(within(card).queryByText("custom")).toBeNull();
     expect(within(card).queryByText(/^team /)).toBeNull();
   });
 

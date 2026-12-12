@@ -27,10 +27,10 @@ import {
   type TeamView,
 } from "../api";
 import ChainEditor from "../ChainEditor";
-import { modelHelp, modelNames } from "../modelSummary";
+import { modelHelp } from "../modelSummary";
 import LimitField from "../LimitField";
 import CommentLayoutEditor from "../CommentLayoutEditor";
-import { FoldCard, countText, openFoldOf } from "../Fold";
+import { FoldCard, openFoldOf } from "../Fold";
 import { useWrite } from "../layout/write";
 import RuleSetPicker from "../RuleSetPicker";
 import MarkBanner, { markText } from "../MarkBanner";
@@ -105,7 +105,7 @@ function CommentFooter({ v }: { v: CommentFooterView }) {
     save.mutate(text.trim());
   };
   return (
-    <FoldCard label="Comment footer" title="Comment footer" summary={v.note === "" ? "The built-in text" : v.note}>
+    <FoldCard label="Comment footer" title="Comment footer">
       <form aria-label="Comment footer" onSubmit={submit}>
         <div className="grid gap-2 p-4">
           <Label htmlFor="comment-footer-note">Text</Label>
@@ -144,7 +144,7 @@ function CommentFooter({ v }: { v: CommentFooterView }) {
 const scansKey = ["admin-security-scans"];
 
 // GlobalScan is the global Security scan card: the switch that lets scans
-// start, then the scan models. It folds to On or Off and the model names.
+// start, then the scan models.
 function GlobalScan() {
   const scans = useQuery({ queryKey: scansKey, queryFn: () => api.get<SecurityScansSwitchView>("/api/admin/security-scans") });
   return (
@@ -152,7 +152,6 @@ function GlobalScan() {
       path={paths.apiAdminSecurityChain()}
       queryKey={scanKey}
       invalidate={[scanKey, modelsKey, ["security-chain"], ["team-security-chain"], ["security"]]}
-      summaryPrefix={scans.isSuccess ? (scans.data.enabled ? "On" : "Off") : undefined}
       afterClear="Scans then use the review models."
       before={
         <>
@@ -281,15 +280,6 @@ const draftText = (d: Draft, cfg: DefaultValues) =>
     skills: [...d.skills].sort(),
     commentLayout: d.commentLayout !== null && d.commentLayout.join() === cfg.commentLayout.join() ? null : d.commentLayout,
   });
-
-// The one-line summaries of the folded cards, read from the draft.
-const reviewsSummary = (d: Draft) =>
-  `${d.approve ? "approves clean reviews" : "never approves"} · blocking issues: ${d.blockingStatus === "neutral" ? "neutral" : "failed"}`;
-
-const jobSummary = (d: Draft) =>
-  [d.jobTimeoutSeconds.trim() && `timeout ${d.jobTimeoutSeconds.trim()}s`, d.maxTurns.trim() && `${d.maxTurns.trim()} steps`, d.jobMemory.trim() && `memory ${d.jobMemory.trim()}`]
-    .filter(Boolean)
-    .join(" · ");
 
 const timeoutProblem = "The timeout is a whole number of seconds, from 60 to 7200.";
 const stepsProblem = "Max steps is a whole number from 5 to 200.";
@@ -462,7 +452,7 @@ function DefaultsForm({
 
   return (
     <>
-      <FoldCard label="Reviews" title="Reviews" summary={reviewsSummary(d)} defaultOpen>
+      <FoldCard label="Reviews" title="Reviews" defaultOpen>
         <Setting
           name="Approve clean reviews"
           here={pinned("approve")}
@@ -558,7 +548,6 @@ function DefaultsForm({
             Linked repositories <ConfigBadge here={pinned("linkedReposEnabled")} />
           </>
         }
-        summary={onOff(d.linkedReposEnabled)}
       >
         <div className={setRow}>
           <div className={setHelp}>
@@ -579,7 +568,6 @@ function DefaultsForm({
             Comment layout <ConfigBadge here={pinned("commentLayout")} />
           </>
         }
-        summary={d.commentLayout === null ? "the built-in blocks" : countText(d.commentLayout.length, "block") + " shown"}
       >
         <div className={muted}>
           The blocks of the review comment, in order. A block that is not shown is left out. Quiet reviews and the size limit can
@@ -588,7 +576,7 @@ function DefaultsForm({
         <CommentLayoutEditor value={d.commentLayout} defaults={cfg.commentLayout} disabled={busy} onChange={(x) => set("commentLayout", x)} />
       </FoldCard>
 
-      <FoldCard label="Skills" title="Skills" summary={countText(d.skills.length, "skill")}>
+      <FoldCard label="Skills" title="Skills">
         <div className={muted}>
           The library skills a repository reviews when it doesn&apos;t choose its own. A review takes at most {bytesText(skillBudget)}{" "}
           of library skill text.
@@ -608,7 +596,7 @@ function DefaultsForm({
         )}
       </FoldCard>
 
-      <FoldCard label="Rule sets" title="Rule sets" summary={countText(d.ruleSets.length, "rule set")}>
+      <FoldCard label="Rule sets" title="Rule sets">
         <div className={muted}>
           The rule sets of a repository that doesn&apos;t choose its own, in match order. The first entry that matches a file gives it
           its rule.
@@ -620,7 +608,7 @@ function DefaultsForm({
         )}
       </FoldCard>
 
-      <FoldCard label="Review Job" title="Review Job" summary={jobSummary(d)}>
+      <FoldCard label="Review Job" title="Review Job">
         <Setting
           name="Timeout (seconds)"
           here={pinned("jobTimeoutSeconds")}
@@ -714,7 +702,9 @@ function DefaultsForm({
   );
 }
 
-// ConfigBadge says whether a value was saved here or follows the config file.
+// ConfigBadge says custom for a value saved here and config file for one that
+// follows the config file: the badge then says why the value is not this
+// page's own.
 function ConfigBadge({ here }: { here: boolean }) {
   return <SourceBadge source={here ? "here" : "config"} />;
 }
@@ -845,7 +835,6 @@ function Models({ v }: { v: ModelsAdminView }) {
       <FoldCard
         label="Model list"
         title="Model list"
-        summary={modelsSummary(v)}
         actions={
           !adding && (
             <Button
@@ -897,17 +886,6 @@ function Models({ v }: { v: ModelsAdminView }) {
       <GlobalChain />
     </>
   );
-}
-
-// modelsSummary is the folded Models card's line: how many models, which
-// is the default, and how many are marked.
-function modelsSummary(v: ModelsAdminView) {
-  if (v.models.length === 0) return "No models";
-  const def = v.models.find((m) => m.default);
-  const marked = v.models.filter((m) => m.mark?.live).length;
-  return [countText(v.models.length, "model"), def ? `default ${def.name}` : "", marked > 0 ? `${marked} marked` : ""]
-    .filter((p) => p !== "")
-    .join(" · ");
 }
 
 // tokensText is a model's tokens this month, against its limit when it has one.
@@ -1232,7 +1210,7 @@ function GlobalChain() {
     },
   });
   return (
-    <FoldCard label="Review models" title="Review models" summary={modelNames(chain.data)}>
+    <FoldCard label="Review models" title="Review models">
       <div className={cardText}>
         {modelHelp} The first one is the default.
       </div>

@@ -37,7 +37,7 @@ import {
 import BuiltInRulePicker from "../BuiltInRulePicker";
 import CIJobsEditor, { tidyCIJobs } from "../CIJobsEditor";
 import CommentLayoutEditor from "../CommentLayoutEditor";
-import { FoldCard, countText, openFoldOf } from "../Fold";
+import { FoldCard, openFoldOf } from "../Fold";
 import LinkedReposEditor, { tidyLinks, type LinkableState } from "../LinkedReposEditor";
 import { useWrite } from "../layout/write";
 import { isTeamSkill, teamSkillPrefix, teamSkillsWarning } from "../skillScope";
@@ -270,7 +270,7 @@ function RemoveRepository({
       remove.mutate();
   };
   return (
-    <FoldCard label="Remove repository" title="Remove repository" summary="delete it from pergent for good">
+    <FoldCard label="Remove repository" title="Remove repository">
       <div className="grid justify-items-start gap-3 px-4 py-3">
         <div className="text-muted-foreground text-sm">
           Its settings and team links are deleted, and its webhook and clone credentials are removed. This cannot be undone.
@@ -303,11 +303,7 @@ function RepoTeams({
   const [saved, setSaved] = useState(false);
   const teams = useQuery({ queryKey: key, queryFn: () => api.get<RepoTeamsView>(paths.apiRepoTeams(instance, project)) });
   return (
-    <FoldCard
-      label="Teams"
-      title="Teams"
-      summary={teams.isSuccess ? teamsSummary(teams.data) : undefined}
-    >
+    <FoldCard label="Teams" title="Teams">
       {teams.isPending && <Loading />}
       {teams.isError && (
         <div className="px-4 py-3">
@@ -433,31 +429,6 @@ function RepoTeamsForm({
     </form>
   );
 }
-
-// The one-line summaries of the folded cards, read from the draft, so a
-// folded card still says what it holds, edits included.
-const reviewsSummary = (d: Draft) =>
-  `${d.approve ? "approves clean reviews" : "never approves"} · blocking issues: ${d.blockingStatus === "neutral" ? "neutral" : "failed"}`;
-
-const ciSummary = (c: CIJobs) => {
-  const n = c.jobs.filter((j) => j.name.trim() !== "").length;
-  return n === 0 ? "none chosen" : `${countText(n, "job")}${c.wait ? `, waits up to ${c.wait}` : ""}`;
-};
-
-const linksSummary = (d: Draft) =>
-  d.linkedReposEnabled ? countText(d.linkedRepos.length, "linked repository", "linked repositories") : "off";
-
-const jobSummary = (d: Draft) =>
-  [d.jobTimeoutSeconds.trim() && `timeout ${d.jobTimeoutSeconds.trim()}s`, d.maxTurns.trim() && `${d.maxTurns.trim()} steps`, d.jobMemory.trim() && `memory ${d.jobMemory.trim()}`]
-    .filter(Boolean)
-    .join(" · ");
-
-// teamsSummary names the teams that cover the repository, itself or its
-// whole instance.
-const teamsSummary = (v: RepoTeamsView) => {
-  const on = v.teams.filter((t) => t.direct || t.wholeInstance).map((t) => t.name);
-  return on.length === 0 ? "no team" : on.join(", ");
-};
 
 type Draft = {
   approve: boolean;
@@ -816,12 +787,7 @@ function Form({
 
   return (
     <Locked.Provider value={locked}>
-      <FoldCard
-        label="Reviews"
-        title="Reviews"
-        summary={reviewsSummary(d)}
-        defaultOpen
-      >
+      <FoldCard label="Reviews" title="Reviews" defaultOpen>
         {attention.map((m) => (
           // No role: a setup check is not news, as an error is.
           <Alert variant="warn" role={undefined} className="flex gap-2.5 rounded-none border-x-0 border-t-0" key={m}>
@@ -1045,7 +1011,6 @@ function Form({
       <FoldCard
         label="CI jobs"
         title={<>CI jobs <SetBadge overridden={settings.ciJobs.overridden} /></>}
-        summary={ciSummary(d.ciJobs)}
       >
                 <div className={muted}>
           Choose the CI jobs a review waits for. A blocking job that has not passed holds approval back. A job read as log or report
@@ -1054,33 +1019,29 @@ function Form({
         <CIJobsEditor value={d.ciJobs} onChange={(v) => set("ciJobs", v)} names={ciNames} github={platform === "github"} disabled={disabled} />
       </FoldCard>
 
-      {canSetLinks && (
+      {/* Linked repositories work on GitHub repositories only, so the card
+          shows on a GitHub repository only. */}
+      {canSetLinks && platform === "github" && (
         <FoldCard
-        label="Linked repositories"
-        title={<>Linked repositories <SetBadge overridden={settings.linkedReposEnabled.overridden || settings.linkedRepos.overridden} /></>}
-        summary={platform === "github" ? linksSummary(d) : "GitHub only"}
-      >
-                    {platform === "github" ? (
-            <LinkedReposEditor
-              enabled={d.linkedReposEnabled}
-              onEnabled={(v) => set("linkedReposEnabled", v)}
-              links={d.linkedRepos}
-              onLinks={(v) => set("linkedRepos", v)}
-              linkable={linkable}
-              onSearch={onSearch}
-              canAdd={!locked}
-              disabled={disabled}
-            />
-          ) : (
-            <div className={muted}>Linked repositories work on GitHub repositories only, for now.</div>
-          )}
+          label="Linked repositories"
+          title={<>Linked repositories <SetBadge overridden={settings.linkedReposEnabled.overridden || settings.linkedRepos.overridden} /></>}
+        >
+          <LinkedReposEditor
+            enabled={d.linkedReposEnabled}
+            onEnabled={(v) => set("linkedReposEnabled", v)}
+            links={d.linkedRepos}
+            onLinks={(v) => set("linkedRepos", v)}
+            linkable={linkable}
+            onSearch={onSearch}
+            canAdd={!locked}
+            disabled={disabled}
+          />
         </FoldCard>
       )}
 
       <FoldCard
         label="Comment layout"
         title={<>Comment layout <SetBadge overridden={settings.commentLayout.overridden} /></>}
-        summary={d.commentLayout === null ? "the built-in blocks" : countText(d.commentLayout.length, "block") + " shown"}
       >
                 <div className={muted}>
           The blocks of the review comment, in order. A block that is not shown is left out. Quiet reviews and the size limit
@@ -1098,7 +1059,6 @@ function Form({
       <FoldCard
         label="Skills"
         title={<>Skills <SetBadge overridden={settings.skills.overridden} /></>}
-        summary={d.skillsMode === "default" ? `the global skills (${defaultSkills.length})` : countText(d.skills.length, "skill") + " chosen"}
       >
         <div className={skillRow}>
           <Label className="grow font-normal">
@@ -1179,7 +1139,6 @@ function Form({
       <FoldCard
         label="Rule sets"
         title={<>Rule sets <SetBadge overridden={settings.ruleSets?.overridden ?? false} /></>}
-        summary={d.ruleSetsMode === "default" ? `the global rule sets (${defaultRuleSets.length})` : countText(d.ruleSets.length, "rule set") + " chosen"}
       >
         <div className={skillRow}>
           <Label className="grow font-normal">
@@ -1228,7 +1187,6 @@ function Form({
       <FoldCard
         label="Built-in rules"
         title={<>Built-in rules <SetBadge overridden={settings.builtInRules?.overridden ?? false} /></>}
-        summary={d.builtInRules.length === 0 ? "none enabled" : `${d.builtInRules.length} enabled: ${d.builtInRules.join(", ")}`}
       >
                 <div className={muted}>
           pergent's own path rules, after the repository's and the rule sets'. Each one adds its text to the runs on its files, so
@@ -1248,11 +1206,7 @@ function Form({
         )}
       </FoldCard>
 
-      <FoldCard
-        label="Skills in the repository"
-        title="Skills in the repository"
-        summary={d.repoSkills.length === 0 ? ".pergent/skills only" : `.pergent/skills and ${countText(d.repoSkills.length, "skill")} turned on`}
-      >
+      <FoldCard label="Skills in the repository" title="Skills in the repository">
         <div className={skillRow}>
           <span className="grow">
             <b className="font-semibold">.pergent/skills</b>
@@ -1302,11 +1256,7 @@ function Form({
         </div>
       </FoldCard>
 
-      <FoldCard
-        label="Review Job"
-        title="Review Job"
-        summary={jobSummary(d)}
-      >
+      <FoldCard label="Review Job" title="Review Job">
                 <Setting
           name="Timeout (seconds)"
           overridden={settings.jobTimeoutSeconds.overridden}
@@ -1432,8 +1382,9 @@ const radio = "accent-primary size-4";
 // every badge there says "config file".
 const Locked = createContext(false);
 
-// SetBadge says whether a setting is set on this repository, comes from the
-// global level, or comes from the config file.
+// SetBadge says custom for a setting set on this repository and config file
+// for one from the config file. A setting from the global level, the normal
+// case, has no badge.
 function SetBadge({ overridden }: { overridden: boolean }) {
   const locked = useContext(Locked);
   return <SourceBadge source={locked ? "config" : overridden ? "here" : "global"} />;

@@ -30,6 +30,14 @@ import { renderApp } from "../test/render";
 
 afterEach(() => vi.unstubAllGlobals());
 
+// removeButton is the card's Remove repository action: the card's fold
+// button in the title has the same name.
+const removeButton = (card: HTMLElement) =>
+  within(card)
+    .getAllByRole("button", { name: "Remove repository" })
+    .find((b) => !b.hasAttribute("data-fold")) as HTMLElement;
+
+
 const noInputs = { branch: "main", skills: [], detected: [], instructions: "" };
 
 const base = {
@@ -181,10 +189,12 @@ describe("RepositorySettings: reviewer 1, the review models", () => {
     expect(within(box).getByRole("button", { name: "Edit reviewer 1" })).toBeInTheDocument();
   });
 
-  it("says when the repository inherits the global review models", async () => {
+  it("shows no badge when the repository uses the global review models: it is the normal case", async () => {
     fakeApi(routes(repoDetail(repoPayments), ssoAdmin, { ...chainRepoInherit, source: "global", team: "" }));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    expect(await within(await card()).findByText("global")).toBeInTheDocument();
+    const box = await card();
+    expect(await within(box).findByRole("list", { name: "Reviewer 1 models" })).toBeInTheDocument();
+    expect(box.querySelector(".source")).toBeNull();
   });
 
   it("gives the repository its own models, starting from the ones in effect, with a PUT of the entries", async () => {
@@ -204,7 +214,7 @@ describe("RepositorySettings: reviewer 1, the review models", () => {
         { source: "global", id: "m-opus" },
       ],
     });
-    expect(await within(box).findByText("set here")).toBeInTheDocument();
+    expect(await within(box).findByText("custom")).toBeInTheDocument();
   });
 
   it("repository: Clear resets reviewer 1 only, with a POST after a confirmation", async () => {
@@ -216,7 +226,7 @@ describe("RepositorySettings: reviewer 1, the review models", () => {
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("set here")).toBeInTheDocument();
+    expect(await within(box).findByText("custom")).toBeInTheDocument();
     await userEvent.click(within(box).getByRole("button", { name: "Clear" }));
     expect(confirm).toHaveBeenCalledWith("Reviewer 1 then uses the team's models. Reviewers 2 to 5 and the judge stay.");
     confirm.mockRestore();
@@ -289,7 +299,7 @@ describe("RepositorySettings: reviewer 1, the review models", () => {
     });
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(await within(box).findByText("set here")).toBeInTheDocument();
+    expect(await within(box).findByText("custom")).toBeInTheDocument();
     // The only button is the card's fold.
     const changes = (el: HTMLElement) => within(el).queryAllByRole("button").filter((b) => !b.hasAttribute("data-fold"));
     expect(changes(box)).toHaveLength(0);
@@ -485,18 +495,19 @@ describe("RepositorySettings: folded cards", () => {
   // fold is the button in a card's title that folds and opens it.
   const fold = (card: string) => within(screen.getByRole("region", { name: card })).getAllByRole("button")[0];
 
-  it("opens Reviews and folds every other card, each with a summary", async () => {
+  it("opens Reviews and folds every other card, each with its title alone", async () => {
     fakeApi(base);
     renderApp("/repos/main/acme/payments?tab=settings");
     expect(await screen.findByRole("switch", { name: "Approve clean reviews" })).toBeVisible();
     expect(fold("Reviews")).toHaveAttribute("aria-expanded", "true");
-    expect(fold("Reviews")).toHaveTextContent(/blocking issues: (failed|neutral)/);
+    expect(fold("Reviews")).toHaveTextContent(/^Reviews$/);
     for (const card of ["CI jobs", "Comment layout", "Skills", "Built-in rules", "Review Job"]) {
       expect(fold(card)).toHaveAttribute("aria-expanded", "false");
     }
-    expect(fold("CI jobs")).toHaveTextContent("none chosen");
-    expect(fold("Built-in rules")).toHaveTextContent("none enabled");
-    expect(fold("Review Job")).toHaveTextContent(/timeout \d+s · \d+ steps/);
+    // No summary after a title: "custom" is the only other word, on a value set here.
+    for (const card of ["CI jobs", "Built-in rules", "Review Job"]) {
+      expect(fold(card)).toHaveTextContent(new RegExp(`^${card}( custom)?$`));
+    }
     expect(await screen.findByRole("button", { name: /^Review models/ })).toHaveAttribute("aria-expanded", "false");
     // A folded card's fields are hidden until it is opened.
     expect(screen.queryByRole("textbox", { name: "Max steps" })).not.toBeInTheDocument();
@@ -512,9 +523,9 @@ describe("RepositorySettings: folded cards", () => {
     const steps = screen.getByRole("textbox", { name: "Max steps" });
     await userEvent.clear(steps);
     await userEvent.type(steps, "999");
-    expect(fold("Review Job")).toHaveTextContent("999 steps");
     await userEvent.click(fold("Review Job"));
     expect(screen.queryByRole("textbox", { name: "Max steps" })).not.toBeInTheDocument();
+    expect(steps).toHaveValue("999");
     await userEvent.click(within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(steps).toHaveFocus());
     expect(fold("Review Job")).toHaveAttribute("aria-expanded", "true");
@@ -545,7 +556,8 @@ describe("RepositorySettings: CI jobs", () => {
     const box = await card();
     expect(within(box).getByRole("textbox", { name: "How long to wait for CI" })).toHaveValue("30m");
     expect(within(box).getByText("No CI job yet.")).toBeInTheDocument();
-    expect(within(box).getByText("global")).toBeInTheDocument();
+    // The global value is the normal case: no badge.
+    expect(box.querySelector(".source")).toBeNull();
   });
 
   it("suggests the names the server lists, and takes free text", async () => {
@@ -612,7 +624,7 @@ describe("RepositorySettings: CI jobs", () => {
     const fake = fakeApi(routes(own));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await card();
-    expect(within(box).getByText("set here")).toBeInTheDocument();
+    expect(within(box).getByText("custom")).toBeInTheDocument();
     expect(within(box).getByRole("textbox", { name: "How long to wait for CI" })).toHaveValue("45m");
     // Nothing changed: there is nothing to save, so no Save is offered.
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
@@ -714,7 +726,7 @@ describe("RepositorySettings: path rules", () => {
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const card = await screen.findByRole("region", { name: "Built-in rules" });
     expect(await within(card).findByRole("checkbox", { name: "Built-in rule ts_js" })).toBeChecked();
-    expect(within(card).getByText("set here")).toBeInTheDocument();
+    expect(within(card).getByText("custom")).toBeInTheDocument();
     await userEvent.click(within(card).getByRole("button", { name: "Select none" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", settingsPath)[0].body).toEqual({ builtInRules: null });
@@ -759,13 +771,13 @@ describe("RepositorySettings: Remove follows the actions flag", () => {
     vi.stubGlobal("confirm", confirm);
     fakeApi(withRemove(true, ["Core", "Platform"]));
     const first = renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    await userEvent.click(within(await card()).getByRole("button", { name: "Remove repository" }));
+    await userEvent.click(removeButton(await card()));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("These teams also lose it: Core, Platform."));
     first.unmount();
     confirm.mockClear();
     fakeApi(withRemove(true));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
-    await userEvent.click(within(await card()).getByRole("button", { name: "Remove repository" }));
+    await userEvent.click(removeButton(await card()));
     expect(confirm).toHaveBeenCalledWith(expect.not.stringContaining("also lose it"));
   });
 });
@@ -792,23 +804,25 @@ describe("RepositorySettings: words", () => {
   };
   const rowOf = (el: HTMLElement) => el.closest(".set") as HTMLElement;
 
-  it("says set here or global on each row", async () => {
+  it("says custom on a row set here, and nothing on a row from the global settings", async () => {
     const detail = repoDetail(repoPayments);
     detail.settings.approve = { ...detail.settings.approve, overridden: true };
     detail.settings.reviewDrafts = { ...detail.settings.reviewDrafts, overridden: false };
     fakeApi({ ...base, [`GET ${payments}`]: { body: detail } });
     const approve = rowOf(await open());
-    expect(within(approve).getByText("set here")).toHaveClass("badge");
+    expect(within(approve).getByText("custom")).toHaveClass("badge");
     expect(within(approve).queryByText("global")).not.toBeInTheDocument();
     const drafts = rowOf(screen.getByRole("switch", { name: "Review drafts" }));
-    expect(within(drafts).getByText("global")).toHaveClass("badge", "cfg");
+    expect(drafts.querySelector(".badge")).toBeNull();
+    expect(within(drafts).queryByText("global")).not.toBeInTheDocument();
   });
 
   it("says config file on every row of a config repository", async () => {
     fakeApi(base);
     await open("/repos/main/acme/widgets?tab=settings");
     // The form's cards; the model lists below it have their own sources.
-    const cards = ["Reviews", "CI jobs", "Linked repositories", "Comment layout", "Skills", "Rule sets", "Built-in rules", "Review Job"];
+    // A GitLab repository has no Linked repositories card.
+    const cards = ["Reviews", "CI jobs", "Comment layout", "Skills", "Rule sets", "Built-in rules", "Review Job"];
     let seen = 0;
     for (const name of cards) {
       for (const badge of Array.from(screen.getByRole("region", { name }).querySelectorAll(".badge.source"))) {

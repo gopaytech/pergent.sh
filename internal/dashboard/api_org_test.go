@@ -588,6 +588,34 @@ func TestAuditSearch(t *testing.T) {
 		t.Fatalf("q=dave older: %d entries, next %d; want the other 20 of dave's", len(rest.Entries), rest.Next)
 	}
 	wantCode(t, e.get(c, "/api/audit?q="+strings.Repeat("x", 201)), "GET long q", http.StatusBadRequest)
+
+	// action keeps the entries of that action only, with q and before too.
+	got = decode[AuditPageView](t, e.get(c, "/api/audit?action=repository_on"), "GET action", http.StatusOK)
+	if len(got.Entries) != 1 || got.Entries[0].Action != "repository_on" || got.Next != 0 {
+		t.Fatalf("action=repository_on = %+v; want its 1 entry", got)
+	}
+	got = decode[AuditPageView](t, e.get(c, "/api/audit?q=widgets&action=command_refused"), "GET q and action", http.StatusOK)
+	if len(got.Entries) != 1 || got.Entries[0].Action != "command_refused" {
+		t.Fatalf("q=widgets&action=command_refused = %+v; want its 1 entry", got)
+	}
+	first = decode[AuditPageView](t, e.get(c, "/api/audit?action=settings_reset"), "GET action page", http.StatusOK)
+	if len(first.Entries) != 100 || first.Next == 0 {
+		t.Fatalf("action=settings_reset: %d entries, next %d; want a full page and a next", len(first.Entries), first.Next)
+	}
+	rest = decode[AuditPageView](t, e.get(c, "/api/audit?action=settings_reset&before="+strconv.FormatInt(first.Next, 10)), "GET action older", http.StatusOK)
+	if len(rest.Entries) != 20 || rest.Next != 0 || slices.ContainsFunc(rest.Entries, func(a AuditView) bool { return a.Action != "settings_reset" }) {
+		t.Fatalf("action=settings_reset older: %d entries, next %d; want the other 20", len(rest.Entries), rest.Next)
+	}
+	if empty := e.get(c, "/api/audit?action=settings"); body(empty) != `{"entries":[],"next":0}` {
+		t.Errorf("action=settings = %s; want no entries (the match is exact)", empty.Body)
+	}
+	wantCode(t, e.get(c, "/api/audit?action="+strings.Repeat("x", 101)), "GET long action", http.StatusBadRequest)
+
+	// The What filter's choices: each action once, sorted.
+	actions := decode[AuditActionsView](t, e.get(c, "/api/audit/actions"), "GET actions", http.StatusOK)
+	if strings.Join(actions.Actions, ",") != "command_refused,repository_on,settings_reset" {
+		t.Errorf("GET /api/audit/actions = %v", actions.Actions)
+	}
 }
 
 // team_updated names the members added and removed and a role changed, by

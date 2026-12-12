@@ -251,13 +251,13 @@ A scan can use many tokens, so it can run on cheaper models than reviews. The **
 
 A list with entries wins, even when no entry in it can run. The scan then fails and does not try the next level. The failure message names the list ([Why a scan ends partial or failed](#why-a-scan-ends-partial-or-failed)). Step 4 is why an upgrade changes nothing: until someone saves scan models, scans use the review models, as before.
 
-**What the card shows.** Folded, it shows the model names in order, joined by ` → `, or `No models`. On the global page it starts with `On` or `Off`, such as `On · qwen3.5`. A badge says where the list in effect comes from:
+**What the card shows.** Folded, it shows only its title. A badge says where the list in effect comes from. A list that comes from the global level has no badge, because that is the normal case:
 
 | Badge | Meaning |
 | --- | --- |
-| `set here` | The list is the one of the page's own level: the repository's own list on the repository page, the team's own list on the team page, the global list on the global page. |
+| `custom` | The list is the one of the page's own level: the repository's own list on the repository page, the team's own list on the team page, the global list on the global page. |
 | `team <name>` | On the repository page: the list is the owner team's. |
-| `global` | On the team or repository page: the list is the global one. |
+| (none) | On the team or repository page: the list is the global one. |
 | `same as review models` | No level has scan models, so the review models are used. |
 
 A level with no list of its own shows the list it uses. **Edit** on such a level starts from the list shown, as it does on the **Review models** card.

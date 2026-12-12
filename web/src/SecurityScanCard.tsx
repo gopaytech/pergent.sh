@@ -7,7 +7,7 @@ import { api, type ChainEntryView, type ChainRef, type ChainView } from "./api";
 import ChainEditor from "./ChainEditor";
 import { FoldCard } from "./Fold";
 import { useWrite } from "./layout/write";
-import { chainSource, modelHelp, modelNames, ownSource } from "./modelSummary";
+import { chainSource, modelHelp, ownSource } from "./modelSummary";
 import { useClearMark } from "./ReviewersCard";
 import SourceBadge from "./SourceBadge";
 import { ErrorBox, Loading } from "./ui";
@@ -17,8 +17,7 @@ const help = `${modelHelp} A scan uses only the first usable one.`;
 
 // SecurityScanCard is the one Security scan card of a settings page: the
 // global, a team's or a repository's. It holds the models a security scan
-// uses at that level, and folds to their names in order (after
-// summaryPrefix, such as the global switch's On or Off). before is drawn
+// uses at that level. before is drawn
 // above the models (the global switch), after below them (the repository's
 // limits). The server says who edits the models (readOnly). Without
 // resetPath, the models are cleared by saving none (global and team); with
@@ -32,7 +31,6 @@ export default function SecurityScanCard({
   paused,
   before,
   after,
-  summaryPrefix,
   afterClear,
 }: {
   path: string;
@@ -45,7 +43,6 @@ export default function SecurityScanCard({
   paused?: boolean;
   before?: ReactNode;
   after?: ReactNode;
-  summaryPrefix?: string;
   afterClear: string;
 }) {
   const client = useQueryClient();
@@ -162,10 +159,8 @@ export default function SecurityScanCard({
       )}
     </>
   );
-  const names = modelNames(c);
-  const summary = summaryPrefix ? [summaryPrefix, names].filter((p) => p !== "").join(" · ") : names;
   return (
-    <FoldCard label={title} title={title} summary={summary}>
+    <FoldCard label={title} title={title}>
       {before}
       <div className="text-muted-foreground border-b px-4 py-3 text-sm">{help}</div>
       {body}
