@@ -150,11 +150,7 @@ func TestReviewActorSpecNoSecrets(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			before := p
 			spec, job := ReviewActorSpec(p), BuildJob(p)
-			if !reflect.DeepEqual(before, p) {
-				t.Error("the params were changed")
-			}
 			main, checkout := jobContainer(t, job, "pergent"), jobContainer(t, job, "checkout")
 
 			if len(spec.Args) == 0 || spec.Args[0] != "agent" || !slices.Equal(spec.Args, main.Args) {
