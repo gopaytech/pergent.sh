@@ -91,8 +91,7 @@ func (r *Runner) beginStart(ctx context.Context, run store.ActorRun) *start {
 }
 
 // startAgain starts the actor of run in the background, and nobody waits for
-// the answer: a failure is stored. It does nothing while a launch or a start of
-// that actor is under way.
+// the answer: a failure is stored. It does nothing while the actor is busy.
 func (r *Runner) startAgain(ctx context.Context, run store.ActorRun) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -220,7 +219,8 @@ func (r *Runner) startInFlight(name string) bool {
 	return r.starts[name] != nil
 }
 
-// busy says whether this process launches or starts the actor name now.
+// busy says whether this process launches, starts or deletes the actor name
+// now.
 func (r *Runner) busy(name string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -229,24 +229,41 @@ func (r *Runner) busy(name string) bool {
 
 // busyLocked is busy for a caller that holds r.mu.
 func (r *Runner) busyLocked(name string) bool {
-	return r.launches[name] > 0 || r.starts[name] != nil
+	return r.launches[name] > 0 || r.deletes[name] > 0 || r.starts[name] != nil
 }
 
-// launching marks the launch of name as under way until the returned function
-// is called. A scan is launched in another goroutine than the one that watches
-// and sweeps, and those must leave a half launched actor alone.
-func (r *Runner) launching(name string) (done func()) {
+// launching marks a launch of name as under way until done is called. A scan is
+// launched in another goroutine than the one that watches and sweeps, and those
+// must leave a half launched actor alone. ok is false while a Delete of that
+// name runs: it would remove what the launch makes.
+func (r *Runner) launching(name string) (done func(), ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.launches == nil {
-		r.launches = map[string]int{}
+	if r.deletes[name] > 0 {
+		return nil, false
 	}
-	r.launches[name]++
+	return r.count(&r.launches, name), true
+}
+
+// deleting marks a Delete of name as under way until done is called.
+func (r *Runner) deleting(name string) (done func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.count(&r.deletes, name)
+}
+
+// count adds one to name in m until the returned function is called. The caller
+// holds r.mu.
+func (r *Runner) count(m *map[string]int, name string) func() {
+	if *m == nil {
+		*m = map[string]int{}
+	}
+	(*m)[name]++
 	return func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.launches[name]--; r.launches[name] == 0 {
-			delete(r.launches, name)
+		if (*m)[name]--; (*m)[name] == 0 {
+			delete(*m, name)
 		}
 	}
 }

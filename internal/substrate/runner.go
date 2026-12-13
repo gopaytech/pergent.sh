@@ -77,6 +77,7 @@ type Runner struct {
 
 	mu       sync.Mutex
 	launches map[string]int    // how many launches of a name are under way
+	deletes  map[string]int    // how many deletes of a name are under way
 	starts   map[string]*start // the starts on their way, by actor name
 	work     sync.WaitGroup    // their goroutines, so a test can wait for them
 }
@@ -245,24 +246,33 @@ func (r *Runner) swapReviewURLs(p kube.JobParams, to string) (kube.JobParams, er
 	return p, nil
 }
 
-// start creates everything of the run, the credential Secret first. Once that
-// exists, a failure removes all of it and the first error is returned.
+// start creates everything of the run. The actor run is opened first. It is the
+// lock: a launch of a name that is open, or that a Delete still works on, is
+// refused and touches nothing. Once it is open, a failure removes everything and
+// the first error is returned.
 func (r *Runner) start(ctx context.Context, l launch) error {
 	if l.resultToken == "" {
 		return errors.New("an actor needs a result token")
 	}
-	defer r.launching(l.name)()
-	if err := r.lock(ctx, l.name, l.objects); err != nil {
-		return err
+	done, ok := r.launching(l.name)
+	if !ok {
+		return fmt.Errorf("launch actor %s: its delete is not done: %w", l.name, kube.ErrAlreadyExists)
 	}
-	// Both cleanups run on a context of their own: the caller's may be what
-	// failed.
-	if err := r.deleteMovedActor(ctx, l); err != nil {
-		// The actor run stays as it is: it is the only trace of that actor.
-		return withCleanup(err, r.removeObjects(ctx, l.name))
+	defer done()
+	hash := sha256.Sum256([]byte(l.resultToken))
+	run := store.ActorRun{Name: l.name, Kind: string(l.kind), Address: l.settings.Address, Atespace: l.settings.Atespace, TokenHash: hash[:]}
+	err := r.Store.OpenActor(ctx, run, r.now())
+	if errors.Is(err, store.ErrActorOpen) {
+		return fmt.Errorf("record actor %s: %w: %w", l.name, kube.ErrAlreadyExists, err)
 	}
-	if err := r.startLocked(ctx, l); err != nil {
-		return withCleanup(err, r.remove(context.WithoutCancel(ctx), l.name, l.settings.Address, l.settings.Atespace))
+	if err != nil {
+		// Whose actor run is there now isn't known. The sweep closes it if it
+		// is this one.
+		return fmt.Errorf("record actor %s: %w", l.name, err)
+	}
+	if err := r.startOpen(ctx, l, run); err != nil {
+		// Not the caller's context: it may be what failed.
+		return withCleanup(err, r.remove(context.WithoutCancel(ctx), run.Name, run.Address, run.Atespace))
 	}
 	return nil
 }
@@ -275,35 +285,13 @@ func withCleanup(err, cleanup error) error {
 	return err
 }
 
-// deleteMovedActor deletes the actor of an earlier launch of this name that is
-// still open at another address or atespace, because the settings changed. This
-// launch takes over its actor run, so nothing would find that actor again.
-func (r *Runner) deleteMovedActor(ctx context.Context, l launch) error {
-	old, found, err := r.Store.ActorRun(ctx, l.name)
-	if err != nil {
-		return fmt.Errorf("read actor run %s: %w", l.name, err)
-	}
-	if !found || old.Closed || old.Address == l.settings.Address && old.Atespace == l.settings.Atespace {
-		return nil
-	}
-	if err := r.deleteActor(ctx, l.name, old.Address, old.Atespace); err != nil {
-		return fmt.Errorf("an earlier actor of this run is at another address or atespace: %w", err)
-	}
-	return nil
-}
-
-func (r *Runner) startLocked(ctx context.Context, l launch) error {
-	if err := r.createInputs(ctx, l.name, l.objects); err != nil {
+// startOpen creates the objects and the actor of run, which is open, and starts
+// the actor.
+func (r *Runner) startOpen(ctx context.Context, l launch, run store.ActorRun) error {
+	if err := r.createObjects(ctx, l.name, l.objects); err != nil {
 		return err
 	}
-	address, atespace := l.settings.Address, l.settings.Atespace
-	// Before the actor exists, so the sweep can always find it.
-	hash := sha256.Sum256([]byte(l.resultToken))
-	run := store.ActorRun{Name: l.name, Kind: string(l.kind), Address: address, Atespace: atespace, TokenHash: hash[:]}
-	if err := r.Store.OpenActor(ctx, run, r.now()); err != nil {
-		return fmt.Errorf("record actor %s: %w", l.name, err)
-	}
-
+	address, atespace := run.Address, run.Atespace
 	tpl := Template(l.kind, l.image, l.resources, l.settings.CallbackURL)
 	tpl.Metadata.Atespace = atespace
 	err := r.call(ctx, address, callTimeout, func(ctx context.Context, api API) error {
@@ -363,6 +351,7 @@ func (r *Runner) startLocked(ctx context.Context, l launch) error {
 // no actor run. A step that fails does not stop the others, and the first error
 // is returned.
 func (r *Runner) Delete(ctx context.Context, name string) error {
+	defer r.deleting(name)()
 	// First: it must end too when the actor run can't be read.
 	r.stopStart(name)
 	run, found, err := r.Store.ActorRun(ctx, name)
@@ -383,8 +372,8 @@ func (r *Runner) Delete(ctx context.Context, name string) error {
 }
 
 // remove deletes the actor and the objects of the run name, then closes its
-// actor run. The actor run stays open when a delete failed: the sweep looks
-// only at open ones, so that is how it tries again.
+// actor run. The actor run stays open when a delete failed: no object is left
+// without an open one, and the sweep looks only at open ones to try again.
 func (r *Runner) remove(ctx context.Context, name, address, atespace string) error {
 	err := r.deleteActor(ctx, name, address, atespace)
 	if oerr := r.removeObjects(ctx, name); err == nil {

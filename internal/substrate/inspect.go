@@ -78,7 +78,8 @@ func (r *Runner) inspect(ctx context.Context, name string, now time.Time) (obs k
 		return none, false, err
 	}
 	if !found {
-		// Only a delete takes the credentials, and it starts with the actor.
+		// The launch did not come that far yet, or a delete took them: with no
+		// credentials the actor can do nothing.
 		return none, false, nil
 	}
 

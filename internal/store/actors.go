@@ -10,6 +10,9 @@ import (
 )
 
 var (
+	// ErrActorOpen is returned by OpenActor for a name whose actor is not
+	// closed yet.
+	ErrActorOpen = errors.New("store: actor is open already")
 	// ErrActorClosed is returned by PutActorStatus for an actor that was
 	// closed, or whose token hash is not the stored one any more (the name
 	// was opened again for a new actor).
@@ -29,10 +32,13 @@ type ActorRun struct {
 	Closed                        bool
 }
 
-// OpenActor records the actor a, created at now. A name that is used already
-// is replaced: every field is overwritten, created_at is now, closed_at is
-// cleared and the old status rows of that name are deleted, in one
-// transaction, so a launch again never sees the statuses of the actor before.
+// OpenActor records the actor a, created at now, and takes its name: while the
+// actor is open, OpenActor of the same name changes nothing and returns
+// ErrActorOpen. Of any number of callers at the same time, one gets the name.
+// The row of a closed actor is replaced: every field is overwritten, created_at
+// is now, closed_at is cleared and the old status rows of that name are
+// deleted, in one transaction, so a launch again never sees the statuses of the
+// actor before.
 func (s *Store) OpenActor(ctx context.Context, a ActorRun, now time.Time) error {
 	if a.Name == "" {
 		return errors.New("store: actor name is empty")
@@ -48,12 +54,17 @@ func (s *Store) OpenActor(ctx context.Context, a ActorRun, now time.Time) error 
 
 	// The conflict branch locks the row, so a PutActorStatus or a CloseActor
 	// on the old actor waits for this transaction and then sees the new one.
-	if _, err := tx.Exec(ctx, `INSERT INTO actor_runs (name, kind, token_hash, address, atespace, created_at, closed_at)
+	tag, err := tx.Exec(ctx, `INSERT INTO actor_runs (name, kind, token_hash, address, atespace, created_at, closed_at)
 		VALUES ($1, $2, $3, $4, $5, $6, NULL)
 		ON CONFLICT (name) DO UPDATE SET kind = EXCLUDED.kind, token_hash = EXCLUDED.token_hash,
-			address = EXCLUDED.address, atespace = EXCLUDED.atespace, created_at = EXCLUDED.created_at, closed_at = NULL`,
-		a.Name, a.Kind, a.TokenHash, a.Address, a.Atespace, now); err != nil {
+			address = EXCLUDED.address, atespace = EXCLUDED.atespace, created_at = EXCLUDED.created_at, closed_at = NULL
+			WHERE actor_runs.closed_at IS NOT NULL`,
+		a.Name, a.Kind, a.TokenHash, a.Address, a.Atespace, now)
+	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrActorOpen // the row is there and it is open
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM actor_status WHERE name = $1`, a.Name); err != nil {
 		return err

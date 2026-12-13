@@ -85,10 +85,10 @@ func (o runObjects) finish(spec kube.ActorSpec, deadline time.Time) error {
 	return nil
 }
 
-// lock creates the credential Secret of the run name. It is the first object
-// of a launch, so it also stops a second launch of the same name: that one gets
-// kube.ErrAlreadyExists and must not touch anything.
-func (r *Runner) lock(ctx context.Context, name string, o runObjects) error {
+// createObjects creates the objects of the run name, whose actor run is open. A
+// credential Secret that is there already is a leftover: the error then wraps
+// kube.ErrAlreadyExists.
+func (r *Runner) createObjects(ctx context.Context, name string, o runObjects) error {
 	_, err := r.Kube.CoreV1().Secrets(r.Namespace).Create(ctx, o.secret, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create the secret of actor %s: %w: %w", name, kube.ErrAlreadyExists, err)
@@ -96,11 +96,6 @@ func (r *Runner) lock(ctx context.Context, name string, o runObjects) error {
 	if err != nil {
 		return fmt.Errorf("create the secret of actor %s: %w", name, err)
 	}
-	return nil
-}
-
-// createInputs creates the objects that hold no credential.
-func (r *Runner) createInputs(ctx context.Context, name string, o runObjects) error {
 	if _, err := r.Kube.CoreV1().ConfigMaps(r.Namespace).Create(ctx, o.inputs, metav1.CreateOptions{}); err != nil {
 		return fmt.Errorf("create the inputs of actor %s: %w", name, err)
 	}
@@ -112,9 +107,8 @@ func (r *Runner) createInputs(ctx context.Context, name string, o runObjects) er
 	return nil
 }
 
-// deleteObjects deletes every object of the run name, and the credential
-// Secret last, because it is the lock. It tries each one and returns the first
-// error. An object that is gone is not an error.
+// deleteObjects deletes every object of the run name. It tries each one and
+// returns the first error. An object that is gone is not an error.
 func (r *Runner) deleteObjects(ctx context.Context, name string) error {
 	var first error
 	note := func(what string, err error) {

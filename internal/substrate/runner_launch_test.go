@@ -223,8 +223,19 @@ func (e *launchEnv) OpenActor(_ context.Context, a store.ActorRun, now time.Time
 	if !now.Equal(runTime) {
 		return errors.New("wrong time")
 	}
+	// As the SQL: an open row is left as it is, a closed one is replaced and
+	// its statuses go.
+	if err := e.step("OpenActor " + a.Name); err != nil {
+		return err
+	}
+	if old, ok := e.rows[a.Name]; ok && !old.Closed {
+		return store.ErrActorOpen
+	}
 	e.rows[a.Name] = a
-	return e.step("OpenActor " + a.Name)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.statuses = slices.DeleteFunc(e.statuses, func(st actorStatus) bool { return st.name == a.Name })
+	return nil
 }
 
 func (e *launchEnv) PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) error {
@@ -372,8 +383,8 @@ func TestLaunchOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"create secrets " + p.Name + "-secrets", "create configmaps " + p.Name + "-inputs",
-		"OpenActor " + p.Name, "CreateActorTemplate", "CreateActor", "CreateActorEgressPolicy", "ResumeActor",
+		"OpenActor " + p.Name, "create secrets " + p.Name + "-secrets", "create configmaps " + p.Name + "-inputs",
+		"CreateActorTemplate", "CreateActor", "CreateActorEgressPolicy", "ResumeActor",
 	}
 	if !slices.Equal(e.writes(), want) {
 		t.Errorf("steps = %v\nwant %v", e.writes(), want)
@@ -522,12 +533,12 @@ func TestLaunchBundle(t *testing.T) {
 	}
 }
 
-// Any failure after the Secret exists leaves nothing behind, and the launch
+// Any failure after the actor run is open leaves nothing behind, and the launch
 // error is the one returned, also when the caller's context is gone.
 func TestLaunchCleansUp(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("boom")
-	for _, step := range []string{"create configmaps", "create secrets pergent-review-7f3a9c120b4d-files", "OpenActor",
+	for _, step := range []string{"create secrets", "create configmaps", "create secrets pergent-review-7f3a9c120b4d-files",
 		"connect", "CreateActorTemplate", "CreateActor", "CreateActorEgressPolicy", "ResumeActor"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
@@ -616,20 +627,101 @@ func TestLaunchExhaustedElsewhere(t *testing.T) {
 	}
 }
 
-func TestLaunchSecretExists(t *testing.T) {
+// The actor run is the lock: when it can't be taken, nothing else is touched.
+func TestLaunchNotOpened(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		fail error
+		want error
+	}{"open already": {nil, kube.ErrAlreadyExists}, "not stored": {context.DeadlineExceeded, context.DeadlineExceeded}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), reviewParams()
+			live := store.ActorRun{Name: p.Name, Kind: "review", Address: "a.svc:443", Atespace: "pergent", TokenHash: []byte("live")}
+			e.rows[p.Name] = live
+			e.fail["OpenActor"] = c.fail
+			err := e.Launch(t.Context(), p, runSecrets)
+			if !errors.Is(err, c.want) || errors.Is(err, kube.ErrAlreadyExists) != (c.fail == nil) {
+				t.Errorf("err = %v, want %v", err, c.want)
+			}
+			if want := []string{"OpenActor " + p.Name}; !slices.Equal(e.writes(), want) {
+				t.Errorf("steps = %v, want only %v", e.writes(), want)
+			}
+			if !reflect.DeepEqual(e.rows[p.Name], live) {
+				t.Errorf("the live actor run is now %+v", e.rows[p.Name])
+			}
+		})
+	}
+}
+
+// A Secret that is there although nobody held the name is a leftover.
+func TestLaunchSecretLeftover(t *testing.T) {
 	t.Parallel()
 	p := reviewParams()
-	live := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: p.Name + "-secrets", Namespace: jobsNamespace},
-		Data: map[string][]byte{"result-token": []byte("live")}}
-	e := newLaunchEnv(t, live)
+	e := newLaunchEnv(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: p.Name + "-secrets", Namespace: jobsNamespace}})
 	if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, kube.ErrAlreadyExists) {
 		t.Errorf("err = %v", err)
 	}
-	if want := []string{"create secrets " + p.Name + "-secrets"}; !slices.Equal(e.writes(), want) {
-		t.Errorf("steps = %v, want only %v", e.writes(), want)
+	if got := e.objects(t); len(got) != 0 || !e.rows[p.Name].Closed {
+		t.Errorf("left behind: %v, closed = %v", got, e.rows[p.Name].Closed)
 	}
-	if got := string(e.secret(t, live.Name).Data["result-token"]); got != "live" {
-		t.Errorf("the token of the live actor is now %q", got)
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Errorf("launch again: %v", err)
+	}
+}
+
+// The settings changed after a launch. The next launch of that run is refused,
+// and the engine's Delete then finds the old actor where it is.
+func TestLaunchMovedActor(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	e.rows[p.Name] = store.ActorRun{Name: p.Name, Kind: "review", Address: "old.svc:443", Atespace: "old", TokenHash: []byte("old")}
+	if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, kube.ErrAlreadyExists) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := e.Delete(t.Context(), p.Name); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.deleted) != 1 || e.deleted[0].Atespace != "old" || !slices.Equal(e.addresses, []string{"old.svc:443"}) {
+		t.Errorf("deleted %v at %v", e.deleted, e.addresses)
+	}
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil || e.rows[p.Name].Atespace != "pergent" {
+		t.Errorf("launch again: %v, actor run %+v", err, e.rows[p.Name])
+	}
+}
+
+// A delete may still remove things by name after another one closed the actor
+// run, so a launch waits for all of them.
+func TestLaunchDuringDelete(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	e.rows[p.Name] = store.ActorRun{Name: p.Name, Atespace: "pergent", TokenHash: []byte("old")}
+	e.remove = func(context.Context) error {
+		_ = e.CloseActor(context.Background(), p.Name, runTime) // the other delete
+		if err := e.Launch(context.Background(), p, runSecrets); !errors.Is(err, kube.ErrAlreadyExists) {
+			t.Errorf("err = %v", err)
+		}
+		return nil
+	}
+	if err := e.Delete(t.Context(), p.Name); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(e.log, "OpenActor "+p.Name) {
+		t.Errorf("steps = %v", e.log)
+	}
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Errorf("launch after the delete: %v", err)
+	}
+}
+
+// pergent.sh stopped right after it opened the actor run.
+func TestDeleteOnlyRow(t *testing.T) {
+	t.Parallel()
+	e := newLaunchEnv(t)
+	e.rows["pergent-x"] = store.ActorRun{Name: "pergent-x", Address: "a.svc:443", Atespace: "pergent", TokenHash: []byte("x")}
+	e.fail["DeleteActor"] = status.Error(codes.NotFound, "no such actor")
+	if err := e.Delete(t.Context(), "pergent-x"); err != nil || !e.rows["pergent-x"].Closed {
+		t.Errorf("err = %v, closed = %v", err, e.rows["pergent-x"].Closed)
 	}
 }
 

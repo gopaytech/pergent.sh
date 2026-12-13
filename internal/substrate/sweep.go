@@ -7,10 +7,6 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
 
@@ -24,18 +20,15 @@ const (
 	sweepLogTime = 5 * time.Minute
 	// sweepBudget bounds one sweep: it runs in the loop that watches every run.
 	sweepBudget = 30 * time.Second
-	// sweepPage is how many Secrets are read at once. Those of an API review's
-	// files can be 1 MiB each.
-	sweepPage = 20
 	// actorPrefix starts the name of every actor of pergent.sh.
 	actorPrefix = "pergent-"
 )
 
 // Sweep deletes what no delete reached:
-//   - the credentials of a run whose deadline passed and that has no open actor
-//     run, because pergent.sh stopped during its launch;
-//   - each actor that was opened 15 minutes ago or more and whose run no longer
-//     runs, with its objects, once its log had time to be kept;
+//   - each actor run that was opened more than 15 minutes ago and whose run does
+//     not run, with its actor and its objects, once its log had time to be kept.
+//     No object exists without an open actor run, so this finds them all, also
+//     when pergent.sh stopped during a launch;
 //   - each actor of the current atespace with a name of pergent.sh and no open
 //     actor run. An atespace must belong to one pergent.sh only.
 //
@@ -46,7 +39,7 @@ func (r *Runner) Sweep(ctx context.Context, now time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, sweepBudget)
 	defer cancel()
 	var errs []error
-	for _, step := range []func(context.Context, time.Time) error{r.sweepSecrets, r.sweepRuns, r.sweepActors} {
+	for _, step := range []func(context.Context, time.Time) error{r.sweepRuns, r.sweepActors} {
 		if err := ctx.Err(); err != nil {
 			errs = append(errs, fmt.Errorf("sweep actors: stopped before the end: %w", err))
 			break
@@ -54,47 +47,6 @@ func (r *Runner) Sweep(ctx context.Context, now time.Time) error {
 		errs = append(errs, step(ctx, now))
 	}
 	return errors.Join(errs...)
-}
-
-// sweepSecrets deletes the objects of the runs past their deadline that have no
-// open actor run. It calls no Substrate.
-func (r *Runner) sweepSecrets(ctx context.Context, now time.Time) error {
-	var errs []error
-	opts := metav1.ListOptions{LabelSelector: kube.ManagedSelector, Limit: sweepPage}
-	for ctx.Err() == nil {
-		list, err := r.Kube.CoreV1().Secrets(r.Namespace).List(ctx, opts)
-		if err != nil {
-			return errors.Join(append(errs, fmt.Errorf("sweep actors: list the secrets of the runs: %w", err))...)
-		}
-		for i := range list.Items {
-			name, deadline, ok := credentialsOf(&list.Items[i])
-			if !ok || !now.After(deadline) {
-				continue
-			}
-			if open, err := r.open(ctx, name); err != nil {
-				errs = append(errs, err)
-			} else if !open {
-				errs = append(errs, r.removeObjects(ctx, name))
-			}
-		}
-		if opts.Continue = list.Continue; opts.Continue == "" {
-			break
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// credentialsOf says which run on Substrate sec holds the credentials of, and
-// when that run must be over. ok is false for any other Secret. Those of a Job
-// have the same names and labels, but the Job owns them and no Job sets the
-// deadline annotation.
-func credentialsOf(sec *corev1.Secret) (name string, deadline time.Time, ok bool) {
-	name = strings.TrimSuffix(sec.Name, kube.SecretName(""))
-	if len(sec.OwnerReferences) > 0 || name == "" || kube.SecretName(name) != sec.Name {
-		return "", time.Time{}, false
-	}
-	deadline, err := time.Parse(time.RFC3339, sec.Annotations[annotationDeadline])
-	return name, deadline, err == nil
 }
 
 // sweepRuns deletes the open actors whose run no longer runs.

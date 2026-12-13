@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,58 +192,6 @@ func TestLaunchStartPanics(t *testing.T) {
 			}
 			if !strings.Contains(logs.String(), "boom") {
 				t.Errorf("log = %q", logs.String())
-			}
-		})
-	}
-}
-
-// The settings changed after a launch whose actor could not be deleted. The
-// next launch of the run deletes that actor where it is, before it takes over
-// the actor run.
-func TestLaunchMovedActor(t *testing.T) {
-	t.Parallel()
-	p := reviewParams()
-	old := store.ActorRun{Name: p.Name, Kind: "review", Address: "old.svc:443", Atespace: "old", TokenHash: []byte("old")}
-	with := func(change func(*store.ActorRun)) store.ActorRun { a := old; change(&a); return a }
-	boom := errors.New("boom")
-	for name, c := range map[string]struct {
-		row       store.ActorRun
-		deleteErr error
-		deleted   bool
-	}{
-		"moved":            {old, nil, true},
-		"atespace only":    {with(func(a *store.ActorRun) { a.Address = store.DefaultSubstrateAddress }), nil, true},
-		"can't be deleted": {old, boom, true},
-		"closed":           {with(func(a *store.ActorRun) { a.Closed = true }), nil, false},
-		"same place": {with(func(a *store.ActorRun) { a.Address, a.Atespace = store.DefaultSubstrateAddress, "pergent" }),
-			nil, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			e := newLaunchEnv(t)
-			e.rows[p.Name] = c.row
-			e.fail["DeleteActor"] = c.deleteErr
-			err := e.Launch(t.Context(), p, runSecrets)
-			if !errors.Is(err, c.deleteErr) {
-				t.Errorf("err = %v, want %v", err, c.deleteErr)
-			}
-			if (len(e.deleted) == 1) != c.deleted || c.deleted && (e.deleted[0].Atespace != "old" || e.addresses[0] != c.row.Address) {
-				t.Errorf("deleted = %v at %v", e.deleted, e.addresses)
-			}
-			if c.deleteErr == nil {
-				if e.rows[p.Name].Atespace != "pergent" {
-					t.Errorf("actor run = %+v", e.rows[p.Name])
-				}
-				if i, j := slices.Index(e.log, "DeleteActor"), slices.Index(e.log, "OpenActor "+p.Name); i > j {
-					t.Errorf("steps = %v", e.log)
-				}
-				return
-			}
-			if got := e.rows[p.Name]; got.Closed || got.Atespace != "old" {
-				t.Errorf("the trace of the old actor is gone: %+v", got)
-			}
-			if got := e.objects(t); len(got) != 0 {
-				t.Errorf("left behind: %v", got)
 			}
 		})
 	}

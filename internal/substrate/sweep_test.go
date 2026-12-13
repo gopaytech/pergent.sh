@@ -4,17 +4,13 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	batchv1 "k8s.io/api/batch/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
@@ -152,7 +148,7 @@ func TestSweepPages(t *testing.T) {
 func TestSweepGoesOn(t *testing.T) {
 	t.Parallel()
 	now := runTime.Add(20 * time.Minute)
-	for _, step := range []string{"ActorOwner pergent-review-a", "delete secrets pergent-review-a-secrets", "list secrets",
+	for _, step := range []string{"ActorOwner pergent-review-a", "delete secrets pergent-review-a-secrets",
 		"OpenActorsOlderThan", "ListActors", "settings"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
@@ -210,58 +206,23 @@ func TestSweepDuringStart(t *testing.T) {
 	}
 }
 
-// pergent.sh stopped after it made the credential Secret and before it
-// recorded the actor.
-func TestSweepSecrets(t *testing.T) {
+// pergent.sh stopped between the actor run and the rest, so no run has the
+// name. The row is old enough only after 15 minutes.
+func TestSweepRowWithNoRun(t *testing.T) {
 	t.Parallel()
 	e := newLaunchEnv(t)
-	e.settings.Atespace = "pergent"
-	n := launchAll(t, e, 3)
-	noRow, closed, open := n[0], n[1], n[2]
-	e.settings = store.SubstrateSettings{}
-	delete(e.rows, noRow)
-	_ = e.CloseActor(t.Context(), closed, runTime)
-	e.owners = map[string]store.ActorOwner{open: {Recorded: true, Running: true}}
-
-	// A Job's objects have the same names and labels, and an owner.
-	p := reviewParams()
-	p.Name, p.Namespace = "pergent-review-job", jobsNamespace
-	job := kube.BuildJob(p)
-	job.UID = "1"
-	scan := scanParams()
-	scan.Namespace = jobsNamespace
-	owned := kube.BuildSecret(p, job, runSecrets)
-	annotated := owned.DeepCopy() // even with our annotation, an owner means a Job
-	annotated.Name, annotated.Annotations = "pergent-review-job2-secrets", map[string]string{annotationDeadline: runTime.Format(time.RFC3339)}
-	unreadable := kube.BuildSecret(p, nil, runSecrets)
-	unreadable.Name, unreadable.Annotations = "pergent-review-job3-secrets", map[string]string{annotationDeadline: "soon"}
-	jobs := e.kube.CoreV1().Secrets(jobsNamespace)
-	for _, s := range []*metav1.ObjectMeta{&owned.ObjectMeta, &annotated.ObjectMeta, &unreadable.ObjectMeta} {
-		sec := owned.DeepCopy()
-		sec.ObjectMeta = *s
-		if _, err := jobs.Create(t.Context(), sec, metav1.CreateOptions{}); err != nil {
+	e.rows["pergent-x"] = store.ActorRun{Name: "pergent-x", Address: "a.svc:443", Atespace: "pergent", TokenHash: []byte("x")}
+	e.fail["DeleteActor"] = status.Error(codes.NotFound, "no such actor")
+	for _, c := range []struct {
+		after  time.Duration
+		closed bool
+	}{{15 * time.Minute, false}, {15*time.Minute + time.Second, true}} {
+		if err := e.Sweep(t.Context(), runTime.Add(c.after)); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := jobs.Create(t.Context(), kube.BuildSecuritySecret(scan, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: scan.Name, UID: "2"}}, "k", "t"), metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	all := e.objects(t)
-	e.log = nil
-
-	// At the deadline nothing is over yet.
-	if err := e.Sweep(t.Context(), runTime.Add(14*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if got := e.objects(t); !slices.Equal(got, all) {
-		t.Errorf("left %v, want %v", got, all)
-	}
-	if err := e.Sweep(t.Context(), runTime.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	want := slices.DeleteFunc(slices.Clone(all), func(s string) bool { return strings.HasPrefix(s, noRow+"-") || strings.HasPrefix(s, closed+"-") })
-	if got := e.objects(t); !slices.Equal(got, want) {
-		t.Errorf("left %v, want %v", got, want)
+		if got := e.rows["pergent-x"].Closed; got != c.closed {
+			t.Errorf("after %s: closed = %v, want %v", c.after, got, c.closed)
+		}
 	}
 }
 

@@ -145,14 +145,27 @@ func TestActorOpenStatusClose(t *testing.T) {
 	})
 }
 
-// A launch again with the same name is a new actor: every field is replaced,
-// the old statuses are gone and it takes status again.
+// An open actor is never replaced. Once it is closed, a launch again with the
+// same name is a new actor: every field is replaced, the old statuses are gone
+// and it takes status again.
 func TestActorReopen(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	openActor(t, s, testActor("job-1"), t0)
 	if err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "bundle", LogTail: "old", UpdatedAt: t0}); err != nil {
 		t.Fatal(err)
+	}
+	// While it is open the name is taken, and nothing of it changes.
+	other := ActorRun{Name: "job-1", Kind: "security", TokenHash: hash("other"), Address: "x.example.svc:443", Atespace: "x"}
+	if err := s.OpenActor(ctx, other, t0.Add(time.Second)); !errors.Is(err, ErrActorOpen) {
+		t.Fatalf("OpenActor of an open actor = %v, want ErrActorOpen", err)
+	}
+	if got, _, err := s.ActorRun(ctx, "job-1"); err != nil || got.Closed || got.Kind != "review" || got.Atespace != "team" ||
+		!bytes.Equal(got.TokenHash, hash("tok-job-1")) {
+		t.Errorf("ActorRun after a refused open = %+v, %v; want the first one", got, err)
+	}
+	if st, err := s.ActorStatuses(ctx, "job-1"); err != nil || len(st) != 1 || st["bundle"].LogTail != "old" {
+		t.Errorf("statuses after a refused open = %v, %v; want the old one", st, err)
 	}
 	if err := s.CloseActor(ctx, "job-1", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
