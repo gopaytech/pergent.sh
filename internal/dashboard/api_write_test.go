@@ -1968,3 +1968,129 @@ func TestSwitchOnSetup(t *testing.T) {
 		refused(t, "acme/gone-set", `,"ruleSets":["gone"]`, msgRuleSetMissing("gone"), 1)
 	})
 }
+
+// runBackend is "kubernetes", "substrate" or null in a repository's
+// settings, and any other value is 400. No database here.
+func TestParseRunBackend(t *testing.T) {
+	d := &Dashboard{}
+	for _, tc := range []struct {
+		body string
+		want *string
+		msg  string
+	}{
+		{`{"runBackend":"substrate"}`, ptr("substrate"), ""},
+		{`{"runBackend":"kubernetes"}`, ptr("kubernetes"), ""},
+		{`{"runBackend":null}`, nil, ""},
+		{`{"runBackend":"docker"}`, nil, `runBackend must be "kubernetes", "substrate" or null`},
+		{`{"runBackend":""}`, nil, `runBackend must be "kubernetes", "substrate" or null`},
+		{`{"runBackend":true}`, nil, `runBackend must be "kubernetes", "substrate" or null`},
+	} {
+		edit, keys, msg := d.parseSettings(httptest.NewRequest("PUT", "/x", strings.NewReader(tc.body)))
+		if msg != tc.msg {
+			t.Errorf("settings %s: msg = %q, want %q", tc.body, msg, tc.msg)
+		}
+		if msg == "" {
+			row := store.DashboardRepo{RunBackend: ptr("x")}
+			edit(&row)
+			if !samePtr(row.RunBackend, tc.want) || !slices.Equal(keys, []string{"runBackend"}) {
+				t.Errorf("settings %s: RunBackend = %v, keys %q", tc.body, row.RunBackend, keys)
+			}
+		}
+	}
+	// The value is not a default key: PUT .../admin/defaults has no runBackend.
+	if _, _, msg := d.parseDefaults(httptest.NewRequest("PUT", "/x", strings.NewReader(`{"runBackend":"substrate"}`)), nil, nil); msg == "" {
+		t.Error("defaults took runBackend")
+	}
+}
+
+// A maintainer picks the backend of a repository. While the Substrate switch
+// is off, "substrate" is 409 (a repository that has it keeps it, and may save
+// other settings); "kubernetes" and null always work; a viewer is 403; a
+// reset clears it; the audit detail is runBackend=<value>. Needs a database.
+func TestRunBackendSetting(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.dashboardRepo("main", "acme/gadgets", nil)
+	target := "/api/repositories/main/acme/gadgets/settings"
+	stored := func() *string {
+		r, _ := e.storedRepo("main", "acme/gadgets")
+		return r.RunBackend
+	}
+	setSwitch := func(on bool) {
+		t.Helper()
+		if _, err := e.st.SaveSubstrateSettings(ctx, store.SubstrateSettings{Enabled: on, Atespace: "team-a"}, e.clock.now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	viewer := e.signInRole(store.RoleViewer)
+	wantCode(t, e.send(viewer, "PUT", target, `{"runBackend":"kubernetes"}`), "viewer PUT", http.StatusForbidden)
+
+	e.aliceOn("main", store.RoleMaintainer)
+	maintainer := e.aliceSession()
+
+	// Switch off: substrate is refused with the text, nothing changes.
+	rec := e.send(maintainer, "PUT", target, `{"runBackend":"substrate"}`)
+	wantCode(t, rec, "substrate, switch off", http.StatusConflict)
+	if got := errorOf(t, rec); got != "Substrate is turned off: an admin turns it on in Global settings." {
+		t.Errorf("409 text = %q", got)
+	}
+	if stored() != nil {
+		t.Errorf("stored = %v after the 409", *stored())
+	}
+	if rec := e.send(maintainer, "PUT", target, `{"runBackend":"docker"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("docker = %d %s", rec.Code, rec.Body)
+	}
+	wantCode(t, e.send(maintainer, "PUT", target, `{"runBackend":"kubernetes"}`), "kubernetes, switch off", http.StatusOK)
+	if s := stored(); s == nil || *s != "kubernetes" {
+		t.Errorf("stored = %v", s)
+	}
+
+	// Switch on: a maintainer sets it, the view shows it, the audit names it.
+	setSwitch(true)
+	v := decode[RepositoryDetailView](t, e.send(maintainer, "PUT", target, `{"runBackend":"substrate"}`), "substrate, switch on", http.StatusOK)
+	if s := v.Settings["runBackend"]; s.Value != "substrate" || !s.Overridden || !v.SubstrateAvailable {
+		t.Errorf("view = %+v, available %v", s, v.SubstrateAvailable)
+	}
+	if s := stored(); s == nil || *s != "substrate" {
+		t.Errorf("stored = %v", s)
+	}
+	var details []string
+	for _, a := range e.auditEntries() {
+		if a.Action == "settings_updated" {
+			details = append(details, a.Detail)
+		}
+	}
+	slices.Sort(details)
+	if want := []string{"runBackend=kubernetes", "runBackend=substrate"}; !slices.Equal(details, want) {
+		t.Errorf("audit details = %q, want %q", details, want)
+	}
+
+	// Switch turned off with the value stored: other saves still work, and
+	// so does sending the same value; the view says it is not available.
+	setSwitch(false)
+	v = decode[RepositoryDetailView](t, e.send(maintainer, "PUT", target, `{"approve":false}`), "other key, switch off", http.StatusOK)
+	if s := v.Settings["runBackend"]; s.Value != "substrate" || v.SubstrateAvailable {
+		t.Errorf("view after the switch went off = %+v, available %v", s, v.SubstrateAvailable)
+	}
+	wantCode(t, e.send(maintainer, "PUT", target, `{"runBackend":"substrate","approve":true}`), "same value, switch off", http.StatusOK)
+	// Back to Jobs is always allowed; so is null.
+	wantCode(t, e.send(maintainer, "PUT", target, `{"runBackend":"kubernetes"}`), "back to kubernetes", http.StatusOK)
+	wantCode(t, e.send(maintainer, "PUT", target, `{"runBackend":"substrate"}`), "substrate again, switch off", http.StatusConflict)
+	setSwitch(true)
+	wantCode(t, e.send(maintainer, "PUT", target, `{"runBackend":"substrate"}`), "substrate", http.StatusOK)
+	wantCode(t, e.send(maintainer, "PUT", target, `{"runBackend":null}`), "null", http.StatusOK)
+	if stored() != nil {
+		t.Errorf("stored = %v after null", *stored())
+	}
+	if got := decode[RepositoryDetailView](t, e.get(maintainer, "/api/repositories/main/acme/gadgets"), "GET", http.StatusOK).Settings["runBackend"]; got.Value != "kubernetes" || got.Overridden {
+		t.Errorf("default view = %+v, want kubernetes, not overridden", got)
+	}
+
+	// A maintainer's reset clears it.
+	wantCode(t, e.send(maintainer, "PUT", target, `{"runBackend":"substrate"}`), "substrate before reset", http.StatusOK)
+	wantCode(t, e.send(maintainer, "POST", "/api/repositories/main/acme/gadgets/settings/reset", ""), "reset", http.StatusOK)
+	if stored() != nil {
+		t.Errorf("stored = %v after a reset", *stored())
+	}
+}

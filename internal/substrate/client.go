@@ -61,6 +61,10 @@ const (
 // errNoCA is the answer when the cluster has no Substrate CA.
 var errNoCA = errors.New("Substrate is not installed in this cluster: its CA was not found")
 
+// IsNoCA reports whether err says the cluster has no Substrate CA, as
+// against a read that failed.
+func IsNoCA(err error) bool { return errors.Is(err, errNoCA) }
+
 // API is the part of the Substrate Control service that pergent.sh calls.
 // ateapi.ControlClient satisfies it. Keeping it to these 10 calls keeps fakes
 // small and stops other calls from creeping in.

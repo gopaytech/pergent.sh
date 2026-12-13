@@ -35,7 +35,7 @@ const (
 	jobDeleteTimeout = 30 * time.Second
 
 	msgBadAPIClient     = `the body must be {"name": ..., "skills": [...], "modelId": ..., "callbackUrl": ..., "limits": {...}}`
-	msgBadAPIClientEdit = `the body must be {"skills": [...], "modelId": ..., "callbackUrl": ..., "limits": {...}}: the name never changes`
+	msgBadAPIClientEdit = `the body must be {"skills": [...], "modelId": ..., "callbackUrl": ..., "limits": {...}, "runBackend": ...}: the name never changes`
 	msgBadAPIKey        = `the body must be {"name": ..., "expiresAt": ...}`
 	msgAPIName          = "the name may hold only a-z, 0-9 and -"
 	msgAPINameLen       = "the name must be 1 to 63 characters"
@@ -45,6 +45,7 @@ const (
 	msgAPICallback      = "the callback URL must be an http or https URL with no user name or password"
 	msgAPICallbackLen   = "the callback URL must be at most 2000 bytes"
 	msgAPILimits        = "limits are required"
+	msgAPIRunBackend    = `runBackend must be "kubernetes", "substrate" or null`
 	msgAPIRequestBytes  = "max request bytes must be from 1024 to 819200"
 	msgAPIFiles         = "max files must be from 1 to 1000"
 	msgAPIInFlight      = "max in flight must be from 1 to 50"
@@ -69,12 +70,14 @@ type apiClientFields struct {
 	modelID     string
 	callbackURL string
 	limits      store.APILimits
+	// runBackend is "kubernetes", "substrate" or "" (none: Jobs).
+	runBackend string
 }
 
 // checkAPIClientFields checks the settings of a create or an update. msg is
 // the 400's message, "" when they are fine. A nil limits is the defaults
 // unless required.
-func (d *Dashboard) checkAPIClientFields(skills []string, modelID, callbackURL string, limits *APILimitsView, required bool) (f apiClientFields, msg string) {
+func (d *Dashboard) checkAPIClientFields(skills []string, modelID, callbackURL string, limits *APILimitsView, runBackend *string, required bool) (f apiClientFields, msg string) {
 	seen := map[string]bool{}
 	for _, s := range skills {
 		if !inputs.ValidName(s) {
@@ -94,6 +97,12 @@ func (d *Dashboard) checkAPIClientFields(skills []string, modelID, callbackURL s
 	}
 	if !checkCallbackURL(callbackURL) {
 		return f, msgAPICallback
+	}
+	if runBackend != nil {
+		if *runBackend != runBackendKubernetes && *runBackend != runBackendSubstrate {
+			return f, msgAPIRunBackend
+		}
+		f.runBackend = *runBackend
 	}
 	switch {
 	case limits != nil:
@@ -155,7 +164,7 @@ func apiKeyView(k store.APIKey) APIKeyView {
 // there only while it still signs.
 func (d *Dashboard) apiClientView(c store.APIClient, keys []store.APIKey) APIClientView {
 	v := APIClientView{Name: c.Name, Skills: c.Skills, ModelID: c.ModelID, CallbackURL: c.CallbackURL,
-		Limits: apiLimitsView(c.Limits), Keys: make([]APIKeyView, 0, len(keys)), CreatedAt: c.CreatedAt}
+		RunBackend: runBackendOf(c.RunBackend), Limits: apiLimitsView(c.Limits), Keys: make([]APIKeyView, 0, len(keys)), CreatedAt: c.CreatedAt}
 	if v.Skills == nil {
 		v.Skills = []string{}
 	}
@@ -245,7 +254,7 @@ func (d *Dashboard) createAPIClient(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msgAPIName)
 		return
 	}
-	f, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, false)
+	f, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, nil, false)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
@@ -295,14 +304,41 @@ func (d *Dashboard) updateAPIClient(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msgBadAPIClientEdit)
 		return
 	}
-	f, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, true)
+	f, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, in.RunBackend, true)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	ctx, se := r.Context(), session(r)
+	// Substrate can be set only while the switch is on. A client that has it
+	// already keeps it, so saving its other fields works while it is off.
+	if f.runBackend == runBackendSubstrate {
+		sub, err := d.Store.SubstrateSettings(ctx)
+		if err != nil {
+			d.failed(w, r, "reading the Substrate switch", err)
+			return
+		}
+		cur, found, err := d.Store.APIClientByName(ctx, r.PathValue("name"))
+		if err != nil {
+			d.failed(w, r, "reading an API client", err)
+			return
+		}
+		if !found {
+			notFound(w)
+			return
+		}
+		var now *string
+		if cur.RunBackend != "" {
+			now = &cur.RunBackend
+		}
+		if substrateRefused(sub.Enabled, now, &f.runBackend) {
+			writeError(w, http.StatusConflict, msgSubstrateOff)
+			return
+		}
+	}
 	c, found, err := d.Store.UpdateAPIClient(ctx, r.PathValue("name"), func(c *store.APIClient) {
 		c.Skills, c.ModelID, c.CallbackURL, c.Limits = f.skills, f.modelID, f.callbackURL, f.limits
+		c.RunBackend = f.runBackend
 	})
 	if err != nil {
 		d.Log.Error("dashboard: changing an API client failed", "client", r.PathValue("name"), "error", err.Error())

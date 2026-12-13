@@ -67,7 +67,7 @@ func get(t *testing.T, r *Resolver, instance, project string) Effective {
 }
 
 var allKeys = []string{KeyApprove, KeyReviewDrafts, KeyInlineFindings, KeyFailureStatus, KeyBlockingStatus, KeySkills, KeyJobTimeout, KeyMaxTurns, KeyJobMemory,
-	KeyRerunLimitPerMR, KeyRerunLimitPerRepo, KeyRepoSkills, KeyCommandsAuthorAndMaintainersOnly, KeyIncrementalReviews, KeyLearnFromDismissals, KeyQuietReviews, KeyCheckDeleted, KeyCommentLayout, KeyLinkedReposEnabled, KeyMonthlyTokenQuota, KeyCIJobs}
+	KeyRerunLimitPerMR, KeyRerunLimitPerRepo, KeyRepoSkills, KeyCommandsAuthorAndMaintainersOnly, KeyIncrementalReviews, KeyLearnFromDismissals, KeyQuietReviews, KeyCheckDeleted, KeyCommentLayout, KeyLinkedReposEnabled, KeyMonthlyTokenQuota, KeyCIJobs, KeyRunBackend}
 
 // wantOverridden checks exactly the given keys are overridden.
 func wantOverridden(t *testing.T, eff Effective, keys ...string) {
@@ -452,6 +452,35 @@ func TestResolverIgnoresUnusableCaps(t *testing.T) {
 	}
 	wantDefaults(t, eff)
 	wantOverridden(t, eff)
+}
+
+// run_backend comes from the dashboard row only. A repository from the config
+// file, and a stored value that is not a backend, give none.
+func TestResolverRunBackend(t *testing.T) {
+	cfg := testConfig()
+	r := &Resolver{Config: cfg, Instances: instances.New(cfg, nil, nil)}
+	for _, c := range []struct {
+		name   string
+		stored *string
+		want   string
+	}{
+		{"none", nil, ""},
+		{"substrate", ptr("substrate"), "substrate"},
+		{"kubernetes", ptr("kubernetes"), "kubernetes"},
+		{"not a backend", ptr("docker"), ""},
+	} {
+		eff, ok := r.fromDashboard(store.DashboardRepo{Instance: "main", Project: "acme/x", RunBackend: c.stored}, store.RepoDefaults{})
+		if !ok {
+			t.Fatal("fromDashboard: instance not found")
+		}
+		if eff.RunBackend != c.want || eff.Overridden[KeyRunBackend] != (c.want != "") {
+			t.Errorf("%s: RunBackend = %q, overridden %v; want %q", c.name, eff.RunBackend, eff.Overridden[KeyRunBackend], c.want)
+		}
+	}
+	// The defaults of a config repository have no backend.
+	if eff := r.defaultsFor(SourceConfig, config.PlatformGitLab, "main", "acme/widgets", store.RepoDefaults{}); eff.RunBackend != "" {
+		t.Errorf("config repository RunBackend = %q, want none", eff.RunBackend)
+	}
 }
 
 // max_turns: the config's jobs.max_turns unless the repository sets it, and

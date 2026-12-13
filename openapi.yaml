@@ -1719,7 +1719,9 @@ paths:
         shown to admins only, an empty list to anyone else; `overridden` is
         true while the repository has any),
         `failureStatus`, `blockingStatus` (the status of a review with
-        blocking issues: `neutral` never sets a failed status), `skills`
+        blocking issues: `neutral` never sets a failed status), `runBackend`
+        (`kubernetes` or `substrate`: where its runs go; `kubernetes` until
+        it sets one), `skills`
         (null: the default list), `repoSkills`, `jobTimeoutSeconds`,
         `maxTurns`, `jobMemory`
         (`""` when none), `rerunLimitPerMR`, `rerunLimitPerRepo`,
@@ -2347,6 +2349,10 @@ paths:
         admin of the repository changes the two re-run caps (403 otherwise),
         and only an admin changes `failureStatus` and `blockingStatus` (403
         `only an admin changes the status settings`, also for null).
+        A maintainer may change `runBackend`; `substrate` is 409 `Substrate is
+        turned off: an admin turns it on in Global settings.` while the
+        switch is off, unless the repository has it already. A reset clears
+        it.
         Any other key, or a value out of bounds, is 400 and nothing changes.
         A list of `skills` must name library skills (400 `skill "x" is not in
         the skill library`), and the texts of the list may not come to more
@@ -2398,7 +2404,7 @@ paths:
         For maintainers and admins of the repository (403 otherwise). A
         maintainer's reset leaves the two re-run caps, `failureStatus` and
         `blockingStatus` as they are; only an admin of the repository resets
-        those. A repository set up in the
+        those. A reset clears `runBackend`. A repository set up in the
         config file is 409. A reset of a skill list with `team:` entries is
         403 `only maintainers of the owner team and admins can do this`, and
         changes nothing, unless the session is an admin or a maintainer of
@@ -5594,6 +5600,8 @@ paths:
       description: |
         Admins only. A full replace: `limits` is required, and the name never
         changes. The rules are those of adding a client. Keys and secrets stay.
+        `runBackend` `substrate` is 409 while the Substrate switch is off,
+        unless the client has it already.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -5615,6 +5623,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
         '500': {$ref: '#/components/responses/InternalError'}
     delete:
       operationId: deleteApiClient
@@ -6107,6 +6116,70 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/SecurityScansSwitchView'}
         '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/substrate:
+    get:
+      operationId: getSubstrate
+      tags: [Instances and settings]
+      summary: The Substrate card of Global settings
+      description: |
+        Admins only. The stored values, the two defaults to show as hints,
+        and `problems`: why the switch could not go on with these values now,
+        also while it is on (so an admin sees what broke later). Reading the
+        cluster for `problems` can take a few seconds.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: The card.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SubstrateView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    put:
+      operationId: putSubstrate
+      tags: [Instances and settings]
+      summary: Save the Substrate card and the switch
+      description: |
+        Admins only. A full replace: a field left out is empty. With `enabled`
+        true (turning it on, or saving while it is on) every problem is
+        checked at once: a field that is empty or does not parse, an image
+        with no digest or older than v0.16.0, no token file, no Substrate CA
+        in the cluster, or the Jobs namespace being pergent.sh's own. Any
+        problem is 400 with the whole list in `problems`, and nothing is
+        stored. With `enabled` false the fields are stored even when
+        incomplete, but a value that does not parse is 400. The audit log
+        has `substrate_enabled`, `substrate_disabled` and `substrate_settings`
+        (the names of the changed fields, not the values), each only when
+        something changed. Without a cluster to check, the switch can't go on.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PutSubstrateRequest'}
+      responses:
+        '200':
+          description: Saved. The card, as GET shows it.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SubstrateView'}
+        '400':
+          description: The body is wrong, or the values have problems. `problems` lists every one when there are some.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorBody'
+                  - $ref: '#/components/schemas/SubstrateProblemsView'
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -7659,6 +7732,14 @@ components:
           type: [string, 'null']
           enum: [failed, neutral, null]
           description: The status of a review with blocking issues. `neutral` never sets a failed status; the review is still never approved.
+        runBackend:
+          type: [string, 'null']
+          enum: [kubernetes, substrate, null]
+          description: |
+            Where the repository's runs go. Null and `kubernetes` are Jobs. A maintainer may set it.
+            `substrate` is 409 `Substrate is turned off: an admin turns it on in Global settings.`
+            while the switch is off, unless the repository has it already. Only the dashboard sets it:
+            a file in the repository can't.
         skills:
           type: [array, 'null']
           description: |
@@ -7808,6 +7889,20 @@ components:
           type: string
           maxLength: 200
           description: The text. Empty goes back to the built-in text.
+    PutSubstrateRequest:
+      type: object
+      required: [enabled]
+      additionalProperties: false
+      properties:
+        enabled: {type: boolean, description: The install switch.}
+        address: {type: string, description: As host:port, no scheme. Empty means the default.}
+        atespace: {type: string, maxLength: 253, description: No spaces. Required to turn the switch on.}
+        callbackUrl: {type: string, description: An http or https URL with no user info. Empty means the `callback_url` of the config file.}
+        workerLabels:
+          type: [object, 'null']
+          additionalProperties: {type: string, maxLength: 253}
+          maxProperties: 50
+          description: Labels that pick the workers. Null or empty for none.
     PutSecurityScansSwitchRequest:
       type: object
       required: [enabled]
@@ -8189,6 +8284,37 @@ components:
         enabled:
           type: boolean
           description: Whether security scans may start.
+    SubstrateView:
+      description: The Substrate card of Global settings, as stored.
+      type: object
+      required: [enabled, address, atespace, callbackUrl, workerLabels, defaultAddress, defaultCallbackUrl, jobsNamespace, problems]
+      additionalProperties: false
+      properties:
+        enabled: {type: boolean, description: The install switch.}
+        address: {type: string, description: The Substrate API as host:port. Empty means `defaultAddress`.}
+        atespace: {type: string, description: The atespace pergent.sh runs in. Empty until set.}
+        callbackUrl: {type: string, description: The URL actors call. Empty means `defaultCallbackUrl`.}
+        workerLabels:
+          type: object
+          additionalProperties: {type: string}
+          description: Labels that pick the workers a run may use. Never null.
+        defaultAddress: {type: string}
+        defaultCallbackUrl: {type: string, description: The `callback_url` of the config file.}
+        jobsNamespace: {type: string, description: Read-only. The namespace the Jobs and actors run in.}
+        problems:
+          type: array
+          items: {type: string}
+          description: Why the switch can't go on with these values now. Empty when it can. Short sentences an admin can act on.
+    SubstrateProblemsView:
+      description: The 400 of a Substrate save that has problems.
+      type: object
+      required: [error, problems]
+      additionalProperties: false
+      properties:
+        error: {type: string}
+        problems:
+          type: array
+          items: {type: string}
     DefaultsView:
       description: The settings a repository gets when it sets none.
       type: object
@@ -8897,6 +9023,12 @@ components:
           maxLength: 2000
           description: Empty for no callbacks, else an absolute http or https URL.
         limits: {$ref: '#/components/schemas/APILimitsView'}
+        runBackend:
+          type: [string, 'null']
+          enum: [kubernetes, substrate, null]
+          description: |
+            Where the client's reviews run. The edit replaces the client, so null or a missing value
+            is Jobs. `substrate` is 409 while the Substrate switch is off, unless the client has it already.
     APIKeyInput:
       type: object
       required: [name]
@@ -9087,7 +9219,7 @@ components:
     APIClientView:
       description: One client of the review API.
       type: object
-      required: [name, skills, modelId, callbackUrl, limits, keys, createdAt]
+      required: [name, skills, modelId, callbackUrl, runBackend, limits, keys, createdAt]
       properties:
         name: {type: string}
         skills:
@@ -9099,6 +9231,10 @@ components:
         callbackUrl:
           type: string
           description: Empty for no callbacks.
+        runBackend:
+          type: string
+          enum: [kubernetes, substrate]
+          description: Where the client's reviews run. `kubernetes` when none is set.
         previousSecretUntil:
           type: [string, 'null']
           format: date-time
@@ -9290,20 +9426,23 @@ components:
     RepositoryDetailView:
       description: A repository with its effective settings.
       type: object
-      required: [repo, settings, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams, teamSkills, canSetTeamSkills]
+      required: [repo, settings, substrateAvailable, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams, teamSkills, canSetTeamSkills]
       properties:
         repo: {$ref: '#/components/schemas/RepositoryView'}
         settings:
           type: object
           additionalProperties: {$ref: '#/components/schemas/SettingView'}
           description: Keyed approve, reviewDrafts, inlineFindings, commandsAuthorAndMaintainersOnly, incrementalReviews,
-            learnFromDismissals, quietReviews, checkDeleted, ciJobs (a CIJobsView), commentLayout, linkedReposEnabled, linkedRepos, failureStatus, blockingStatus, skills, repoSkills, jobTimeoutSeconds, maxTurns, jobMemory,
+            learnFromDismissals, quietReviews, checkDeleted, ciJobs (a CIJobsView), commentLayout, linkedReposEnabled, linkedRepos, failureStatus, blockingStatus, runBackend (`kubernetes` or `substrate`), skills, repoSkills, jobTimeoutSeconds, maxTurns, jobMemory,
             rerunLimitPerMR, rerunLimitPerRepo, trustedAuthorsOnly (the mode in
             effect, follow_visibility, on or off), trustedAuthors (a list of TrustedAuthor)
             and monthlyTokenQuota (the repository's token quota per UTC month, null for
             none; left out for anyone but an admin), ruleSets (the rule sets, null for the
             default list) and builtInRules (the built-in rules chosen, by name; [] for none). The model is the model chain's
             (`GET .../chain`).
+        substrateAvailable:
+          type: boolean
+          description: Whether an admin has the Substrate switch on. `runBackend` can be set to `substrate` only then.
         attention:
           type: array
           items: {$ref: '#/components/schemas/AttentionView'}

@@ -48,6 +48,7 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -305,6 +306,10 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("kubernetes client: %w", err)
 	}
+	dyn, err := dynamic.NewForConfig(restCfg)
+	if err != nil {
+		return fmt.Errorf("kubernetes dynamic client: %w", err)
+	}
 
 	launcher := &kube.Launcher{Client: clientset, Namespace: cfg.Jobs.Namespace}
 	eng := &engine.Engine{
@@ -371,6 +376,9 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		Wake: eng.Wake, Fetcher: fetcher, Readiness: eng, Graphs: eng,
 		// Start scan and Cancel on the Security tab.
 		SecurityScans: eng,
+		// The Substrate switch in Global settings asks this what stops it.
+		// Nothing is checked at startup.
+		SubstrateProblems: newSubstrateChecker(cfg, dyn, log).problems,
 		// Removing an API client ends its live reviews: their Jobs go.
 		DeleteJob: eng.DeleteAgentJob,
 		// Send test callback goes the way a real callback does: the engine's

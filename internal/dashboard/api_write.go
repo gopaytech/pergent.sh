@@ -64,7 +64,7 @@ const (
 	msgWriteFailed    = "could not save the change, please try again"
 	msgUserLookup     = "could not look the user up on the platform, please try again"
 	msgBadProjectBody = `the body must be {"project": "<path>"}`
-	msgBadSettings    = "the body must be a JSON object of settings: approve, reviewDrafts, inlineFindings, commandsAuthorAndMaintainersOnly, incrementalReviews, learnFromDismissals, quietReviews, checkDeleted, commentLayout, ciJobs, linkedReposEnabled, linkedRepos, failureStatus, blockingStatus, skills, jobTimeoutSeconds, maxTurns, jobMemory, rerunLimitPerMR, rerunLimitPerRepo, trustedAuthorsOnly, trustedAuthors, monthlyTokenQuota, ruleSets, builtInRules"
+	msgBadSettings    = "the body must be a JSON object of settings: approve, reviewDrafts, inlineFindings, commandsAuthorAndMaintainersOnly, incrementalReviews, learnFromDismissals, quietReviews, checkDeleted, commentLayout, ciJobs, linkedReposEnabled, linkedRepos, failureStatus, blockingStatus, skills, jobTimeoutSeconds, maxTurns, jobMemory, rerunLimitPerMR, rerunLimitPerRepo, trustedAuthorsOnly, trustedAuthors, monthlyTokenQuota, ruleSets, builtInRules, runBackend"
 	msgNameInstance   = `name the instance: {"instance": "<name>", "project": "<path>"}`
 	msgNeedsAdminCaps = "only admins can change its re-run caps"
 	msgNeedsRole      = "only maintainers of this repository and admins can change its settings"
@@ -1024,6 +1024,24 @@ func (d *Dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 			row.TrustedAuthors = resolved
 		}
 	}
+	// Substrate can be set only while the switch is on. The stored row is
+	// read in the save, so the check and the write are one transaction.
+	var guard func(*store.DashboardRepo) error
+	if slices.Contains(keys, "runBackend") {
+		var probe store.DashboardRepo
+		edit(&probe)
+		sub, err := d.Store.SubstrateSettings(r.Context())
+		if err != nil {
+			d.failed(w, r, "reading the Substrate switch", err)
+			return
+		}
+		guard = func(row *store.DashboardRepo) error {
+			if substrateRefused(sub.Enabled, row.RunBackend, probe.RunBackend) {
+				return errSubstrateOff
+			}
+			return nil
+		}
+	}
 	// The audit detail names the quota and the statuses a change gives, not
 	// only the key.
 	details := slices.Clone(keys)
@@ -1037,9 +1055,11 @@ func (d *Dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 			details[i] = statusDetail(key, probe.FailureStatus)
 		case "blockingStatus":
 			details[i] = statusDetail(key, probe.BlockingStatus)
+		case "runBackend":
+			details[i] = statusDetail(key, probe.RunBackend)
 		}
 	}
-	d.updateSettings(w, r, repo, edit, "settings changed", "settings_updated", strings.Join(details, ", "))
+	d.updateSettingsGuarded(w, r, repo, edit, guard, "settings changed", "settings_updated", strings.Join(details, ", "))
 }
 
 // msgNeedsAdminStatus answers a non-admin's change of failureStatus or
@@ -1166,6 +1186,7 @@ func (d *Dashboard) resetSettings(w http.ResponseWriter, r *http.Request) {
 		row.CIJobs = nil
 		row.Skills, row.RepoSkills, row.JobTimeoutSeconds, row.MaxTurns, row.JobMemory = nil, nil, nil, nil, nil
 		row.RuleSets, row.BuiltInRules = nil, nil
+		row.RunBackend = nil
 		if admin {
 			row.RerunLimitPerMR, row.RerunLimitPerRepo = nil, nil
 			row.LinkedReposEnabled, row.LinkedRepos = nil, nil
@@ -1231,6 +1252,14 @@ func teamEntries(list []string) map[string]bool {
 // nothing.
 func (d *Dashboard) updateSettings(w http.ResponseWriter, r *http.Request, repo settings.Effective, edit func(*store.DashboardRepo),
 	what, action, detail string) {
+	d.updateSettingsGuarded(w, r, repo, edit, nil, what, action, detail)
+}
+
+// updateSettingsGuarded is updateSettings with a guard, which reads the
+// stored row before the edit and may refuse the save with errSubstrateOff
+// (409); nothing is written then. A nil guard allows every save.
+func (d *Dashboard) updateSettingsGuarded(w http.ResponseWriter, r *http.Request, repo settings.Effective, edit func(*store.DashboardRepo),
+	guard func(*store.DashboardRepo) error, what, action, detail string) {
 	ctx, se := r.Context(), session(r)
 	checkTeam, err := d.teamEntriesCheck(ctx, se, repo.Instance, repo.Project)
 	if err != nil {
@@ -1240,6 +1269,11 @@ func (d *Dashboard) updateSettings(w http.ResponseWriter, r *http.Request, repo 
 	var skillsChanged bool
 	found, err := d.Store.UpdateDashboardRepoChecked(ctx, repo.Instance, repo.Project, func(row *store.DashboardRepo) error {
 		skills, repoSkills := slices.Clone(row.Skills), slices.Clone(row.RepoSkills)
+		if guard != nil {
+			if err := guard(row); err != nil {
+				return err
+			}
+		}
 		edit(row)
 		if err := checkTeam(skills, row.Skills); err != nil {
 			return err
@@ -1249,6 +1283,10 @@ func (d *Dashboard) updateSettings(w http.ResponseWriter, r *http.Request, repo 
 	})
 	if errors.Is(err, errTeamSkillsDenied) {
 		writeError(w, http.StatusForbidden, msgNotOwnerMaintainer)
+		return
+	}
+	if errors.Is(err, errSubstrateOff) {
+		writeError(w, http.StatusConflict, msgSubstrateOff)
 		return
 	}
 	if msg, ok := skillMissing(err); ok {
@@ -1326,6 +1364,8 @@ func (d *Dashboard) parseSettings(r *http.Request) (func(*store.DashboardRepo), 
 			edit, msg = failureStatusSetting(raw, null)
 		case "blockingStatus":
 			edit, msg = blockingStatusSetting(raw, null)
+		case "runBackend":
+			edit, msg = runBackendSetting(raw, null)
 		case "skills":
 			edit, msg = skillsSetting(raw, null)
 		case "repoSkills":
@@ -1446,6 +1486,42 @@ func blockingStatusSetting(raw json.RawMessage, null bool) (func(*store.Dashboar
 		v = &s
 	}
 	return func(row *store.DashboardRepo) { row.BlockingStatus = v }, ""
+}
+
+// Where a run goes. A stored "kubernetes" and null both mean Jobs.
+const (
+	runBackendKubernetes = "kubernetes"
+	runBackendSubstrate  = "substrate"
+	// msgSubstrateOff is the 409 for setting a repository or an API client to
+	// Substrate while the switch is off.
+	msgSubstrateOff = "Substrate is turned off: an admin turns it on in Global settings."
+)
+
+// errSubstrateOff ends a save that sets Substrate while the switch is off;
+// nothing is written.
+var errSubstrateOff = errors.New("dashboard: Substrate is turned off")
+
+// runBackendSetting takes "kubernetes", "substrate" or null (Jobs). Whether
+// Substrate is on is not checked here: putSettings does that against the
+// switch and the stored row.
+func runBackendSetting(raw json.RawMessage, null bool) (func(*store.DashboardRepo), string) {
+	var v *string
+	if !null {
+		var s string
+		if json.Unmarshal(raw, &s) != nil || (s != runBackendKubernetes && s != runBackendSubstrate) {
+			return nil, `runBackend must be "kubernetes", "substrate" or null`
+		}
+		v = &s
+	}
+	return func(row *store.DashboardRepo) { row.RunBackend = v }, ""
+}
+
+// substrateRefused is whether a save that gives a run backend of next, to a
+// target that has now, is the 409: it turns a target to Substrate while the
+// switch is off. Keeping a value a target has is never refused, so a form
+// that sends the whole card back still saves.
+func substrateRefused(on bool, now, next *string) bool {
+	return !on && next != nil && *next == runBackendSubstrate && (now == nil || *now != runBackendSubstrate)
 }
 
 const (

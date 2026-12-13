@@ -2432,3 +2432,23 @@ func TestRepositoriesOwnerTeam(t *testing.T) {
 		}
 	})
 }
+
+// A repository's page shows where its runs go ("kubernetes" until it sets
+// one) and whether the Substrate switch is on. Needs a database.
+func TestRepositoryViewRunBackend(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.userOnMain(true)
+	const path = "/api/repositories/main/acme/widgets"
+
+	v := getJSON[RepositoryDetailView](e, c, path)
+	if s := v.Settings["runBackend"]; s.Value != "kubernetes" || s.Overridden || v.SubstrateAvailable {
+		t.Errorf("default: runBackend = %+v, substrateAvailable = %v", s, v.SubstrateAvailable)
+	}
+	if _, err := e.st.SaveSubstrateSettings(ctx, store.SubstrateSettings{Enabled: true, Atespace: "team-a"}, e.clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	if v := getJSON[RepositoryDetailView](e, c, path); !v.SubstrateAvailable {
+		t.Error("substrateAvailable = false with the switch on")
+	}
+}
