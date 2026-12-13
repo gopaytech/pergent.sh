@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -1828,4 +1830,66 @@ func TestDispatchLeftoverActor(t *testing.T) {
 			t.Errorf("run = %s, %d attempts, events %q; want it left running", r.State, r.Attempts, f.Events(""))
 		}
 	})
+}
+
+// When Substrate does not answer, one launch finds out. That review and the next
+// ones wait a minute with no attempt counted, then one tries again.
+func TestDispatchSubstrateDown(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	f := substrateOn(t, env)
+	f.launchErr = fmt.Errorf("create the actor template: %w", status.Error(codes.Unavailable, "connection refused"))
+	servePublish(env, 1, sha('a'))
+	servePublish(env, 2, sha('c'))
+	ids := []string{env.Enqueue(1, sha('a')), env.Enqueue(2, sha('c'))}
+	wantWait := func(launches int) {
+		t.Helper()
+		dispatch(t, env)
+		if n := len(f.Events("launch")); n != launches {
+			t.Fatalf("%d launches; want %d\n%s", n, launches, env.Logs())
+		}
+		for _, id := range ids {
+			if r := env.Run(id); r.State != store.Queued || r.Attempts != 0 || r.JobName != "" {
+				t.Fatalf("run = %s, %d attempts, job %q; want it queued with none counted\n%s", r.State, r.Attempts, r.JobName, env.Logs())
+			}
+		}
+	}
+	// More often than a review may fail to start.
+	for i := range maxDispatchAttempts + 1 {
+		wantWait(i + 1)
+		env.SetNow(env.Now().Add(launchPauseTime - time.Second))
+		wantWait(i + 1)
+		env.SetNow(env.Now().Add(time.Second))
+	}
+	f.launchErr = nil
+	dispatch(t, env)
+	for _, id := range ids {
+		if r := env.Run(id); r.State != store.Running || r.Runner != store.RunnerSubstrate {
+			t.Errorf("run = %s on %q; want it running on Substrate\n%s", r.State, r.Runner, env.Logs())
+		}
+	}
+	if got := f.Events("delete"); len(got) != 0 {
+		t.Errorf("deletes = %q; want none, the launches left nothing", got)
+	}
+}
+
+// A launch with no answer that may have left an actor is a failed attempt: the
+// next one finds what is left.
+func TestDispatchNoAnswerLeftActor(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	f := substrateOn(t, env)
+	f.launchErr = fmt.Errorf("create actor: %w", status.Error(codes.DeadlineExceeded, "no answer"))
+	f.during = func(name string) {
+		a := store.ActorRun{Name: name, Kind: "review", Address: "api.example.com:443", Atespace: "reviews", TokenHash: hashToken("x")}
+		if err := env.Store.OpenActor(env.ctx, a, env.Now()); err != nil {
+			t.Errorf("OpenActor: %v", err)
+		}
+	}
+	servePublish(env, 1, sha('a'))
+	id := env.Enqueue(1, sha('a'))
+	dispatch(t, env)
+	if r := env.Run(id); r.State != store.Queued || r.Attempts != 1 {
+		t.Errorf("run = %s, %d attempts; want it queued with one counted\n%s", r.State, r.Attempts, env.Logs())
+	}
 }

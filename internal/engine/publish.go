@@ -1272,10 +1272,16 @@ func (e *Engine) cleanUpMembers(ctx context.Context) error {
 }
 
 // cleanUpMember deletes superseded member m's Job, if it has one, and
-// records it is cleaned up. It sets no status.
+// records it is cleaned up. It sets no status. An actor that still has to exit
+// is left for a later pass (awaitExit).
 func (e *Engine) cleanUpMember(ctx context.Context, m store.ReviewMember, log *slog.Logger) error {
 	if m.JobName != "" {
-		e.captureJobLog(ctx, e.memberJob(m, false), kube.Observation{}, log.With("job", m.JobName), supersededLogTimeout)
+		job, log := e.memberJob(m, false), log.With("job", m.JobName)
+		obs, wait := e.awaitExit(ctx, job, m.ReportedAt, log)
+		if wait {
+			return nil
+		}
+		e.captureJobLog(ctx, job, obs, log, supersededLogTimeout)
 		if err := e.DeleteAgentJob(ctx, m.Runner, m.JobName); err != nil {
 			return err
 		}
@@ -1287,10 +1293,18 @@ func (e *Engine) cleanUpMember(ctx context.Context, m store.ReviewMember, log *s
 	return nil
 }
 
+// cleanUp deletes superseded run's Job, if it has one, sets the canceled
+// status unless a newer run owns it, and records the run is cleaned up. An actor
+// that still has to exit is left, with all of that, for a later pass (awaitExit).
 func (e *Engine) cleanUp(ctx context.Context, run store.Run, log *slog.Logger) error {
 	if run.JobName != "" {
+		log := log.With("job", run.JobName)
+		obs, wait := e.awaitExit(ctx, e.runJob(run), run.ReportedAt, log)
+		if wait {
+			return nil
+		}
 		// Its log goes with the Job: keep it first, best effort and once.
-		e.captureLogWithin(ctx, run, kube.Observation{}, log.With("job", run.JobName), supersededLogTimeout)
+		e.captureLogWithin(ctx, run, obs, log, supersededLogTimeout)
 		if err := e.DeleteAgentJob(ctx, run.Runner, run.JobName); err != nil {
 			return err
 		}

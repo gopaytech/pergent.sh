@@ -287,7 +287,7 @@ func (d *dispatcher) launchAPI(ctx context.Context, client store.APIClient, defa
 	}
 	secrets := kube.Secrets{LLMKey: llmKey, ResultToken: token}
 	if err := d.launchJob(ctx, params, secrets); err != nil {
-		return d.launchFailed(ctx, name, err)
+		return d.afterFailedLaunch(ctx, name, err)
 	}
 
 	// MarkDispatched matches no row once the run was superseded, or its client

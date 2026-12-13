@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/store"
@@ -28,6 +31,7 @@ type fakeRunner struct {
 	obs     map[string]kube.Observation
 
 	launchErr error            // what each launch returns
+	limit     time.Duration    // the time that the last review launch had
 	deleteErr map[string]error // what Delete of a name returns
 	sweepErr  error
 	reason    string // what SecurityFailure says
@@ -80,8 +84,11 @@ func (f *fakeRunner) launched(name, token string) error {
 	return nil
 }
 
-func (f *fakeRunner) Launch(_ context.Context, p kube.JobParams, s kube.Secrets) error {
+func (f *fakeRunner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) error {
 	f.mu.Lock()
+	if at, ok := ctx.Deadline(); ok {
+		f.limit = time.Until(at)
+	}
 	f.reviews = append(f.reviews, p)
 	f.mu.Unlock()
 	return f.launched(p.Name, s.ResultToken)
@@ -216,7 +223,14 @@ func TestAfterLaunch(t *testing.T) {
 		"no capacity, cleanup failed": {fmt.Errorf("%w (the cleanup failed too: %v)",
 			fmt.Errorf("start: %w", kube.ErrNoCapacity), errors.New("x")), launchNoCapacity},
 		"leftover": {fmt.Errorf("record actor x: %w", kube.ErrAlreadyExists), launchLeftover},
-		"other":    {errors.New("permission denied"), launchFailed},
+		"no capacity, cleanup had no answer": {fmt.Errorf("%w (the cleanup failed too: %v)",
+			fmt.Errorf("start: %w", kube.ErrNoCapacity), status.Error(codes.Unavailable, "down")), launchNoCapacity},
+		"call timed out": {fmt.Errorf("create actor x: %w", status.Error(codes.DeadlineExceeded, "late")), launchNoAnswer},
+		"unavailable":    {fmt.Errorf("create the actor template: %w", status.Error(codes.Unavailable, "refused")), launchNoAnswer},
+		"time limit":     {fmt.Errorf("start actor x: %w", context.DeadlineExceeded), launchNoAnswer},
+		"stopped":        {fmt.Errorf("start actor x: %w", context.Canceled), launchFailed},
+		"refused":        {status.Error(codes.PermissionDenied, "no role"), launchFailed},
+		"other":          {errors.New("permission denied"), launchFailed},
 	} {
 		if got := afterLaunch(tc.err); got != tc.want {
 			t.Errorf("%s: afterLaunch = %v; want %v", name, got, tc.want)
@@ -241,6 +255,148 @@ func TestActorDue(t *testing.T) {
 		if got := actorDue(tc.logDone, tc.ended, now); got != tc.want {
 			t.Errorf("%s: actorDue = %v; want %v", name, got, tc.want)
 		}
+	}
+}
+
+// The cleanup of a superseded review leaves an actor that gave its result until
+// it exited, so its log is there to take. Nothing else waits.
+func TestCleanupDue(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	runs := kube.Observation{Exists: true}
+	for name, tc := range map[string]struct {
+		runner   string
+		reported time.Time
+		logDone  bool
+		obs      kube.Observation
+		want     bool
+	}{
+		"reported now, runs on":   {store.RunnerSubstrate, now, false, runs, false},
+		"reported now, exited":    {store.RunnerSubstrate, now, false, kube.Observation{Exists: true, Finished: true}, true},
+		"reported now, gone":      {store.RunnerSubstrate, now, false, kube.Observation{}, true},
+		"log taken":               {store.RunnerSubstrate, now, true, runs, true},
+		"in the grace":            {store.RunnerSubstrate, now.Add(-actorExitGrace + time.Second), false, runs, false},
+		"past the grace":          {store.RunnerSubstrate, now.Add(-actorExitGrace), false, runs, true},
+		"superseded while it ran": {store.RunnerSubstrate, time.Time{}, false, runs, true},
+		"a Job never waits":       {store.RunnerKubernetes, now, false, runs, true},
+		"no runner on the row":    {"", now, false, runs, true},
+	} {
+		if got := cleanupDue(tc.runner, tc.reported, tc.logDone, tc.obs, now); got != tc.want {
+			t.Errorf("%s: cleanupDue = %v; want %v", name, got, tc.want)
+		}
+	}
+}
+
+// While the cleanup waits for an exit, the one try to take the log is not used
+// up.
+func TestAwaitExit(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	f := &fakeRunner{}
+	e := actorEngine(f, &now, &strings.Builder{})
+	a := ended("a", now, map[string]string{})
+	f.set("a", kube.Observation{Exists: true})
+	if _, wait := e.awaitExit(context.Background(), a.job, a.ended, a.log); !wait || e.logTriedAlready(a.job.key) {
+		t.Errorf("while it runs: wait = %v, log tried = %v; want it to wait with the try left", wait, e.logTriedAlready(a.job.key))
+	}
+	f.set("a", kube.Observation{Exists: true, Finished: true})
+	if obs, wait := e.awaitExit(context.Background(), a.job, a.ended, a.log); wait || !obs.Finished {
+		t.Errorf("after its exit: obs = %+v, wait = %v; want it done", obs, wait)
+	}
+}
+
+// After a launch that got no answer, no launch calls Substrate for a minute.
+// Then one tries again, and if it gets no answer the pause starts again. The log
+// says when a pause starts and ends, not each launch.
+func TestSubstratePause(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	down := fmt.Errorf("create the actor template: %w", status.Error(codes.Unavailable, "refused"))
+	f := &fakeRunner{launchErr: down}
+	var buf strings.Builder
+	e := actorEngine(f, &now, &buf)
+	d := &dispatcher{e: e, runner: store.RunnerSubstrate, log: e.Log}
+	launch := func(launches int, paused bool) error {
+		t.Helper()
+		err := d.launchJob(context.Background(), kube.JobParams{Name: "a"}, kube.Secrets{})
+		until, isPause := pausedUntil(err)
+		if n := len(f.Events("launch")); n != launches || isPause != paused {
+			t.Fatalf("at %s: %d launches, err = %v; want %d, paused %v", now.Format(time.TimeOnly), n, err, launches, paused)
+		}
+		if paused && !until.After(now) {
+			t.Fatalf("the pause ends at %s, not after %s", until, now)
+		}
+		return err
+	}
+	logged := func(starts, ends int) {
+		t.Helper()
+		if s, n := strings.Count(buf.String(), "does not answer"), strings.Count(buf.String(), "pause is over"); s != starts || n != ends {
+			t.Fatalf("log has %d starts and %d ends; want %d and %d\n%s", s, n, starts, ends, buf.String())
+		}
+	}
+	if err := launch(1, false); !errors.Is(err, down) {
+		t.Fatalf("err = %v; want the runner's", err)
+	}
+	launch(1, true)
+	launch(1, true)
+	logged(1, 0)
+	if _, paused := e.launchPause(store.RunnerKubernetes); paused {
+		t.Error("a Job waits for Substrate")
+	}
+	now = now.Add(launchPauseTime - time.Second)
+	launch(1, true)
+	now = now.Add(time.Second)
+	launch(2, false) // tries again, and gets no answer
+	launch(2, true)
+	logged(2, 1)
+	now = now.Add(launchPauseTime)
+	f.launchErr = nil
+	if err := launch(3, false); err != nil {
+		t.Fatal(err)
+	}
+	launch(4, false)
+	logged(2, 2)
+}
+
+// Only a Substrate that gives no answer starts a pause.
+func TestSubstratePauseNotStarted(t *testing.T) {
+	t.Parallel()
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	down := status.Error(codes.Unavailable, "refused")
+	for name, tc := range map[string]struct {
+		ctx    context.Context
+		runner string
+		err    error
+	}{
+		"started":          {context.Background(), store.RunnerSubstrate, nil},
+		"no capacity":      {context.Background(), store.RunnerSubstrate, kube.ErrNoCapacity},
+		"leftover":         {context.Background(), store.RunnerSubstrate, kube.ErrAlreadyExists},
+		"refused":          {context.Background(), store.RunnerSubstrate, status.Error(codes.PermissionDenied, "no role")},
+		"a Job":            {context.Background(), store.RunnerKubernetes, context.DeadlineExceeded},
+		"pergent.sh stops": {stopped, store.RunnerSubstrate, down},
+	} {
+		now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+		e := actorEngine(&fakeRunner{}, &now, &strings.Builder{})
+		e.noteLaunch(tc.ctx, tc.runner, tc.err)
+		if until, paused := e.launchPause(store.RunnerSubstrate); paused {
+			t.Errorf("%s: paused until %s; want no pause", name, until)
+		}
+	}
+}
+
+// One launch of a review may hold the engine's loop for its limit only.
+func TestLaunchJobTimeLimit(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	f := &fakeRunner{}
+	e := actorEngine(f, &now, &strings.Builder{})
+	d := &dispatcher{e: e, runner: store.RunnerSubstrate, log: e.Log}
+	if err := d.launchJob(context.Background(), kube.JobParams{Name: "a"}, kube.Secrets{}); err != nil {
+		t.Fatal(err)
+	}
+	if f.limit <= 0 || f.limit > 30*time.Second {
+		t.Errorf("the launch had %s; want at most 30s", f.limit)
 	}
 }
 

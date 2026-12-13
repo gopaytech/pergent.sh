@@ -155,9 +155,11 @@ type Engine struct {
 	logTried map[string]time.Time
 
 	// actorMu guards actorFailed: when the last delete of an actor failed, by
-	// name (see noteActorDelete).
-	actorMu     sync.Mutex
-	actorFailed map[string]time.Time
+	// name (see noteActorDelete). It guards launchPaused too: no launch calls
+	// Substrate before it (see noteLaunch). Zero means no pause.
+	actorMu      sync.Mutex
+	actorFailed  map[string]time.Time
+	launchPaused time.Time
 	// actorSwept is when the last sweep of the actors began. Only the engine
 	// loop touches it.
 	actorSwept time.Time

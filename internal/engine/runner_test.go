@@ -331,3 +331,47 @@ func TestAPIReviewOnSubstrate(t *testing.T) {
 		t.Error("the launch has no files")
 	}
 }
+
+// A review that falls back to the next model entry is superseded before its
+// actor exits. The cleanup waits for the exit, or for its time to exit, and then
+// keeps the log and deletes the actor.
+func TestCleanupWaitsForExit(t *testing.T) {
+	t.Parallel()
+	for name, next := range map[string]func(env *testEnv, f *fakeRunner, job string){
+		"exits": func(env *testEnv, f *fakeRunner, job string) {
+			f.set(job, kube.Observation{Exists: true, Finished: true, FinishedAt: env.Now()})
+		},
+		"never exits": func(env *testEnv, _ *fakeRunner, _ string) { env.SetNow(env.Now().Add(actorExitGrace)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, _ := newFallbackE2E(t, "team-a", "team-b")
+			env := e.env
+			f := substrateOn(t, env)
+			head := sha('a')
+			first, job := dispatchedActor(t, env, head)
+			if out, err := env.Store.StoreResult(env.ctx, first, f.tokens[job], failedOn(t, head, "quota"), env.Now()); err != nil || out != store.ResultStored {
+				t.Fatalf("StoreResult = %v, %v", out, err)
+			}
+			publish(t, env)
+			wantFellBack(t, env, first, store.ClassQuota)
+			cleanup(t, env)
+			if got := append(f.Events("log"), f.Events("delete")...); len(got) != 0 || env.Engine.logTriedAlready(first) {
+				t.Fatalf("events = %q; want the actor left until it exits\n%s", got, env.Logs())
+			}
+			dispatch(t, env)
+			if n := len(f.Events("launch")); n != 2 {
+				t.Fatalf("%d launches; want the next entry's too\n%s", n, env.Logs())
+			}
+			next(env, f, job)
+			cleanup(t, env)
+			cleanup(t, env)
+			if got := append(f.Events("log"), f.Events("delete")...); !slices.Equal(got, []string{"log " + job, "delete " + job}) {
+				t.Errorf("events = %q; want the log once and the delete once\n%s", got, env.Logs())
+			}
+			if text, found := storedLog(t, env, first); !found || strings.Contains(text, "actor-secret") {
+				t.Errorf("log = %q, %v; want it kept with its secret hidden", text, found)
+			}
+		})
+	}
+}

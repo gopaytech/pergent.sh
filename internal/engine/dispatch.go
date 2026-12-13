@@ -1017,7 +1017,7 @@ func (d *dispatcher) launch(ctx context.Context, plat Platform, repo settings.Ef
 		}
 	}
 	if err := d.launchJob(ctx, params, secrets); err != nil {
-		return d.launchFailed(ctx, name, err)
+		return d.afterFailedLaunch(ctx, name, err)
 	}
 
 	first := true
