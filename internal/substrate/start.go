@@ -36,13 +36,14 @@ const (
 
 // start is one actor on its way up.
 type start struct {
+	name   string
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the call ended; err can be read then
 
 	// Guarded by Runner.mu. err is written before done closes.
 	err      error
 	finished bool
-	late     bool // the launch returned before the answer
+	late     bool // nobody waits for the answer: a failure is stored
 	stopped  bool // the actor is being deleted: its error means nothing
 }
 
@@ -62,7 +63,9 @@ func (r *Runner) startActor(ctx context.Context, run store.ActorRun) error {
 	case <-s.done:
 		return s.err
 	case <-ctx.Done():
-		r.stopStart(run.Name)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.stop(s)
 		return fmt.Errorf("start actor %s: %w", run.Name, ctx.Err())
 	case <-timer.C:
 	}
@@ -75,20 +78,40 @@ func (r *Runner) startActor(ctx context.Context, run store.ActorRun) error {
 	return nil
 }
 
-// beginStart starts the actor of run in the background. A start of that name
-// that is still on its way is stopped: it is of an actor that is gone.
+// beginStart starts the actor of run in the background for a caller that waits
+// for the answer. A start of that name that is still on its way is stopped: it
+// is of an actor that is gone.
 func (r *Runner) beginStart(ctx context.Context, run store.ActorRun) *start {
-	r.stopStart(run.Name)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if old := r.starts[run.Name]; old != nil {
+		r.stop(old)
+	}
+	return r.begin(ctx, run, false)
+}
+
+// startAgain starts the actor of run in the background, and nobody waits for
+// the answer: a failure is stored. It does nothing while a launch or a start of
+// that actor is under way.
+func (r *Runner) startAgain(ctx context.Context, run store.ActorRun) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.busyLocked(run.Name) {
+		r.begin(ctx, run, true)
+	}
+}
+
+// begin runs the start of run in a goroutine. late says that nobody waits for
+// it. The caller holds r.mu, and no start of that name is on its way.
+func (r *Runner) begin(ctx context.Context, run store.ActorRun, late bool) *start {
 	// Not the caller's context: the start goes on after the caller left.
 	base := context.WithoutCancel(ctx)
 	sctx, cancel := context.WithTimeout(base, startTimeout)
-	s := &start{cancel: cancel, done: make(chan struct{})}
-	r.mu.Lock()
+	s := &start{name: run.Name, cancel: cancel, done: make(chan struct{}), late: late}
 	if r.starts == nil {
 		r.starts = map[string]*start{}
 	}
 	r.starts[run.Name] = s
-	r.mu.Unlock()
 
 	r.work.Add(1)
 	go func() {
@@ -98,8 +121,14 @@ func (r *Runner) beginStart(ctx context.Context, run store.ActorRun) *start {
 		r.mu.Lock()
 		s.err, s.finished = err, true
 		report := err != nil && s.late && !s.stopped
+		if report && status.Code(err) == codes.Aborted {
+			// Substrate still works on the actor, such as for a pergent.sh that
+			// stopped a moment ago. Inspect starts it again.
+			r.log().Info("substrate: an actor is busy; its start is tried again", "actor", run.Name, "error", err.Error())
+			report = false
+		}
 		if !report {
-			r.forget(run.Name, s)
+			r.forget(s)
 		}
 		r.mu.Unlock()
 		close(s.done)
@@ -108,7 +137,7 @@ func (r *Runner) beginStart(ctx context.Context, run store.ActorRun) *start {
 			// that is neither starting nor failed.
 			r.storeStartFailure(base, run, err)
 			r.mu.Lock()
-			r.forget(run.Name, s)
+			r.forget(s)
 			r.mu.Unlock()
 		}
 	}()
@@ -157,23 +186,28 @@ func (r *Runner) storeStartFailure(ctx context.Context, run store.ActorRun, fail
 	}
 }
 
-// stopStart stops the start of name, if there is one on its way. Substrate
-// refuses to delete an actor while it is starting it.
+// stopStart stops the start of the actor name, if there is one on its way.
+// Substrate refuses to delete an actor while it is starting it.
 func (r *Runner) stopStart(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if s := r.starts[name]; s != nil {
-		s.stopped = true
-		s.cancel()
-		delete(r.starts, name)
+		r.stop(s)
 	}
+}
+
+// stop stops s, and no other start of its name. The caller holds r.mu.
+func (r *Runner) stop(s *start) {
+	s.stopped = true
+	s.cancel()
+	r.forget(s)
 }
 
 // forget takes s out of the starts on their way, unless another one took its
 // place. The caller holds r.mu.
-func (r *Runner) forget(name string, s *start) {
-	if r.starts[name] == s {
-		delete(r.starts, name)
+func (r *Runner) forget(s *start) {
+	if r.starts[s.name] == s {
+		delete(r.starts, s.name)
 	}
 }
 
@@ -184,6 +218,37 @@ func (r *Runner) startInFlight(name string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.starts[name] != nil
+}
+
+// busy says whether this process launches or starts the actor name now.
+func (r *Runner) busy(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.busyLocked(name)
+}
+
+// busyLocked is busy for a caller that holds r.mu.
+func (r *Runner) busyLocked(name string) bool {
+	return r.launches[name] > 0 || r.starts[name] != nil
+}
+
+// launching marks the launch of name as under way until the returned function
+// is called. A scan is launched in another goroutine than the one that watches
+// and sweeps, and those must leave a half launched actor alone.
+func (r *Runner) launching(name string) (done func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.launches == nil {
+		r.launches = map[string]int{}
+	}
+	r.launches[name]++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.launches[name]--; r.launches[name] == 0 {
+			delete(r.launches, name)
+		}
+	}
 }
 
 func (r *Runner) log() *slog.Logger {

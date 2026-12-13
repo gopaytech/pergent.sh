@@ -67,6 +67,14 @@ type launchEnv struct {
 	resume, remove func(ctx context.Context) error
 	statuses       []actorStatus
 
+	// What the watch side and the sweep read. actors is what Substrate holds,
+	// in the order it lists them, pageSize of them a page (0 is all).
+	actors   []*ateapi.Actor
+	pageSize int
+	noPolicy bool // the actors have no egress policy
+	owners   map[string]store.ActorOwner
+	opened   map[string]time.Time // when an actor run was opened, if not at runTime
+
 	template *ateapi.ActorTemplate
 	actor    *ateapi.Actor
 	policy   *ateapi.CreateActorEgressPolicyRequest
@@ -198,6 +206,11 @@ func (e *launchEnv) DeleteActor(ctx context.Context, in *ateapi.DeleteActorReque
 	err := e.call(ctx, "DeleteActor")
 	if e.remove != nil {
 		err = e.remove(ctx)
+	}
+	if err == nil {
+		e.actors = slices.DeleteFunc(slices.Clone(e.actors), func(a *ateapi.Actor) bool {
+			return a.Metadata.Name == in.Actor.Name && a.Metadata.Atespace == in.Actor.Atespace
+		})
 	}
 	return &ateapi.Actor{}, err
 }

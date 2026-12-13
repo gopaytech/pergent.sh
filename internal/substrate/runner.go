@@ -47,7 +47,12 @@ type ActorStore interface {
 	CloseActor(ctx context.Context, name string, now time.Time) error
 	ActorRun(ctx context.Context, name string) (a store.ActorRun, found bool, err error)
 	PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) error
+	ActorStatuses(ctx context.Context, name string) (map[string]store.ActorStatus, error)
+	OpenActorsOlderThan(ctx context.Context, before time.Time) ([]string, error)
+	ActorOwner(ctx context.Context, name string) (store.ActorOwner, error)
 }
+
+var _ ActorStore = (*store.Store)(nil)
 
 // Runner runs reviews and security scans as Substrate actors. It does for an
 // actor what kube.Launcher does for a Job. Make one and share it.
@@ -70,9 +75,10 @@ type Runner struct {
 	// Zero means defaultStartWait and defaultDeleteRetry. Tests set them.
 	startWait, deleteRetry time.Duration
 
-	mu     sync.Mutex
-	starts map[string]*start // the starts on their way, by actor name
-	work   sync.WaitGroup    // their goroutines, so a test can wait for them
+	mu       sync.Mutex
+	launches map[string]int    // how many launches of a name are under way
+	starts   map[string]*start // the starts on their way, by actor name
+	work     sync.WaitGroup    // their goroutines, so a test can wait for them
 }
 
 func (r *Runner) now() time.Time {
@@ -245,6 +251,7 @@ func (r *Runner) start(ctx context.Context, l launch) error {
 	if l.resultToken == "" {
 		return errors.New("an actor needs a result token")
 	}
+	defer r.launching(l.name)()
 	if err := r.lock(ctx, l.name, l.objects); err != nil {
 		return err
 	}
@@ -356,6 +363,8 @@ func (r *Runner) startLocked(ctx context.Context, l launch) error {
 // no actor run. A step that fails does not stop the others, and the first error
 // is returned.
 func (r *Runner) Delete(ctx context.Context, name string) error {
+	// First: it must end too when the actor run can't be read.
+	r.stopStart(name)
 	run, found, err := r.Store.ActorRun(ctx, name)
 	if err != nil {
 		err = fmt.Errorf("read actor run %s: %w", name, err)
