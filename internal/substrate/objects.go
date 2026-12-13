@@ -126,6 +126,8 @@ func (r *Runner) deleteObjects(ctx context.Context, name string) error {
 // DeleteFiles deletes the files Secret of the run name, which Delete would
 // remove in the end. One that is gone is not an error.
 func (r *Runner) DeleteFiles(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, removeTimeout)
+	defer cancel()
 	err := r.Kube.CoreV1().Secrets(r.Namespace).Delete(ctx, kube.FilesName(name), metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete the files of actor %s: %w", name, err)

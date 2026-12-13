@@ -241,6 +241,8 @@ func (r *Runner) statuses(ctx context.Context, name string) (map[string]store.Ac
 // credential Secret is gone. A deadline that can't be read has passed: a run
 // must not go on for ever.
 func (r *Runner) deadline(ctx context.Context, name string) (at time.Time, found bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, watchTimeout)
+	defer cancel()
 	sec, err := r.Kube.CoreV1().Secrets(r.Namespace).Get(ctx, kube.SecretName(name), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return time.Time{}, false, nil
