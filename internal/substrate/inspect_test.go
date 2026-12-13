@@ -32,6 +32,12 @@ const (
 )
 
 func (e *launchEnv) GetActor(ctx context.Context, in *ateapi.GetActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
+	if at, ok := ctx.Deadline(); ok {
+		e.getLimit = time.Until(at)
+	}
+	if e.asked != nil {
+		e.asked()
+	}
 	if err := e.call(ctx, "GetActor"); err != nil {
 		return nil, err
 	}
@@ -153,6 +159,12 @@ func TestInspect(t *testing.T) {
 
 		"status bundle": {func(e env, n string) { in(stateRunning)(e, n); e.report(n, "bundle", 70, "GET bundle: 500") }, 0,
 			finished(atStatus, 0, kube.Failure{Step: kube.StepStarting, Reason: couldNotStart, Detail: "GET bundle: 500"})},
+		// The start did work: the checkout says so.
+		"bundle does not win over checkout": {func(e env, n string) {
+			in(stateRunning)(e, n)
+			e.report(n, "bundle", 70, "connection lost")
+			e.report(n, "checkout", 0, "ok")
+		}, 0, running(2)},
 		"status checkout failed": {func(e env, n string) { in(stateRunning)(e, n); e.report(n, "checkout", 128, "fatal: no such ref") }, 0,
 			finished(atStatus, 0, kube.Failure{Step: kube.StepClone, Reason: "the clone failed (checkout exited with code 128)", Detail: "fatal: no such ref"})},
 		"status exit 0": {func(e env, n string) {
@@ -176,21 +188,22 @@ func TestInspect(t *testing.T) {
 		"exit wins over bundle": {func(e env, n string) { e.report(n, "bundle", 70, "lost"); e.report(n, "exit", 0, "") }, 0,
 			finished(atStatus, 0, kube.Failure{})},
 
-		"crashed in the clone": {crash("worker pod went away\n while hosting the actor"), 0,
-			finished(atCrash, 0, kube.Failure{Step: kube.StepClone, Reason: "the actor crashed: worker pod went away while hosting the actor"})},
+		"crashed in the clone": {crash("worker pod went away while hosting the actor"), 0,
+			finished(atCrash, 0, kube.Failure{Step: kube.StepClone, Reason: "the actor crashed", Detail: "worker pod went away while hosting the actor"})},
 		"crashed in the review": {crash("gVisor sandbox exited", "checkout"), 0,
-			finished(atCrash, 2, kube.Failure{Step: kube.StepReview, Reason: "the actor crashed: gVisor sandbox exited"})},
+			finished(atCrash, 2, kube.Failure{Step: kube.StepReview, Reason: "the actor crashed", Detail: "gVisor sandbox exited"})},
 		"crashed with no message": {crash("", "checkout"), 0,
 			finished(atCrash, 2, kube.Failure{Step: kube.StepReview, Reason: "the actor crashed"})},
 		"crashed at the start": {crash("resume failed: atelet Run: pull of registry.example.com failed"), 0,
-			finished(atCrash, 0, kube.Failure{Step: kube.StepStarting, Reason: "the review couldn't start: the actor crashed",
+			finished(atCrash, 0, kube.Failure{Step: kube.StepStarting, Reason: "the actor crashed",
 				Detail: "resume failed: atelet Run: pull of registry.example.com failed"})},
 		"out of memory": {crash("killed for exceeding its memory limit", "checkout"), 0,
-			finished(atCrash, 2, kube.Failure{Step: kube.StepReview, Reason: "the review job ran out of memory (OOMKilled)"})},
+			finished(atCrash, 2, kube.Failure{Step: kube.StepReview, Reason: "the review job ran out of memory (OOMKilled)", Detail: "killed for exceeding its memory limit"})},
 		"out of memory in the clone": {crash("killed for exceeding its memory limit"), 0,
-			finished(atCrash, 0, kube.Failure{Step: kube.StepClone, Reason: "the clone ran out of memory (OOMKilled)"})},
+			finished(atCrash, 0, kube.Failure{Step: kube.StepClone, Reason: "the clone ran out of memory (OOMKilled)", Detail: "killed for exceeding its memory limit"})},
 		"out of memory at the start": {crash("resume failed: atelet Run: killed for exceeding its memory limit: exit 1"), 0,
-			finished(atCrash, 0, kube.Failure{Step: kube.StepStarting, Reason: "the review couldn't start: it ran out of memory (OOMKilled)"})},
+			finished(atCrash, 0, kube.Failure{Step: kube.StepStarting, Reason: "the review couldn't start: it ran out of memory (OOMKilled)",
+				Detail: "resume failed: atelet Run: killed for exceeding its memory limit: exit 1"})},
 
 		"running":                {in(stateRunning), 0, running(1)},
 		"running, checkout done": {func(e env, n string) { in(stateRunning)(e, n); e.report(n, "checkout", 0, "ok") }, 0, running(2)},
@@ -369,6 +382,109 @@ func TestInspectDuringLaunch(t *testing.T) {
 	}
 }
 
+// A scan has no checkout that says how far it came. RESUMING can be an actor
+// whose process runs already, and a scan must not run twice.
+func TestInspectNeverRestartsScan(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		actor  func(string) *ateapi.Actor
+		starts int
+		want   kube.Observation
+	}{
+		"half started": {func(n string) *ateapi.Actor { return actorIn(n, stateResuming, 2) }, 0,
+			kube.Observation{Exists: true, Stuck: kube.Failure{Step: kube.StepStarting,
+				Reason: "the review couldn't start: pergent.sh stopped while it launched the actor"}}},
+		"never started": {func(n string) *ateapi.Actor { return actorIn(n, stateSuspended, 1) }, 1, kube.Observation{Exists: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), scanParams()
+			if err := e.LaunchSecurity(t.Context(), p, "llm-key-value", "result-token-value"); err != nil {
+				t.Fatal(err)
+			}
+			e.log, e.actors = nil, []*ateapi.Actor{c.actor(p.Name)}
+			got, err := e.Inspect(t.Context(), p.Name, runTime)
+			e.work.Wait()
+			if err != nil || got != c.want || e.calls("ResumeActor") != c.starts {
+				t.Errorf("got %+v, %v after %d starts; want %+v after %d", got, err, e.calls("ResumeActor"), c.want, c.starts)
+			}
+		})
+	}
+}
+
+// The start of a scan ends while Inspect asks for the actor, so the answer is
+// of before that. It is not a start that was lost.
+func TestInspectStartEndsMeanwhile(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), scanParams()
+	answer := e.slowStart()
+	if err := e.LaunchSecurity(t.Context(), p, "llm-key-value", "result-token-value"); err != nil {
+		t.Fatal(err)
+	}
+	e.actors = []*ateapi.Actor{actorIn(p.Name, stateResuming, 2)}
+	e.asked = func() { answer(nil); e.work.Wait() }
+	if got, err := e.Inspect(t.Context(), p.Name, runTime); err != nil || got != (kube.Observation{Exists: true}) {
+		t.Errorf("got %+v, %v; want running", got, err)
+	}
+}
+
+// Every run is watched in one loop. A Substrate that does not answer must not
+// hold it once for each actor.
+func TestInspectSilentSubstrate(t *testing.T) {
+	t.Parallel()
+	e, n := launched(t)
+	clock := runTime
+	e.Now = func() time.Time { return clock }
+	e.actors = []*ateapi.Actor{actorIn(n, stateRunning, 3)}
+	e.fail["GetActor"] = status.Error(codes.DeadlineExceeded, "no answer")
+	inspect := func(want codes.Code, calls int) {
+		t.Helper()
+		_, err := e.Inspect(t.Context(), n, clock)
+		if status.Code(err) != want || e.calls("GetActor") != calls {
+			t.Errorf("err = %v after %d calls, want %v after %d", err, e.calls("GetActor"), want, calls)
+		}
+	}
+	inspect(codes.DeadlineExceeded, 1)
+	if e.getLimit <= 0 || e.getLimit > 5*time.Second {
+		t.Errorf("the call had %s", e.getLimit)
+	}
+	clock = clock.Add(15*time.Second - 1)
+	inspect(codes.DeadlineExceeded, 1)
+	// Another address is asked, and so is this one for a launch or a delete.
+	other := e.rows[n]
+	other.Name, other.Address = "pergent-other", "other.svc:443"
+	if _, err := e.Runner.actor(t.Context(), other); status.Code(err) != codes.DeadlineExceeded || e.calls("GetActor") != 2 {
+		t.Errorf("err = %v after %d calls", err, e.calls("GetActor"))
+	}
+	if err := e.Delete(t.Context(), n); err != nil || len(e.deleted) != 1 {
+		t.Errorf("Delete: %v, %d calls", err, len(e.deleted))
+	}
+	silent := clock
+	clock = runTime
+	if err := e.Launch(t.Context(), apiReviewParams(), runSecrets); err != nil || e.calls("CreateActor") != 1 {
+		t.Errorf("Launch: %v", err)
+	}
+	clock = silent.Add(1)
+	e.actors = []*ateapi.Actor{actorIn(n, stateRunning, 3)}
+	delete(e.fail, "GetActor")
+	inspect(codes.OK, 3)
+}
+
+// Any other error is quick and says nothing about the next actor.
+func TestInspectErrorIsNotSilence(t *testing.T) {
+	t.Parallel()
+	e, n := launched(t)
+	e.fail["GetActor"] = status.Error(codes.Unavailable, "connection refused")
+	for range 2 {
+		if _, err := e.Inspect(t.Context(), n, runTime); status.Code(err) != codes.Unavailable {
+			t.Errorf("err = %v", err)
+		}
+	}
+	if got := e.calls("GetActor"); got != 2 {
+		t.Errorf("%d calls, want 2", got)
+	}
+}
+
 func TestLogs(t *testing.T) {
 	t.Parallel()
 	e, n := launched(t)
@@ -383,6 +499,9 @@ func TestLogs(t *testing.T) {
 		t.Errorf("Logs = %q, %v; want why it did not start", got, err)
 	}
 	e.report(n, "checkout", 0, "cloned")
+	if got, err := e.Logs(t.Context(), n, 100); err == nil {
+		t.Errorf("Logs = %q for an actor that did start, want an error", got)
+	}
 	e.report(n, "exit", 1, "reviewed")
 	if got, err := e.Logs(t.Context(), n, 100); err != nil || got != "reviewed" {
 		t.Errorf("Logs = %q, %v", got, err)

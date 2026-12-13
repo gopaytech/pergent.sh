@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
@@ -36,6 +37,9 @@ func (e *launchEnv) ListActors(ctx context.Context, in *ateapi.ListActorsRequest
 }
 
 func (e *launchEnv) ActorOwner(_ context.Context, name string) (store.ActorOwner, error) {
+	if e.owner != nil {
+		e.owner()
+	}
 	return e.owners[name], e.step("ActorOwner " + name)
 }
 
@@ -88,19 +92,35 @@ func TestSweepDeletesOrphans(t *testing.T) {
 	e.owners = map[string]store.ActorOwner{
 		finished: {Recorded: true, ScanID: "1"}, live: {Recorded: true, Running: true, RunID: "2"},
 	}
-	e.opened = map[string]time.Time{young: now.Add(-14 * time.Minute)}
+	e.opened = map[string]time.Time{young: now.Add(-13 * time.Minute)}
 	if err := e.Delete(t.Context(), closed); err != nil {
 		t.Fatal(err)
 	}
-	e.deleted, e.log = nil, nil
+	e.deleted, e.uids, e.log = nil, nil, nil
 	for _, name := range append(slices.Clone(n), "pergent-x", "other-x", "pergent") {
 		e.actors = append(e.actors, actorIn(name, stateRunning, 3))
 	}
 	fresh := actorIn("pergent-fresh", stateSuspended, 1)
-	fresh.Metadata.CreateTime.Seconds = now.Unix() - 60
+	fresh.Metadata.CreateTime.Seconds = now.Unix()
 	e.actors = append(e.actors, fresh)
 
+	for i, a := range e.actors {
+		a.Metadata.Uid = "uid-" + a.Metadata.Name
+		e.actors[i] = a
+	}
+
 	if err := e.Sweep(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	// Only the listed actors are deleted by UID, so never a newer one.
+	if got, want := e.uids, []string{"uid-" + closed, "uid-pergent-x"}; !slices.Equal(got, want) {
+		t.Errorf("deleted the UIDs %q, want %q", got, want)
+	}
+	// The run ended and no exit is stored: the next sweep takes it.
+	if err := e.Sweep(t.Context(), now.Add(time.Minute-1)); err != nil || slices.Contains(e.deletedNames(), finished) {
+		t.Errorf("deleted %v too early, %v", e.deletedNames(), err)
+	}
+	if err := e.Sweep(t.Context(), now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := e.deletedNames(), []string{finished, closed, "pergent-x"}; !slices.Equal(got, want) {
@@ -223,6 +243,70 @@ func TestSweepRowWithNoRun(t *testing.T) {
 		if got := e.rows["pergent-x"].Closed; got != c.closed {
 			t.Errorf("after %s: closed = %v, want %v", c.after, got, c.closed)
 		}
+	}
+}
+
+// Rows whose delete gets no answer use up the time of their step. They must not
+// keep the sweep from the others for ever.
+func TestSweepHangingRows(t *testing.T) {
+	t.Parallel()
+	e := newLaunchEnv(t)
+	n := launchAll(t, e, 4)
+	e.hang = n[:3] // one is enough to use up the time
+	e.actors = []*ateapi.Actor{actorIn("pergent-x", stateRunning, 3)}
+	e.sweepTime = 300 * time.Millisecond
+	for i := range 4 {
+		_ = e.Sweep(t.Context(), runTime.Add(time.Hour+time.Duration(i)*time.Minute))
+		if i == 0 && !slices.Contains(e.deletedNames(), "pergent-x") {
+			t.Errorf("the first sweep did not reach the stray actor: %v", e.deletedNames())
+		}
+	}
+	if !e.rows[n[3]].Closed {
+		t.Errorf("the last row was never reached: %v", e.deletedNames())
+	}
+	for _, name := range n[:3] {
+		if !slices.Contains(e.deletedNames(), name) {
+			t.Errorf("%s was never tried: %v", name, e.deletedNames())
+		}
+	}
+}
+
+// ABORTED for an actor asked for by its UID can mean that a newer one has the
+// name, and that does not pass. The next sweep lists the actors again.
+func TestSweepNewerActor(t *testing.T) {
+	t.Parallel()
+	e := newLaunchEnv(t)
+	a := actorIn("pergent-x", stateRunning, 3)
+	a.Metadata.Uid = "uid-old"
+	e.actors = []*ateapi.Actor{a}
+	e.fail["DeleteActor"] = status.Error(codes.Aborted, "the uid does not match")
+	if err := e.Sweep(t.Context(), runTime.Add(time.Hour)); err == nil {
+		t.Error("the sweep did not report it")
+	}
+	if got := e.calls("DeleteActor"); got != 1 {
+		t.Errorf("%d DeleteActor calls, want 1", got)
+	}
+}
+
+// What the sweep decided on must still be true when it deletes: no launch of
+// the name can begin in between.
+func TestSweepHoldsTheName(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	e.rows[p.Name] = store.ActorRun{Name: p.Name, Atespace: "pergent", TokenHash: []byte("old")}
+	asked := false
+	e.owner = func() {
+		asked = true
+		_ = e.CloseActor(context.Background(), p.Name, runTime)
+		if err := e.Launch(context.Background(), p, runSecrets); !errors.Is(err, kube.ErrAlreadyExists) {
+			t.Errorf("err = %v", err)
+		}
+	}
+	if err := e.Sweep(t.Context(), runTime.Add(time.Hour)); err != nil || !asked {
+		t.Errorf("err = %v, asked = %v", err, asked)
+	}
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Errorf("launch after the sweep: %v", err)
 	}
 }
 

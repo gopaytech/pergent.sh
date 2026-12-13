@@ -71,14 +71,19 @@ type launchEnv struct {
 	// in the order it lists them, pageSize of them a page (0 is all).
 	actors   []*ateapi.Actor
 	pageSize int
-	noPolicy bool // the actors have no egress policy
+	noPolicy bool          // the actors have no egress policy
+	asked    func()        // called by GetActor, when set
+	getLimit time.Duration // the time that the last GetActor had
 	owners   map[string]store.ActorOwner
+	owner    func()               // called by ActorOwner, when set
 	opened   map[string]time.Time // when an actor run was opened, if not at runTime
 
 	template *ateapi.ActorTemplate
 	actor    *ateapi.Actor
 	policy   *ateapi.CreateActorEgressPolicyRequest
 	deleted  []*ateapi.ObjectRef
+	uids     []string // the UID each DeleteActor asked for
+	hang     []string // DeleteActor of these names gets no answer
 }
 
 // actorStatus is one PutActorStatus call.
@@ -202,6 +207,11 @@ func (e *launchEnv) ResumeActor(ctx context.Context, _ *ateapi.ResumeActorReques
 
 func (e *launchEnv) DeleteActor(ctx context.Context, in *ateapi.DeleteActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
 	e.deleted = append(e.deleted, in.Actor)
+	e.uids = append(e.uids, in.Options.GetUid())
+	if slices.Contains(e.hang, in.Actor.Name) {
+		<-ctx.Done()
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
 	e.ctxErr = ctx.Err()
 	err := e.call(ctx, "DeleteActor")
 	if e.remove != nil {
@@ -538,11 +548,27 @@ func TestLaunchBundle(t *testing.T) {
 func TestLaunchCleansUp(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("boom")
-	for _, step := range []string{"create secrets", "create configmaps", "create secrets pergent-review-7f3a9c120b4d-files",
-		"connect", "CreateActorTemplate", "CreateActor", "CreateActorEgressPolicy", "ResumeActor"} {
-		t.Run(step, func(t *testing.T) {
+	denied := status.Error(codes.PermissionDenied, "no role on this atespace")
+	for _, c := range []struct {
+		name, step string
+		err        error
+		deletes    int // only an actor that may exist is deleted
+	}{
+		{"secret", "create secrets", boom, 0},
+		{"inputs", "create configmaps", boom, 0},
+		{"files", "create secrets pergent-review-7f3a9c120b4d-files", boom, 0},
+		{"connect", "connect", boom, 0},
+		{"template", "CreateActorTemplate", boom, 0},
+		{"template refused", "CreateActorTemplate", denied, 0},
+		{"actor refused", "CreateActor", denied, 0},
+		{"actor", "CreateActor", boom, 1},
+		{"actor, no clear answer", "CreateActor", status.Error(codes.Unavailable, "connection lost"), 1},
+		{"policy", "CreateActorEgressPolicy", boom, 1},
+		{"start", "ResumeActor", boom, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			e, p := newLaunchEnv(t), apiReviewParams()
+			e, p, step, boom := newLaunchEnv(t), apiReviewParams(), c.step, c.err
 			e.fail[step] = boom
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -556,16 +582,69 @@ func TestLaunchCleansUp(t *testing.T) {
 			if got := e.objects(t); len(got) != 0 {
 				t.Errorf("left behind: %v", got)
 			}
-			if step == "connect" {
-				return // DeleteActor can't be called either
+			if len(e.deleted) != c.deletes || e.ctxErr != nil {
+				t.Errorf("DeleteActor calls: %d, want %d, context: %v", len(e.deleted), c.deletes, e.ctxErr)
 			}
-			if len(e.deleted) != 1 || e.ctxErr != nil {
-				t.Errorf("DeleteActor calls: %d, context: %v", len(e.deleted), e.ctxErr)
-			}
-			if !slices.Contains(e.log, "CloseActor "+p.Name) {
+			if !e.rows[p.Name].Closed {
 				t.Errorf("the actor run was not closed: %v", e.log)
 			}
 		})
+	}
+}
+
+// An admin corrects the address: the runs that failed with the old one must not
+// be stuck on it.
+func TestLaunchAfterWrongAddress(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	e.settings.Address = "wrong.svc:443"
+	e.Clients = func(_ context.Context, address string) (API, error) {
+		if address == "wrong.svc:443" {
+			return nil, errors.New("no such host")
+		}
+		return e, nil
+	}
+	if err := e.Launch(t.Context(), p, runSecrets); err == nil || errors.Is(err, kube.ErrAlreadyExists) {
+		t.Fatalf("err = %v", err)
+	}
+	e.settings.Address = ""
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Errorf("launch with the right address: %v", err)
+	}
+}
+
+// hookStore calls opened after each OpenActor that took the name.
+type hookStore struct {
+	ActorStore
+	opened func()
+}
+
+func (s hookStore) OpenActor(ctx context.Context, a store.ActorRun, now time.Time) error {
+	err := s.ActorStore.OpenActor(ctx, a, now)
+	if err == nil {
+		s.opened()
+	}
+	return err
+}
+
+// The launch goes on and makes its objects after the delete looked for them.
+// The open actor run is how the sweep finds them.
+func TestDeleteDuringLaunch(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	e.Store = hookStore{e, func() {
+		if err := e.Delete(t.Context(), p.Name); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.objects(t)) == 0 || e.rows[p.Name].Closed {
+		t.Errorf("objects %v, closed = %v", e.objects(t), e.rows[p.Name].Closed)
+	}
+	if err := e.Delete(t.Context(), p.Name); err != nil || len(e.objects(t)) != 0 || !e.rows[p.Name].Closed {
+		t.Errorf("then err = %v, objects %v, closed = %v", err, e.objects(t), e.rows[p.Name].Closed)
 	}
 }
 

@@ -3,7 +3,9 @@ package store
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -196,6 +198,50 @@ func TestActorReopen(t *testing.T) {
 	}
 	if err := s.PutActorStatus(ctx, "job-1", hash("new"), ActorStatus{Step: "bundle", LogTail: "new", UpdatedAt: later}); err != nil {
 		t.Errorf("PutActorStatus after a reopen = %v", err)
+	}
+}
+
+// Many launches of one name at the same time: one gets it.
+func TestActorOpenRace(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	closed := testActor("job-closed")
+	openActor(t, s, closed, t0)
+	if err := s.CloseActor(ctx, closed.Name, t0); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"job-new", closed.Name} {
+		const callers = 8
+		errs := make([]error, callers)
+		var wg sync.WaitGroup
+		for i := range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				a := testActor(name)
+				a.TokenHash = hash(fmt.Sprint("caller-", i))
+				errs[i] = s.OpenActor(ctx, a, t0.Add(time.Minute))
+			}()
+		}
+		wg.Wait()
+		winner := -1
+		for i, err := range errs {
+			switch {
+			case err == nil && winner < 0:
+				winner = i
+			case err == nil:
+				t.Errorf("%s: callers %d and %d both got the name", name, winner, i)
+			case !errors.Is(err, ErrActorOpen):
+				t.Errorf("%s: caller %d: %v, want ErrActorOpen", name, i, err)
+			}
+		}
+		if winner < 0 {
+			t.Errorf("%s: nobody got the name", name)
+			continue
+		}
+		if got, _, err := s.ActorRun(ctx, name); err != nil || got.Closed || !bytes.Equal(got.TokenHash, hash(fmt.Sprint("caller-", winner))) {
+			t.Errorf("%s: ActorRun = %+v, %v; want the row of caller %d", name, got, err, winner)
+		}
 	}
 }
 

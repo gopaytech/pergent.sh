@@ -26,6 +26,12 @@ const (
 	// The engine waits for it in the loop that also watches every run. Only
 	// ResumeActor takes longer (startActor).
 	callTimeout = 10 * time.Second
+	// watchTimeout bounds a call that only looks at an actor. The engine makes
+	// one for each run, one after the other.
+	watchTimeout = 5 * time.Second
+	// silentFor is how long an address that did not answer such a call in time
+	// is not asked again.
+	silentFor = 15 * time.Second
 	// deleteTimeout bounds the delete of an actor, every try of it.
 	deleteTimeout = 5 * time.Second
 	// defaultDeleteRetry is the wait before another try, when Substrate is
@@ -72,14 +78,21 @@ type Runner struct {
 	// Log gets what no caller is left to hear. Nil means slog.Default.
 	Log *slog.Logger
 
-	// Zero means defaultStartWait and defaultDeleteRetry. Tests set them.
-	startWait, deleteRetry time.Duration
+	// Zero means defaultStartWait, defaultDeleteRetry and sweepBudget. Tests set
+	// them.
+	startWait, deleteRetry, sweepTime time.Duration
 
 	mu       sync.Mutex
-	launches map[string]int    // how many launches of a name are under way
-	deletes  map[string]int    // how many deletes of a name are under way
-	starts   map[string]*start // the starts on their way, by actor name
-	work     sync.WaitGroup    // their goroutines, so a test can wait for them
+	launches map[string]int     // how many launches of a name are under way
+	deletes  map[string]int     // how many deletes of a name are under way
+	starts   map[string]*start  // the starts on their way, by actor name
+	work     sync.WaitGroup     // their goroutines, so a test can wait for them
+	silent   map[string]silence // the addresses that did not answer, see watch
+
+	sweepMu sync.Mutex // held during a sweep; guards what follows
+	// What the sweep remembers about names, for its next one: when a delete
+	// failed, and when a run was first seen to be over.
+	failedRuns, failedActors, over map[string]time.Time
 }
 
 func (r *Runner) now() time.Time {
@@ -122,6 +135,36 @@ func (r *Runner) call(ctx context.Context, address string, limit time.Duration, 
 		return err
 	}
 	return f(ctx, api)
+}
+
+// silence is an address that did not answer in time.
+type silence struct {
+	until time.Time
+	err   error
+}
+
+// watch is call for what only looks at an actor. An address that did not answer
+// in time gives that error again, without a call, until silentFor passed: else
+// each run in turn would hold the engine's loop. A launch and a delete use
+// call, so they always try.
+func (r *Runner) watch(ctx context.Context, address string, f func(context.Context, API) error) error {
+	r.mu.Lock()
+	s, ok := r.silent[address]
+	r.mu.Unlock()
+	if ok && r.now().Before(s.until) {
+		return fmt.Errorf("not asked again yet: %w", s.err)
+	}
+	err := r.call(ctx, address, watchTimeout, f)
+	timedOut := status.Code(err) == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded)
+	if timedOut && ctx.Err() == nil { // not the caller's own time
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.silent == nil {
+			r.silent = map[string]silence{}
+		}
+		r.silent[address] = silence{until: r.now().Add(silentFor), err: err}
+	}
+	return err
 }
 
 // swapBase moves raw, a URL of pergent.sh that starts with from, to the base
@@ -270,11 +313,18 @@ func (r *Runner) start(ctx context.Context, l launch) error {
 		// is this one.
 		return fmt.Errorf("record actor %s: %w", l.name, err)
 	}
-	if err := r.startOpen(ctx, l, run); err != nil {
-		// Not the caller's context: it may be what failed.
-		return withCleanup(err, r.remove(context.WithoutCancel(ctx), run.Name, run.Address, run.Atespace))
+	actor, err := r.startOpen(ctx, l, run)
+	if err == nil {
+		return nil
 	}
-	return nil
+	// Not the caller's context: it may be what failed.
+	ctx = context.WithoutCancel(ctx)
+	if !actor {
+		// Substrate is not asked: what failed, such as a wrong address, would
+		// fail again and keep the name taken.
+		return withCleanup(err, r.removeRest(ctx, run.Name, true))
+	}
+	return withCleanup(err, r.remove(ctx, run.Name, run.Address, run.Atespace, true))
 }
 
 // withCleanup is err, with the text of a cleanup that failed too.
@@ -286,15 +336,15 @@ func withCleanup(err, cleanup error) error {
 }
 
 // startOpen creates the objects and the actor of run, which is open, and starts
-// the actor.
-func (r *Runner) startOpen(ctx context.Context, l launch, run store.ActorRun) error {
+// the actor. actor says whether there may be an actor of that name.
+func (r *Runner) startOpen(ctx context.Context, l launch, run store.ActorRun) (actor bool, err error) {
 	if err := r.createObjects(ctx, l.name, l.objects); err != nil {
-		return err
+		return false, err
 	}
 	address, atespace := run.Address, run.Atespace
 	tpl := Template(l.kind, l.image, l.resources, l.settings.CallbackURL)
 	tpl.Metadata.Atespace = atespace
-	err := r.call(ctx, address, callTimeout, func(ctx context.Context, api API) error {
+	err = r.call(ctx, address, callTimeout, func(ctx context.Context, api API) error {
 		_, err := api.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: tpl})
 		return err
 	})
@@ -302,29 +352,32 @@ func (r *Runner) startOpen(ctx context.Context, l launch, run store.ActorRun) er
 	case codes.OK, codes.AlreadyExists:
 		// The name is a hash of the content, so one that exists is the same.
 	case codes.FailedPrecondition:
-		return fmt.Errorf("create the actor template: Substrate is not ready for it. Check that the atespace %q exists and that the Substrate API server has --snapshot-location set: %w", atespace, err)
+		return false, fmt.Errorf("create the actor template: Substrate is not ready for it. Check that the atespace %q exists and that the Substrate API server has --snapshot-location set: %w", atespace, err)
 	default:
-		return fmt.Errorf("create the actor template: %w", err)
+		return false, fmt.Errorf("create the actor template: %w", err)
 	}
 
 	ref := &ateapi.ObjectRef{Atespace: atespace, Name: l.name}
-	actor := &ateapi.Actor{
+	spec := &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: atespace, Name: l.name},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: tpl.Metadata.Name},
 	}
 	if len(l.settings.WorkerLabels) > 0 {
-		actor.WorkerSelector = &ateapi.Selector{MatchLabels: l.settings.WorkerLabels}
+		spec.WorkerSelector = &ateapi.Selector{MatchLabels: l.settings.WorkerLabels}
 	}
 	err = r.call(ctx, address, callTimeout, func(ctx context.Context, api API) error {
-		_, err := api.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: actor})
+		actor = true // from here on
+		_, err := api.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: spec})
 		return err
 	})
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.AlreadyExists:
-		return fmt.Errorf("create actor %s: %w: %w", l.name, kube.ErrAlreadyExists, err)
+		return true, fmt.Errorf("create actor %s: %w: %w", l.name, kube.ErrAlreadyExists, err)
+	case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition:
+		return false, fmt.Errorf("create actor %s: %w", l.name, err) // refused: nothing was created
 	default:
-		return fmt.Errorf("create actor %s: %w", l.name, err)
+		return actor, fmt.Errorf("create actor %s: %w", l.name, err)
 	}
 
 	// Before the actor starts: with no policy it can reach nothing.
@@ -339,19 +392,27 @@ func (r *Runner) startOpen(ctx context.Context, l launch, run store.ActorRun) er
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("create the egress policy of actor %s: %w", l.name, err)
+		return true, fmt.Errorf("create the egress policy of actor %s: %w", l.name, err)
 	}
 
-	return r.startActor(ctx, run)
+	return true, r.startActor(ctx, run)
 }
 
 // Delete removes the actor name and every object of its run, and closes its
 // actor run. What is gone already is not an error. It uses the address and the
 // atespace the actor was launched with, or those of the settings when there is
 // no actor run. A step that fails does not stop the others, and the first error
-// is returned.
+// is returned. While a launch of that name is under way the actor run stays
+// open: the launch may still create things, and the sweep finds them by it.
 func (r *Runner) Delete(ctx context.Context, name string) error {
-	defer r.deleting(name)()
+	launching, done := r.deleting(name)
+	defer done()
+	return r.delete(ctx, name, !launching)
+}
+
+// delete is Delete for a caller that marked the delete. closeRun says whether
+// the actor run is closed at the end.
+func (r *Runner) delete(ctx context.Context, name string, closeRun bool) error {
 	// First: it must end too when the actor run can't be read.
 	r.stopStart(name)
 	run, found, err := r.Store.ActorRun(ctx, name)
@@ -368,18 +429,24 @@ func (r *Runner) Delete(ctx context.Context, name string) error {
 		_ = r.removeObjects(ctx, name)
 		return err
 	}
-	return r.remove(ctx, name, run.Address, run.Atespace)
+	return r.remove(ctx, name, run.Address, run.Atespace, closeRun)
 }
 
 // remove deletes the actor and the objects of the run name, then closes its
-// actor run. The actor run stays open when a delete failed: no object is left
-// without an open one, and the sweep looks only at open ones to try again.
-func (r *Runner) remove(ctx context.Context, name, address, atespace string) error {
-	err := r.deleteActor(ctx, name, address, atespace)
-	if oerr := r.removeObjects(ctx, name); err == nil {
-		err = oerr
+// actor run if closeRun is set. The actor run stays open when a delete failed:
+// no object is left without an open one, and the sweep looks only at open ones
+// to try again.
+func (r *Runner) remove(ctx context.Context, name, address, atespace string, closeRun bool) error {
+	err := r.deleteActor(ctx, name, address, atespace, "")
+	if rerr := r.removeRest(ctx, name, closeRun && err == nil); err == nil {
+		err = rerr
 	}
-	if err != nil {
+	return err
+}
+
+// removeRest is remove without the actor.
+func (r *Runner) removeRest(ctx context.Context, name string, closeRun bool) error {
+	if err := r.removeObjects(ctx, name); err != nil || !closeRun {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
@@ -401,8 +468,10 @@ func (r *Runner) removeObjects(ctx context.Context, name string) error {
 // deleteActor deletes the actor, and its egress policy with it. With no
 // atespace there is no actor: a launch needs one before it creates anything.
 // Substrate answers ABORTED while it still works on the actor, such as a start
-// that was stopped a moment ago, so that is tried again for a short time.
-func (r *Runner) deleteActor(ctx context.Context, name, address, atespace string) error {
+// that was stopped a moment ago, so that is tried again for a short time. With a
+// uid only the actor that has it is deleted, not a later one of the same name.
+// That is ABORTED too, so there is one try then: the next sweep lists again.
+func (r *Runner) deleteActor(ctx context.Context, name, address, atespace, uid string) error {
 	if atespace == "" {
 		return nil
 	}
@@ -411,10 +480,14 @@ func (r *Runner) deleteActor(ctx context.Context, name, address, atespace string
 	if wait <= 0 {
 		wait = defaultDeleteRetry
 	}
+	req := &ateapi.DeleteActorRequest{Actor: &ateapi.ObjectRef{Atespace: atespace, Name: name}}
+	if uid != "" {
+		req.Options = &ateapi.DeleteOptions{Uid: uid}
+	}
 	err := r.call(ctx, address, deleteTimeout, func(ctx context.Context, api API) error {
 		for {
-			_, err := api.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: &ateapi.ObjectRef{Atespace: atespace, Name: name}})
-			if status.Code(err) != codes.Aborted {
+			_, err := api.DeleteActor(ctx, req)
+			if status.Code(err) != codes.Aborted || uid != "" {
 				return err
 			}
 			select {

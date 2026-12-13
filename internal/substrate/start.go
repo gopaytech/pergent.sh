@@ -245,11 +245,23 @@ func (r *Runner) launching(name string) (done func(), ok bool) {
 	return r.count(&r.launches, name), true
 }
 
-// deleting marks a Delete of name as under way until done is called.
-func (r *Runner) deleting(name string) (done func()) {
+// deleting marks a Delete of name as under way until done is called. launching
+// says that a launch of that name is under way too. No new one can begin.
+func (r *Runner) deleting(name string) (launching bool, done func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.count(&r.deletes, name)
+	return r.launches[name] > 0, r.count(&r.deletes, name)
+}
+
+// claim marks a Delete of name as under way, unless the name is busy. ok is
+// false then.
+func (r *Runner) claim(name string) (done func(), ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.busyLocked(name) {
+		return nil, false
+	}
+	return r.count(&r.deletes, name), true
 }
 
 // count adds one to name in m until the returned function is called. The caller

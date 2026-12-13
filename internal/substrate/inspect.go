@@ -31,14 +31,12 @@ const (
 	// detailBytes is how much of the end of a log goes in a failure's detail.
 	// The log itself is kept too.
 	detailBytes = 4096
-	// crashReasonBytes bounds Substrate's crash message in a reason.
-	crashReasonBytes = 300
 
 	// crashOOM is in Substrate's crash message when the actor was killed for
 	// its memory limit. It is the only sign of that.
 	crashOOM = "killed for exceeding its memory limit"
 	// crashResume starts Substrate's crash message when the actor crashed
-	// before it ran. The rest is an error of the node.
+	// before it ran.
 	crashResume = "resume failed: "
 
 	reasonNotStarted = "the review couldn't start on Substrate"
@@ -63,6 +61,9 @@ func (r *Runner) inspect(ctx context.Context, name string, now time.Time) (obs k
 	if !found {
 		return none, false, nil
 	}
+	// Before the questions: a start that ends while they are answered is not one
+	// that was lost.
+	busy := r.busy(name)
 	statuses, err := r.statuses(ctx, name)
 	if err != nil {
 		return none, false, err
@@ -136,27 +137,33 @@ func (r *Runner) inspect(ctx context.Context, name string, now time.Time) (obs k
 	if now.After(deadline) {
 		return end(deadline, kube.DeadlineFailure(obs.Checkout)), false, nil
 	}
-	switch state {
-	case ateapi.ActorState_ACTOR_STATE_SUSPENDED, ateapi.ActorState_ACTOR_STATE_RESUMING:
-		if len(statuses) == 0 && !r.busy(name) {
-			launched, err := r.hasPolicy(ctx, run)
-			if err != nil {
-				return none, false, err
-			}
-			if !launched {
-				obs.Stuck = kube.Failure{Step: kube.StepStarting,
-					Reason: "the review couldn't start: pergent.sh stopped while it launched the actor"}
-				return obs, false, nil
-			}
-			r.startAgain(ctx, run)
+	waiting := state == ateapi.ActorState_ACTOR_STATE_SUSPENDED || state == ateapi.ActorState_ACTOR_STATE_RESUMING
+	if !waiting || busy || len(statuses) > 0 {
+		return obs, false, nil
+	}
+	// The start was lost. Substrate writes RUNNING only after the process runs,
+	// so an actor in RESUMING may have begun. A review can begin again: until
+	// its checkout is reported it ran no model. A scan has no such step, and
+	// would run twice.
+	again := run.Kind == string(KindReview) || state == ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	if again {
+		if again, err = r.hasPolicy(ctx, run); err != nil {
+			return none, false, err
 		}
 	}
+	if !again {
+		obs.Stuck = kube.Failure{Step: kube.StepStarting,
+			Reason: "the review couldn't start: pergent.sh stopped while it launched the actor"}
+		return obs, false, nil
+	}
+	r.startAgain(ctx, run)
 	return obs, false, nil
 }
 
 // reported is the observation that the actor's own statuses make, and whether
-// they say that the run is over. An exit wins: an actor that reported it did
-// run, also when the answer of its start was lost.
+// they say that the run is over. A bundle counts only with nothing after it: an
+// actor that reported more did start, also when the answer of its start was lost
+// and stored as a failure.
 func reported(statuses map[string]store.ActorStatus) (kube.Observation, bool) {
 	obs := kube.Observation{Exists: true, Finished: true}
 	checkout, cloned := statuses[stepCheckout]
@@ -171,7 +178,7 @@ func reported(statuses map[string]store.ActorStatus) (kube.Observation, bool) {
 		obs.FinishedAt, obs.Failure = checkout.UpdatedAt, kube.CheckoutFailure(checkout.ExitCode, detail(checkout.LogTail))
 		return obs, true
 	}
-	if st, ok := statuses[stepBundle]; ok {
+	if st, ok := statuses[stepBundle]; ok && !cloned {
 		obs.FinishedAt = st.UpdatedAt
 		obs.Failure = kube.Failure{Step: kube.StepStarting, Reason: reasonNotStarted, Detail: detail(st.LogTail)}
 		return obs, true
@@ -181,29 +188,25 @@ func reported(statuses map[string]store.ActorStatus) (kube.Observation, bool) {
 
 // crashFailure is the failure of an actor that crashed with message, and
 // whether that was for its memory. cloning says that its checkout was not done.
+// The message goes in the detail: it can name things of the cluster.
 func crashFailure(message string, cloning bool) (f kube.Failure, oom bool) {
-	step := kube.StepReview
+	f = kube.Failure{Step: kube.StepReview, Reason: "the actor crashed"}
 	if cloning {
-		step = kube.StepClone
+		f.Step = kube.StepClone
+	}
+	started := !strings.HasPrefix(message, crashResume)
+	if !started {
+		f.Step = kube.StepStarting
 	}
 	oom = strings.Contains(message, crashOOM)
 	switch {
-	case strings.HasPrefix(message, crashResume) && oom:
-		return kube.Failure{Step: kube.StepStarting, Reason: "the review couldn't start: it ran out of memory (OOMKilled)"}, true
-	case strings.HasPrefix(message, crashResume):
-		// The node's own words can name things of the cluster: for admins only.
-		return kube.Failure{Step: kube.StepStarting, Reason: "the review couldn't start: the actor crashed", Detail: message}, false
+	case oom && started:
+		f = kube.MemoryFailure(f.Step)
 	case oom:
-		return kube.MemoryFailure(step), true
+		f.Reason = "the review couldn't start: it ran out of memory (OOMKilled)"
 	}
-	reason := "the actor crashed"
-	if message = strings.Join(strings.Fields(message), " "); message != "" {
-		if len(message) > crashReasonBytes {
-			message = strings.ToValidUTF8(message[:crashReasonBytes], "") + "..."
-		}
-		reason += ": " + message
-	}
-	return kube.Failure{Step: step, Reason: reason}, false
+	f.Detail = detail(message)
+	return f, oom
 }
 
 // startedBefore says whether a suspended actor was ever started. Substrate
@@ -239,7 +242,7 @@ func (r *Runner) deadline(ctx context.Context, name string) (at time.Time, found
 // actor asks Substrate for the actor of run, where it was launched.
 func (r *Runner) actor(ctx context.Context, run store.ActorRun) (*ateapi.Actor, error) {
 	var actor *ateapi.Actor
-	err := r.call(ctx, run.Address, callTimeout, func(ctx context.Context, api API) (err error) {
+	err := r.watch(ctx, run.Address, func(ctx context.Context, api API) (err error) {
 		actor, err = api.GetActor(ctx, &ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: run.Atespace, Name: run.Name}})
 		return err
 	})
@@ -252,7 +255,7 @@ func (r *Runner) actor(ctx context.Context, run store.ActorRun) (*ateapi.Actor, 
 // hasPolicy says whether the actor of run got its egress policy, the last step
 // of a launch before the start.
 func (r *Runner) hasPolicy(ctx context.Context, run store.ActorRun) (bool, error) {
-	err := r.call(ctx, run.Address, callTimeout, func(ctx context.Context, api API) error {
+	err := r.watch(ctx, run.Address, func(ctx context.Context, api API) error {
 		_, err := api.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{
 			Actor: &ateapi.ObjectRef{Atespace: run.Atespace, Name: run.Name}, Name: policyName})
 		return err
@@ -288,28 +291,33 @@ func (r *Runner) SecurityFailure(ctx context.Context, name string) (string, erro
 // Logs returns the last keepBytes bytes of what the review or scan printed, cut
 // on a UTF-8 boundary. For an actor that could not set itself up it is why. The
 // text is raw, as a Job's: the caller hides the secrets in it. It fails when
-// the actor reported neither.
+// there is none.
 func (r *Runner) Logs(ctx context.Context, name string, keepBytes int) (string, error) {
-	return r.tail(ctx, name, keepBytes, stepExit, stepBundle)
-}
-
-// CheckoutLog is Logs for the checkout.
-func (r *Runner) CheckoutLog(ctx context.Context, name string, keepBytes int) (string, error) {
-	return r.tail(ctx, name, keepBytes, stepCheckout)
-}
-
-// tail is the end of the log of the first of steps that the actor reported.
-func (r *Runner) tail(ctx context.Context, name string, keepBytes int, steps ...string) (string, error) {
 	statuses, err := r.statuses(ctx, name)
 	if err != nil {
 		return "", err
 	}
-	for _, step := range steps {
-		if st, ok := statuses[step]; ok {
-			return lastBytes(st.LogTail, keepBytes), nil
-		}
+	st, ok := statuses[stepExit]
+	if _, cloned := statuses[stepCheckout]; !ok && !cloned {
+		st, ok = statuses[stepBundle]
 	}
-	return "", fmt.Errorf("actor %s reported no log for %s", name, steps[0])
+	if !ok {
+		return "", fmt.Errorf("actor %s reported no log", name)
+	}
+	return lastBytes(st.LogTail, keepBytes), nil
+}
+
+// CheckoutLog is Logs for the checkout.
+func (r *Runner) CheckoutLog(ctx context.Context, name string, keepBytes int) (string, error) {
+	statuses, err := r.statuses(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	st, ok := statuses[stepCheckout]
+	if !ok {
+		return "", fmt.Errorf("actor %s reported no checkout", name)
+	}
+	return lastBytes(st.LogTail, keepBytes), nil
 }
 
 // lastBytes is the last keep bytes of s, without the partial character a cut
@@ -328,7 +336,7 @@ func lastBytes(s string, keep int) string {
 	return s
 }
 
-// detail is the end of a log for the detail of a failure. A cut starts at a
+// detail is the end of a log or a message for the detail of a failure. A cut starts at a
 // whole line: half a secret is one that nothing can hide.
 func detail(log string) string {
 	if len(log) <= detailBytes {
