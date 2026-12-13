@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -21,15 +23,18 @@ import (
 
 const (
 	// callTimeout bounds one call to the Substrate API, with the read of its CA.
-	callTimeout = 30 * time.Second
-	// resumeTimeout bounds ResumeActor, which answers only after the actor
-	// started: a worker may pull the image first.
-	resumeTimeout = 2 * time.Minute
-	// cleanupTimeout bounds the cleanup of a launch that failed. The actor's
-	// delete gets a part of it, so the objects are deleted too when Substrate
-	// doesn't answer.
-	cleanupTimeout = 30 * time.Second
-	deleteTimeout  = 15 * time.Second
+	// The engine waits for it in the loop that also watches every run. Only
+	// ResumeActor takes longer (startActor).
+	callTimeout = 10 * time.Second
+	// deleteTimeout bounds the delete of an actor, every try of it.
+	deleteTimeout = 5 * time.Second
+	// defaultDeleteRetry is the wait before another try, when Substrate is
+	// still busy with the actor.
+	defaultDeleteRetry = 250 * time.Millisecond
+	// removeTimeout bounds what follows the delete of an actor: its objects and
+	// its actor run. It does not depend on the caller, so a Substrate that
+	// doesn't answer can't keep a credential Secret alive.
+	removeTimeout = 10 * time.Second
 
 	// policyName is the only name an actor's egress policy can have.
 	policyName = "default"
@@ -41,10 +46,11 @@ type ActorStore interface {
 	OpenActor(ctx context.Context, a store.ActorRun, now time.Time) error
 	CloseActor(ctx context.Context, name string, now time.Time) error
 	ActorRun(ctx context.Context, name string) (a store.ActorRun, found bool, err error)
+	PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) error
 }
 
 // Runner runs reviews and security scans as Substrate actors. It does for an
-// actor what kube.Launcher does for a Job.
+// actor what kube.Launcher does for a Job. Make one and share it.
 type Runner struct {
 	// Clients returns the client of a Substrate address (Clients.For). It is
 	// asked again for each call.
@@ -58,6 +64,15 @@ type Runner struct {
 	Store       ActorStore
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
+	// Log gets what no caller is left to hear. Nil means slog.Default.
+	Log *slog.Logger
+
+	// Zero means defaultStartWait and defaultDeleteRetry. Tests set them.
+	startWait, deleteRetry time.Duration
+
+	mu     sync.Mutex
+	starts map[string]*start // the starts on their way, by actor name
+	work   sync.WaitGroup    // their goroutines, so a test can wait for them
 }
 
 func (r *Runner) now() time.Time {
@@ -128,7 +143,8 @@ type launch struct {
 // Launch starts a review, a reviewer, a judge or an API review as an actor. An
 // error wraps kube.ErrAlreadyExists when a run of that name is there already,
 // and kube.ErrNoCapacity when no worker has room. What this launch made is
-// removed when it fails.
+// removed when it fails. No error means the actor started or is still starting:
+// a start that fails later is stored as the actor's status.
 func (r *Runner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) error {
 	if reason := config.SubstrateImage("jobs.image", p.Image); reason != "" {
 		return errors.New(reason)
@@ -232,17 +248,41 @@ func (r *Runner) start(ctx context.Context, l launch) error {
 	if err := r.lock(ctx, l.name, l.objects); err != nil {
 		return err
 	}
-	err := r.startLocked(ctx, l)
-	if err == nil {
-		return nil
+	// Both cleanups run on a context of their own: the caller's may be what
+	// failed.
+	if err := r.deleteMovedActor(ctx, l); err != nil {
+		// The actor run stays as it is: it is the only trace of that actor.
+		return withCleanup(err, r.removeObjects(ctx, l.name))
 	}
-	// The caller's context may be what failed; clean up regardless.
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	defer cancel()
-	if cerr := r.remove(cctx, l.name, l.settings.Address, l.settings.Atespace); cerr != nil {
-		return fmt.Errorf("%w (the cleanup failed too: %v)", err, cerr)
+	if err := r.startLocked(ctx, l); err != nil {
+		return withCleanup(err, r.remove(context.WithoutCancel(ctx), l.name, l.settings.Address, l.settings.Atespace))
+	}
+	return nil
+}
+
+// withCleanup is err, with the text of a cleanup that failed too.
+func withCleanup(err, cleanup error) error {
+	if cleanup != nil {
+		return fmt.Errorf("%w (the cleanup failed too: %v)", err, cleanup)
 	}
 	return err
+}
+
+// deleteMovedActor deletes the actor of an earlier launch of this name that is
+// still open at another address or atespace, because the settings changed. This
+// launch takes over its actor run, so nothing would find that actor again.
+func (r *Runner) deleteMovedActor(ctx context.Context, l launch) error {
+	old, found, err := r.Store.ActorRun(ctx, l.name)
+	if err != nil {
+		return fmt.Errorf("read actor run %s: %w", l.name, err)
+	}
+	if !found || old.Closed || old.Address == l.settings.Address && old.Atespace == l.settings.Atespace {
+		return nil
+	}
+	if err := r.deleteActor(ctx, l.name, old.Address, old.Atespace); err != nil {
+		return fmt.Errorf("an earlier actor of this run is at another address or atespace: %w", err)
+	}
+	return nil
 }
 
 func (r *Runner) startLocked(ctx context.Context, l launch) error {
@@ -252,9 +292,8 @@ func (r *Runner) startLocked(ctx context.Context, l launch) error {
 	address, atespace := l.settings.Address, l.settings.Atespace
 	// Before the actor exists, so the sweep can always find it.
 	hash := sha256.Sum256([]byte(l.resultToken))
-	if err := r.Store.OpenActor(ctx, store.ActorRun{
-		Name: l.name, Kind: string(l.kind), Address: address, Atespace: atespace, TokenHash: hash[:],
-	}, r.now()); err != nil {
+	run := store.ActorRun{Name: l.name, Kind: string(l.kind), Address: address, Atespace: atespace, TokenHash: hash[:]}
+	if err := r.Store.OpenActor(ctx, run, r.now()); err != nil {
 		return fmt.Errorf("record actor %s: %w", l.name, err)
 	}
 
@@ -308,17 +347,7 @@ func (r *Runner) startLocked(ctx context.Context, l launch) error {
 		return fmt.Errorf("create the egress policy of actor %s: %w", l.name, err)
 	}
 
-	err = r.call(ctx, address, resumeTimeout, func(ctx context.Context, api API) error {
-		_, err := api.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: ref})
-		return err
-	})
-	switch status.Code(err) {
-	case codes.OK:
-		return nil
-	case codes.ResourceExhausted:
-		return fmt.Errorf("start actor %s: %w: %w", l.name, kube.ErrNoCapacity, err)
-	}
-	return fmt.Errorf("start actor %s: %w", l.name, err)
+	return r.startActor(ctx, run)
 }
 
 // Delete removes the actor name and every object of its run, and closes its
@@ -338,7 +367,7 @@ func (r *Runner) Delete(ctx context.Context, name string) error {
 	}
 	if err != nil {
 		// Where the actor is isn't known. Its credentials can go all the same.
-		_ = r.deleteObjects(ctx, name)
+		_ = r.removeObjects(ctx, name)
 		return err
 	}
 	return r.remove(ctx, name, run.Address, run.Atespace)
@@ -349,27 +378,53 @@ func (r *Runner) Delete(ctx context.Context, name string) error {
 // only at open ones, so that is how it tries again.
 func (r *Runner) remove(ctx context.Context, name, address, atespace string) error {
 	err := r.deleteActor(ctx, name, address, atespace)
-	if oerr := r.deleteObjects(ctx, name); err == nil {
+	if oerr := r.removeObjects(ctx, name); err == nil {
 		err = oerr
 	}
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
+	defer cancel()
 	if err := r.Store.CloseActor(ctx, name, r.now()); err != nil {
 		return fmt.Errorf("close actor run %s: %w", name, err)
 	}
 	return nil
 }
 
+// removeObjects is deleteObjects on a context of its own: the caller's may have
+// been used up by a Substrate that didn't answer.
+func (r *Runner) removeObjects(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
+	defer cancel()
+	return r.deleteObjects(ctx, name)
+}
+
 // deleteActor deletes the actor, and its egress policy with it. With no
 // atespace there is no actor: a launch needs one before it creates anything.
+// Substrate answers ABORTED while it still works on the actor, such as a start
+// that was stopped a moment ago, so that is tried again for a short time.
 func (r *Runner) deleteActor(ctx context.Context, name, address, atespace string) error {
 	if atespace == "" {
 		return nil
 	}
+	r.stopStart(name)
+	wait := r.deleteRetry
+	if wait <= 0 {
+		wait = defaultDeleteRetry
+	}
 	err := r.call(ctx, address, deleteTimeout, func(ctx context.Context, api API) error {
-		_, err := api.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: &ateapi.ObjectRef{Atespace: atespace, Name: name}})
-		return err
+		for {
+			_, err := api.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: &ateapi.ObjectRef{Atespace: atespace, Name: name}})
+			if status.Code(err) != codes.Aborted {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return err
+			case <-time.After(wait):
+			}
+		}
 	})
 	if err != nil && status.Code(err) != codes.NotFound {
 		return fmt.Errorf("delete actor %s: %w", name, err)

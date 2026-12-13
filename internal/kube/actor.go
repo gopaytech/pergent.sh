@@ -110,8 +110,11 @@ func SecurityActorSpec(p SecurityJobParams) ActorSpec {
 // urlUserInfo finds a URL with a user name or a password in it.
 var urlUserInfo = regexp.MustCompile(`://[^/?#\s]*@`)
 
-// plainEnv is env as a map, without a variable that reads a Secret and
-// without a URL that has user info in it.
+// plainEnv is env as a map, without a variable that reads a Secret. A variable
+// with a URL that has user info in it is dropped too, so a password can't get
+// into the spec. The drop is silent and the run would lack the variable, so the
+// launch must refuse such a URL first (substrate.EgressRules does, for every
+// URL the run uses).
 func plainEnv(env []corev1.EnvVar) map[string]string {
 	m := make(map[string]string, len(env))
 	for _, e := range env {

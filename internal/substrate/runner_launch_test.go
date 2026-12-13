@@ -20,7 +20,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
@@ -61,10 +63,55 @@ type launchEnv struct {
 	addresses  []string
 	ctxErr     error // the context's state at the first delete
 
+	// resume and remove, when set, answer ResumeActor and DeleteActor.
+	resume, remove func(ctx context.Context) error
+	statuses       []actorStatus
+
 	template *ateapi.ActorTemplate
 	actor    *ateapi.Actor
 	policy   *ateapi.CreateActorEgressPolicyRequest
 	deleted  []*ateapi.ObjectRef
+}
+
+// actorStatus is one PutActorStatus call.
+type actorStatus struct {
+	name      string
+	tokenHash []byte
+	store.ActorStatus
+}
+
+// ctxKube is a clientset whose deletes fail when their context ended, as the
+// real one's. The fake clientset ignores the context.
+type ctxKube struct{ kubernetes.Interface }
+
+type ctxCore struct{ typedcorev1.CoreV1Interface }
+
+type ctxSecrets struct{ typedcorev1.SecretInterface }
+
+type ctxConfigMaps struct{ typedcorev1.ConfigMapInterface }
+
+func (k ctxKube) CoreV1() typedcorev1.CoreV1Interface { return ctxCore{k.Interface.CoreV1()} }
+
+func (c ctxCore) Secrets(ns string) typedcorev1.SecretInterface {
+	return ctxSecrets{c.CoreV1Interface.Secrets(ns)}
+}
+
+func (c ctxCore) ConfigMaps(ns string) typedcorev1.ConfigMapInterface {
+	return ctxConfigMaps{c.CoreV1Interface.ConfigMaps(ns)}
+}
+
+func (s ctxSecrets) Delete(ctx context.Context, name string, o metav1.DeleteOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.SecretInterface.Delete(ctx, name, o)
+}
+
+func (c ctxConfigMaps) Delete(ctx context.Context, name string, o metav1.DeleteOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.ConfigMapInterface.Delete(ctx, name, o)
 }
 
 func newLaunchEnv(t *testing.T, objects ...runtime.Object) *launchEnv {
@@ -89,10 +136,12 @@ func newLaunchEnv(t *testing.T, objects ...runtime.Object) *launchEnv {
 	})
 	e.Runner = &Runner{
 		Clients: func(_ context.Context, address string) (API, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
 			e.addresses = append(e.addresses, address)
 			return e, e.fail["connect"]
 		},
-		Kube: e.kube, Namespace: jobsNamespace, CallbackURL: configBase, Store: e,
+		Kube: ctxKube{e.kube}, Namespace: jobsNamespace, CallbackURL: configBase, Store: e,
 		Now: func() time.Time { return runTime },
 	}
 	return e
@@ -113,7 +162,9 @@ func (e *launchEnv) step(what string) error {
 
 func (e *launchEnv) call(ctx context.Context, what string) error {
 	if _, ok := ctx.Deadline(); !ok {
+		e.mu.Lock()
 		e.noDeadline = append(e.noDeadline, what)
+		e.mu.Unlock()
 	}
 	return e.step(what)
 }
@@ -134,13 +185,21 @@ func (e *launchEnv) CreateActorEgressPolicy(ctx context.Context, in *ateapi.Crea
 }
 
 func (e *launchEnv) ResumeActor(ctx context.Context, _ *ateapi.ResumeActorRequest, _ ...grpc.CallOption) (*ateapi.ResumeActorResponse, error) {
-	return &ateapi.ResumeActorResponse{}, e.call(ctx, "ResumeActor")
+	err := e.call(ctx, "ResumeActor")
+	if e.resume != nil {
+		err = e.resume(ctx)
+	}
+	return &ateapi.ResumeActorResponse{}, err
 }
 
 func (e *launchEnv) DeleteActor(ctx context.Context, in *ateapi.DeleteActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
 	e.deleted = append(e.deleted, in.Actor)
 	e.ctxErr = ctx.Err()
-	return &ateapi.Actor{}, e.call(ctx, "DeleteActor")
+	err := e.call(ctx, "DeleteActor")
+	if e.remove != nil {
+		err = e.remove(ctx)
+	}
+	return &ateapi.Actor{}, err
 }
 
 func (e *launchEnv) SubstrateSettings(context.Context) (store.SubstrateSettings, error) {
@@ -155,7 +214,20 @@ func (e *launchEnv) OpenActor(_ context.Context, a store.ActorRun, now time.Time
 	return e.step("OpenActor " + a.Name)
 }
 
-func (e *launchEnv) CloseActor(_ context.Context, name string, _ time.Time) error {
+func (e *launchEnv) PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.statuses = append(e.statuses, actorStatus{name, tokenHash, st})
+	e.mu.Unlock()
+	return e.step("PutActorStatus")
+}
+
+func (e *launchEnv) CloseActor(ctx context.Context, name string, _ time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if a, ok := e.rows[name]; ok {
 		a.Closed = true
 		e.rows[name] = a
@@ -443,13 +515,16 @@ func TestLaunchCleansUp(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("boom")
 	for _, step := range []string{"create configmaps", "create secrets pergent-review-7f3a9c120b4d-files", "OpenActor",
-		"connect", "CreateActorTemplate", "CreateActorEgressPolicy", "ResumeActor"} {
+		"connect", "CreateActorTemplate", "CreateActor", "CreateActorEgressPolicy", "ResumeActor"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			e, p := newLaunchEnv(t), apiReviewParams()
 			e.fail[step] = boom
 			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
+			defer cancel()
+			if step != "ResumeActor" {
+				cancel() // a launch that waits for the start would end with it
+			}
 			err := e.Launch(ctx, p, runSecrets)
 			if !errors.Is(err, boom) || errors.Is(err, kube.ErrNoCapacity) || errors.Is(err, kube.ErrAlreadyExists) {
 				t.Errorf("err = %v", err)
@@ -555,6 +630,13 @@ func TestLaunchAlreadyExists(t *testing.T) {
 	}
 	if got := e.objects(t); len(got) != 0 {
 		t.Errorf("left behind: %v", got)
+	}
+	// The leftover goes, so the next try can create it.
+	if len(e.deleted) != 1 || e.deleted[0].Name != p.Name || e.deleted[0].Atespace != "pergent" {
+		t.Errorf("deleted actors = %v", e.deleted)
+	}
+	if !e.rows[p.Name].Closed {
+		t.Error("the actor run is open")
 	}
 }
 
@@ -717,6 +799,59 @@ func TestDelete(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Substrate that doesn't answer uses up the caller's time. The credentials
+// go all the same.
+func TestDeleteSlowSubstrate(t *testing.T) {
+	t.Parallel()
+	gone := status.Error(codes.NotFound, "no such actor")
+	for name, c := range map[string]struct {
+		answer error // of DeleteActor, after the caller's context ended; nil is that context's error
+		closed bool
+	}{"no answer": {nil, false}, "late answer": {gone, true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), apiReviewParams()
+			if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			e.remove = func(ctx context.Context) error {
+				cancel()
+				<-ctx.Done()
+				if c.answer != nil {
+					return c.answer
+				}
+				return ctx.Err()
+			}
+			if err := e.Delete(ctx, p.Name); (err == nil) != c.closed {
+				t.Errorf("err = %v", err)
+			}
+			if got := e.objects(t); len(got) != 0 {
+				t.Errorf("left behind: %v", got)
+			}
+			if got := e.rows[p.Name].Closed; got != c.closed {
+				t.Errorf("closed = %v, want %v", got, c.closed)
+			}
+		})
+	}
+	t.Run("row not read in time", func(t *testing.T) {
+		t.Parallel()
+		e, p := newLaunchEnv(t), apiReviewParams()
+		if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+			t.Fatal(err)
+		}
+		e.fail["ActorRun"] = context.Canceled
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := e.Delete(ctx, p.Name); !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v", err)
+		}
+		if got := e.objects(t); len(got) != 0 {
+			t.Errorf("left behind: %v", got)
+		}
+	})
 }
 
 func TestDeleteTwice(t *testing.T) {
