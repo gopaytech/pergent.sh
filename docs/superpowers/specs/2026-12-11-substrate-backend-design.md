@@ -302,14 +302,22 @@ gateway injects the real token.
   "args": ["agent", "--skills-dir", "/in/skills"],
   "env": {"OPENCODE_PROVIDER": "openai"},
   "files": [{"path": "/in/instructions.md", "mode": 420, "data": "<base64>"}],
-  "downloads": [{"url": "https://pergent.example.com/runs/<id>/graph", "path": "/in/graph.json"}],
+  "downloads": [{"url": "https://pergent.example.com/runs/<id>/graph", "path": "/in/graph.json", "optional": true}],
   "checkout": {"script": "<checkout.sh>", "env": {"BASE_SHA": "..."}, "dir": "/workspace"}
 }
 ```
 
 - `args` is the argv after `pergent`. `checkout` is null for a security scan.
 - `downloads` replaces the init containers that fetch the graph and the reviewer
-  results: `actor-run` GETs each URL with the same bearer header and writes the body.
+  results: `actor-run` GETs each URL with the same bearer header and writes the body. It
+  tries 3 times on a network error, 429 or 5xx. A 404 with the header
+  `Pergent-Result: none` (a reviewer with no result) writes no file and the run goes on,
+  as in the judge Job. With `"optional": true` (the graph only) any failure is logged and
+  skipped. Any other failure ends the run, so a lost reviewer result is never a pass.
+- A scan needs an existing empty `/work/repo`. The Job mounts it; in an actor it comes
+  from the security image, from v0.16.0.
+- An actor runs as root, so the model could change the skill folder. `pergent scan` reads
+  the skill's `report-schema.json` before the model starts and never again.
 - 409 means the job name is not recorded yet: retry every 2 s for up to 60 s. Any other
   non-200 ends the run.
 - `version` other than 1 ends the run.
