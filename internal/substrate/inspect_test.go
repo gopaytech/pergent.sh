@@ -287,6 +287,22 @@ func TestInspectExitDuringCrash(t *testing.T) {
 	}
 }
 
+// The actor reports its checkout and crashes while Inspect asks for its state:
+// the crash was in the review, not in the clone.
+func TestInspectCheckoutDuringCrash(t *testing.T) {
+	t.Parallel()
+	e, n := launched(t)
+	e.actors = []*ateapi.Actor{crashedActor(n, "gVisor sandbox exited")}
+	e.Clients = func(context.Context, string) (API, error) {
+		e.report(n, "checkout", 0, "ok")
+		return e, nil
+	}
+	obs, err := e.Inspect(t.Context(), n, runTime)
+	if err != nil || !obs.Finished || obs.Checkout != 2 || obs.Failure.Step != kube.StepReview {
+		t.Errorf("got %+v, %v; want a crash in the review", obs, err)
+	}
+}
+
 // pergent.sh stopped while it started the actor: Inspect starts it again.
 func TestInspectRestartsStart(t *testing.T) {
 	t.Parallel()

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
 
 // slowStart makes ResumeActor answer only when the returned function is called,
@@ -76,6 +77,50 @@ func TestLaunchSlowStart(t *testing.T) {
 			if st.name != p.Name || !bytes.Equal(st.tokenHash, e.rows[p.Name].TokenHash) || st.ActorStatus != (store.ActorStatus{
 				Step: "bundle", ExitCode: 70, LogTail: strings.ReplaceAll(c.want, "NAME", p.Name), UpdatedAt: runTime}) {
 				t.Errorf("status = %+v", st)
+			}
+		})
+	}
+}
+
+// An answer that doesn't say whether the actor started is not a failure: the
+// actor may run. It is logged, and Inspect reads the actor's own state. Nothing
+// hangs on it: each state ends the run, starts the actor again or runs until
+// the deadline.
+func TestLaunchUnclearStart(t *testing.T) {
+	t.Parallel()
+	const late = 14*time.Minute + time.Second // just past the deadline
+	for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.Aborted, codes.Unknown, codes.Canceled} {
+		t.Run(code.String(), func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), reviewParams()
+			var logs bytes.Buffer
+			e.Log = slog.New(slog.NewTextHandler(&logs, nil))
+			answer := e.slowStart()
+			if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+				t.Fatal(err)
+			}
+			answer(status.Error(code, "connection lost"))
+			e.work.Wait()
+			if len(e.statuses) != 0 || e.startInFlight(p.Name) {
+				t.Errorf("statuses = %+v, in flight = %v; want neither", e.statuses, e.startInFlight(p.Name))
+			}
+			if !strings.Contains(logs.String(), "connection lost") {
+				t.Errorf("log = %q", logs.String())
+			}
+
+			e.resume = func(context.Context) error { return status.Error(code, "connection lost") }
+			for state, again := range map[ateapi.ActorState]int{stateRunning: 0, stateResuming: 1, stateSuspended: 1} {
+				e.log, e.actors = nil, []*ateapi.Actor{actorIn(p.Name, state, 1)}
+				obs, err := e.Inspect(t.Context(), p.Name, runTime)
+				e.work.Wait()
+				if err != nil || !obs.Exists || obs.Finished || e.calls("ResumeActor") != again {
+					t.Errorf("%v: got %+v, %v after %d starts; want it to go on after %d", state, obs, err, e.calls("ResumeActor"), again)
+				}
+				obs, err = e.Inspect(t.Context(), p.Name, runTime.Add(late))
+				e.work.Wait()
+				if err != nil || !obs.Finished || !obs.Failure.Deadline {
+					t.Errorf("%v past the deadline: got %+v, %v", state, obs, err)
+				}
 			}
 		})
 	}

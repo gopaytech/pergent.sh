@@ -85,9 +85,7 @@ func (r *Runner) inspect(ctx context.Context, name string, now time.Time) (obs k
 	}
 
 	obs = kube.Observation{Exists: true}
-	if _, done := statuses[stepCheckout]; done {
-		obs.Checkout = 2 // a checkout that failed is over: see reported
-	}
+	obs.Checkout = checkoutState(statuses)
 	end := func(at time.Time, f kube.Failure) kube.Observation {
 		o := obs
 		o.Finished, o.FinishedAt, o.Failure = true, at, f
@@ -107,14 +105,15 @@ func (r *Runner) inspect(ctx context.Context, name string, now time.Time) (obs k
 	state := actor.GetStatus().GetState()
 	switch state {
 	case ateapi.ActorState_ACTOR_STATE_CRASHED:
-		// An actor that ends normally may crash as its sandbox goes. Its exit
-		// can have been stored since the first read.
+		// An actor that ends normally may crash as its sandbox goes. Its
+		// checkout and its exit can have been stored since the first read.
 		if statuses, err = r.statuses(ctx, name); err != nil {
 			return none, false, err
 		}
 		if obs, over := reported(statuses); over {
 			return obs, false, nil
 		}
+		obs.Checkout = checkoutState(statuses)
 		crash := actor.GetStatus().GetCrash()
 		f, oom := crashFailure(crash.GetMessage(), run.Kind == string(KindReview) && obs.Checkout < 2)
 		var at time.Time
@@ -158,6 +157,15 @@ func (r *Runner) inspect(ctx context.Context, name string, now time.Time) (obs k
 	}
 	r.startAgain(ctx, run)
 	return obs, false, nil
+}
+
+// checkoutState is the Checkout of an observation of a run that goes on: 2 when
+// the actor reported it, else 0. One that failed is over: see reported.
+func checkoutState(statuses map[string]store.ActorStatus) int {
+	if _, done := statuses[stepCheckout]; done {
+		return 2
+	}
+	return 0
 }
 
 // reported is the observation that the actor's own statuses make, and whether

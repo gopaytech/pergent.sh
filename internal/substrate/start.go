@@ -43,13 +43,13 @@ type start struct {
 	// Guarded by Runner.mu. err is written before done closes.
 	err      error
 	finished bool
-	late     bool // nobody waits for the answer: a failure is stored
+	late     bool // nobody waits for the answer: a clear failure is stored
 	stopped  bool // the actor is being deleted: its error means nothing
 }
 
 // startActor starts the actor of run and waits a short time for the answer. No
-// answer in that time is no error: the actor is starting, and a failure after
-// that is stored as its status. When ctx ends first the start is stopped and
+// answer in that time is no error: the actor is starting, and a clear failure
+// after that is stored as its status. When ctx ends first the start is stopped and
 // the error of ctx returned.
 func (r *Runner) startActor(ctx context.Context, run store.ActorRun) error {
 	s := r.beginStart(ctx, run)
@@ -91,7 +91,7 @@ func (r *Runner) beginStart(ctx context.Context, run store.ActorRun) *start {
 }
 
 // startAgain starts the actor of run in the background, and nobody waits for
-// the answer: a failure is stored. It does nothing while the actor is busy.
+// the answer: a clear failure is stored. It does nothing while the actor is busy.
 func (r *Runner) startAgain(ctx context.Context, run store.ActorRun) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -120,10 +120,10 @@ func (r *Runner) begin(ctx context.Context, run store.ActorRun, late bool) *star
 		r.mu.Lock()
 		s.err, s.finished = err, true
 		report := err != nil && s.late && !s.stopped
-		if report && status.Code(err) == codes.Aborted {
-			// Substrate still works on the actor, such as for a pergent.sh that
-			// stopped a moment ago. Inspect starts it again.
-			r.log().Info("substrate: an actor is busy; its start is tried again", "actor", run.Name, "error", err.Error())
+		if report && unclearStart(err) {
+			// The actor may run. Inspect reads its real state, and starts it
+			// again if it has to.
+			r.log().Warn("substrate: it is not clear whether an actor started; its state will tell", "actor", run.Name, "error", err.Error())
 			report = false
 		}
 		if !report {
@@ -163,6 +163,22 @@ func (r *Runner) resume(ctx context.Context, run store.ActorRun) (err error) {
 		return fmt.Errorf("start actor %s: %w: %w", run.Name, kube.ErrNoCapacity, err)
 	}
 	return fmt.Errorf("start actor %s: %w", run.Name, err)
+}
+
+// unclearStart says whether err, the error of a start, leaves open if the actor
+// runs: the answer was lost or came too late, or Substrate still works on the
+// actor, such as for a pergent.sh that stopped a moment ago. An error with no
+// gRPC status is clear: no request was sent.
+func unclearStart(err error) bool {
+	s, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch s.Code() {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.Aborted, codes.Unknown:
+		return true
+	}
+	return false
 }
 
 // storeStartFailure stores why the actor of run did not start, as its status.
