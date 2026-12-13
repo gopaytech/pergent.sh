@@ -29,10 +29,8 @@ func TestParse(t *testing.T) {
 		"port too big":       {"https://x.example.com:99999", Endpoint{}, ErrPort},
 		"port zero":          {"https://x.example.com:0", Endpoint{}, ErrPort},
 		"empty port":         {"https://x.example.com:", Endpoint{}, ErrPort},
-		"query":              {"https://x.example.com/?a=1", Endpoint{}, ErrExtra},
-		"empty query":        {"https://x.example.com/?", Endpoint{}, ErrExtra},
-		"fragment":           {"https://x.example.com/#top", Endpoint{}, ErrExtra},
-		"empty fragment":     {"https://x.example.com/#", Endpoint{}, ErrExtra},
+		"query is fine":      {"https://x.example.com/v1?api-version=1", Endpoint{"https", "x.example.com", 443}, nil},
+		"last label digits":  {"https://198.51.100.300", Endpoint{}, ErrHost},
 	} {
 		got, err := Parse(tc.raw)
 		if !errors.Is(err, tc.err) || got != tc.want {
@@ -41,5 +39,24 @@ func TestParse(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), "example") {
 			t.Errorf("%s: error repeats the URL: %v", name, err)
 		}
+	}
+}
+
+func TestParseCallback(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]error{
+		"https://x.example.com/base": nil,
+		"https://x.example.com/?a=1": ErrExtra,
+		"https://x.example.com/?":    ErrExtra,
+		"https://x.example.com/#top": ErrExtra,
+		"https://x.example.com/#":    ErrExtra,
+		"https://198.51.100.7":       ErrHost,
+	} {
+		if _, err := ParseCallback(raw); !errors.Is(err, want) {
+			t.Errorf("ParseCallback(%q) = %v, want %v", raw, err, want)
+		}
+	}
+	if !IsDNSName("API.Example.com.") || IsDNSName("198.51.100.300") || IsDNSName("a_b.c") {
+		t.Error("IsDNSName")
 	}
 }

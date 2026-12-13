@@ -59,8 +59,7 @@ func Parse(raw string) (Endpoint, error) {
 	if host == "" {
 		return Endpoint{}, ErrNoHost
 	}
-	last := host[strings.LastIndexByte(host, '.')+1:]
-	if len(validation.IsDNS1123Subdomain(host)) != 0 || strings.Trim(last, "0123456789") == "" {
+	if !IsDNSName(host) {
 		return Endpoint{}, ErrHost
 	}
 	port := int32(80)
@@ -76,8 +75,31 @@ func Parse(raw string) (Endpoint, error) {
 	} else if strings.HasSuffix(u.Host, ":") {
 		return Endpoint{}, ErrPort // "host:" with an empty port
 	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+	return Endpoint{Scheme: scheme, Host: host, Port: int32(port)}, nil
+}
+
+// IsDNSName is true for a DNS name, in any case and with one trailing dot
+// allowed. An IP address, a wildcard and a name whose last label is only
+// digits (such as 198.51.100.300) are not.
+func IsDNSName(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" || len(validation.IsDNS1123Subdomain(host)) != 0 {
+		return false
+	}
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	return strings.Trim(last, "0123456789") != ""
+}
+
+// ParseCallback is Parse for the callback URL, which must also have no query
+// and no fragment: a run calls it, and pergent.sh adds the paths.
+func ParseCallback(raw string) (Endpoint, error) {
+	ep, err := Parse(raw)
+	if err != nil {
+		return Endpoint{}, err
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return Endpoint{}, ErrExtra
 	}
-	return Endpoint{Scheme: scheme, Host: host, Port: int32(port)}, nil
+	return ep, nil
 }

@@ -107,9 +107,9 @@ func (s SubstrateSettings) checkValues() []string {
 		}
 	}
 	if s.CallbackURL != "" {
-		if _, err := endpoint.Parse(s.CallbackURL); err != nil {
+		if _, err := endpoint.ParseCallback(s.CallbackURL); err != nil {
 			if s.callbackFromConfig {
-				reasons = append(reasons, "The callback_url of the config file can't be used by Substrate runs. Set the callback URL on this card. "+callbackReason)
+				reasons = append(reasons, "The callback URL from the config file (callback_url, or public_url when it is not set) can't be used by Substrate runs. Set the callback URL on the Substrate card in Global settings. "+callbackReason)
 			} else {
 				reasons = append(reasons, callbackReason)
 			}
@@ -131,15 +131,9 @@ func (s SubstrateSettings) checkValues() []string {
 	return reasons
 }
 
-// validHost is true for a DNS name or an IP address.
+// validHost is true for a DNS name or an IP address, in any case.
 func validHost(h string) bool {
-	if h == "" {
-		return false
-	}
-	if net.ParseIP(h) != nil {
-		return true
-	}
-	return len(validation.IsDNS1123Subdomain(strings.TrimSuffix(h, "."))) == 0
+	return net.ParseIP(h) != nil || endpoint.IsDNSName(h)
 }
 
 // substrateSettingsLock serialises SaveSubstrateSettings, so each save reads

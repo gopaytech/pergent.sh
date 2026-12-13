@@ -678,8 +678,9 @@ paths:
         bearer token. The token is checked first, and a name that no actor has
         gets the same 401 as a wrong token. Answers the work of the actor as
         JSON. It holds no secret. A 409 means the engine has not recorded the
-        actor as the Job of a run yet: the actor asks again. Only registered
-        when Substrate is set up; else 404. Another method is 405.
+        actor as the Job of a run yet: the actor asks again. The route is
+        always there, and answers 404 when Substrate is not set up. Another
+        method is 405.
       x-pergent-access: none
       security:
         - actorToken: []
@@ -734,8 +735,8 @@ paths:
         actor how many seconds to wait. A security scan has no git credential
         and waits 0. When the credential can't be removed, the run ends and
         the answer is 409, so the actor stops. It is 409 too when the stored
-        checkout failed. Only registered when Substrate is set up; else 404.
-        Another method is 405.
+        checkout failed. The route is always there, and answers 404 when
+        Substrate is not set up. Another method is 405.
       x-pergent-access: none
       security:
         - actorToken: []
@@ -6286,7 +6287,8 @@ paths:
         stored. With `enabled` false the fields are stored even when
         incomplete, but a value that does not parse is 400. Turning it off
         does not read the cluster: the `problems` of that answer are the
-        field problems only. The audit log
+        field problems only, so an empty list there does not mean that
+        Substrate is ready. GET checks everything. The audit log
         has `substrate_enabled`, `substrate_disabled` and `substrate_settings`
         (the names of the changed fields, not the values), each only when
         something changed. Without a cluster to check, the switch can't go on.
@@ -8450,7 +8452,10 @@ components:
         problems:
           type: array
           items: {type: string}
-          description: Why the switch can't go on with these values now. Empty when it can. Short sentences an admin can act on.
+          description: |
+            Why the switch can't go on with these values now. Short sentences an admin can act on.
+            In the answer of a save with the switch off this lists the field problems only, so an
+            empty list there does not mean Substrate is ready: GET checks everything.
     SubstrateProblemsView:
       description: The 400 of a Substrate save that has problems.
       type: object

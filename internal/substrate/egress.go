@@ -45,7 +45,11 @@ type endpoint = endpointpkg.Endpoint
 // (package endpoint). It never repeats the URL in an error, so user info in it
 // cannot reach a log. label names the URL.
 func parseEndpoint(label, raw string) (endpoint, error) {
-	ep, err := endpointpkg.Parse(raw)
+	parse := endpointpkg.Parse
+	if label == "callback URL" {
+		parse = endpointpkg.ParseCallback // the settings refuse a query and a fragment here too
+	}
+	ep, err := parse(raw)
 	if err != nil {
 		return endpoint{}, fmt.Errorf("%s %w", label, err)
 	}

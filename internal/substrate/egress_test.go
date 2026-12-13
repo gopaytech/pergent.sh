@@ -209,6 +209,25 @@ func TestEgressUnknownProviderNoBaseURL(t *testing.T) {
 	}
 }
 
+// A model base URL or a git URL with a query is fine: only its host is used.
+// The callback URL may not have one.
+func TestEgressQueryOnlyRefusedInTheCallback(t *testing.T) {
+	t.Parallel()
+	in := baseInput()
+	in.Provider, in.BaseURL = "mistral", "https://api.mistral.example.com/v1?api-version=2024"
+	in.GitURLs = []string{"https://git.example.com/a.git?ref=x"}
+	if _, err := EgressRules(in); err != nil {
+		t.Errorf("base URL and git URL with a query: %v", err)
+	}
+	for _, cb := range []string{"https://pergent.example.com/?a=1", "https://pergent.example.com/#top"} {
+		in := baseInput()
+		in.CallbackURL = cb
+		if _, err := EgressRules(in); err == nil || !strings.Contains(err.Error(), "callback URL must not have a query or a fragment") {
+			t.Errorf("callback %q: err = %v", cb, err)
+		}
+	}
+}
+
 func TestEgressExactHostsOnly(t *testing.T) {
 	t.Parallel()
 	in := baseInput()

@@ -84,6 +84,8 @@ func TestSubstrateCheck(t *testing.T) {
 		{"callback with a path and port", func(s *SubstrateSettings) { s.CallbackURL = "http://pergent.svc:8080/base" }, ""},
 		{"address with a path", func(s *SubstrateSettings) { s.Address = "a/b:443" }, "address"},
 		{"address with an underscore", func(s *SubstrateSettings) { s.Address = "my_host:443" }, "address"},
+		{"address in capitals", func(s *SubstrateSettings) { s.Address = "API.ate-system.svc:443" }, ""},
+		{"address with digit labels", func(s *SubstrateSettings) { s.Address = "198.51.100.300:443" }, "address"},
 		{"address is an IP", func(s *SubstrateSettings) { s.Address = "198.51.100.7:443" }, ""},
 		{"atespace with a capital", func(s *SubstrateSettings) { s.Atespace = "Team" }, "atespace"},
 		{"atespace with a dot", func(s *SubstrateSettings) { s.Atespace = "a.b" }, "atespace"},
@@ -142,7 +144,7 @@ func TestSubstrateCheckBadConfigCallback(t *testing.T) {
 		t.Errorf("typed callback: %q", got)
 	}
 	cfg := SubstrateSettings{Atespace: "team"}.WithDefaults("https://198.51.100.7")
-	if got := cfg.Check(); len(got) != 1 || !strings.Contains(got[0], "callback_url of the config file") || !strings.Contains(got[0], "Set the callback URL on this card") {
+	if got := cfg.Check(); len(got) != 1 || !strings.Contains(got[0], "callback_url, or public_url when it is not set") || !strings.Contains(got[0], "Set the callback URL on the Substrate card in Global settings") {
 		t.Errorf("config callback: %q", got)
 	}
 	if got := (SubstrateSettings{Atespace: "team"}).WithDefaults("https://pergent.example.com").Check(); len(got) != 0 {
