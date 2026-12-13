@@ -267,6 +267,11 @@ func (s *Store) StartMultiReview(ctx context.Context, runID string, split MultiR
 	if err := lockMR(ctx, tx, mr); err != nil {
 		return false, err
 	}
+	// runner stays on the row for the judge, which writes it again when it
+	// starts. A release without Substrate does not: after a rollback to one, a
+	// judge that runs as a Job keeps "substrate" here. The next upgrade then
+	// looks for an actor that is not there, and can end that review as failed,
+	// never as passed.
 	tag, err := tx.Exec(ctx, `UPDATE runs SET state = 'waiting', skip_reason = $2, dispatched_at = $3,
 		base_sha = $4, start_sha = $5, runner = COALESCE(NULLIF($6::text, ''), 'kubernetes')
 		WHERE id = $1::uuid AND state = 'running' AND job_name = '' AND dispatched_at IS NULL`,

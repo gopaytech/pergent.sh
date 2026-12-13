@@ -254,10 +254,14 @@ const openActorSQL = `runner = 'substrate' AND job_name <> ''
 
 // EndedRunsWithActor returns the runs that have a result or a failure and whose
 // actor is still open, oldest report first. The actor of a superseded run goes
-// with its cleanup (RunsToCleanUp).
+// with its cleanup (RunsToCleanUp). One that is marked cleaned up gets none, as a
+// published run that a new review of the same head replaced, so it is here too.
+// A reported run whose API client was removed may be in neither list: its actor
+// goes with the sweep.
 func (s *Store) EndedRunsWithActor(ctx context.Context) ([]Run, error) {
 	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs
-		WHERE state IN ('reported', 'published', 'publish_failed') AND `+openActorSQL+`
+		WHERE (state IN ('reported', 'published', 'publish_failed') OR (state = 'superseded' AND cleaned_up))
+		  AND `+openActorSQL+`
 		ORDER BY reported_at, id`)
 }
 

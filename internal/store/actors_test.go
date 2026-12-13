@@ -400,8 +400,26 @@ func TestEndedRowsWithActor(t *testing.T) {
 	}
 	reported(t, s, mr(43), "job", `{}`) // on Kubernetes
 	open("job-job")
+	// Superseded, and its cleanup deletes the actor.
+	gone := dispatched(t, s, mr(45), "gone", "gone")
+	onSubstrate("runs", gone)
+	open("job-gone")
+	if err := s.Supersede(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := s.EndedRunsWithActor(ctx); err != nil || len(got) != 1 || got[0].ID != over {
 		t.Errorf("runs = %+v, %v; want %s alone", got, err, over)
+	}
+	// Published, then replaced by a new review of the same head: no cleanup
+	// looks at it.
+	if _, err := s.pool.Exec(ctx, `UPDATE runs SET state = 'published' WHERE id = $1::uuid`, over); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := s.EnqueueRerun(ctx, mr(40), "acme/widgets", "over", "main", TriggerRerun, nil, nil, false, false); err != nil || !created {
+		t.Fatalf("EnqueueRerun = %v, %v", created, err)
+	}
+	if got, err := s.EndedRunsWithActor(ctx); err != nil || len(got) != 1 || got[0].ID != over || got[0].State != Superseded {
+		t.Errorf("runs after the new review = %+v, %v; want %s alone, superseded", got, err, over)
 	}
 
 	root := multiRun(t, s, mr(44), "multi", multiSplit(2, nil))
