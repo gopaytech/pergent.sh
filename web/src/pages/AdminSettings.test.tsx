@@ -2110,4 +2110,113 @@ describe("AdminSettings Substrate", () => {
     expect(within(c).getByLabelText("Atespace")).toBeInTheDocument();
     expect(within(c).getByRole("button", { name: "Substrate" })).toHaveAttribute("aria-expanded", "false");
   });
+
+  it("keeps the saved values and the focus right after a save, also after the re-read", async () => {
+    const stored = { ...substrateOff, atespace: "team-a" };
+    let done = false;
+    const fake = fakeApi({
+      ...routes(),
+      [`GET ${path}`]: () => ({ body: done ? stored : substrateOff }),
+      [`PUT ${path}`]: () => {
+        done = true;
+        return { body: stored };
+      },
+    });
+    await openSettings();
+    const c = await card();
+    const field = within(c).getByLabelText("Atespace");
+    await userEvent.type(field, "team-a{enter}");
+    await within(c).findByRole("status");
+    expect(field).toHaveValue("team-a");
+    expect(field).toHaveFocus();
+    // The re-read comes with the stored values.
+    await vi.waitFor(() => expect(gets(fake)).toBeGreaterThan(1));
+    expect(field).toHaveValue("team-a");
+  });
+
+  it("keeps the saved values when the re-read after a save fails, and does not send the old ones again", async () => {
+    let reads = 0;
+    const fake = fakeApi({
+      ...routes(),
+      [`GET ${path}`]: () => (reads++ === 0 ? { body: substrateOff } : { status: 500, body: { error: "the read failed" } }),
+      [`PUT ${path}`]: { body: { ...substrateOff, atespace: "team-a" } },
+    });
+    await openSettings();
+    const c = await card();
+    await userEvent.type(within(c).getByLabelText("Atespace"), "team-a");
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByText("the read failed")).toBeInTheDocument();
+    expect(within(c).getByLabelText("Atespace")).toHaveValue("team-a");
+    await userEvent.click(saveButton(c));
+    await vi.waitFor(() => expect(fake.find("PUT", path)).toHaveLength(2));
+    expect(fake.find("PUT", path)[1].body).toMatchObject({ atespace: "team-a" });
+  });
+
+  it("asks before turning it off when another tab turned it on under a form that started off", async () => {
+    const fake = fakeApi({ ...routes(), [`PUT ${path}`]: { body: substrateOff } });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const r = await openSettings();
+    const c = await card();
+    await userEvent.type(within(c).getByLabelText("Atespace"), "mine");
+    r.client.setQueryData(keyOf, { ...substrateOff, enabled: true, atespace: "team-b" });
+    await within(c).findByText(/changed while you were editing/);
+    expect(within(c).getByRole("switch", { name: "Turn on Substrate" })).not.toBeChecked();
+    await userEvent.click(saveButton(c));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(fake.find("PUT", path)).toHaveLength(0);
+    // Cancel goes back to the stored value.
+    expect(within(c).getByRole("switch", { name: "Turn on Substrate" })).toBeChecked();
+  });
+
+  it("opens the card when it is turned on and breaks later, and never closes it itself", async () => {
+    fakeApi(routes());
+    const r = await openSettings();
+    const c = await card();
+    const fold = within(c).getByRole("button", { name: "Substrate" });
+    // The page starts with every card open: fold it.
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    r.client.setQueryData(keyOf, { ...substrateOff, enabled: true, problems: ["The cluster has no Substrate CA."] });
+    await vi.waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+    // The admin closes it; the same problems read again do not open it.
+    await userEvent.click(fold);
+    r.client.setQueryData(keyOf, { ...substrateOff, enabled: true, problems: ["The cluster has no Substrate CA."], jobsNamespace: "x" });
+    await new Promise((res) => setTimeout(res, 20));
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("does not fold a card the admin opened when the first answer comes", async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const held = new Promise((res) => (release = res));
+    fakeApi({ ...routes(), [`GET ${path}`]: async () => ({ body: await held }) });
+    renderApp("/admin/settings");
+    await screen.findByRole("heading", { name: "Global settings", level: 1 });
+    const c = await screen.findByRole("region", { name: "Substrate" });
+    await userEvent.click(within(c).getByRole("button", { name: "Substrate" }));
+    release(substrateOff);
+    await within(c).findByLabelText("Atespace");
+    expect(within(c).getByRole("button", { name: "Substrate" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("holds the text fields while a save runs, without taking the focus", async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const held = new Promise((res) => (release = res));
+    fakeApi({ ...routes(), [`PUT ${path}`]: async () => ({ body: await held }) });
+    await openSettings();
+    const c = await card();
+    const field = within(c).getByLabelText("Atespace");
+    await userEvent.type(field, "team-a{enter}");
+    await vi.waitFor(() => expect(field).toHaveAttribute("readonly"));
+    expect(field).toHaveFocus();
+    release({ ...substrateOff, atespace: "team-a" });
+    await within(c).findByRole("status");
+    expect(field).not.toHaveAttribute("readonly");
+  });
+
+  it("tells the admin to set Run on for each repository", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const c = await card();
+    expect(within(c).getByText(/Then set Run on to Substrate in the settings of each repository that should use it\. A run that has started finishes where it started\./)).toBeInTheDocument();
+  });
 });

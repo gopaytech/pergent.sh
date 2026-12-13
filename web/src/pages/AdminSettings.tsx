@@ -208,63 +208,20 @@ const fieldsOf = (v: SubstrateView): SubstrateFields => ({
 });
 const fieldsKey = (v: SubstrateView) => JSON.stringify(fieldsOf(v), (_k, x: unknown) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
 
-// SubstrateCard reads the card. It opens at load when the switch is on and the
-// server finds something broken, so the list is not hidden in a folded card.
+// SubstrateCard reads the card. It opens when the switch is on and the server
+// finds something broken, so the list is not hidden in a folded card.
 function SubstrateCard() {
   const sub = useQuery({ queryKey: substrateKey, queryFn: () => api.get<SubstrateView>("/api/admin/substrate") });
-  // Decided once, when the first answer comes: opening a card later would
-  // remount it and lose what is typed.
-  const [openAtLoad, setOpenAtLoad] = useState<boolean | null>(null);
-  if (openAtLoad === null && sub.data) setOpenAtLoad(sub.data.enabled && sub.data.problems.length > 0);
   return (
-    <FoldCard key={String(openAtLoad)} label="Substrate" title="Substrate" defaultOpen={openAtLoad === true}>
+    <FoldCard label="Substrate" title="Substrate" openWhen={sub.data !== undefined && sub.data.enabled && sub.data.problems.length > 0}>
       {sub.isPending && <Loading />}
       {sub.isError && (
         <div className="border-b px-4 py-3">
           <ErrorBox error={sub.error} onRetry={() => void sub.refetch()} />
         </div>
       )}
-      {sub.data && <SubstrateLoaded data={sub.data} />}
+      {sub.data && <SubstrateForm v={sub.data} />}
     </FoldCard>
-  );
-}
-
-// SubstrateLoaded holds what must outlive the form: the form starts again from
-// the server's answer when nothing is typed (as a repository's settings do),
-// and when something is typed and the stored values change under it, it says so.
-function SubstrateLoaded({ data }: { data: SubstrateView }) {
-  const key = fieldsKey(data);
-  const [dirty, setDirty] = useState(false);
-  const [formKey, setFormKey] = useState(key);
-  const [base, setBase] = useState(data);
-  const [open, setOpen] = useState(false);
-  const [note, setNote] = useState("");
-  useEffect(() => {
-    if (!dirty && key !== formKey) {
-      setFormKey(key);
-      setBase(data);
-    }
-  }, [dirty, key, formKey, data]);
-  const stale = dirty && key !== formKey;
-  return (
-    <SubstrateForm
-      key={formKey}
-      v={data}
-      base={base}
-      stale={stale}
-      open={open}
-      setOpen={setOpen}
-      note={note}
-      setNote={setNote}
-      onDirty={setDirty}
-      onSaved={(saved) => {
-        // Start again from what the server holds now.
-        setBase(saved);
-        setFormKey(fieldsKey(saved));
-        setDirty(false);
-      }}
-      onTakeStored={() => setDirty(false)}
-    />
   );
 }
 
@@ -274,44 +231,38 @@ function SubstrateLoaded({ data }: { data: SubstrateView }) {
 // switch on is checked by the server as the switch is, and a refused save
 // lists every problem. A save with the switch off lists field problems only,
 // so after any save the card is read again.
-function SubstrateForm({
-  v,
-  base,
-  stale,
-  open,
-  setOpen,
-  note,
-  setNote,
-  onDirty,
-  onSaved,
-  onTakeStored,
-}: {
-  v: SubstrateView;
-  base: SubstrateView;
-  stale: boolean;
-  open: boolean;
-  setOpen: (open: boolean) => void;
-  note: string;
-  setNote: (note: string) => void;
-  onDirty: (dirty: boolean) => void;
-  onSaved: (saved: SubstrateView) => void;
-  onTakeStored: () => void;
-}) {
+//
+// The form never remounts. base is what the fields started from, or last took
+// from the server. A clean form takes newer stored values in place; a form with
+// edits keeps them and says that the stored values changed.
+function SubstrateForm({ v }: { v: SubstrateView }) {
   const client = useQueryClient();
   const write = useWrite();
   const id = useId();
   const labelsField = useRef<HTMLTextAreaElement>(null);
-  const [enabled, setEnabled] = useState(base.enabled);
-  const [atespace, setAtespace] = useState(base.atespace);
-  const [address, setAddress] = useState(base.address);
-  const [callbackUrl, setCallbackUrl] = useState(base.callbackUrl);
-  const [labels, setLabels] = useState(labelsText(base.workerLabels));
+  const [base, setBase] = useState(v);
+  const [enabled, setEnabled] = useState(v.enabled);
+  const [atespace, setAtespace] = useState(v.atespace);
+  const [address, setAddress] = useState(v.address);
+  const [callbackUrl, setCallbackUrl] = useState(v.callbackUrl);
+  const [labels, setLabels] = useState(labelsText(v.workerLabels));
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
   const [labelProblems, setLabelProblems] = useState<string[]>([]);
   // The labels field is hidden until Advanced is open: focus it once that shows.
   const [focusLabels, setFocusLabels] = useState(0);
   useEffect(() => {
     if (focusLabels > 0) labelsField.current?.focus();
   }, [focusLabels]);
+  // take puts a stored card into the fields.
+  const take = (x: SubstrateView) => {
+    setBase(x);
+    setEnabled(x.enabled);
+    setAtespace(x.atespace);
+    setAddress(x.address);
+    setCallbackUrl(x.callbackUrl);
+    setLabels(labelsText(x.workerLabels));
+  };
   // The form differs from what it started from.
   const changed =
     enabled !== base.enabled ||
@@ -319,19 +270,28 @@ function SubstrateForm({
     address.trim() !== base.address ||
     callbackUrl.trim() !== base.callbackUrl ||
     labels.trim() !== labelsText(base.workerLabels);
-  useEffect(() => onDirty(changed), [changed, onDirty]);
+  const storedKey = fieldsKey(v);
+  const newer = storedKey !== fieldsKey(base);
+  useEffect(() => {
+    if (!changed && newer) take(v);
+    // take only sets state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [changed, newer, storedKey]);
+  const stale = changed && newer;
   const save = useMutation({
     mutationFn: (body: SubstrateSave) => write<SubstrateView>("PUT", "/api/admin/substrate", body),
     onSuccess: (saved) => {
+      // The answer is the stored card: show it now, in place, and read it again
+      // below (a save with the switch off lists field problems only).
+      client.setQueryData(substrateKey, saved);
+      take(saved);
       setNote(saved.enabled ? "Saved. Substrate is on." : "Saved. Substrate is off.");
-      onSaved(saved);
     },
     onError: (err) => {
       // A value under Advanced is easy to miss: show it when a save is refused.
       if (problemsOf(err) !== null && (address.trim() !== "" || callbackUrl.trim() !== "" || labels.trim() !== "")) setOpen(true);
     },
     // Also after a failure: a network error can come after the server stored it.
-    // The answer of a save with the switch off has field problems only.
     onSettled: () => void client.invalidateQueries({ queryKey: substrateKey }),
   });
   const submit = (e: FormEvent) => {
@@ -345,8 +305,9 @@ function SubstrateForm({
       setFocusLabels((n) => n + 1);
       return;
     }
-    if (base.enabled && !enabled && !window.confirm("Repositories set to Substrate will run as Jobs until you turn this back on.")) {
-      setEnabled(base.enabled);
+    // The stored switch decides, not the one the form started with.
+    if (v.enabled && !enabled && !window.confirm("Repositories set to Substrate will run as Jobs until you turn this back on.")) {
+      setEnabled(v.enabled);
       return;
     }
     save.mutate({ enabled, atespace: atespace.trim(), address: address.trim(), callbackUrl: callbackUrl.trim(), workerLabels: parsed.labels });
@@ -370,8 +331,8 @@ function SubstrateForm({
         </Alert>
       )}
       <div className={muted}>
-        Run reviews and scans on Agent Substrate instead of Jobs. Set the atespace pergent.sh runs in, then turn it on. Runs that are
-        already going finish where they started.
+        Run reviews and scans on Agent Substrate instead of Jobs. Set the atespace pergent.sh runs in and turn it on. Then set Run on to
+        Substrate in the settings of each repository that should use it. A run that has started finishes where it started.
       </div>
       <div className="grid gap-2 border-b p-4">
         <Label htmlFor={`${id}-atespace`}>Atespace</Label>
@@ -380,6 +341,7 @@ function SubstrateForm({
           type="text"
           {...noFill}
           spellCheck={false}
+          readOnly={save.isPending}
           aria-describedby={`${id}-atespace-hint`}
           value={atespace}
           onChange={(e) => setAtespace(e.target.value)}
@@ -417,6 +379,7 @@ function SubstrateForm({
               {...noFill}
               spellCheck={false}
               placeholder={v.defaultAddress}
+              readOnly={save.isPending}
               aria-describedby={`${id}-address-hint`}
               value={address}
               onChange={(e) => setAddress(e.target.value)}
@@ -433,6 +396,7 @@ function SubstrateForm({
               {...noFill}
               spellCheck={false}
               placeholder={v.defaultCallbackUrl || "The callback_url setting"}
+              readOnly={save.isPending}
               aria-describedby={`${id}-callback-hint`}
               value={callbackUrl}
               onChange={(e) => setCallbackUrl(e.target.value)}
@@ -449,6 +413,7 @@ function SubstrateForm({
               rows={3}
               spellCheck={false}
               placeholder="pool=fast"
+              readOnly={save.isPending}
               aria-invalid={labelProblems.length > 0}
               aria-describedby={`${id}-labels-hint${labelProblems.length > 0 ? ` ${id}-labels-problems` : ""}`}
               value={labels}
@@ -478,7 +443,7 @@ function SubstrateForm({
         <Alert variant="warn" role={undefined} className="rounded-none border-x-0 border-t-0">
           <div className="flex flex-wrap items-center gap-3">
             <span>These settings changed while you were editing. Saving replaces them with what you see here.</span>
-            <Button type="button" variant="outline" size="sm" className="text-foreground" onClick={onTakeStored}>
+            <Button type="button" variant="outline" size="sm" className="text-foreground" onClick={() => take(v)}>
               Use the saved values
             </Button>
           </div>

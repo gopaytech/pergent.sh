@@ -607,8 +607,8 @@ func TestAPIClientRunBackend(t *testing.T) {
 	e := newEnv(t, nil)
 	c := e.signInOperator()
 	created := e.addAPIClient(c, goodClient(nil))
-	if created.Client.RunBackend != "kubernetes" {
-		t.Errorf("new client runBackend = %q, want kubernetes", created.Client.RunBackend)
+	if created.Client.RunBackend != "kubernetes" || created.Client.SubstrateAvailable {
+		t.Errorf("new client runBackend = %q, substrateAvailable = %v, want kubernetes and false", created.Client.RunBackend, created.Client.SubstrateAvailable)
 	}
 	edit := func(v any) map[string]any {
 		m := map[string]any{"skills": []string{"security"}, "limits": goodLimits(nil)}

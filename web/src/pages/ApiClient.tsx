@@ -155,6 +155,8 @@ function SettingsForm({ client }: { client: APIClientView }) {
     onMutate: () => setNote(""),
     onSuccess: (view) => {
       cache.setQueryData(clientKey(client.name), view);
+      // The pick is saved: from now on the form follows the client again.
+      setFields((f) => ({ ...f, runBackend: undefined }));
       setNote("Settings saved.");
     },
   });

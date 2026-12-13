@@ -259,6 +259,12 @@ func (d *Dashboard) createAPIClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, se := r.Context(), session(r)
+	// Read the switch before the client is stored: the callback secret is shown
+	// once, so a failed read after the store would lose it.
+	on, ok := d.substrateOn(w, r)
+	if !ok {
+		return
+	}
 	secret, err := reviewapi.NewCallbackSecret()
 	if err != nil {
 		d.failed(w, r, "making a callback secret", err)
@@ -277,10 +283,6 @@ func (d *Dashboard) createAPIClient(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Log.Info("dashboard: API client added", "client", c.Name, "by", se.Username)
 	d.audit(ctx, se, "api_client_created", "", "", c.Name)
-	on, ok := d.substrateOn(w, r)
-	if !ok {
-		return
-	}
 	writeJSON(w, http.StatusCreated, APIClientCreatedView{Client: d.apiClientView(c, nil, on), CallbackSecret: secret})
 }
 

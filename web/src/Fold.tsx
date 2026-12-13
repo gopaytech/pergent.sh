@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 import { ChevronRight } from "lucide-react";
 
@@ -57,16 +57,22 @@ export function FoldCard({
   title,
   defaultOpen = false,
   actions,
+  openWhen = false,
   children,
 }: {
   label: string;
   title: ReactNode;
   defaultOpen?: boolean;
   actions?: ReactNode;
+  // openWhen opens the card each time it turns true. Nothing closes it.
+  openWhen?: boolean;
   children: ReactNode;
 }) {
   const startOpen = useContext(FoldsStartOpen);
   const [open, setOpen] = useState(defaultOpen || startOpen);
+  useEffect(() => {
+    if (openWhen) setOpen(true);
+  }, [openWhen]);
   return (
     // data-slot="card" marks it as a card, as the Card component does;
     // "folded" is what openFoldOf looks for.

@@ -85,13 +85,33 @@ describe("API client: Run on", () => {
     expect(saved(fake).runBackend).toBe("substrate");
   });
 
-  it("keeps the person's pick when the client changes under the form", async () => {
+  it("keeps working from the person's pick after the stored backend really changes under the form", async () => {
     const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
     const r = await openSettings();
     await userEvent.selectOptions(await screen.findByLabelText("Run on"), "substrate");
-    r.client.setQueryData(["api-client", "fastgateway"], clientWith("kubernetes", true));
+    r.client.setQueryData(["api-client", "fastgateway"], clientWith("substrate", true));
+    await userEvent.selectOptions(screen.getByLabelText("Run on"), "kubernetes");
     await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
-    expect(saved(fake).runBackend).toBe("substrate");
+    expect(saved(fake).runBackend).toBe("kubernetes");
+  });
+
+  it("forgets the pick once it is saved, so a later save does not move the client back", async () => {
+    const fake = fakeApi({
+      ...base,
+      [`GET ${url}`]: { body: clientWith("substrate", true) },
+      [`PUT ${url}`]: (call) => ({ body: { ...clientWith("substrate", true), runBackend: (call.body as { runBackend: string }).runBackend } }),
+    });
+    const r = await openSettings();
+    await userEvent.selectOptions(await screen.findByLabelText("Run on"), "kubernetes");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Settings saved.")).toBeInTheDocument();
+    // Another admin sets Substrate again; this person saves something else.
+    r.client.setQueryData(["api-client", "fastgateway"], clientWith("substrate", true));
+    await vi.waitFor(() => expect(screen.getByLabelText("Run on")).toHaveValue("substrate"));
+    await userEvent.type(screen.getByLabelText("Callback URL"), "x");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await vi.waitFor(() => expect(fake.find("PUT", url)).toHaveLength(2));
+    expect((fake.find("PUT", url)[1].body as { runBackend: string }).runBackend).toBe("substrate");
   });
 
   it("lets the person go back to Jobs from an unsaved Substrate pick when an admin turns the switch off", async () => {
