@@ -47,13 +47,19 @@ func (l *Launcher) LinkedClones(ctx context.Context, jobName string) ([]LinkedCl
 	if err != nil {
 		return nil, err
 	}
+	return ParseLinkedClones(value), nil
+}
+
+// ParseLinkedClones reads the value of the checkout's LINKED_CLONES, one
+// "<dir> <url>" a line. It is nil when there are none.
+func ParseLinkedClones(value string) []LinkedClone {
 	var out []LinkedClone
 	for _, line := range strings.Split(value, "\n") {
 		if dir, url, ok := strings.Cut(line, " "); ok && dir != "" && url != "" {
 			out = append(out, LinkedClone{Dir: dir, CloneURL: url})
 		}
 	}
-	return out, nil
+	return out
 }
 
 // CheckoutRepoURL is the URL of the repository under review (the checkout

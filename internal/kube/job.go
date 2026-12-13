@@ -40,6 +40,9 @@ const (
 	labelRun       = "pergent.sh/run"
 	managedBy      = "pergent-sh"
 
+	// ManagedSelector selects every object pergent.sh makes for a run.
+	ManagedSelector = labelManagedBy + "=" + managedBy
+
 	// LabelInstance to LabelHead name the change a review Job is for (labels);
 	// AnnotationProject and AnnotationMRURL name it in full (annotations).
 	LabelInstance     = "pergent.sh/instance"

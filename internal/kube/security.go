@@ -247,7 +247,7 @@ func (l *Launcher) SecurityFailure(ctx context.Context, name string) (string, er
 	case err != nil:
 		return "", err
 	case !obs.Exists:
-		return msgSecurityNoResult, nil
+		return SecurityReason(false, false), nil
 	case !obs.Finished || obs.Failure.Reason == "":
 		return "", nil
 	case facts.storage:
@@ -261,12 +261,20 @@ func (l *Launcher) SecurityFailure(ctx context.Context, name string) (string, er
 			}
 		}
 		return msg, nil
-	case facts.oom:
-		return msgSecurityOOM, nil
-	case facts.failReason == "DeadlineExceeded":
-		return msgSecurityDeadline, nil
 	}
-	return msgSecurityNoResult, nil
+	return SecurityReason(facts.oom, facts.failReason == "DeadlineExceeded"), nil
+}
+
+// SecurityReason says why a scan ended without a result: it ran out of memory
+// (oom), its deadline passed, or neither is known.
+func SecurityReason(oom, deadline bool) string {
+	switch {
+	case oom:
+		return msgSecurityOOM
+	case deadline:
+		return msgSecurityDeadline
+	}
+	return msgSecurityNoResult
 }
 
 var emptyDirVolume = regexp.MustCompile(`EmptyDir volume "([^"]+)"`)

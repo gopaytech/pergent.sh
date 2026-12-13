@@ -243,10 +243,16 @@ func (l *Launcher) JobSecrets(ctx context.Context, jobName string) (Secrets, err
 	if err != nil {
 		return Secrets{}, fmt.Errorf("get the secret of job %s: %w", jobName, err)
 	}
+	return SecretCredentials(sec), nil
+}
+
+// SecretCredentials are the credentials in the Secret of a run (BuildSecret,
+// BuildSecuritySecret).
+func SecretCredentials(sec *corev1.Secret) Secrets {
 	return Secrets{
 		GitToken:    string(sec.Data[keyGitToken]),
 		LLMKey:      string(sec.Data[keyLLMKey]),
 		LegacyKeyB:  string(sec.Data[keyLegacyKeyB]), // legacy, see keyLegacyKeyB
 		ResultToken: string(sec.Data[keyResultToken]),
-	}, nil
+	}
 }
