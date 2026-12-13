@@ -342,17 +342,18 @@ func (s *Store) APIKeyByPrefix(ctx context.Context, prefix string) (APIKey, APIC
 		k       APIKey
 		c       APIClient
 		modelID *string
+		backend *string
 		until   *time.Time
 	)
 	err := s.pool.QueryRow(ctx, `SELECT k.id, k.client_id, k.name, k.prefix, k.key_hash, k.created_at, k.expires_at, k.last_used_at,
 		c.id, c.name, c.skills, c.model_id, c.callback_url, c.callback_secret_sealed, c.previous_secret_sealed,
 		c.previous_secret_until, c.max_request_bytes, c.max_files, c.max_in_flight, c.requests_per_hour,
-		c.monthly_token_budget, c.created_at, c.updated_at
+		c.monthly_token_budget, c.created_at, c.updated_at, c.run_backend
 		FROM api_keys k JOIN api_clients c ON c.id = k.client_id WHERE k.prefix = $1`, prefix).Scan(
 		&k.ID, &k.ClientID, &k.Name, &k.Prefix, &k.Hash, &k.CreatedAt, &k.ExpiresAt, &k.LastUsedAt,
 		&c.ID, &c.Name, &c.Skills, &modelID, &c.CallbackURL, &c.CallbackSecretSealed, &c.PreviousSecretSealed,
 		&until, &c.Limits.MaxRequestBytes, &c.Limits.MaxFiles, &c.Limits.MaxInFlight, &c.Limits.RequestsPerHour,
-		&c.Limits.MonthlyTokenBudget, &c.CreatedAt, &c.UpdatedAt)
+		&c.Limits.MonthlyTokenBudget, &c.CreatedAt, &c.UpdatedAt, &backend)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return APIKey{}, APIClient{}, false, nil
 	}
@@ -361,6 +362,9 @@ func (s *Store) APIKeyByPrefix(ctx context.Context, prefix string) (APIKey, APIC
 	}
 	if modelID != nil {
 		c.ModelID = *modelID
+	}
+	if backend != nil {
+		c.RunBackend = *backend
 	}
 	if until != nil {
 		c.PreviousSecretUntil = *until

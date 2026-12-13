@@ -11,7 +11,8 @@ import (
 
 var (
 	// ErrActorClosed is returned by PutActorStatus for an actor that was
-	// closed, or that was opened again after the call started.
+	// closed, or whose token hash is not the stored one any more (the name
+	// was opened again for a new actor).
 	ErrActorClosed = errors.New("store: actor is closed")
 	// ErrActorUnknown is returned by PutActorStatus for a name that no actor
 	// was opened with.
@@ -104,11 +105,11 @@ func (s *Store) ActorOwner(ctx context.Context, name string) (ActorOwner, error)
 		return ActorOwner{}, nil
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT 'run', id::text, state = 'running' FROM runs WHERE job_name = $1
+		SELECT 'run', id::text, state = 'running' FROM runs WHERE job_name = $1 AND job_name <> ''
 		UNION ALL
-		SELECT 'member', m.run_id::text, m.state = 'running' AND `+reviewMemberRunWaitsSQL+` FROM review_members m WHERE m.job_name = $1
+		SELECT 'member', m.run_id::text, m.state = 'running' AND `+reviewMemberRunWaitsSQL+` FROM review_members m WHERE m.job_name = $1 AND m.job_name <> ''
 		UNION ALL
-		SELECT 'scan', id::text, state = 'running' FROM security_scans WHERE job_name = $1`, name)
+		SELECT 'scan', id::text, state = 'running' FROM security_scans WHERE job_name = $1 AND job_name <> ''`, name)
 	if err != nil {
 		return ActorOwner{}, err
 	}
@@ -148,27 +149,30 @@ type ActorStatus struct {
 }
 
 // PutActorStatus stores st for the actor name, replacing the status of the
-// same step. It is one statement that takes a share lock on the actor's row
-// while it checks that the actor is open. CloseActor needs a stronger lock, so
-// it waits for the write, and a write that starts after the close finds the
-// actor closed: nothing is written after CloseActor, even when the two run at
-// the same moment. An actor that is closed is ErrActorClosed; a
-// name that is not known is ErrActorUnknown.
-func (s *Store) PutActorStatus(ctx context.Context, name string, st ActorStatus) error {
-	tag, err := s.pool.Exec(ctx, `WITH live AS (SELECT name FROM actor_runs WHERE name = $1 AND closed_at IS NULL FOR SHARE)
+// same step. tokenHash must be the hash stored for the actor now: the caller
+// checked the token against it, and a name that was opened again since has
+// another hash, so a status of the old actor is never written to the new one.
+// It is one statement that takes a share lock on the actor's row while it
+// checks that the actor is open and the hash matches. CloseActor needs a
+// stronger lock, so it waits for the write, and a write that starts after the
+// close finds the actor closed. A closed actor, or a hash that does not match,
+// is ErrActorClosed; a name that is not known is ErrActorUnknown. The log
+// tail is cleaned (CleanText) so Postgres accepts it.
+func (s *Store) PutActorStatus(ctx context.Context, name string, tokenHash []byte, st ActorStatus) error {
+	tag, err := s.pool.Exec(ctx, `WITH live AS (SELECT name FROM actor_runs WHERE name = $1 AND closed_at IS NULL AND token_hash = $6 FOR SHARE)
 		INSERT INTO actor_status (name, step, exit_code, log_tail, updated_at)
 		SELECT live.name, $2::text, $3::integer, $4::text, $5::timestamptz FROM live
 		ON CONFLICT (name, step) DO UPDATE SET exit_code = EXCLUDED.exit_code, log_tail = EXCLUDED.log_tail,
 			updated_at = EXCLUDED.updated_at`,
-		name, st.Step, int32(st.ExitCode), st.LogTail, st.UpdatedAt)
+		name, st.Step, int32(st.ExitCode), CleanText(st.LogTail), st.UpdatedAt, tokenHash)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 1 {
 		return nil
 	}
-	// Nothing was written: say why. An actor opened again meanwhile is
-	// closed for this call, which belongs to the actor before.
+	// Nothing was written: say why. An actor that is open but has another
+	// hash was opened again, so it is closed for this call.
 	var closed bool
 	err = s.pool.QueryRow(ctx, `SELECT closed_at IS NOT NULL FROM actor_runs WHERE name = $1`, name).Scan(&closed)
 	if errors.Is(err, pgx.ErrNoRows) {

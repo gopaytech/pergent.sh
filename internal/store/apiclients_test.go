@@ -300,6 +300,10 @@ func TestAPIClientRunBackend(t *testing.T) {
 	if err != nil || made.RunBackend != "substrate" || byName(t, "sub").RunBackend != "substrate" {
 		t.Fatalf("create with substrate = %+v, %v", made, err)
 	}
+	k := newAPIKey(t, s, made.ID, "k1", "sub-prefix")
+	if _, bc, found, err := s.APIKeyByPrefix(ctx, k.Prefix); err != nil || !found || bc.RunBackend != "substrate" {
+		t.Errorf("APIKeyByPrefix client = %+v, %v, %v; want RunBackend substrate", bc, found, err)
+	}
 	got, found, err := s.UpdateAPIClient(ctx, "sub", func(c *APIClient) { c.ModelID = "m1" })
 	if err != nil || !found || got.RunBackend != "substrate" {
 		t.Errorf("another update = %+v, %v, %v; want substrate kept", got, found, err)

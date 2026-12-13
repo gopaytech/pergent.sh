@@ -38,3 +38,9 @@ ALTER TABLE repo_defaults
 -- default, Kubernetes Jobs.
 ALTER TABLE dashboard_repos ADD COLUMN run_backend text CHECK (run_backend IN ('kubernetes', 'substrate'));
 ALTER TABLE api_clients ADD COLUMN run_backend text CHECK (run_backend IN ('kubernetes', 'substrate'));
+
+-- ActorOwner finds a run, a member or a scan by its Job name. job_name is
+-- NOT NULL with '' for no Job, so these indexes hold only rows with a Job.
+CREATE INDEX runs_job_name_idx ON runs (job_name) WHERE job_name <> '';
+CREATE INDEX review_members_job_name_idx ON review_members (job_name) WHERE job_name <> '';
+CREATE INDEX security_scans_job_name_idx ON security_scans (job_name) WHERE job_name <> '';
