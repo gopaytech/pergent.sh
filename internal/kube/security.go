@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -106,7 +105,7 @@ func securityLabels(scanID string) map[string]string {
 	return map[string]string{labelManagedBy: managedBy, LabelSecurityScan: scanID}
 }
 
-func securitySecretName(p SecurityJobParams) string { return p.Name + "-secrets" }
+func securitySecretName(p SecurityJobParams) string { return SecretName(p.Name) }
 
 // securityLockedDown is lockedDown, run as the non-root user (the same uid as
 // the fetch Jobs): the image's skill folder belongs to root, and the agent must
@@ -131,60 +130,6 @@ func callbackHost(resultURL string) string {
 // BuildSecurityJob builds the (not yet suspended) scan Job; LaunchSecurity
 // suspends it.
 func BuildSecurityJob(p SecurityJobParams) *batchv1.Job {
-	secret := securitySecretName(p)
-	args := []string{
-		"scan",
-		"--repo-path=/work/repo",
-		"--head=" + p.Commit,
-		"--source-url=" + p.SourceURL,
-		"--result-url=" + p.ResultURL,
-		"--timeout=" + p.Timeout.String(),
-	}
-	if len(p.Prior) > 0 {
-		args = append(args, "--prior="+securityPriorFile)
-	}
-	if p.MaxSteps != nil {
-		args = append(args, "--max-turns="+strconv.Itoa(*p.MaxSteps))
-	}
-	if p.SubagentMaxSteps != nil {
-		args = append(args, "--max-subagent-turns="+strconv.Itoa(*p.SubagentMaxSteps))
-	}
-
-	env := []corev1.EnvVar{
-		{Name: "OPENCODE_PROVIDER", Value: p.LLM.Provider},
-		{Name: "OPENCODE_MODEL", Value: p.LLM.Model},
-	}
-	if p.LLM.BaseURL != "" {
-		env = append(env, corev1.EnvVar{Name: "OPENCODE_BASE_URL", Value: p.LLM.BaseURL})
-	}
-	env = append(env, windowEnv(p.LLM, p.Image)...)
-	env = append(env, categoriesEnv(p.Categories, p.Image)...)
-	env = append(env,
-		secretEnv("OPENCODE_API_KEY", secret, keyLLMKey),
-		secretEnv("PERGENT_RESULT_TOKEN", secret, keyResultToken),
-		corev1.EnvVar{Name: "PERGENT_SCAN_SOURCE_URL", Value: p.SourceURL},
-		// The user has no home folder in the image: give it a place to write.
-		corev1.EnvVar{Name: "HOME", Value: "/work"},
-		// pergent's work folders go to the temporary folder: put it on a
-		// volume that has a size limit.
-		corev1.EnvVar{Name: "TMPDIR", Value: "/work"},
-	)
-	if p.TokenBudget != nil {
-		env = append(env, corev1.EnvVar{Name: "PERGENT_TOKEN_BUDGET", Value: strconv.FormatInt(*p.TokenBudget, 10)})
-	}
-	if p.Proxy != "" {
-		host := callbackHost(p.ResultURL)
-		env = append(env,
-			corev1.EnvVar{Name: "HTTP_PROXY", Value: p.Proxy},
-			corev1.EnvVar{Name: "HTTPS_PROXY", Value: p.Proxy},
-			corev1.EnvVar{Name: "http_proxy", Value: p.Proxy},
-			corev1.EnvVar{Name: "https_proxy", Value: p.Proxy},
-			corev1.EnvVar{Name: "NO_PROXY", Value: host},
-			corev1.EnvVar{Name: "no_proxy", Value: host},
-			corev1.EnvVar{Name: "PERGENT_SCAN_KEEP_PROXY", Value: "true"},
-		)
-	}
-
 	mounts := []corev1.VolumeMount{
 		{Name: "work", MountPath: "/work"},
 		// pergent refuses a folder that is not empty: this one is its own.
@@ -197,7 +142,7 @@ func BuildSecurityJob(p SecurityJobParams) *batchv1.Job {
 	if len(p.Prior) > 0 {
 		mounts = append(mounts, corev1.VolumeMount{Name: "prior", MountPath: securityPriorMount, ReadOnly: true})
 		volumes = append(volumes, corev1.Volume{Name: "prior", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName:  secret,
+			SecretName:  securitySecretName(p),
 			Items:       []corev1.KeyToPath{{Key: keySecurityPrior, Path: "prior.json"}},
 			DefaultMode: ptr(int32(0o444)),
 		}}})
@@ -226,8 +171,8 @@ func BuildSecurityJob(p SecurityJobParams) *batchv1.Job {
 						Name:            containerPergent,
 						Image:           p.Image,
 						Command:         []string{"pergent"},
-						Args:            args,
-						Env:             env,
+						Args:            securityArgs(p),
+						Env:             append(securityEnv(p), securityProxyEnv(p)...),
 						VolumeMounts:    mounts,
 						Resources:       p.Resources,
 						SecurityContext: securityLockedDown(),
@@ -258,15 +203,34 @@ func BuildSecuritySecret(p SecurityJobParams, owner *batchv1.Job, llmKey, result
 	}
 }
 
-// LaunchSecurity refuses a commit that is not a full SHA and a prior file over
-// security.MaxPriorBytes, then creates the Job suspended, its Secret owned by
-// it, and unsuspends it (launchWithSecret).
-func (l *Launcher) LaunchSecurity(ctx context.Context, p SecurityJobParams, llmKey, resultToken string) error {
+// BuildSecurityFilesSecret holds the prior scan's file of a scan on Substrate.
+// A Job has it in its credential Secret. On Substrate the two are kept apart,
+// so the part that serves files never reads a credential.
+func BuildSecurityFilesSecret(p SecurityJobParams) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: FilesName(p.Name), Namespace: p.Namespace, Labels: securityLabels(p.ScanID)},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{keySecurityPrior: p.Prior},
+	}
+}
+
+// CheckSecurity refuses a commit that is not a full SHA and a prior file over
+// security.MaxPriorBytes. Every backend asks it before it creates anything.
+func CheckSecurity(p SecurityJobParams) error {
 	if !fullSHA.MatchString(p.Commit) {
 		return errors.New("the security scan needs a full commit SHA")
 	}
 	if len(p.Prior) > security.MaxPriorBytes {
 		return errors.New("the prior scan's file is too large to send to the scan")
+	}
+	return nil
+}
+
+// LaunchSecurity refuses what CheckSecurity refuses, then creates the Job
+// suspended, its Secret owned by it, and unsuspends it (launchWithSecret).
+func (l *Launcher) LaunchSecurity(ctx context.Context, p SecurityJobParams, llmKey, resultToken string) error {
+	if err := CheckSecurity(p); err != nil {
+		return err
 	}
 	p.Namespace = l.Namespace
 	return l.launchWithSecret(ctx, BuildSecurityJob(p), func(owner *batchv1.Job) *corev1.Secret {

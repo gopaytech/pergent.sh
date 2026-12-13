@@ -250,9 +250,15 @@ func annotations(p JobParams) map[string]string {
 	return a
 }
 
-func secretsName(p JobParams) string { return p.Name + "-secrets" }
-func inputsName(p JobParams) string  { return p.Name + "-inputs" }
-func filesName(p JobParams) string   { return p.Name + "-files" }
+// SecretName, InputsName and FilesName are the objects of the run name: its
+// credential Secret, its inputs ConfigMap and the Secret of its files.
+func SecretName(name string) string { return name + "-secrets" }
+func InputsName(name string) string { return name + "-inputs" }
+func FilesName(name string) string  { return name + "-files" }
+
+func secretsName(p JobParams) string { return SecretName(p.Name) }
+func inputsName(p JobParams) string  { return InputsName(p.Name) }
+func filesName(p JobParams) string   { return FilesName(p.Name) }
 
 func ptr[T any](v T) *T { return &v }
 
@@ -309,156 +315,39 @@ func windowEnv(llm config.LLM, image string) []corev1.EnvVar {
 }
 
 // BuildJob builds the (not yet suspended) review Job; Launch suspends it.
-// With p.Judge set it is a multi review's judge (forJudge).
+// With p.Judge set it is a multi review's judge (forJudge). What pergent and the
+// checkout are given is in actor.go, shared with a run on Substrate.
 func BuildJob(p JobParams) *batchv1.Job {
 	p = forJudge(p)
-	secret := secretsName(p)
-	hasInstructions := p.Inputs != nil && len(p.Inputs.Instructions) > 0
-	hasPrevious := p.Inputs != nil && len(p.Inputs.Previous) > 0
-	hasCarried := p.Inputs != nil && len(p.Inputs.Carried) > 0
-	hasDismissals := p.Inputs != nil && len(p.Inputs.Dismissals) > 0
-	hasDescription := p.Inputs != nil && len(p.Inputs.Description) > 0
-	hasLinked := p.Inputs != nil && len(p.Inputs.Linked) > 0
-	hasCI := p.Inputs != nil && len(p.Inputs.CIResults) > 0
-	hasSecurity := p.Inputs != nil && len(p.Inputs.SecurityFindings) > 0
-	hasRules := p.Inputs != nil && len(p.Inputs.Rules) > 0
-	hasGraph := p.GraphURL != "" && p.GraphImage != ""
-
-	args := []string{
-		"agent",
-		"--repo-path=/work/repo",
-		"--base=" + p.BaseSHA,
-		"--head=" + p.HeadSHA,
-		"--skills-dir=/in/skills",
-	}
-	if hasInstructions {
-		args = append(args, "--instructions=/in/instructions.md")
-	}
-	if hasPrevious {
-		args = append(args, "--previous=/in/previous.json")
-	}
-	if hasCarried {
-		args = append(args, "--carried=/in/carried.json")
-	}
-	if p.SkipSkillVerify {
-		args = append(args, "--no-skill-verify")
-	}
-	if p.Judge != nil {
-		args = append(args, judgeArgs(p.Judge)...)
-	}
-	args = append(args,
-		"--scrub-instructions",
-		"--timeout="+p.Timeout.String(),
-		"--concurrency="+strconv.Itoa(p.Concurrency),
-		"--max-turns="+strconv.Itoa(p.MaxTurns),
-		"--max-comment-size="+strconv.Itoa(commentLimit(p.MaxCommentSize)),
-		"--result-url="+p.ResultURL,
-	)
-
-	mainEnv := []corev1.EnvVar{
-		{Name: "OPENCODE_PROVIDER", Value: p.LLM.Provider},
-		{Name: "OPENCODE_MODEL", Value: p.LLM.Model},
-	}
-	if p.LLM.BaseURL != "" {
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "OPENCODE_BASE_URL", Value: p.LLM.BaseURL})
-	}
-	mainEnv = append(mainEnv, windowEnv(p.LLM, p.Image)...)
-	if hasDismissals {
-		// An environment variable, not an argument: an older image ignores a
-		// variable it doesn't know, but exits 2 on an unknown flag.
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_DISMISSALS", Value: "/in/dismissals.json"})
-	}
-	if hasDescription {
-		// An environment variable for the same reason.
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_CHANGE_DESCRIPTION", Value: "/in/change-description.md"})
-	}
-	if hasLinked {
-		// An environment variable for the same reason.
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_LINKED_REPOS", Value: "/in/linked-repos.json"})
-	}
-	if hasCI {
-		// An environment variable for the same reason.
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_CI_RESULTS", Value: "/in/ci-results.md"})
-	}
-	if hasSecurity {
-		// An environment variable for the same reason.
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_SECURITY_FINDINGS", Value: "/in/security-findings.md"})
-	}
-	if hasGraph {
-		// An environment variable for the same reason: an older image then
-		// reviews without the graph.
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_GRAPH", Value: GraphFile})
-	}
-	if p.CheckDeleted {
-		// An environment variable for the same reason.
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_CHECK_DELETED", Value: "true"})
-	}
-	if hasRules {
-		// An environment variable for the same reason: an older image then
-		// reviews without the rules, which never block.
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_RULES", Value: "/in/rules.json"})
-	}
-	switch {
-	case len(p.BuiltInRules) > 0:
-		// Environment variables for the same reason.
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_BUILT_IN_RULES", Value: strings.Join(p.BuiltInRules, ",")})
-	case p.NoBuiltInRules:
-		mainEnv = append(mainEnv, corev1.EnvVar{Name: "PERGENT_NO_BUILT_IN_RULES", Value: "true"})
-	}
-	if p.Judge == nil || !p.Judge.NoJudge {
-		// --no-judge runs no model, so the Job then gets no LLM key.
-		mainEnv = append(mainEnv, secretEnv("OPENCODE_API_KEY", secret, keyLLMKey))
-	}
-	mainEnv = append(mainEnv, secretEnv("PERGENT_RESULT_TOKEN", secret, keyResultToken))
+	script, checkoutEnv := checkoutStep(p)
 
 	checkout := corev1.Container{
-		Name:    containerCheckout,
-		Image:   p.Image,
-		Command: []string{"sh", "-ec", checkoutScript},
-		Env: []corev1.EnvVar{
-			{Name: "REPO_URL", Value: p.RepoURL},
-			{Name: "MR_REF", Value: p.ChangeRef},
-			{Name: "TARGET_BRANCH", Value: p.TargetBranch},
-			{Name: "BASE_SHA", Value: p.BaseSHA},
-			{Name: "HEAD_SHA", Value: p.HeadSHA},
-			{Name: "GIT_USERNAME", Value: p.GitUsername},
-			secretEnv("GIT_TOKEN", secret, keyGitToken),
-		},
+		Name:            containerCheckout,
+		Image:           p.Image,
+		Command:         []string{"sh", "-ec", script},
+		Env:             checkoutEnv,
 		VolumeMounts:    []corev1.VolumeMount{{Name: "work", MountPath: "/work"}},
 		Resources:       p.Resources,
 		SecurityContext: lockedDown(),
 	}
 	if p.Import != nil {
-		// No clone and no token: the commits are built from the mounted stream.
-		checkout.Command = []string{"sh", "-ec", apiCheckoutScript}
-		checkout.Env = []corev1.EnvVar{
-			{Name: "BASE_SHA", Value: p.BaseSHA},
-			{Name: "HEAD_SHA", Value: p.HeadSHA},
-		}
-		checkout.VolumeMounts = append(checkout.VolumeMounts, corev1.VolumeMount{Name: "files", MountPath: "/files", ReadOnly: true})
-	}
-	if len(p.LinkedClones) > 0 {
-		lines := make([]string, len(p.LinkedClones))
-		for i, c := range p.LinkedClones {
-			lines[i] = c.Dir + " " + c.CloneURL
-		}
-		checkout.Env = append(checkout.Env, corev1.EnvVar{Name: "LINKED_CLONES", Value: strings.Join(lines, "\n")})
+		checkout.VolumeMounts = append(checkout.VolumeMounts, corev1.VolumeMount{Name: "files", MountPath: filesMount, ReadOnly: true})
 	}
 	pergent := corev1.Container{
 		Name:    containerPergent,
 		Image:   p.Image,
 		Command: []string{"pergent"},
-		Args:    args,
-		Env:     mainEnv,
+		Args:    reviewArgs(p),
+		Env:     reviewEnv(p),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "work", MountPath: "/work"},
-			{Name: "inputs", MountPath: "/in", ReadOnly: true},
+			{Name: "inputs", MountPath: inputsMount, ReadOnly: true},
 		},
 		Resources:       p.Resources,
 		SecurityContext: lockedDown(),
 	}
 	initContainers := []corev1.Container{checkout}
-	if hasGraph {
+	if hasGraph(p) {
 		initContainers = append(initContainers, graphContainer(p))
 		pergent.VolumeMounts = append(pergent.VolumeMounts, corev1.VolumeMount{Name: "graph", MountPath: graphMount, ReadOnly: true})
 	}
@@ -467,54 +356,14 @@ func BuildJob(p JobParams) *batchv1.Job {
 		pergent.VolumeMounts = append(pergent.VolumeMounts, corev1.VolumeMount{Name: reviewersVolumeName, MountPath: reviewersMount, ReadOnly: true})
 	}
 
-	// ConfigMap keys can't contain "/", so items put each skill under skills/.
-	var items []corev1.KeyToPath
-	for i, n := range skillNames(p.Inputs) {
-		items = append(items, corev1.KeyToPath{Key: skillKey(i), Path: "skills/" + n + ".md"})
-	}
-	if hasInstructions {
-		items = append(items, corev1.KeyToPath{Key: "instructions.md", Path: "instructions.md"})
-	}
-	if hasPrevious {
-		items = append(items, corev1.KeyToPath{Key: "previous.json", Path: "previous.json"})
-	}
-	if hasCarried {
-		items = append(items, corev1.KeyToPath{Key: "carried.json", Path: "carried.json"})
-	}
-	if hasDismissals {
-		items = append(items, corev1.KeyToPath{Key: "dismissals.json", Path: "dismissals.json"})
-	}
-	if hasDescription {
-		items = append(items, corev1.KeyToPath{Key: "change-description.md", Path: "change-description.md"})
-	}
-
-	if hasLinked {
-		items = append(items, corev1.KeyToPath{Key: "linked-repos.json", Path: "linked-repos.json"})
-	}
-	if hasCI {
-		items = append(items, corev1.KeyToPath{Key: "ci-results.md", Path: "ci-results.md"})
-	}
-	if hasSecurity {
-		items = append(items, corev1.KeyToPath{Key: "security-findings.md", Path: "security-findings.md"})
-	}
-	if hasRules {
-		items = append(items, corev1.KeyToPath{Key: "rules.json", Path: "rules.json"})
-	}
-
-	if p.Judge != nil {
-		// Every judge Job has the file, with --no-judge too: a flag, not an
-		// env var, because pergent has no env for it.
-		items = append(items, corev1.KeyToPath{Key: keyMRDismissals, Path: keyMRDismissals})
-	}
-
 	volumes := []corev1.Volume{
 		{Name: "work", VolumeSource: corev1.VolumeSource{EmptyDir: workVolume(workSizeFor(p.WorkSize, len(p.LinkedClones)))}},
 		{Name: "inputs", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: inputsName(p)},
-			Items:                items,
+			Items:                inputItems(p),
 		}}},
 	}
-	if hasGraph {
+	if hasGraph(p) {
 		volumes = append(volumes, graphVolume())
 	}
 	if p.Judge != nil {
@@ -573,8 +422,8 @@ func ownerRef(job *batchv1.Job) []metav1.OwnerReference {
 
 // BuildConfigMap holds the skills, instructions, previous review, carried
 // files, past dismissals, the change's description and the CI results (for
-// the judge Job only what --multi-review takes). owner may be nil (tests);
-// Launch always passes the created Job.
+// the judge Job only what --multi-review takes). owner is nil for a run on
+// Substrate, which has no Job; Launch always passes the created Job.
 func BuildConfigMap(p JobParams, owner *batchv1.Job) *corev1.ConfigMap {
 	p = forJudge(p)
 	data := map[string]string{}
