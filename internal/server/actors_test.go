@@ -47,6 +47,7 @@ type fakeActors struct {
 	runs   map[string]store.ActorRun
 	owners map[string]store.ActorOwner
 	log    []string
+	asked  int // how often ActorRun was called
 	stored []store.ActorStatus
 	hash   []byte // of the last PutActorStatus
 
@@ -65,6 +66,7 @@ func newFakeActors() *fakeActors {
 }
 
 func (f *fakeActors) ActorRun(_ context.Context, name string) (store.ActorRun, bool, error) {
+	f.asked++
 	a, ok := f.runs[name]
 	return a, ok, f.runErr
 }
@@ -74,13 +76,18 @@ func (f *fakeActors) ActorOwner(_ context.Context, name string) (store.ActorOwne
 	return f.owners[name], f.ownerErr
 }
 
-func (f *fakeActors) PutActorStatus(_ context.Context, name string, tokenHash []byte, st store.ActorStatus) error {
+func (f *fakeActors) PutActorStatus(_ context.Context, name string, tokenHash []byte, st store.ActorStatus) (store.ActorStatus, error) {
 	f.log = append(f.log, "put "+name+" "+st.Step)
 	if f.putErr != nil {
-		return f.putErr
+		return store.ActorStatus{}, f.putErr
+	}
+	for _, have := range f.stored { // as the SQL: the first one stays
+		if have.Step == st.Step {
+			return have, nil
+		}
 	}
 	f.hash, f.stored = tokenHash, append(f.stored, st)
-	return nil
+	return st, nil
 }
 
 func (f *fakeActors) Bundle(_ context.Context, name string) ([]byte, error) {
@@ -88,8 +95,8 @@ func (f *fakeActors) Bundle(_ context.Context, name string) ([]byte, error) {
 	return []byte(`{"version":1}`), f.bundleErr
 }
 
-func (f *fakeActors) RemoveGit(ctx context.Context, name string) error {
-	f.log = append(f.log, "remove "+name)
+func (f *fakeActors) RemoveGit(ctx context.Context, a store.ActorRun) error {
+	f.log = append(f.log, "remove "+a.Name)
 	f.ctxErr = ctx.Err()
 	if at, ok := ctx.Deadline(); ok {
 		f.deadline = time.Until(at)
@@ -172,8 +179,8 @@ func TestBundleAndStatusToken(t *testing.T) {
 		{actorName, "Bearer ", 401},
 		{actorName, "Bearer wrong", 401},
 		{closed, "Bearer wrong", 401},
-		{other, "Bearer " + actorToken, 401}, // the token of another actor
-		{"pergent-review-unknown", "Bearer " + actorToken, 404},
+		{other, "Bearer " + actorToken, 401},                    // the token of another actor
+		{"pergent-review-unknown", "Bearer " + actorToken, 401}, // and not with a made-up token
 		{closed, "Bearer " + actorToken, 410},
 	} {
 		for endpoint, method := range map[string]string{"bundle": http.MethodGet, "status": http.MethodPost} {
@@ -190,6 +197,33 @@ func TestBundleAndStatusToken(t *testing.T) {
 			if len(f.log) != 0 || body.read != 0 {
 				t.Errorf("%s of %s with %q did %v and read %d bytes", endpoint, c.name, c.auth, f.log, body.read)
 			}
+		}
+	}
+}
+
+// What can't be the name of an actor is an unknown name, and no query sees it.
+// The answer is the one of a wrong token, to the byte.
+func TestBundleAndStatusBadName(t *testing.T) {
+	t.Parallel()
+	for endpoint, method := range map[string]string{"bundle": http.MethodGet, "status": http.MethodPost} {
+		f := newFakeActors()
+		h, logs := f.handler()
+		wrong := serve(h, actorRequest(method, actorName, endpoint, "Bearer wrong", nil))
+		unknown := serve(h, actorRequest(method, "pergent-review-unknown", endpoint, "Bearer wrong", nil))
+		if f.asked != 2 {
+			t.Fatalf("%d queries, want 2", f.asked)
+		}
+		answers := map[string]*httptest.ResponseRecorder{"unknown": unknown}
+		for _, name := range []string{"%00", "%ff", "a%00b", "a%2Fb", "Upper", "a.b", "a_b", "-a", "%20", strings.Repeat("a", 64)} {
+			answers[name] = serve(h, actorRequest(method, name, endpoint, "Bearer "+actorToken, nil))
+		}
+		for name, rec := range answers {
+			if rec.Code != 401 || rec.Body.String() != wrong.Body.String() || len(rec.Header()) != len(wrong.Header()) {
+				t.Errorf("%s of %q = %d %q, want the answer of a wrong token", endpoint, name, rec.Code, rec.Body)
+			}
+		}
+		if f.asked != 2 || logs.Len() != 0 {
+			t.Errorf("%s: %d queries, log %q", endpoint, f.asked, logs)
 		}
 	}
 }
@@ -311,7 +345,7 @@ func TestStatusCheckout(t *testing.T) {
 	h, _ := f.handler()
 	for range 2 {
 		rec := postStatus(h, `{"step":"checkout","exit_code":0,"log_tail":"cloned"}`)
-		if rec.Code != 200 || waitOf(t, rec) != 12 {
+		if rec.Code != 200 || waitOf(t, rec) != 15 {
 			t.Errorf("got %d %q", rec.Code, rec.Body)
 		}
 	}
@@ -325,8 +359,41 @@ func TestStatusCheckout(t *testing.T) {
 	if !bytes.Equal(f.hash, f.runs[actorName].TokenHash) {
 		t.Error("stored with another token hash")
 	}
-	if f.deadline <= 0 || f.deadline > 15*time.Second {
+	if f.deadline <= 0 || f.deadline > 22*time.Second {
 		t.Errorf("the removal has %v; the actor waits 30 s", f.deadline)
+	}
+}
+
+// The first status of a step stays, and the answer of a checkout follows it.
+func TestStatusRepeated(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		stored     store.ActorStatus
+		body       string
+		code, wait int
+	}{
+		"exit":                        {store.ActorStatus{Step: "exit", ExitCode: 1}, `{"step":"exit","exit_code":0}`, 200, 0},
+		"checkout":                    {store.ActorStatus{Step: "checkout"}, `{"step":"checkout","exit_code":0}`, 200, 15},
+		"a failure after the success": {store.ActorStatus{Step: "checkout"}, `{"step":"checkout","exit_code":1}`, 200, 0},
+		"a failure again":             {store.ActorStatus{Step: "checkout", ExitCode: 1}, `{"step":"checkout","exit_code":1}`, 200, 0},
+		"success after a failure":     {store.ActorStatus{Step: "checkout", ExitCode: 128}, `{"step":"checkout","exit_code":0}`, 409, 0},
+		// The 409 was lost, and the actor posts again.
+		"after pergent.sh's own failure": {store.ActorStatus{Step: "checkout", ExitCode: 1000}, `{"step":"checkout","exit_code":0}`, 409, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFakeActors()
+			c.stored.LogTail, c.stored.UpdatedAt = "first", actorTime.Add(-time.Minute)
+			f.stored = []store.ActorStatus{c.stored}
+			h, _ := f.handler()
+			rec := postStatus(h, c.body)
+			if rec.Code != c.code || c.code == 200 && waitOf(t, rec) != c.wait || c.code != 200 && strings.Contains(rec.Body.String(), "wait") {
+				t.Errorf("got %d %q, want %d and %d seconds", rec.Code, rec.Body, c.code, c.wait)
+			}
+			if !slices.Equal(f.stored, []store.ActorStatus{c.stored}) {
+				t.Errorf("stored %+v, want only %+v", f.stored, c.stored)
+			}
+		})
 	}
 }
 
@@ -368,7 +435,7 @@ func TestStatusRemoveGitFails(t *testing.T) {
 		"not stopped either": {refused, errors.New("delete failed"), 409, []string{"remove " + actorName, "stop " + actorName}},
 		"closed meanwhile":   {refused, store.ErrActorClosed, 410, []string{"remove " + actorName, "stop " + actorName}},
 		"closed before":      {store.ErrActorClosed, nil, 410, []string{"remove " + actorName}},
-		"unknown":            {store.ErrActorUnknown, nil, 404, []string{"remove " + actorName}},
+		"unknown":            {store.ErrActorUnknown, nil, 401, []string{"remove " + actorName}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -417,7 +484,7 @@ func TestStatusAfterResult(t *testing.T) {
 // The actor was closed after its token was checked.
 func TestStatusAfterClose(t *testing.T) {
 	t.Parallel()
-	for want, err := range map[int]error{410: store.ErrActorClosed, 404: store.ErrActorUnknown} {
+	for want, err := range map[int]error{410: store.ErrActorClosed, 401: store.ErrActorUnknown} {
 		f := newFakeActors()
 		f.putErr = err
 		h, _ := f.handler()
@@ -765,7 +832,7 @@ func TestStatusCheckoutRemovesGit(t *testing.T) {
 	}
 	rules := len(api.policy.Rules)
 	rec := serve(h, actorRequest(http.MethodPost, job, "status", "Bearer "+runnerSecrets.ResultToken, strings.NewReader(`{"step":"checkout","exit_code":0}`)))
-	if rec.Code != 200 || waitOf(t, rec) != 12 {
+	if rec.Code != 200 || waitOf(t, rec) != 15 {
 		t.Errorf("got %d %q", rec.Code, rec.Body)
 	}
 	// The git host and the linked one go, the callback and the model stay.
@@ -784,7 +851,7 @@ func TestStatusCheckoutNotRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.updateErr = grpcstatus.Error(codes.Unavailable, "down")
+	api.updateErr = grpcstatus.Error(codes.PermissionDenied, "no")
 	rec := serve(h, actorRequest(http.MethodPost, job, "status", "Bearer "+runnerSecrets.ResultToken, strings.NewReader(`{"step":"checkout","exit_code":0}`)))
 	if rec.Code != http.StatusConflict {
 		t.Errorf("got %d %q", rec.Code, rec.Body)

@@ -1,6 +1,7 @@
 package substrate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,8 +22,8 @@ import (
 // objects of its run. The caller (internal/server) checked the actor's token
 // for the name it passes.
 //
-// The actor gives up on an answer after 30 seconds, so each limit here is a
-// short one: RemoveGit and then StopGitNotRemoved take at most 16 seconds.
+// The actor gives up on an answer after 30 seconds. RemoveGit and then
+// StopGitNotRemoved take at most 22 of them.
 
 const (
 	bundleVersion = 1
@@ -34,13 +35,15 @@ const (
 	modeFiles     = 0o444
 
 	// removeGitTimeout bounds RemoveGit, every try of it.
-	removeGitTimeout = 8 * time.Second
+	removeGitTimeout = 15 * time.Second
+	// removeGitRetry is the wait before another try while Substrate is away.
+	removeGitRetry = 500 * time.Millisecond
 	// removeGitTries is how often the policy is read and written when another
 	// change comes first.
 	removeGitTries = 4
 	// stopStoreTimeout bounds the write of StopGitNotRemoved. The delete of the
 	// actor has deleteTimeout.
-	stopStoreTimeout = 3 * time.Second
+	stopStoreTimeout = 2 * time.Second
 
 	// exitGitNotRemoved is the exit code of a checkout that worked, but whose
 	// git credential pergent.sh could not remove. No process can end with it
@@ -115,48 +118,68 @@ func (r *Runner) Bundle(ctx context.Context, name string) ([]byte, error) {
 	return raw, nil
 }
 
-// RemoveGit takes every git rule out of the egress policy of the actor name. No
-// error means that Substrate holds no git rule for it, also when there was
-// none. The egress gateway may use the old policy for about 10 seconds more. An
-// actor with no policy at all is an error: it could not have called pergent.sh,
-// so something else is wrong. It wraps store.ErrActorClosed or
-// store.ErrActorUnknown for an actor that has no open actor run.
-func (r *Runner) RemoveGit(ctx context.Context, name string) error {
-	ctx, cancel := context.WithTimeout(ctx, removeGitTimeout)
-	defer cancel()
-	run, found, err := r.Store.ActorRun(ctx, name)
-	switch {
-	case err != nil:
-		return fmt.Errorf("read actor run %s: %w", name, err)
-	case !found:
-		return fmt.Errorf("remove the git rule of actor %s: %w", name, store.ErrActorUnknown)
-	case run.Closed:
-		return fmt.Errorf("remove the git rule of actor %s: %w", name, store.ErrActorClosed)
+// RemoveGit takes every git rule out of the egress policy of the actor of run,
+// which is as the caller read it when it checked the actor's token. No error
+// means that Substrate holds no git rule for it, also when there was none. The
+// egress gateway may use the old policy for some seconds more. An actor with no
+// policy at all is an error: it could not have called pergent.sh, so something
+// else is wrong. The error wraps store.ErrActorClosed or store.ErrActorUnknown
+// when the actor is over, also when its name is of another actor now.
+//
+// A policy that changed since it was read is read again, a few times. While
+// Substrate is away it is tried again until removeGitTimeout.
+func (r *Runner) RemoveGit(ctx context.Context, run store.ActorRun) error {
+	limit, wait := r.gitTime, r.gitRetry
+	if limit <= 0 {
+		limit = removeGitTimeout
 	}
-	// Where it was launched: the settings may have changed since.
-	err = r.call(ctx, run.Address, removeGitTimeout, func(ctx context.Context, api API) error {
-		var err error
-		for range removeGitTries {
-			// ABORTED says that the policy changed since it was read.
-			if err = removeGit(ctx, api, run); status.Code(err) != codes.Aborted {
-				return err
+	if wait <= 0 {
+		wait = removeGitRetry
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	for conflicts := 0; ; {
+		// Where it was launched: the settings may have changed since.
+		err := r.call(ctx, run.Address, limit, func(ctx context.Context, api API) error { return r.removeGit(ctx, api, run) })
+		again := false
+		switch status.Code(err) {
+		case codes.OK:
+			return nil
+		case codes.Aborted:
+			conflicts++
+			again = conflicts < removeGitTries
+		case codes.Unavailable:
+			select {
+			case <-ctx.Done():
+			case <-time.After(wait):
+				again = true
 			}
 		}
-		return err
-	})
-	if err != nil {
-		return fmt.Errorf("remove the git rule of actor %s: %w", name, err)
+		if !again {
+			return fmt.Errorf("remove the git rule of actor %s: %w", run.Name, err)
+		}
 	}
-	return nil
 }
 
 // removeGit reads the policy of the actor of run and writes it back without the
 // git rules. It writes nothing when there is none.
-func removeGit(ctx context.Context, api API, run store.ActorRun) error {
+func (r *Runner) removeGit(ctx context.Context, api API, run store.ActorRun) error {
 	ref := &ateapi.ObjectRef{Atespace: run.Atespace, Name: run.Name}
 	policy, err := api.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: policyName})
 	if err != nil {
 		return err
+	}
+	// After the read: if the name is still of this actor now, so is the policy
+	// that was read. The update names its uid, so it never changes the policy
+	// of a later actor.
+	now, found, err := r.Store.ActorRun(ctx, run.Name)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read its actor run: %w", err)
+	case !found:
+		return store.ErrActorUnknown
+	case now.Closed || !bytes.Equal(now.TokenHash, run.TokenHash):
+		return store.ErrActorClosed
 	}
 	// No host is needed: a launch gives every git rule the key KeyGitBasic.
 	want := &ateapi.EgressPolicy{
@@ -189,7 +212,7 @@ func (r *Runner) StopGitNotRemoved(ctx context.Context, run store.ActorRun, caus
 	defer done()
 	sctx, cancel := context.WithTimeout(ctx, stopStoreTimeout)
 	defer cancel()
-	err := r.Store.PutActorStatus(sctx, run.Name, run.TokenHash, store.ActorStatus{
+	_, err := r.Store.PutActorStatus(sctx, run.Name, run.TokenHash, store.ActorStatus{
 		Step: stepCheckout, ExitCode: exitGitNotRemoved, LogTail: cause.Error(), UpdatedAt: r.now(),
 	})
 	if errors.Is(err, store.ErrActorClosed) || errors.Is(err, store.ErrActorUnknown) {

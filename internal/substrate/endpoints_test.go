@@ -77,7 +77,7 @@ func (p *policyAPI) UpdateActorEgressPolicy(ctx context.Context, in *ateapi.Upda
 func withPolicy(t *testing.T, p kube.JobParams) (*policyAPI, string) {
 	t.Helper()
 	e := newLaunchEnv(t)
-	e.deleteRetry = time.Nanosecond
+	e.deleteRetry, e.gitRetry = time.Nanosecond, time.Nanosecond
 	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestRemoveGit(t *testing.T) {
 		t.Fatalf("the launch gave no git rule: %v", got)
 	}
 	for range 2 { // the actor may post again
-		if err := a.RemoveGit(t.Context(), name); err != nil {
+		if err := a.RemoveGit(t.Context(), a.rows[name]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,7 +133,7 @@ func TestRemoveGitOldAddress(t *testing.T) {
 	t.Parallel()
 	a, name := withPolicy(t, reviewParams())
 	a.settings.Address, a.settings.Atespace = "other.svc:443", "other"
-	if err := a.RemoveGit(t.Context(), name); err != nil {
+	if err := a.RemoveGit(t.Context(), a.rows[name]); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(a.addresses, []string{store.DefaultSubstrateAddress}) {
@@ -145,7 +145,7 @@ func TestRemoveGitOldAddress(t *testing.T) {
 func TestRemoveGitNone(t *testing.T) {
 	t.Parallel()
 	a, name := withPolicy(t, apiReviewParams())
-	if err := a.RemoveGit(t.Context(), name); err != nil || a.updates != 0 {
+	if err := a.RemoveGit(t.Context(), a.rows[name]); err != nil || a.updates != 0 {
 		t.Errorf("%v after %d updates, want none", err, a.updates)
 	}
 }
@@ -159,11 +159,70 @@ func TestRemoveGitConflict(t *testing.T) {
 			a.have.Metadata.Version++
 		}
 	}
-	if err := a.RemoveGit(t.Context(), name); err != nil {
+	if err := a.RemoveGit(t.Context(), a.rows[name]); err != nil {
 		t.Fatal(err)
 	}
 	if a.updates != 3 || slices.Contains(hosts(t, a.have), "git!") {
 		t.Errorf("%d updates, hosts %v", a.updates, hosts(t, a.have))
+	}
+}
+
+// Substrate is away for a moment, such as when it is upgraded.
+func TestRemoveGitUnavailable(t *testing.T) {
+	t.Parallel()
+	a, name := withPolicy(t, reviewParams())
+	down := status.Error(codes.Unavailable, "connection refused")
+	a.updateErr = func(try int) error {
+		if try <= 10 {
+			return down
+		}
+		return nil
+	}
+	if err := a.RemoveGit(t.Context(), a.rows[name]); err != nil {
+		t.Fatal(err)
+	}
+	if a.updates != 11 || slices.Contains(hosts(t, a.have), "git!") {
+		t.Errorf("%d updates, hosts %v", a.updates, hosts(t, a.have))
+	}
+	if len(a.addresses) != 11 {
+		t.Errorf("%d clients, want one for each try", len(a.addresses))
+	}
+
+	// It gives up in time, with the reason and not with "too late".
+	a, name = withPolicy(t, reviewParams())
+	a.updateErr = func(int) error { return down }
+	a.gitTime, a.gitRetry = 20*time.Millisecond, time.Hour
+	if err := a.RemoveGit(t.Context(), a.rows[name]); status.Code(err) != codes.Unavailable || a.updates != 1 {
+		t.Errorf("%v after %d updates", err, a.updates)
+	}
+}
+
+// The name is opened again for another actor while the old one's post is
+// handled. The new actor keeps its rule.
+func TestRemoveGitNewActor(t *testing.T) {
+	t.Parallel()
+	a, name := withPolicy(t, reviewParams())
+	old := a.rows[name]
+	a.beforeUpdate = func(int) {
+		again := old
+		again.TokenHash = []byte("new")
+		a.rows[name] = again
+		a.have.Metadata.Uid = "uid-2"
+	}
+	if err := a.RemoveGit(t.Context(), old); !errors.Is(err, store.ErrActorClosed) {
+		t.Errorf("err = %v", err)
+	}
+	if a.updates != 1 || !slices.Contains(hosts(t, a.have), "git!") {
+		t.Errorf("%d updates, hosts %v", a.updates, hosts(t, a.have))
+	}
+}
+
+// Each limit is well inside the 30 seconds the actor waits for an answer, with
+// the 3 seconds of the token check.
+func TestRemoveGitTimes(t *testing.T) {
+	t.Parallel()
+	if sum := removeGitTimeout + stopStoreTimeout + deleteTimeout; sum > 22*time.Second {
+		t.Errorf("a checkout can take %s", sum)
 	}
 }
 
@@ -179,6 +238,12 @@ func TestRemoveGitFails(t *testing.T) {
 		"refused": {func(a *policyAPI) {
 			a.updateErr = func(int) error { return status.Error(codes.PermissionDenied, "no") }
 		}, 1, nil},
+		"always down": {func(a *policyAPI) { a.getErr = status.Error(codes.Unavailable, "down") }, 0, nil},
+		"opened again": {func(a *policyAPI) {
+			run := a.rows[kube.JobName(runID)]
+			run.TokenHash = []byte("new")
+			a.rows[run.Name] = run
+		}, 0, store.ErrActorClosed},
 		"no answer":      {func(a *policyAPI) { a.getErr = status.Error(codes.DeadlineExceeded, "late") }, 0, nil},
 		"no policy":      {func(a *policyAPI) { a.getErr = status.Error(codes.NotFound, "gone") }, 0, nil},
 		"no connection":  {func(a *policyAPI) { a.fail["connect"] = errors.New("no CA") }, 0, nil},
@@ -189,8 +254,10 @@ func TestRemoveGitFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a, n := withPolicy(t, reviewParams())
+			a.gitTime = 20 * time.Millisecond
+			run := a.rows[n]
 			c.set(a)
-			err := a.RemoveGit(t.Context(), n)
+			err := a.RemoveGit(t.Context(), run)
 			if err == nil || c.is != nil && !errors.Is(err, c.is) || a.updates != c.updates {
 				t.Errorf("%v after %d updates, want an error (%v) after %d", err, a.updates, c.is, c.updates)
 			}

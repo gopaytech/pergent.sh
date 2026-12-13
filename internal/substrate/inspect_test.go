@@ -315,7 +315,7 @@ func TestInspectRestartsStart(t *testing.T) {
 		"never started":  {func(n string) *ateapi.Actor { return actorIn(n, stateSuspended, 1) }, nil, "", 2},
 		"half started":   {func(n string) *ateapi.Actor { return actorIn(n, stateResuming, 2) }, nil, "", 2},
 		"lease held":     {func(n string) *ateapi.Actor { return actorIn(n, stateSuspended, 1) }, status.Error(codes.Aborted, "another operation is in progress"), "", 2},
-		"it can't start": {func(n string) *ateapi.Actor { return actorIn(n, stateSuspended, 1) }, status.Error(codes.Internal, "boom"), "bundle", 1},
+		"it can't start": {func(n string) *ateapi.Actor { return actorIn(n, stateSuspended, 1) }, status.Error(codes.FailedPrecondition, "boom"), "bundle", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

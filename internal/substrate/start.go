@@ -167,15 +167,16 @@ func (r *Runner) resume(ctx context.Context, run store.ActorRun) (err error) {
 
 // unclearStart says whether err, the error of a start, leaves open if the actor
 // runs: the answer was lost or came too late, or Substrate still works on the
-// actor, such as for a pergent.sh that stopped a moment ago. An error with no
-// gRPC status is clear: no request was sent.
+// actor, such as for a pergent.sh that stopped a moment ago. Internal is what
+// Substrate makes of any plain error, also of one after the process started. An
+// error with no gRPC status is clear: no request was sent.
 func unclearStart(err error) bool {
 	s, ok := status.FromError(err)
 	if !ok {
 		return false
 	}
 	switch s.Code() {
-	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.Aborted, codes.Unknown:
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.Aborted, codes.Unknown, codes.Internal:
 		return true
 	}
 	return false
@@ -192,7 +193,7 @@ func (r *Runner) storeStartFailure(ctx context.Context, run store.ActorRun, fail
 	}()
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	err := r.Store.PutActorStatus(ctx, run.Name, run.TokenHash, store.ActorStatus{
+	_, err := r.Store.PutActorStatus(ctx, run.Name, run.TokenHash, store.ActorStatus{
 		Step: stepBundle, ExitCode: exitSetup, LogTail: failure.Error(), UpdatedAt: r.now(),
 	})
 	if err != nil && !errors.Is(err, store.ErrActorClosed) {

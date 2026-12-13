@@ -150,7 +150,7 @@ func (s *Store) ActorOwner(ctx context.Context, name string) (ActorOwner, error)
 	return out, nil
 }
 
-// ActorStatus is the last status an actor reported for one step ("bundle",
+// ActorStatus is the first status an actor reported for one step ("bundle",
 // "checkout" or "exit").
 type ActorStatus struct {
 	Step      string
@@ -159,8 +159,11 @@ type ActorStatus struct {
 	UpdatedAt time.Time
 }
 
-// PutActorStatus stores st for the actor name, replacing the status of the
-// same step. tokenHash must be the hash stored for the actor now: the caller
+// PutActorStatus stores st for the actor name and returns the status that is
+// stored for its step. The first one of a step stays: a second one changes
+// nothing, not its time either, and the first is returned. Else an agent could
+// post again and again to look as if its run just ended, or change how its
+// checkout ended. tokenHash must be the hash stored for the actor now: the caller
 // checked the token against it, and a name that was opened again since has
 // another hash, so a status of the old actor is never written to the new one.
 // It is one statement that takes a share lock on the actor's row while it
@@ -169,30 +172,36 @@ type ActorStatus struct {
 // close finds the actor closed. A closed actor, or a hash that does not match,
 // is ErrActorClosed; a name that is not known is ErrActorUnknown. The log
 // tail is cleaned (CleanText) so Postgres accepts it.
-func (s *Store) PutActorStatus(ctx context.Context, name string, tokenHash []byte, st ActorStatus) error {
-	tag, err := s.pool.Exec(ctx, `WITH live AS (SELECT name FROM actor_runs WHERE name = $1 AND closed_at IS NULL AND token_hash = $6 FOR SHARE)
+func (s *Store) PutActorStatus(ctx context.Context, name string, tokenHash []byte, st ActorStatus) (ActorStatus, error) {
+	// The update sets nothing new. It is there because DO NOTHING returns no
+	// row, and RETURNING then gives the row that was there.
+	stored := ActorStatus{Step: st.Step}
+	var code int32
+	err := s.pool.QueryRow(ctx, `WITH live AS (SELECT name FROM actor_runs WHERE name = $1 AND closed_at IS NULL AND token_hash = $6 FOR SHARE)
 		INSERT INTO actor_status (name, step, exit_code, log_tail, updated_at)
 		SELECT live.name, $2::text, $3::integer, $4::text, $5::timestamptz FROM live
-		ON CONFLICT (name, step) DO UPDATE SET exit_code = EXCLUDED.exit_code, log_tail = EXCLUDED.log_tail,
-			updated_at = EXCLUDED.updated_at`,
-		name, st.Step, int32(st.ExitCode), CleanText(st.LogTail), st.UpdatedAt, tokenHash)
-	if err != nil {
-		return err
+		ON CONFLICT (name, step) DO UPDATE SET step = EXCLUDED.step
+		RETURNING exit_code, log_tail, updated_at`,
+		name, st.Step, int32(st.ExitCode), CleanText(st.LogTail), st.UpdatedAt, tokenHash).
+		Scan(&code, &stored.LogTail, &stored.UpdatedAt)
+	if err == nil {
+		stored.ExitCode = int(code)
+		return stored, nil
 	}
-	if tag.RowsAffected() == 1 {
-		return nil
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return ActorStatus{}, err
 	}
 	// Nothing was written: say why. An actor that is open but has another
 	// hash was opened again, so it is closed for this call.
 	var exists bool
 	err = s.pool.QueryRow(ctx, `SELECT true FROM actor_runs WHERE name = $1`, name).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("%w: %q", ErrActorUnknown, name)
+		return ActorStatus{}, fmt.Errorf("%w: %q", ErrActorUnknown, name)
 	}
 	if err != nil {
-		return err
+		return ActorStatus{}, err
 	}
-	return ErrActorClosed
+	return ActorStatus{}, ErrActorClosed
 }
 
 // ActorStatuses returns the statuses stored for the actor name, by step. It

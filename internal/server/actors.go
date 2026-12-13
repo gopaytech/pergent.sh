@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/gopaytech/pergent.sh/internal/callback"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -27,16 +29,20 @@ const (
 	// written as a 6 byte escape, and the rest of the JSON.
 	maxActorStatus = 6*actorTailBytes + 4096
 
-	// actorGatewayWait is how long an actor waits after its git rule was
-	// removed. The egress gateway may use the old policy for 10 seconds more.
-	actorGatewayWait = 12
+	// actorGatewayWait is how many seconds an actor waits after its git rule
+	// was removed. Substrate's egress gateway keeps a policy for 10 seconds,
+	// counted from the end of its read, and a read that began before the change
+	// can take about 4. It depends on the default of the gateway's
+	// --egress-policy-cache-ttl: an install that sets a longer time there keeps
+	// the credential in reach for longer.
+	actorGatewayWait = 15
 
-	// actorAuthTimeout bounds the check of the token. actorWorkTimeout bounds
-	// what follows it, but not the end of a run whose git rule could not be
-	// removed: the backend bounds that one. Together they stay well inside the
-	// client's 30 seconds.
-	actorAuthTimeout = 5 * time.Second
-	actorWorkTimeout = 12 * time.Second
+	// actorAuthTimeout bounds the check of the token, and actorWorkTimeout all
+	// that follows it. Together they stay inside the client's 30 seconds. The
+	// backend needs 15 seconds at most to remove a git rule, then 7 to stop the
+	// actor.
+	actorAuthTimeout = 3 * time.Second
+	actorWorkTimeout = 22 * time.Second
 
 	actorKindSecurity = "security"
 	actorStepCheckout = "checkout"
@@ -51,9 +57,10 @@ type ActorBackend interface {
 	// Bundle is what the actor name needs to do its work, as JSON. It holds no
 	// secret.
 	Bundle(ctx context.Context, name string) ([]byte, error)
-	// RemoveGit removes the git credential of the actor name. No error means
-	// that it is gone.
-	RemoveGit(ctx context.Context, name string) error
+	// RemoveGit removes the git credential of a. No error means that it is
+	// gone. It returns store.ErrActorClosed or store.ErrActorUnknown when a is
+	// over already.
+	RemoveGit(ctx context.Context, a store.ActorRun) error
 	// StopGitNotRemoved ends a when its git credential could not be removed. It
 	// returns store.ErrActorClosed or store.ErrActorUnknown when a is over
 	// already.
@@ -64,15 +71,17 @@ type ActorBackend interface {
 type actorStore interface {
 	ActorRun(ctx context.Context, name string) (a store.ActorRun, found bool, err error)
 	ActorOwner(ctx context.Context, name string) (store.ActorOwner, error)
-	PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) error
+	// PutActorStatus returns the status that is stored for the step: the first
+	// one that came.
+	PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) (store.ActorStatus, error)
 }
 
 // actorHandler serves the 2 actor endpoints. Each one answers, in this order:
 //   - 404 when there is no backend (Substrate is not set up);
 //   - 405 for another method;
-//   - 401 with no bearer token, for every name;
-//   - 404 for a name that no actor has;
-//   - 401 for a token that is not the one of that actor;
+//   - 401 with no bearer token, for a name that no actor has, and for a token
+//     that is not the one of that actor. They look the same, so the answer
+//     never shows which names exist;
 //   - 410 for an actor that is closed.
 //
 // The name comes from the path, and nothing of a run is read before its token
@@ -106,10 +115,16 @@ func (h *actorHandler) authorize(w http.ResponseWriter, r *http.Request, method 
 	}
 	token, ok := callback.Bearer(r.Header.Get("Authorization"))
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		unauthorized(w)
 		return a, false
 	}
+	// The name of an actor is a DNS label. Nothing else gets to a query: the
+	// path can hold bytes that Postgres refuses.
 	name := r.PathValue("name")
+	if len(validation.IsDNS1123Label(name)) != 0 {
+		unauthorized(w)
+		return a, false
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), actorAuthTimeout)
 	defer cancel()
 	a, found, err := h.store.ActorRun(ctx, name)
@@ -117,13 +132,9 @@ func (h *actorHandler) authorize(w http.ResponseWriter, r *http.Request, method 
 		h.fail(w, "reading an actor run failed", name, err)
 		return a, false
 	}
-	if !found {
-		http.NotFound(w, r)
-		return a, false
-	}
 	hash := sha256.Sum256([]byte(token))
-	if subtle.ConstantTimeCompare(hash[:], a.TokenHash) != 1 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if !found || subtle.ConstantTimeCompare(hash[:], a.TokenHash) != 1 {
+		unauthorized(w)
 		return a, false
 	}
 	if a.Closed {
@@ -165,13 +176,15 @@ func (h *actorHandler) bundle(w http.ResponseWriter, r *http.Request) {
 
 // status serves POST /actors/{name}/status: how a step of the actor ended. It
 // stores it and answers 200 with the seconds the actor must wait before it goes
-// on. A body over the limit is 413, and one that is not a status is 400.
+// on. The first status of a step stays: the same step again is a 200 that
+// changes nothing. A body over the limit is 413, and one that is not a status is 400.
 //
 // After a checkout that worked, the git credential is removed first, then the
 // status is stored, then the wait is answered. Each part can be done again: the
 // actor posts again when it got a 5xx or no answer. When the credential can't
 // be removed, the run is ended and the answer is 409, so the actor stops and
-// never starts the agent.
+// never starts the agent. It is 409 too when the checkout that is stored failed,
+// as after a 409 that got lost.
 func (h *actorHandler) status(w http.ResponseWriter, r *http.Request) {
 	a, ok := h.authorize(w, r, http.MethodPost)
 	if !ok {
@@ -190,35 +203,39 @@ func (h *actorHandler) status(w http.ResponseWriter, r *http.Request) {
 
 	// Not the request's context: an actor that hung up posts again, and that
 	// must not look like a credential that can't be removed.
-	base := context.WithoutCancel(r.Context())
-	ctx, cancel := context.WithTimeout(base, actorWorkTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), actorWorkTimeout)
 	defer cancel()
 	wait := 0
 	// A security scan has no checkout and no git credential.
 	if st.Step == actorStepCheckout && st.ExitCode == 0 && a.Kind != actorKindSecurity {
-		if err := h.backend.RemoveGit(ctx, a.Name); err != nil {
-			h.gitNotRemoved(w, r, base, a, err)
+		if err := h.backend.RemoveGit(ctx, a); err != nil {
+			h.gitNotRemoved(w, ctx, a, err)
 			return
 		}
 		wait = actorGatewayWait
 	}
-	if err := h.store.PutActorStatus(ctx, a.Name, a.TokenHash, st); err != nil {
-		if !over(w, r, err) {
+	stored, err := h.store.PutActorStatus(ctx, a.Name, a.TokenHash, st)
+	if err != nil {
+		if !over(w, err) {
 			h.fail(w, "storing an actor's status failed", a.Name, err)
 		}
+		return
+	}
+	if st.Step == actorStepCheckout && st.ExitCode == 0 && stored.ExitCode != 0 {
+		http.Error(w, "the checkout failed already", http.StatusConflict)
 		return
 	}
 	writeActorJSON(w, []byte(`{"wait_seconds":`+strconv.Itoa(wait)+`}`))
 }
 
 // gitNotRemoved ends the run of a and answers so that the actor stops.
-func (h *actorHandler) gitNotRemoved(w http.ResponseWriter, r *http.Request, ctx context.Context, a store.ActorRun, cause error) {
-	if over(w, r, cause) {
+func (h *actorHandler) gitNotRemoved(w http.ResponseWriter, ctx context.Context, a store.ActorRun, cause error) {
+	if over(w, cause) {
 		return
 	}
 	h.logger().Error("actor: its git credential couldn't be removed; its run ends", "actor", a.Name, "error", cause.Error())
 	if err := h.backend.StopGitNotRemoved(ctx, a, cause); err != nil {
-		if over(w, r, err) {
+		if over(w, err) {
 			return
 		}
 		// The 409 stops the actor all the same.
@@ -262,16 +279,20 @@ func logTail(s string) string {
 
 // over answers for an actor that ended since its token was checked, and says
 // whether err was that.
-func over(w http.ResponseWriter, r *http.Request, err error) bool {
+func over(w http.ResponseWriter, err error) bool {
 	switch {
 	case errors.Is(err, store.ErrActorClosed):
 		gone(w)
 	case errors.Is(err, store.ErrActorUnknown):
-		http.NotFound(w, r)
+		unauthorized(w)
 	default:
 		return false
 	}
 	return true
+}
+
+func unauthorized(w http.ResponseWriter) {
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 func gone(w http.ResponseWriter) { http.Error(w, "the run is over", http.StatusGone) }

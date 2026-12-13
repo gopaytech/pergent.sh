@@ -87,7 +87,7 @@ func TestSweepDeletesOrphans(t *testing.T) {
 	t.Parallel()
 	e := newLaunchEnv(t)
 	n := launchAll(t, e, 4)
-	now := runTime.Add(20 * time.Minute)
+	now := runTime.Add(17 * time.Minute) // before the limit of deadline and 5 minutes
 	finished, live, young, closed := n[0], n[1], n[2], n[3]
 	e.owners = map[string]store.ActorOwner{
 		finished: {Recorded: true, ScanID: "1"}, live: {Recorded: true, Running: true, RunID: "2"},
@@ -167,7 +167,7 @@ func TestSweepPages(t *testing.T) {
 // One item that fails does not stop the others.
 func TestSweepGoesOn(t *testing.T) {
 	t.Parallel()
-	now := runTime.Add(20 * time.Minute)
+	now := runTime.Add(17 * time.Minute) // before the limit of deadline and 5 minutes
 	for _, step := range []string{"ActorOwner pergent-review-a", "delete secrets pergent-review-a-secrets",
 		"OpenActorsOlderThan", "ListActors", "settings"} {
 		t.Run(step, func(t *testing.T) {
@@ -353,5 +353,72 @@ func TestSweepLeavesTimeForTheLog(t *testing.T) {
 	}
 	if err := e.Sweep(t.Context(), runTime.Add(6*time.Minute+time.Second)); err != nil || len(e.deleted) != 1 {
 		t.Errorf("deleted %v, %v; want the actor", e.deleted, err)
+	}
+}
+
+// An agent with a shell can report any step again and again. That must not keep
+// its actor, its worker and its credentials.
+func TestSweepRepeatedStatus(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		owner store.ActorOwner
+		gone  time.Duration // when the sweep takes it, after runTime
+	}{
+		// 5 minutes after the first exit, at the first sweep that looks at it.
+		"its run is over": {store.ActorOwner{Recorded: true, ScanID: "1"}, 16 * time.Minute},
+		// 5 minutes after the deadline of 100 minutes.
+		"its run still counts as running": {store.ActorOwner{Recorded: true, Running: true, ScanID: "1"}, 106 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), scanParams()
+			if err := e.LaunchSecurity(t.Context(), p, "llm-key-value", "result-token-value"); err != nil {
+				t.Fatal(err)
+			}
+			e.owners = map[string]store.ActorOwner{p.Name: c.owner}
+			e.actors = []*ateapi.Actor{actorIn(p.Name, stateRunning, 3)}
+			for after := time.Minute; after <= 3*time.Hour; after += time.Minute {
+				now := runTime.Add(after)
+				if _, err := e.PutActorStatus(t.Context(), p.Name, e.rows[p.Name].TokenHash, store.ActorStatus{Step: "exit", UpdatedAt: now}); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.Sweep(t.Context(), now); err != nil {
+					t.Fatal(err)
+				}
+				if len(e.deleted) == 0 {
+					continue
+				}
+				if after != c.gone || !e.rows[p.Name].Closed || len(e.objects(t)) != 0 {
+					t.Errorf("deleted after %s, want %s; left %v", after, c.gone, e.objects(t))
+				}
+				return
+			}
+			t.Error("the actor was never deleted")
+		})
+	}
+}
+
+// Past its deadline an actor goes whatever its statuses say, also with none.
+func TestSweepPastDeadline(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"", "bundle", "checkout", "exit"} {
+		t.Run("status "+step, func(t *testing.T) {
+			t.Parallel()
+			e := newLaunchEnv(t)
+			n := launchAll(t, e, 1)[0]
+			e.owners = map[string]store.ActorOwner{n: {Recorded: true, Running: true, RunID: "1"}}
+			limit := runTime.Add(19 * time.Minute) // 14 and 5
+			if step != "" {
+				if _, err := e.PutActorStatus(t.Context(), n, nil, store.ActorStatus{Step: step, UpdatedAt: limit}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.Sweep(t.Context(), limit); err != nil || len(e.deleted) != 0 {
+				t.Errorf("deleted %v, %v; want nothing yet", e.deleted, err)
+			}
+			if err := e.Sweep(t.Context(), limit.Add(time.Second)); err != nil || len(e.deleted) != 1 || !e.rows[n].Closed {
+				t.Errorf("deleted %v, %v; want the actor", e.deleted, err)
+			}
+		})
 	}
 }

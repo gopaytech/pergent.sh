@@ -248,14 +248,23 @@ func (e *launchEnv) OpenActor(_ context.Context, a store.ActorRun, now time.Time
 	return nil
 }
 
-func (e *launchEnv) PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) error {
+func (e *launchEnv) PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) (store.ActorStatus, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return store.ActorStatus{}, err
 	}
+	if err := e.step("PutActorStatus"); err != nil {
+		return store.ActorStatus{}, err
+	}
+	// As the SQL: the first status of a step stays.
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, have := range e.statuses {
+		if have.name == name && have.Step == st.Step {
+			return have.ActorStatus, nil
+		}
+	}
 	e.statuses = append(e.statuses, actorStatus{name, tokenHash, st})
-	e.mu.Unlock()
-	return e.step("PutActorStatus")
+	return st, nil
 }
 
 func (e *launchEnv) CloseActor(ctx context.Context, name string, _ time.Time) error {

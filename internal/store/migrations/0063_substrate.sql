@@ -6,7 +6,7 @@
 -- the Job name the engine picks. token_hash is the hash of the actor's result
 -- token; the token itself is never stored. closed_at is set when the actor is
 -- deleted or ends, and after that no status is accepted for it.
--- actor_status is the last status of each step an actor reports.
+-- actor_status is the first status of each step an actor reports.
 CREATE TABLE actor_runs (
     name       text        PRIMARY KEY,
     kind       text        NOT NULL CHECK (kind IN ('review', 'security')),

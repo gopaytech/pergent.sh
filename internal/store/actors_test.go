@@ -71,21 +71,22 @@ func TestActorOpenStatusClose(t *testing.T) {
 		}
 	})
 	t.Run("put and read", func(t *testing.T) {
-		if err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "bundle", ExitCode: 0, LogTail: "ok", UpdatedAt: t0.Add(time.Second)}); err != nil {
+		if _, err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "bundle", ExitCode: 0, LogTail: "ok", UpdatedAt: t0.Add(time.Second)}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "checkout", ExitCode: 2, LogTail: "boom", UpdatedAt: t0.Add(2 * time.Second)}); err != nil {
+		if _, err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "checkout", ExitCode: 2, LogTail: "boom", UpdatedAt: t0.Add(2 * time.Second)}); err != nil {
 			t.Fatal(err)
 		}
-		// The same step again replaces the first.
-		if err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "checkout", ExitCode: 0, LogTail: "fixed", UpdatedAt: t0.Add(3 * time.Second)}); err != nil {
-			t.Fatal(err)
+		// The same step again changes nothing, and gives back the first.
+		first, err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "checkout", ExitCode: 0, LogTail: "fixed", UpdatedAt: t0.Add(3 * time.Second)})
+		if err != nil || first.Step != "checkout" || first.ExitCode != 2 || first.LogTail != "boom" || !first.UpdatedAt.Equal(t0.Add(2*time.Second)) {
+			t.Errorf("a second checkout = %+v, %v; want the first one", first, err)
 		}
 		got, err := s.ActorStatuses(ctx, "job-1")
 		if err != nil || len(got) != 2 {
 			t.Fatalf("ActorStatuses = %v, %v; want 2 steps", got, err)
 		}
-		if c := got["checkout"]; c.ExitCode != 0 || c.LogTail != "fixed" || !c.UpdatedAt.Equal(t0.Add(3*time.Second)) || c.Step != "checkout" {
+		if c := got["checkout"]; c.ExitCode != 2 || c.LogTail != "boom" || !c.UpdatedAt.Equal(t0.Add(2*time.Second)) || c.Step != "checkout" {
 			t.Errorf("checkout = %+v", c)
 		}
 		if b := got["bundle"]; b.LogTail != "ok" || b.Step != "bundle" {
@@ -94,8 +95,9 @@ func TestActorOpenStatusClose(t *testing.T) {
 	})
 	t.Run("a log tail with NUL and a cut character is cleaned", func(t *testing.T) {
 		tail := "a\x00b\xe2\x82" // a NUL byte, then the first 2 bytes of a 3-byte character
-		if err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "exit", ExitCode: 1, LogTail: tail, UpdatedAt: t0.Add(4 * time.Second)}); err != nil {
-			t.Fatalf("PutActorStatus = %v; want the tail cleaned and stored", err)
+		put, err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "exit", ExitCode: 1, LogTail: tail, UpdatedAt: t0.Add(4 * time.Second)})
+		if err != nil || put.LogTail != "ab\uFFFD" || put.ExitCode != 1 {
+			t.Fatalf("PutActorStatus = %+v, %v; want the tail cleaned and stored", put, err)
 		}
 		got, err := s.ActorStatuses(ctx, "job-1")
 		if err != nil || got["exit"].LogTail != "ab\uFFFD" {
@@ -108,12 +110,12 @@ func TestActorOpenStatusClose(t *testing.T) {
 		}
 	})
 	t.Run("a bad step is refused", func(t *testing.T) {
-		if err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "review", UpdatedAt: t0}); err == nil {
+		if _, err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "review", UpdatedAt: t0}); err == nil {
 			t.Error("PutActorStatus with an unknown step = nil, want an error")
 		}
 	})
 	t.Run("an unknown actor is not a closed one", func(t *testing.T) {
-		err := s.PutActorStatus(ctx, "nobody", hash("x"), ActorStatus{Step: "bundle", UpdatedAt: t0})
+		_, err := s.PutActorStatus(ctx, "nobody", hash("x"), ActorStatus{Step: "bundle", UpdatedAt: t0})
 		if !errors.Is(err, ErrActorUnknown) || errors.Is(err, ErrActorClosed) {
 			t.Errorf("PutActorStatus(nobody) = %v, want ErrActorUnknown only", err)
 		}
@@ -136,9 +138,13 @@ func TestActorOpenStatusClose(t *testing.T) {
 		if err != nil || !got.Closed {
 			t.Errorf("ActorRun after close = %+v, %v; want Closed", got, err)
 		}
-		err = s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "exit", ExitCode: 1, LogTail: "late", UpdatedAt: t0.Add(2 * time.Minute)})
+		_, err = s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "exit", ExitCode: 1, LogTail: "late", UpdatedAt: t0.Add(2 * time.Minute)})
 		if !errors.Is(err, ErrActorClosed) {
 			t.Errorf("PutActorStatus after close = %v, want ErrActorClosed", err)
+		}
+		// Also for a step that is stored: a closed actor gets no answer.
+		if _, err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "checkout", UpdatedAt: t0.Add(2 * time.Minute)}); !errors.Is(err, ErrActorClosed) {
+			t.Errorf("a second checkout after close = %v, want ErrActorClosed", err)
 		}
 		st, err := s.ActorStatuses(ctx, "job-1")
 		if err != nil || len(st) != 2 || st["exit"].Step != "" {
@@ -154,7 +160,7 @@ func TestActorReopen(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	openActor(t, s, testActor("job-1"), t0)
-	if err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "bundle", LogTail: "old", UpdatedAt: t0}); err != nil {
+	if _, err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "bundle", LogTail: "old", UpdatedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
 	// While it is open the name is taken, and nothing of it changes.
@@ -190,13 +196,13 @@ func TestActorReopen(t *testing.T) {
 		t.Errorf("statuses after a reopen = %v, %v; want none", st, err)
 	}
 	// A status of the old actor, with the old hash, is refused and writes nothing.
-	if err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "bundle", LogTail: "stale", UpdatedAt: later}); !errors.Is(err, ErrActorClosed) {
+	if _, err := s.PutActorStatus(ctx, "job-1", hash("tok-job-1"), ActorStatus{Step: "bundle", LogTail: "stale", UpdatedAt: later}); !errors.Is(err, ErrActorClosed) {
 		t.Errorf("PutActorStatus with the old hash = %v, want ErrActorClosed", err)
 	}
 	if st, err := s.ActorStatuses(ctx, "job-1"); err != nil || len(st) != 0 {
 		t.Errorf("statuses after a stale put = %v, %v; want none", st, err)
 	}
-	if err := s.PutActorStatus(ctx, "job-1", hash("new"), ActorStatus{Step: "bundle", LogTail: "new", UpdatedAt: later}); err != nil {
+	if _, err := s.PutActorStatus(ctx, "job-1", hash("new"), ActorStatus{Step: "bundle", LogTail: "new", UpdatedAt: later}); err != nil {
 		t.Errorf("PutActorStatus after a reopen = %v", err)
 	}
 }

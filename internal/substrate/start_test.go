@@ -41,7 +41,7 @@ func TestLaunchSlowStart(t *testing.T) {
 		want   string // the log tail stored; "" stores nothing
 	}{
 		"starts":       {nil, ""},
-		"fails":        {status.Error(codes.Internal, "image pull failed"), "start actor NAME: rpc error: code = Internal desc = image pull failed"},
+		"fails":        {status.Error(codes.FailedPrecondition, "the actor crashed"), "start actor NAME: rpc error: code = FailedPrecondition desc = the actor crashed"},
 		"no room late": {status.Error(codes.ResourceExhausted, "no room"), "start actor NAME: no free worker: rpc error: code = ResourceExhausted desc = no room"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestLaunchSlowStart(t *testing.T) {
 func TestLaunchUnclearStart(t *testing.T) {
 	t.Parallel()
 	const late = 14*time.Minute + time.Second // just past the deadline
-	for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.Aborted, codes.Unknown, codes.Canceled} {
+	for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.Aborted, codes.Unknown, codes.Canceled, codes.Internal} {
 		t.Run(code.String(), func(t *testing.T) {
 			t.Parallel()
 			e, p := newLaunchEnv(t), reviewParams()

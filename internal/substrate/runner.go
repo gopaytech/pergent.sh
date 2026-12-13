@@ -52,7 +52,7 @@ type ActorStore interface {
 	OpenActor(ctx context.Context, a store.ActorRun, now time.Time) error
 	CloseActor(ctx context.Context, name string, now time.Time) error
 	ActorRun(ctx context.Context, name string) (a store.ActorRun, found bool, err error)
-	PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) error
+	PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) (store.ActorStatus, error)
 	ActorStatuses(ctx context.Context, name string) (map[string]store.ActorStatus, error)
 	OpenActorsOlderThan(ctx context.Context, before time.Time) ([]string, error)
 	ActorOwner(ctx context.Context, name string) (store.ActorOwner, error)
@@ -78,9 +78,9 @@ type Runner struct {
 	// Log gets what no caller is left to hear. Nil means slog.Default.
 	Log *slog.Logger
 
-	// Zero means defaultStartWait, defaultDeleteRetry and sweepBudget. Tests set
-	// them.
-	startWait, deleteRetry, sweepTime time.Duration
+	// Zero means defaultStartWait, defaultDeleteRetry, sweepBudget,
+	// removeGitTimeout and removeGitRetry. Tests set them.
+	startWait, deleteRetry, sweepTime, gitTime, gitRetry time.Duration
 
 	mu       sync.Mutex
 	launches map[string]int     // how many launches of a name are under way
