@@ -954,6 +954,7 @@ export const apiClientFastgateway: APIClientView = {
   callbackUrl: "https://fastgateway.example.com/hooks/pergent",
   limits: { maxRequestBytes: 524288, maxFiles: 200, maxInFlight: 5, requestsPerHour: 600, monthlyTokenBudget: 10_000_000 },
   runBackend: "kubernetes",
+  substrateAvailable: false,
   keys: [apiKeyFresh, apiKeyUsed],
   createdAt: "2026-10-30T08:00:00Z",
 };

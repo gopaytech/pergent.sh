@@ -160,10 +160,10 @@ func apiKeyView(k store.APIKey) APIKeyView {
 }
 
 // apiClientView is a client with its keys. The previous secret counts as
-// there only while it still signs.
-func (d *Dashboard) apiClientView(c store.APIClient, keys []store.APIKey) APIClientView {
+// there only while it still signs. substrateOn is the Substrate switch.
+func (d *Dashboard) apiClientView(c store.APIClient, keys []store.APIKey, substrateOn bool) APIClientView {
 	v := APIClientView{Name: c.Name, Skills: c.Skills, ModelID: c.ModelID, CallbackURL: c.CallbackURL,
-		RunBackend: runBackendOf(c.RunBackend), Limits: apiLimitsView(c.Limits), Keys: make([]APIKeyView, 0, len(keys)), CreatedAt: c.CreatedAt}
+		RunBackend: runBackendOf(c.RunBackend), SubstrateAvailable: substrateOn, Limits: apiLimitsView(c.Limits), Keys: make([]APIKeyView, 0, len(keys)), CreatedAt: c.CreatedAt}
 	if v.Skills == nil {
 		v.Skills = []string{}
 	}
@@ -277,7 +277,22 @@ func (d *Dashboard) createAPIClient(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Log.Info("dashboard: API client added", "client", c.Name, "by", se.Username)
 	d.audit(ctx, se, "api_client_created", "", "", c.Name)
-	writeJSON(w, http.StatusCreated, APIClientCreatedView{Client: d.apiClientView(c, nil), CallbackSecret: secret})
+	on, ok := d.substrateOn(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusCreated, APIClientCreatedView{Client: d.apiClientView(c, nil, on), CallbackSecret: secret})
+}
+
+// substrateOn is the Substrate switch, read the way a repository's page reads
+// it. When the read fails it has written the 500 and returns false.
+func (d *Dashboard) substrateOn(w http.ResponseWriter, r *http.Request) (on, ok bool) {
+	sub, err := d.Store.SubstrateSettings(r.Context())
+	if err != nil {
+		d.failed(w, r, "reading the Substrate switch", err)
+		return false, false
+	}
+	return sub.Enabled, true
 }
 
 // --- GET /api/admin/api-clients/{name} ---
@@ -292,7 +307,11 @@ func (d *Dashboard) getAPIClient(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "listing the API keys", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, d.apiClientView(c, keys))
+	on, ok := d.substrateOn(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, d.apiClientView(c, keys, on))
 }
 
 // --- PUT /api/admin/api-clients/{name} ---
@@ -361,7 +380,11 @@ func (d *Dashboard) updateAPIClient(w http.ResponseWriter, r *http.Request) {
 		detail += ": runBackend=" + runBackendOf(c.RunBackend)
 	}
 	d.audit(ctx, se, "api_client_updated", "", "", detail)
-	writeJSON(w, http.StatusOK, d.apiClientView(c, keys))
+	on, ok := d.substrateOn(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, d.apiClientView(c, keys, on))
 }
 
 // --- DELETE /api/admin/api-clients/{name} ---

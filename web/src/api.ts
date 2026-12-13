@@ -1445,6 +1445,8 @@ export type APIClientView = {
   previousSecretUntil?: string;
   limits: APILimits;
   runBackend: RunBackend;
+  // substrateAvailable is whether an admin turned Substrate on, as on a repository.
+  substrateAvailable: boolean;
   keys: APIKeyView[];
   createdAt: string;
 };

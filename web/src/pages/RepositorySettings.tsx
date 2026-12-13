@@ -45,6 +45,7 @@ import { isTeamSkill, teamSkillPrefix, teamSkillsWarning } from "../skillScope";
 import { parseQuota, quotaProblem, quotaText } from "../quota";
 import RuleSetPicker from "../RuleSetPicker";
 import SaveBar from "../SaveBar";
+import { runOnState } from "../runBackend";
 import SourceBadge from "../SourceBadge";
 import { blockingHelp, blockingLabel, failureHelp, failureLabel, notUsedNote } from "../statusSettings";
 import { ErrorBox, Loading, Switch, bytesText } from "../ui";
@@ -646,6 +647,7 @@ function Form({
   const goneTeam = gone.filter(isTeamSkill);
   const skillNames = [...library, ...teamNames, ...gone];
   const disabled = locked || busy;
+  const runOn = runOnState(initial.runBackend, d.runBackend, substrateAvailable);
   // What the review would take of library text, the default list or the choice.
   const used = d.skillsMode === "default" ? defaultSkills : d.skills;
   // Who may remove team: entries: an admin or a maintainer of the owner team,
@@ -829,26 +831,6 @@ function Form({
           </NativeSelect>
           {!locked && !canSetStatus && <div className="text-muted-foreground text-xs">Only an admin changes this.</div>}
         </Setting>
-        {(substrateAvailable || settings.runBackend.value === "substrate") && (
-          <Setting
-            name="Run on"
-            overridden={settings.runBackend.overridden}
-            help="Jobs run in Kubernetes. Substrate runs on Agent Substrate. A review that is running now does not move."
-          >
-            <NativeSelect
-              aria-label="Run on"
-              value={d.runBackend}
-              disabled={disabled || !substrateAvailable}
-              onChange={(e) => set("runBackend", e.target.value as RunBackend)}
-            >
-              <option value="kubernetes">Jobs</option>
-              <option value="substrate">{substrateAvailable ? "Substrate" : "Substrate (turned off by an admin)"}</option>
-            </NativeSelect>
-            {!substrateAvailable && (
-              <div className="text-muted-foreground text-xs">Runs of this repository are Jobs until an admin turns Substrate on again.</div>
-            )}
-          </Setting>
-        )}
         <Setting name={failureLabel} overridden={settings.failureStatus.overridden} help={failureHelp}>
           <NativeSelect
             aria-label={failureLabel}
@@ -862,6 +844,31 @@ function Form({
           {d.blockingStatus === "neutral" && <div className="text-muted-foreground text-xs">{notUsedNote}</div>}
           {!locked && !canSetStatus && <div className="text-muted-foreground text-xs">Only an admin changes this.</div>}
         </Setting>
+        {runOn.show && (
+          <Setting
+            name="Run on"
+            overridden={settings.runBackend.overridden}
+            help="Jobs run in Kubernetes. Substrate runs on Agent Substrate. A review that is running now does not move."
+          >
+            <NativeSelect
+              aria-label="Run on"
+              aria-describedby={substrateAvailable ? undefined : "run-on-off"}
+              value={d.runBackend}
+              disabled={disabled || runOn.disabled}
+              onChange={(e) => set("runBackend", e.target.value as RunBackend)}
+            >
+              <option value="kubernetes">Jobs</option>
+              <option value="substrate" disabled={runOn.substrateDisabled}>
+                {runOn.substrateLabel}
+              </option>
+            </NativeSelect>
+            {!substrateAvailable && (
+              <div className="text-muted-foreground text-xs" id="run-on-off">
+                Runs of this repository are Jobs until an admin turns Substrate on again.
+              </div>
+            )}
+          </Setting>
+        )}
         <Setting
           name="Review drafts"
           overridden={settings.reviewDrafts.overridden}

@@ -9370,7 +9370,7 @@ components:
     APIClientView:
       description: One client of the review API.
       type: object
-      required: [name, skills, modelId, callbackUrl, runBackend, limits, keys, createdAt]
+      required: [name, skills, modelId, callbackUrl, runBackend, substrateAvailable, limits, keys, createdAt]
       properties:
         name: {type: string}
         skills:
@@ -9386,6 +9386,9 @@ components:
           type: string
           enum: [kubernetes, substrate]
           description: Where the client's reviews run. `kubernetes` when none is set.
+        substrateAvailable:
+          type: boolean
+          description: Whether an admin turned the Substrate switch on. `runBackend` can be set to `substrate` only then. The same as on a repository.
         previousSecretUntil:
           type: [string, 'null']
           format: date-time

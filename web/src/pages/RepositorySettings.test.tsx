@@ -1047,6 +1047,34 @@ describe("RepositorySettings: Run on", () => {
     const select = await runOn();
     expect(select).toBeDisabled();
     expect(select).toHaveDisplayValue("Substrate (turned off by an admin)");
+    expect(select).toHaveAccessibleDescription(/until an admin turns Substrate on again/);
+    expect(fake.find("PUT", `${payments}/settings`)).toHaveLength(0);
+  });
+
+  it("sits after both status settings, which belong together", async () => {
+    fakeApi(routes(withBackend("admin", true, "kubernetes")));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    await runOn();
+    const order = [...document.querySelectorAll(".set .name")].map((n) => (n.textContent ?? "").trim());
+    const at = (t: string) => order.findIndex((n) => n.startsWith(t));
+    expect(at("Run on")).toBeGreaterThan(at("Status when a review can't run"));
+    expect(at("Status when a review can't run")).toBeGreaterThan(at("Status when a review finds blocking issues"));
+    expect(at("Run on")).toBe(at("Status when a review can't run") + 1);
+  });
+
+  it("lets the person go back to Jobs from an unsaved Substrate pick when an admin turns the switch off", async () => {
+    const detail = withBackend("maintainer", true, "kubernetes");
+    const fake = fakeApi(routes(detail, maintainer));
+    const r = renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    await userEvent.selectOptions(await runOn(), "substrate");
+    r.client.setQueryData(["repo", "main", "acme/payments"], { ...detail, substrateAvailable: false });
+    await vi.waitFor(() => expect(screen.getByRole("combobox", { name: "Run on" })).toHaveAccessibleDescription(/until an admin turns Substrate on again/));
+    const select = screen.getByRole("combobox", { name: "Run on" });
+    expect(select).toBeEnabled();
+    await userEvent.selectOptions(select, "kubernetes");
+    expect(select).toHaveValue("kubernetes");
+    // Back to what is stored: nothing is left to save.
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
     expect(fake.find("PUT", `${payments}/settings`)).toHaveLength(0);
   });
 });

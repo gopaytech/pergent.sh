@@ -12,7 +12,6 @@ import {
   librarySkills,
   models,
   operator,
-  substrateOff,
   viewer,
 } from "../test/fixtures";
 import { renderApp } from "../test/render";
@@ -27,18 +26,18 @@ const base = {
   [`GET ${url}`]: { body: apiClientFastgateway },
 };
 
-// The Substrate switch, as the client form reads it.
-const substrate = (enabled: boolean) => ({ "GET /api/admin/substrate": { body: { ...substrateOff, enabled } } });
-
 describe("API client: Run on", () => {
   const openSettings = async () => {
-    renderApp("/api-clients/fastgateway");
+    const r = renderApp("/api-clients/fastgateway");
     await userEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+    return r;
   };
   const saved = (fake: ReturnType<typeof fakeApi>) => fake.find("PUT", url)[0].body as { runBackend?: unknown };
+  const clientWith = (runBackend: string, substrateAvailable: boolean) => ({ ...apiClientFastgateway, runBackend, substrateAvailable });
+  const routesFor = (client: object) => ({ ...base, [`GET ${url}`]: { body: client }, [`PUT ${url}`]: { body: client } });
 
   it("offers Jobs and Substrate while the switch is on, and sends the pick", async () => {
-    const fake = fakeApi({ ...base, ...substrate(true), [`PUT ${url}`]: { body: apiClientFastgateway } });
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
     await openSettings();
     const run = await screen.findByLabelText("Run on");
     expect(run).toHaveValue("kubernetes");
@@ -48,8 +47,15 @@ describe("API client: Run on", () => {
     expect(saved(fake).runBackend).toBe("substrate");
   });
 
+  it("never reads the Substrate card: the client view has the switch", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
+    await openSettings();
+    await screen.findByLabelText("Run on");
+    expect(fake.find("GET", "/api/admin/substrate")).toHaveLength(0);
+  });
+
   it("hides the select while the switch is off, and still sends Jobs", async () => {
-    const fake = fakeApi({ ...base, ...substrate(false), [`PUT ${url}`]: { body: apiClientFastgateway } });
+    const fake = fakeApi(routesFor(clientWith("kubernetes", false)));
     await openSettings();
     await screen.findByLabelText("Callback URL");
     expect(screen.queryByLabelText("Run on")).not.toBeInTheDocument();
@@ -57,25 +63,48 @@ describe("API client: Run on", () => {
     expect(saved(fake).runBackend).toBe("kubernetes");
   });
 
-  it("keeps Substrate in the body when the switch is off and the client has it", async () => {
-    const client = { ...apiClientFastgateway, runBackend: "substrate" };
-    const fake = fakeApi({ ...base, ...substrate(false), [`GET ${url}`]: { body: client }, [`PUT ${url}`]: { body: client } });
+  it("keeps Substrate in the body when the switch is off and the client has it, and ties the hint to the select", async () => {
+    const fake = fakeApi(routesFor(clientWith("substrate", false)));
     await openSettings();
     const run = await screen.findByLabelText("Run on");
     expect(run).toBeDisabled();
-    expect(await screen.findByText(/until an admin turns Substrate on again/)).toBeInTheDocument();
     expect(run).toHaveDisplayValue("Substrate (turned off by an admin)");
+    expect(run).toHaveAccessibleDescription(/until an admin turns Substrate on again/);
     await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
     expect(saved(fake).runBackend).toBe("substrate");
   });
 
-  it("sends the stored value before the switch has answered", async () => {
-    const client = { ...apiClientFastgateway, runBackend: "substrate" };
-    const fake = fakeApi({ ...base, [`GET ${url}`]: { body: client }, [`PUT ${url}`]: { body: client } });
-    await openSettings();
-    await screen.findByLabelText("Callback URL");
+  it("sends what the client has now, not what it had when the form opened, when the person picked nothing", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
+    const r = await openSettings();
+    await screen.findByLabelText("Run on");
+    // Another admin moved the client to Substrate while this form was open.
+    r.client.setQueryData(["api-client", "fastgateway"], clientWith("substrate", true));
+    await vi.waitFor(() => expect(screen.getByLabelText("Run on")).toHaveValue("substrate"));
     await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
     expect(saved(fake).runBackend).toBe("substrate");
+  });
+
+  it("keeps the person's pick when the client changes under the form", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
+    const r = await openSettings();
+    await userEvent.selectOptions(await screen.findByLabelText("Run on"), "substrate");
+    r.client.setQueryData(["api-client", "fastgateway"], clientWith("kubernetes", true));
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(saved(fake).runBackend).toBe("substrate");
+  });
+
+  it("lets the person go back to Jobs from an unsaved Substrate pick when an admin turns the switch off", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
+    const r = await openSettings();
+    await userEvent.selectOptions(await screen.findByLabelText("Run on"), "substrate");
+    r.client.setQueryData(["api-client", "fastgateway"], clientWith("kubernetes", false));
+    const run = await screen.findByLabelText("Run on");
+    await vi.waitFor(() => expect(run).toBeEnabled());
+    expect(run).toHaveValue("substrate");
+    await userEvent.selectOptions(run, "kubernetes");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(saved(fake).runBackend).toBe("kubernetes");
   });
 });
 

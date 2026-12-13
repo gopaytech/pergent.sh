@@ -137,7 +137,6 @@ function SettingsForm({ client }: { client: APIClientView }) {
     skills: client.skills,
     modelId: client.modelId,
     callbackUrl: client.callbackUrl,
-    runBackend: client.runBackend,
   });
   const [limits, setLimits] = useState<Record<keyof APILimits, string>>(() => {
     const l = client.limits;
@@ -180,7 +179,7 @@ function SettingsForm({ client }: { client: APIClientView }) {
   return (
     <form aria-label="Settings" onSubmit={submit}>
       <Card className={formCard}>
-        <ClientFields value={fields} onChange={setFields} />
+        <ClientFields value={fields} onChange={setFields} backend={{ stored: client.runBackend, available: client.substrateAvailable }} />
         <h3 className="text-muted-foreground m-0 text-[13px] font-semibold">Limits</h3>
         {limitFields.map(([key, label, hint]) => (
           <div className="grid gap-2" key={key}>

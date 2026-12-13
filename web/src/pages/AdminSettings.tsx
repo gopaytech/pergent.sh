@@ -165,7 +165,7 @@ const labelsText = (labels: Record<string, string>) =>
 // parseLabels reads the field. A blank line is skipped. A line that can't be
 // read is named by its number, so the admin finds it before anything is sent.
 function parseLabels(text: string): { labels: Record<string, string>; problems: string[] } {
-  const labels: Record<string, string> = {};
+  const seen = new Map<string, string>();
   const problems: string[] = [];
   text.split("\n").forEach((raw, i) => {
     if (raw.trim() === "") return;
@@ -179,15 +179,14 @@ function parseLabels(text: string): { labels: Record<string, string>; problems: 
       problems.push(`Line ${i + 1} has no name before the =.`);
       return;
     }
-    if (key in labels) {
+    if (seen.has(key)) {
       problems.push(`Line ${i + 1} names ${key} twice.`);
       return;
     }
-    labels[key] = raw.slice(at + 1).trim();
+    seen.set(key, raw.slice(at + 1).trim());
   });
-  const count = Object.keys(labels).length;
-  if (problems.length === 0 && count > maxWorkerLabels) problems.push(`Use at most ${maxWorkerLabels} labels. There are ${count}.`);
-  return { labels, problems };
+  if (problems.length === 0 && seen.size > maxWorkerLabels) problems.push(`Use at most ${maxWorkerLabels} labels. There are ${seen.size}.`);
+  return { labels: Object.fromEntries(seen), problems };
 }
 
 // problemsOf is the list a refused save carries, or null for any other error.
@@ -198,19 +197,74 @@ function problemsOf(err: unknown): SubstrateProblems | null {
   return { error: err.message, problems: b.problems.filter((p): p is string => typeof p === "string") };
 }
 
-// SubstrateCard reads the card, and shows it once it is there.
+// SubstrateFields are the fields of the card the admin edits, as stored.
+type SubstrateFields = Pick<SubstrateView, "enabled" | "address" | "atespace" | "callbackUrl" | "workerLabels">;
+const fieldsOf = (v: SubstrateView): SubstrateFields => ({
+  enabled: v.enabled,
+  address: v.address,
+  atespace: v.atespace,
+  callbackUrl: v.callbackUrl,
+  workerLabels: v.workerLabels,
+});
+const fieldsKey = (v: SubstrateView) => JSON.stringify(fieldsOf(v), (_k, x: unknown) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
+
+// SubstrateCard reads the card. It opens at load when the switch is on and the
+// server finds something broken, so the list is not hidden in a folded card.
 function SubstrateCard() {
   const sub = useQuery({ queryKey: substrateKey, queryFn: () => api.get<SubstrateView>("/api/admin/substrate") });
+  // Decided once, when the first answer comes: opening a card later would
+  // remount it and lose what is typed.
+  const [openAtLoad, setOpenAtLoad] = useState<boolean | null>(null);
+  if (openAtLoad === null && sub.data) setOpenAtLoad(sub.data.enabled && sub.data.problems.length > 0);
   return (
-    <FoldCard label="Substrate" title="Substrate">
+    <FoldCard key={String(openAtLoad)} label="Substrate" title="Substrate" defaultOpen={openAtLoad === true}>
       {sub.isPending && <Loading />}
       {sub.isError && (
-        <div className="px-4 py-3">
+        <div className="border-b px-4 py-3">
           <ErrorBox error={sub.error} onRetry={() => void sub.refetch()} />
         </div>
       )}
-      {sub.isSuccess && <SubstrateForm v={sub.data} fetching={sub.isFetching} />}
+      {sub.data && <SubstrateLoaded data={sub.data} />}
     </FoldCard>
+  );
+}
+
+// SubstrateLoaded holds what must outlive the form: the form starts again from
+// the server's answer when nothing is typed (as a repository's settings do),
+// and when something is typed and the stored values change under it, it says so.
+function SubstrateLoaded({ data }: { data: SubstrateView }) {
+  const key = fieldsKey(data);
+  const [dirty, setDirty] = useState(false);
+  const [formKey, setFormKey] = useState(key);
+  const [base, setBase] = useState(data);
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    if (!dirty && key !== formKey) {
+      setFormKey(key);
+      setBase(data);
+    }
+  }, [dirty, key, formKey, data]);
+  const stale = dirty && key !== formKey;
+  return (
+    <SubstrateForm
+      key={formKey}
+      v={data}
+      base={base}
+      stale={stale}
+      open={open}
+      setOpen={setOpen}
+      note={note}
+      setNote={setNote}
+      onDirty={setDirty}
+      onSaved={(saved) => {
+        // Start again from what the server holds now.
+        setBase(saved);
+        setFormKey(fieldsKey(saved));
+        setDirty(false);
+      }}
+      onTakeStored={() => setDirty(false)}
+    />
   );
 }
 
@@ -220,55 +274,99 @@ function SubstrateCard() {
 // switch on is checked by the server as the switch is, and a refused save
 // lists every problem. A save with the switch off lists field problems only,
 // so after any save the card is read again.
-function SubstrateForm({ v, fetching }: { v: SubstrateView; fetching: boolean }) {
+function SubstrateForm({
+  v,
+  base,
+  stale,
+  open,
+  setOpen,
+  note,
+  setNote,
+  onDirty,
+  onSaved,
+  onTakeStored,
+}: {
+  v: SubstrateView;
+  base: SubstrateView;
+  stale: boolean;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  note: string;
+  setNote: (note: string) => void;
+  onDirty: (dirty: boolean) => void;
+  onSaved: (saved: SubstrateView) => void;
+  onTakeStored: () => void;
+}) {
   const client = useQueryClient();
   const write = useWrite();
   const id = useId();
-  const [enabled, setEnabled] = useState(v.enabled);
-  const [atespace, setAtespace] = useState(v.atespace);
-  const [address, setAddress] = useState(v.address);
-  const [callbackUrl, setCallbackUrl] = useState(v.callbackUrl);
-  const [labels, setLabels] = useState(labelsText(v.workerLabels));
-  const [open, setOpen] = useState(false);
+  const labelsField = useRef<HTMLTextAreaElement>(null);
+  const [enabled, setEnabled] = useState(base.enabled);
+  const [atespace, setAtespace] = useState(base.atespace);
+  const [address, setAddress] = useState(base.address);
+  const [callbackUrl, setCallbackUrl] = useState(base.callbackUrl);
+  const [labels, setLabels] = useState(labelsText(base.workerLabels));
   const [labelProblems, setLabelProblems] = useState<string[]>([]);
-  const [note, setNote] = useState("");
+  // The labels field is hidden until Advanced is open: focus it once that shows.
+  const [focusLabels, setFocusLabels] = useState(0);
+  useEffect(() => {
+    if (focusLabels > 0) labelsField.current?.focus();
+  }, [focusLabels]);
+  // The form differs from what it started from.
+  const changed =
+    enabled !== base.enabled ||
+    atespace.trim() !== base.atespace ||
+    address.trim() !== base.address ||
+    callbackUrl.trim() !== base.callbackUrl ||
+    labels.trim() !== labelsText(base.workerLabels);
+  useEffect(() => onDirty(changed), [changed, onDirty]);
   const save = useMutation({
     mutationFn: (body: SubstrateSave) => write<SubstrateView>("PUT", "/api/admin/substrate", body),
-    onMutate: () => setNote(""),
     onSuccess: (saved) => {
       setNote(saved.enabled ? "Saved. Substrate is on." : "Saved. Substrate is off.");
-      // The answer of a save with the switch off has field problems only.
-      void client.invalidateQueries({ queryKey: substrateKey });
+      onSaved(saved);
     },
     onError: (err) => {
       // A value under Advanced is easy to miss: show it when a save is refused.
       if (problemsOf(err) !== null && (address.trim() !== "" || callbackUrl.trim() !== "" || labels.trim() !== "")) setOpen(true);
     },
+    // Also after a failure: a network error can come after the server stored it.
+    // The answer of a save with the switch off has field problems only.
+    onSettled: () => void client.invalidateQueries({ queryKey: substrateKey }),
   });
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    setNote("");
+    save.reset();
     const parsed = parseLabels(labels);
     setLabelProblems(parsed.problems);
     if (parsed.problems.length > 0) {
       setOpen(true);
+      setFocusLabels((n) => n + 1);
       return;
     }
-    if (v.enabled && !enabled && !window.confirm("Repositories set to Substrate will run as Jobs until you turn this back on.")) return;
+    if (base.enabled && !enabled && !window.confirm("Repositories set to Substrate will run as Jobs until you turn this back on.")) {
+      setEnabled(base.enabled);
+      return;
+    }
     save.mutate({ enabled, atespace: atespace.trim(), address: address.trim(), callbackUrl: callbackUrl.trim(), workerLabels: parsed.labels });
   };
   const refused = save.isError ? problemsOf(save.error) : null;
-  // The card is on and the server finds something broken now.
-  const broken = v.enabled && !fetching && v.problems.length > 0;
+  // The card is on and the server finds something broken now. It is a notice
+  // of the page, not an alert: it is not announced again at each read.
+  const broken = v.enabled && v.problems.length > 0;
   return (
     <form aria-label="Substrate" onSubmit={submit}>
       {broken && (
-        <Alert variant="warn" className="rounded-none border-x-0 border-t-0">
-          <div>Substrate is on, but these problems need a fix:</div>
-          <ul className="m-0 mt-1 list-disc pl-5">
-            {v.problems.map((p) => (
-              <li key={p}>{p}</li>
-            ))}
-          </ul>
+        <Alert variant="warn" role={undefined} className="rounded-none border-x-0 border-t-0">
+          <div>
+            <div>Substrate is on, but these problems need a fix:</div>
+            <ul className="m-0 mt-1 list-disc pl-5">
+              {v.problems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          </div>
         </Alert>
       )}
       <div className={muted}>
@@ -282,13 +380,12 @@ function SubstrateForm({ v, fetching }: { v: SubstrateView; fetching: boolean })
           type="text"
           {...noFill}
           spellCheck={false}
-          maxLength={63}
           aria-describedby={`${id}-atespace-hint`}
           value={atespace}
           onChange={(e) => setAtespace(e.target.value)}
         />
         <div className={hint} id={`${id}-atespace-hint`}>
-          The atespace pergent.sh is an editor of. Use one pergent.sh for each atespace: pergent.sh deletes its own old actors there.
+          The atespace pergent.sh is an editor of. Use one pergent.sh for each atespace: pergent.sh deletes its own old runs there.
         </div>
       </div>
       <div className={setRow}>
@@ -348,6 +445,7 @@ function SubstrateForm({ v, fetching }: { v: SubstrateView; fetching: boolean })
             <Label htmlFor={`${id}-labels`}>Worker labels</Label>
             <Textarea
               id={`${id}-labels`}
+              ref={labelsField}
               rows={3}
               spellCheck={false}
               placeholder="pool=fast"
@@ -376,15 +474,27 @@ function SubstrateForm({ v, fetching }: { v: SubstrateView; fetching: boolean })
         </div>
         <div className={hint}>Read-only. Runs on Substrate use this namespace. Let the atespace use it.</div>
       </div>
+      {stale && (
+        <Alert variant="warn" role={undefined} className="rounded-none border-x-0 border-t-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>These settings changed while you were editing. Saving replaces them with what you see here.</span>
+            <Button type="button" variant="outline" size="sm" className="text-foreground" onClick={onTakeStored}>
+              Use the saved values
+            </Button>
+          </div>
+        </Alert>
+      )}
       {refused && (
         <div className="border-b p-4">
           <Alert variant="destructive" className="error">
-            <div>{refused.error}</div>
-            <ul className="m-0 mt-1 list-disc pl-5">
-              {refused.problems.map((p) => (
-                <li key={p}>{p}</li>
-              ))}
-            </ul>
+            <div>
+              <div>{refused.error}</div>
+              <ul className="m-0 mt-1 list-disc pl-5">
+                {refused.problems.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            </div>
           </Alert>
         </div>
       )}

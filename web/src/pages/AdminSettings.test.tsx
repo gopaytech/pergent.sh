@@ -1617,6 +1617,7 @@ describe("AdminSettings access", () => {
     expect(await screen.findByRole("heading", { name: "Not found" })).toBeInTheDocument();
     expect(fake.find("GET", "/api/admin/defaults")).toHaveLength(0);
     expect(fake.find("GET", "/api/admin/models")).toHaveLength(0);
+    expect(fake.find("GET", "/api/admin/substrate")).toHaveLength(0);
   });
 });
 
@@ -1961,6 +1962,9 @@ describe("AdminSettings Substrate", () => {
     await userEvent.click(saveButton(c));
     expect(confirm).toHaveBeenCalledWith("Repositories set to Substrate will run as Jobs until you turn this back on.");
     expect(fake.find("PUT", path)).toHaveLength(0);
+    // Cancel puts the switch back to what is stored.
+    expect(within(c).getByRole("switch", { name: "Turn on Substrate" })).toBeChecked();
+    await userEvent.click(within(c).getByRole("switch", { name: "Turn on Substrate" }));
     confirm.mockReturnValue(true);
     await userEvent.click(saveButton(c));
     await within(c).findByRole("status");
@@ -1977,9 +1981,133 @@ describe("AdminSettings Substrate", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
-  it("isn't asked of a viewer", async () => {
-    const fake = fakeApi(routes(viewer));
+
+  const keyOf = ["admin-substrate"];
+
+  it("says its own old runs, not actors", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const c = await card();
+    expect(within(c).getByText(/pergent\.sh deletes its own old runs there/)).toBeInTheDocument();
+    expect(within(c).getByLabelText("Atespace")).not.toHaveAttribute("maxlength");
+  });
+
+  it("follows a newer stored value while the form is clean", async () => {
+    fakeApi(routes());
+    const r = await openSettings();
+    const c = await card();
+    expect(within(c).getByLabelText("Atespace")).toHaveValue("");
+    r.client.setQueryData(keyOf, { ...substrateOff, atespace: "team-b" });
+    await vi.waitFor(() => expect(within(c).getByLabelText("Atespace")).toHaveValue("team-b"));
+  });
+
+  it("keeps what is typed when the stored value changes, says so, and can take the stored value", async () => {
+    const fake = fakeApi({ ...routes(), [`PUT ${path}`]: { body: substrateOff } });
+    const r = await openSettings();
+    const c = await card();
+    await userEvent.type(within(c).getByLabelText("Atespace"), "mine");
+    expect(within(c).queryByText(/changed while you were editing/)).not.toBeInTheDocument();
+    r.client.setQueryData(keyOf, { ...substrateOff, atespace: "team-b" });
+    expect(await within(c).findByText(/changed while you were editing/)).toBeInTheDocument();
+    expect(within(c).getByLabelText("Atespace")).toHaveValue("mine");
+    await userEvent.click(within(c).getByRole("button", { name: "Use the saved values" }));
+    await vi.waitFor(() => expect(within(c).getByLabelText("Atespace")).toHaveValue("team-b"));
+    expect(within(c).queryByText(/changed while you were editing/)).not.toBeInTheDocument();
+    expect(fake.find("PUT", path)).toHaveLength(0);
+  });
+
+  it("clears an old Saved line and an old problem list when a new save starts", async () => {
+    let n = 0;
+    fakeApi({
+      ...routes(),
+      [`PUT ${path}`]: () => (n++ === 0 ? { body: substrateOff } : { status: 400, body: { error: "Nothing was saved.", problems: ["The atespace is empty."] } }),
+    });
+    await openSettings();
+    const c = await card();
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByRole("status")).toHaveTextContent("Saved.");
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByText("The atespace is empty.")).toBeInTheDocument();
+    expect(within(c).queryByRole("status")).not.toBeInTheDocument();
+    // A label problem stops the next save before it is sent: the old list goes.
+    await userEvent.click(advanced(c));
+    await userEvent.type(within(c).getByRole("textbox", { name: "Worker labels" }), "broken");
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByText("Line 1 has no =. Write it as key=value.")).toBeInTheDocument();
+    expect(within(c).queryByText("The atespace is empty.")).not.toBeInTheDocument();
+  });
+
+  it("keeps the form and what is typed when a read in the background fails, with the error above it", async () => {
+    let reads = 0;
+    fakeApi({ ...routes(), [`GET ${path}`]: () => (reads++ === 0 ? { body: substrateOff } : { status: 500, body: { error: "the read failed" } }) });
+    const r = await openSettings();
+    const c = await card();
+    await userEvent.type(within(c).getByLabelText("Atespace"), "team-a");
+    await r.client.invalidateQueries({ queryKey: keyOf });
+    expect(await within(c).findByText("the read failed")).toBeInTheDocument();
+    expect(within(c).getByLabelText("Atespace")).toHaveValue("team-a");
+  });
+
+  it("reads the card again when a save fails: the server may have stored it", async () => {
+    const fake = fakeApi({ ...routes(), [`PUT ${path}`]: { status: 500, body: { error: "the save failed" } } });
+    await openSettings();
+    const c = await card();
+    const before = gets(fake);
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByText("the save failed")).toBeInTheDocument();
+    await vi.waitFor(() => expect(gets(fake)).toBe(before + 1));
+  });
+
+  it("puts the list of a refused save under its title", async () => {
+    fakeApi({ ...routes(), [`PUT ${path}`]: { status: 400, body: { error: "Nothing was saved.", problems: ["The atespace is empty."] } } });
+    await openSettings();
+    const c = await card();
+    await userEvent.click(saveButton(c));
+    const list = await within(c).findByRole("list");
+    expect(list.parentElement).toHaveTextContent("Nothing was saved.");
+    expect(list.parentElement).not.toBe(within(c).getByRole("alert"));
+  });
+
+  it("takes a label named constructor as one label, not a double", async () => {
+    const fake = fakeApi({ ...routes(), [`PUT ${path}`]: { body: substrateOff } });
+    await openSettings();
+    const c = await card();
+    await userEvent.click(advanced(c));
+    await userEvent.type(within(c).getByRole("textbox", { name: "Worker labels" }), "constructor=x");
+    await userEvent.click(saveButton(c));
+    await within(c).findByRole("status");
+    expect(fake.find("PUT", path)[0].body).toMatchObject({ workerLabels: { constructor: "x" } });
+  });
+
+  it("puts the cursor in the labels field when its text has a problem", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const c = await card();
+    await userEvent.click(advanced(c));
+    const labels = within(c).getByRole("textbox", { name: "Worker labels" });
+    await userEvent.type(labels, "broken");
+    await userEvent.click(saveButton(c));
+    await within(c).findByText(/^Line 1/);
+    expect(labels).toHaveFocus();
+  });
+
+  it("opens the card at load when it is on and has problems, and lists them without an alert", async () => {
+    fakeApi({ ...routes(), [`GET ${path}`]: { body: { ...substrateOff, enabled: true, problems: ["The cluster has no Substrate CA."] } } });
     renderApp("/admin/settings");
-    await waitFor(() => expect(fake.find("GET", path)).toHaveLength(0));
+    await screen.findByRole("heading", { name: "Global settings", level: 1 });
+    await waitFor(() => expect(screen.queryByText("Loading…")).not.toBeInTheDocument());
+    const c = await screen.findByRole("region", { name: "Substrate" });
+    expect(await within(c).findByText("The cluster has no Substrate CA.")).toBeVisible();
+    expect(within(c).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("stays folded at load when nothing is broken", async () => {
+    fakeApi(routes());
+    renderApp("/admin/settings");
+    await screen.findByRole("heading", { name: "Global settings", level: 1 });
+    await waitFor(() => expect(screen.queryByText("Loading…")).not.toBeInTheDocument());
+    const c = await screen.findByRole("region", { name: "Substrate" });
+    expect(within(c).getByLabelText("Atespace")).toBeInTheDocument();
+    expect(within(c).getByRole("button", { name: "Substrate" })).toHaveAttribute("aria-expanded", "false");
   });
 });

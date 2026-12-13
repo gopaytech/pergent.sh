@@ -565,6 +565,40 @@ func TestAPIClientRunBackendInput(t *testing.T) {
 	}
 }
 
+// The client view carries the Substrate switch as substrateAvailable, whatever
+// the client's own backend is. No database here.
+func TestAPIClientViewSubstrateAvailable(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		Dashboard: config.Dashboard{URL: dashboardURL},
+		LLM:       config.LLM{Provider: "anthropic", Model: "claude-sonnet-4"},
+	}
+	d, err := New(Options{Config: cfg, Instances: instances.New(cfg, nil, nil), SecretKey: testKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		backend string
+		on      bool
+	}{{"", false}, {"", true}, {"substrate", false}, {"substrate", true}} {
+		v := d.apiClientView(store.APIClient{Name: "x", RunBackend: c.backend}, nil, c.on)
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["substrateAvailable"] != c.on {
+			t.Errorf("backend %q, switch %v: substrateAvailable = %v", c.backend, c.on, got["substrateAvailable"])
+		}
+		if got["runBackend"] != runBackendOf(c.backend) {
+			t.Errorf("backend %q: runBackend = %v", c.backend, got["runBackend"])
+		}
+	}
+}
+
 // An API client's backend round trips through the edit and the view; null or
 // a missing value is Jobs; "substrate" is 409 while the switch is off unless
 // the client has it already. Needs a database.
@@ -597,16 +631,16 @@ func TestAPIClientRunBackend(t *testing.T) {
 		t.Errorf("409 text = %q", got)
 	}
 	wantCode(t, e.sendJSON(c, "PUT", url, edit("docker")), "docker", http.StatusBadRequest)
-	if got := decode[APIClientView](t, e.sendJSON(c, "PUT", url, edit("kubernetes")), "kubernetes", http.StatusOK); got.RunBackend != "kubernetes" {
-		t.Errorf("runBackend = %q", got.RunBackend)
+	if got := decode[APIClientView](t, e.sendJSON(c, "PUT", url, edit("kubernetes")), "kubernetes", http.StatusOK); got.RunBackend != "kubernetes" || got.SubstrateAvailable {
+		t.Errorf("runBackend = %q, substrateAvailable = %v, want kubernetes and false", got.RunBackend, got.SubstrateAvailable)
 	}
 
 	setSwitch(true)
-	if got := decode[APIClientView](t, e.sendJSON(c, "PUT", url, edit("substrate")), "substrate", http.StatusOK); got.RunBackend != "substrate" {
-		t.Errorf("runBackend = %q", got.RunBackend)
+	if got := decode[APIClientView](t, e.sendJSON(c, "PUT", url, edit("substrate")), "substrate", http.StatusOK); got.RunBackend != "substrate" || !got.SubstrateAvailable {
+		t.Errorf("runBackend = %q, substrateAvailable = %v, want substrate and true", got.RunBackend, got.SubstrateAvailable)
 	}
-	if got := decode[APIClientView](t, e.get(c, url), "GET", http.StatusOK); got.RunBackend != "substrate" {
-		t.Errorf("GET runBackend = %q", got.RunBackend)
+	if got := decode[APIClientView](t, e.get(c, url), "GET", http.StatusOK); got.RunBackend != "substrate" || !got.SubstrateAvailable {
+		t.Errorf("GET runBackend = %q, substrateAvailable = %v", got.RunBackend, got.SubstrateAvailable)
 	}
 	if row, _, _ := e.st.APIClientByName(ctx, "fastgateway"); row.RunBackend != "substrate" {
 		t.Errorf("stored = %q", row.RunBackend)

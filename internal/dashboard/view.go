@@ -2110,13 +2110,16 @@ type APIKeyView struct {
 
 // APIClientView is one client. PreviousSecretUntil is there while the
 // callback secret before the last rotation still signs; ModelID is "" for the
-// default model. RunBackend is "kubernetes" or "substrate". Keys are newest first.
+// default model. RunBackend is "kubernetes" or "substrate". SubstrateAvailable
+// is whether the admin's Substrate switch is on, as on a repository: RunBackend
+// can be set to "substrate" only then. Keys are newest first.
 type APIClientView struct {
 	Name                string        `json:"name"`
 	Skills              []string      `json:"skills"`
 	ModelID             string        `json:"modelId"`
 	CallbackURL         string        `json:"callbackUrl"`
 	RunBackend          string        `json:"runBackend"`
+	SubstrateAvailable  bool          `json:"substrateAvailable"`
 	PreviousSecretUntil *time.Time    `json:"previousSecretUntil,omitempty"`
 	Limits              APILimitsView `json:"limits"`
 	Keys                []APIKeyView  `json:"keys"`
