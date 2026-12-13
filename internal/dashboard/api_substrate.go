@@ -4,8 +4,8 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -18,15 +18,6 @@ const (
 	// msgSubstrateNoCluster is the one reason when the dashboard has no way to
 	// check the cluster, as in a test with no cluster.
 	msgSubstrateNoCluster = "Substrate can't be checked here: pergent.sh has no access to a cluster."
-
-	// maxWorkerLabels and maxLabelBytes bound the worker labels. They are
-	// wide: they keep a body small, and Substrate has the last word.
-	maxWorkerLabels = 50
-	maxLabelBytes   = 253
-	maxAtespace     = 253
-
-	msgBadAtespace = "The atespace must have no spaces and at most 253 characters."
-	msgBadLabels   = "The worker labels are at most 50, each with a name and a value of at most 253 characters, and no empty name."
 )
 
 func (d *Dashboard) substrateRoutes(mux *http.ServeMux) {
@@ -70,34 +61,17 @@ func (d *Dashboard) getSubstrate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d.substrateView(v, d.problemsOf(r.Context(), v.WithDefaults(d.cfg.CallbackURL))))
 }
 
-// fieldProblems are the reasons v can't be stored at all, even with the
-// switch off: a value that does not parse. A field left empty is fine here.
-func fieldProblems(v store.SubstrateSettings) []string {
-	p := v
-	if p.Atespace == "" {
-		p.Atespace = "x"
-	}
-	if p.Address == "" {
-		p.Address = store.DefaultSubstrateAddress
-	}
-	if p.CallbackURL == "" {
-		p.CallbackURL = "https://pergent.example.com"
-	}
-	reasons := p.Check()
-	if len(v.Atespace) > maxAtespace || strings.IndexFunc(v.Atespace, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-		reasons = append(reasons, msgBadAtespace)
-	}
-	if len(v.WorkerLabels) > maxWorkerLabels {
-		reasons = append(reasons, msgBadLabels)
-	} else {
-		for k, val := range v.WorkerLabels {
-			if k == "" || len(k) > maxLabelBytes || len(val) > maxLabelBytes {
-				reasons = append(reasons, msgBadLabels)
-				break
+// uniqueReasons is the reasons of every list, in order, each once.
+func uniqueReasons(lists ...[]string) []string {
+	var out []string
+	for _, l := range lists {
+		for _, r := range l {
+			if !slices.Contains(out, r) {
+				out = append(out, r)
 			}
 		}
 	}
-	return reasons
+	return out
 }
 
 // changedSubstrateFields names the fields that differ, never their values.
@@ -145,15 +119,19 @@ func (d *Dashboard) putSubstrate(w http.ResponseWriter, r *http.Request) {
 	if len(body.WorkerLabels) > 0 {
 		v.WorkerLabels = body.WorkerLabels
 	}
-	if reasons := fieldProblems(v); len(reasons) > 0 {
-		writeSubstrateProblems(w, msgSubstrateBadValues, reasons)
-		return
-	}
+	full := v.WithDefaults(d.cfg.CallbackURL)
 	if v.Enabled {
-		if reasons := d.problemsOf(ctx, v.WithDefaults(d.cfg.CallbackURL)); len(reasons) > 0 {
+		// Turning it on, or saving while it is on: every reason at once, the
+		// fields first, then what the cluster says. Nothing is stored.
+		if reasons := uniqueReasons(full.Check(), d.problemsOf(ctx, full)); len(reasons) > 0 {
 			writeSubstrateProblems(w, msgSubstrateOnRefused, reasons)
 			return
 		}
+	} else if reasons := v.CheckValues(); len(reasons) > 0 {
+		// Off: the fields are stored even when incomplete, but a value that
+		// does not parse is not.
+		writeSubstrateProblems(w, msgSubstrateBadValues, reasons)
+		return
 	}
 	before, err := d.Store.SaveSubstrateSettings(ctx, v, d.now())
 	if err != nil {
@@ -173,11 +151,12 @@ func (d *Dashboard) putSubstrate(w http.ResponseWriter, r *http.Request) {
 		d.Log.Info("dashboard: Substrate settings changed", "by", se.Username, "fields", fields)
 		d.audit(ctx, se, "substrate_settings", "", "", strings.Join(fields, ", "))
 	}
-	// A save with the switch on had no problem. With it off, say what would
-	// stop it now.
+	// A save with the switch on had no problem. Turning it off must not wait
+	// for the cluster, so with it off the answer lists the field problems
+	// only; GET lists the rest.
 	var problems []string
 	if !v.Enabled {
-		problems = d.problemsOf(ctx, v.WithDefaults(d.cfg.CallbackURL))
+		problems = full.Check()
 	}
 	writeJSON(w, http.StatusOK, d.substrateView(v, problems))
 }

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -553,7 +554,7 @@ func TestAPIClientRunBackendInput(t *testing.T) {
 		}
 	}
 	for _, v := range []string{"docker", ""} {
-		if _, msg := d.checkAPIClientFields(nil, "", "", nil, &v, false); msg != msgAPIRunBackend {
+		if _, msg := d.checkAPIClientFields(nil, "", "", nil, &v, false); msg != msgBadRunBackend {
 			t.Errorf("runBackend %q: msg = %q", v, msg)
 		}
 	}
@@ -609,6 +610,10 @@ func TestAPIClientRunBackend(t *testing.T) {
 	}
 	if row, _, _ := e.st.APIClientByName(ctx, "fastgateway"); row.RunBackend != "substrate" {
 		t.Errorf("stored = %q", row.RunBackend)
+	}
+
+	if got := auditDetails(e, "api_client_updated"); !slices.Equal(got, []string{"fastgateway", "fastgateway: runBackend=substrate"}) {
+		t.Errorf("api_client_updated = %v", got)
 	}
 
 	// The switch off: the client keeps it and can be edited with it sent back.

@@ -6,13 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/gopaytech/pergent.sh/internal/endpoint"
 )
 
 // DefaultSubstrateAddress is the Substrate API address used when the setting
@@ -27,6 +29,10 @@ type SubstrateSettings struct {
 	Atespace     string
 	CallbackURL  string
 	WorkerLabels map[string]string
+
+	// callbackFromConfig is true when WithDefaults filled the callback URL
+	// from the config, so Check can say where to fix it.
+	callbackFromConfig bool
 }
 
 // WithDefaults trims the atespace, the address and the callback URL, then
@@ -41,6 +47,7 @@ func (s SubstrateSettings) WithDefaults(callbackURL string) SubstrateSettings {
 	}
 	if s.CallbackURL == "" {
 		s.CallbackURL = strings.TrimSpace(callbackURL)
+		s.callbackFromConfig = s.CallbackURL != ""
 	}
 	return s
 }
@@ -59,10 +66,14 @@ func validPort(p string) bool {
 	return err == nil && n >= 1 && n <= 65535
 }
 
+// MaxWorkerLabels is the most worker labels a run may name.
+const MaxWorkerLabels = 10
+
 // Check returns one reason for each field that is empty or does not parse,
 // and nothing when the fields are good. It checks the fields only: the
 // image, the token file and the cluster are checked elsewhere. A reason never
-// repeats the value of the field, so no user info can leak.
+// repeats the value of the field, so no user info can leak. The settings, the
+// problems of the page and a launch all use it.
 func (s SubstrateSettings) Check() []string {
 	var reasons []string
 	if strings.TrimSpace(s.Atespace) == "" {
@@ -70,16 +81,65 @@ func (s SubstrateSettings) Check() []string {
 	}
 	if s.Address == "" {
 		reasons = append(reasons, "The Substrate address is empty. Set it as host:port.")
-	} else if host, port, err := net.SplitHostPort(s.Address); err != nil || host == "" || !validPort(port) ||
-		strings.IndexFunc(s.Address, unicode.IsSpace) >= 0 {
-		reasons = append(reasons, "The Substrate address must be host:port, with no scheme and no spaces, and a port from 1 to 65535.")
 	}
 	if s.CallbackURL == "" {
 		reasons = append(reasons, "The callback URL is empty. Set the URL that runs use to reach pergent.sh.")
-	} else if u, err := url.Parse(s.CallbackURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
-		reasons = append(reasons, "The callback URL must be an http or https URL with a host and no user info.")
+	}
+	return append(reasons, s.checkValues()...)
+}
+
+// CheckValues is Check for the values that are set only: an empty field is
+// not a reason. It is what a save with the switch off must pass.
+func (s SubstrateSettings) CheckValues() []string { return s.checkValues() }
+
+// callbackReason is the reason for a callback URL that a launch would refuse.
+const callbackReason = "The callback URL must be an http or https URL with a DNS name as host (not an IP address), a port from 1 to 65535, and no user info, query or fragment."
+
+func (s SubstrateSettings) checkValues() []string {
+	var reasons []string
+	if a := strings.TrimSpace(s.Atespace); a != "" && len(validation.IsDNS1123Label(a)) != 0 {
+		reasons = append(reasons, "The atespace must be a DNS label: lower case letters, digits and -, at most 63 characters, starting and ending with a letter or digit.")
+	}
+	if s.Address != "" {
+		host, port, err := net.SplitHostPort(s.Address)
+		if err != nil || !validHost(host) || !validPort(port) || strings.IndexFunc(s.Address, unicode.IsSpace) >= 0 {
+			reasons = append(reasons, "The Substrate address must be host:port, with a DNS name or an IP address as host, no scheme, no path, no spaces, and a port from 1 to 65535.")
+		}
+	}
+	if s.CallbackURL != "" {
+		if _, err := endpoint.Parse(s.CallbackURL); err != nil {
+			if s.callbackFromConfig {
+				reasons = append(reasons, "The callback_url of the config file can't be used by Substrate runs. Set the callback URL on this card. "+callbackReason)
+			} else {
+				reasons = append(reasons, callbackReason)
+			}
+		}
+	}
+	if len(s.WorkerLabels) > MaxWorkerLabels {
+		reasons = append(reasons, fmt.Sprintf("There are at most %d worker labels.", MaxWorkerLabels))
+	}
+	bad := false
+	for k, v := range s.WorkerLabels {
+		if len(validation.IsQualifiedName(k)) != 0 || len(validation.IsValidLabelValue(v)) != 0 {
+			bad = true
+			break
+		}
+	}
+	if bad {
+		reasons = append(reasons, "A worker label needs a Kubernetes label key and a label value: letters, digits, -, _ and ., starting and ending with a letter or digit, at most 63 characters (the key may have a DNS prefix and /).")
 	}
 	return reasons
+}
+
+// validHost is true for a DNS name or an IP address.
+func validHost(h string) bool {
+	if h == "" {
+		return false
+	}
+	if net.ParseIP(h) != nil {
+		return true
+	}
+	return len(validation.IsDNS1123Subdomain(strings.TrimSuffix(h, "."))) == 0
 }
 
 // substrateSettingsLock serialises SaveSubstrateSettings, so each save reads

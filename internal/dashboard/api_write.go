@@ -1024,8 +1024,9 @@ func (d *Dashboard) putSettings(w http.ResponseWriter, r *http.Request) {
 			row.TrustedAuthors = resolved
 		}
 	}
-	// Substrate can be set only while the switch is on. The stored row is
-	// read in the save, so the check and the write are one transaction.
+	// Substrate can be set only while the switch is on. The switch is read
+	// here; the guard reads the stored row inside the save, so a target that
+	// has Substrate already is told from one that gets it now.
 	var guard func(*store.DashboardRepo) error
 	if slices.Contains(keys, "runBackend") {
 		var probe store.DashboardRepo
@@ -1497,6 +1498,10 @@ const (
 	msgSubstrateOff = "Substrate is turned off: an admin turns it on in Global settings."
 )
 
+// msgBadRunBackend is the 400 for a runBackend that is not a backend, for a
+// repository and for an API client.
+const msgBadRunBackend = `runBackend must be "kubernetes", "substrate" or null`
+
 // errSubstrateOff ends a save that sets Substrate while the switch is off;
 // nothing is written.
 var errSubstrateOff = errors.New("dashboard: Substrate is turned off")
@@ -1509,7 +1514,7 @@ func runBackendSetting(raw json.RawMessage, null bool) (func(*store.DashboardRep
 	if !null {
 		var s string
 		if json.Unmarshal(raw, &s) != nil || (s != runBackendKubernetes && s != runBackendSubstrate) {
-			return nil, `runBackend must be "kubernetes", "substrate" or null`
+			return nil, msgBadRunBackend
 		}
 		v = &s
 	}

@@ -23,6 +23,7 @@ info:
     | --- | --- | --- |
     | `/webhooks/...` | GitLab, GitHub | `X-Gitlab-Token` header, `X-Hub-Signature-256` signature |
     | `/runs/{id}/result`, `/runs/{id}/graph`, `/skill-fetches/{id}/result`, `/readiness-scans/{id}/result`, `/security-scans/{id}/result`, `/security-scans/{id}/source`, `/graphs/{id}/result` | Jobs pergent.sh started | one-time bearer token per Job |
+    | `/actors/{name}/bundle`, `/actors/{name}/status` | `pergent actor-run` in a run on Substrate | bearer token per actor |
     | `/v1/...` | systems that ask for reviews (the review API) | `Authorization: Bearer <key>`, a client key an admin made |
     | `/auth/...` | the dashboard in a browser | none, or the sign-in cookies |
     | `/api/...` | the dashboard in a browser | session cookie, plus `X-CSRF-Token` on writes |
@@ -663,6 +664,136 @@ paths:
                 description: A pergent-graph/v1 file.
         '404':
           description: No graph for this run.
+          content:
+            text/plain:
+              schema: {type: string}
+        '500': {$ref: '#/components/responses/PlainTextError'}
+  /actors/{name}/bundle:
+    get:
+      operationId: getActorBundle
+      tags: [Job callbacks]
+      summary: Download the work of an actor
+      description: |
+        Called by `pergent actor-run` in a run on Substrate, with the actor's
+        bearer token. The token is checked first, and a name that no actor has
+        gets the same 401 as a wrong token. Answers the work of the actor as
+        JSON. It holds no secret. A 409 means the engine has not recorded the
+        actor as the Job of a run yet: the actor asks again. Only registered
+        when Substrate is set up; else 404. Another method is 405.
+      x-pergent-access: none
+      security:
+        - actorToken: []
+      parameters:
+        - $ref: '#/components/parameters/ActorName'
+      responses:
+        '200':
+          description: The bundle.
+          content:
+            application/json:
+              schema:
+                type: object
+                description: What the actor needs to do its work.
+        '401':
+          description: The bearer token is missing or is not this actor's, or no actor has this name.
+          content:
+            text/plain:
+              schema: {type: string}
+        '404':
+          description: Substrate is not set up.
+          content:
+            text/plain:
+              schema: {type: string}
+        '405':
+          description: The method is not GET.
+          content:
+            text/plain:
+              schema: {type: string}
+        '409':
+          description: The run is not recorded yet. Ask again.
+          content:
+            text/plain:
+              schema: {type: string}
+        '410':
+          description: The actor is closed, or its run does not run any more.
+          content:
+            text/plain:
+              schema: {type: string}
+        '500': {$ref: '#/components/responses/PlainTextError'}
+  /actors/{name}/status:
+    post:
+      operationId: postActorStatus
+      tags: [Job callbacks]
+      summary: Report how a step of an actor ended
+      description: |
+        Called by `pergent actor-run` with the actor's bearer token. The body
+        is `{"step": "bundle" | "checkout" | "exit", "exit_code": -1 to 255,
+        "log_tail": "..."}`. Only the last 32768 bytes of the log tail are
+        kept. The first status of a step stays: the same step again is a 200
+        that changes nothing. After a checkout that worked, the git credential
+        is removed first, then the status is stored, then the answer tells the
+        actor how many seconds to wait. A security scan has no git credential
+        and waits 0. When the credential can't be removed, the run ends and
+        the answer is 409, so the actor stops. It is 409 too when the stored
+        checkout failed. Only registered when Substrate is set up; else 404.
+        Another method is 405.
+      x-pergent-access: none
+      security:
+        - actorToken: []
+      parameters:
+        - $ref: '#/components/parameters/ActorName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [step, exit_code]
+              properties:
+                step: {type: string, enum: [bundle, checkout, exit]}
+                exit_code: {type: integer, minimum: -1, maximum: 255}
+                log_tail: {type: string}
+      responses:
+        '200':
+          description: Stored. The actor waits `wait_seconds` before it goes on.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [wait_seconds]
+                properties:
+                  wait_seconds: {type: integer}
+        '400':
+          description: The body is not a status, the step is unknown, or the exit code is out of range.
+          content:
+            text/plain:
+              schema: {type: string}
+        '401':
+          description: The bearer token is missing or is not this actor's, or no actor has this name.
+          content:
+            text/plain:
+              schema: {type: string}
+        '404':
+          description: Substrate is not set up.
+          content:
+            text/plain:
+              schema: {type: string}
+        '405':
+          description: The method is not POST.
+          content:
+            text/plain:
+              schema: {type: string}
+        '409':
+          description: The git credential could not be removed and the run ended, or the stored checkout failed. The actor stops.
+          content:
+            text/plain:
+              schema: {type: string}
+        '410':
+          description: The actor is closed.
+          content:
+            text/plain:
+              schema: {type: string}
+        '413':
+          description: The body is too large.
           content:
             text/plain:
               schema: {type: string}
@@ -6148,12 +6279,14 @@ paths:
       description: |
         Admins only. A full replace: a field left out is empty. With `enabled`
         true (turning it on, or saving while it is on) every problem is
-        checked at once: a field that is empty or does not parse, an image
+        listed at once, the field problems and the cluster problems together: a field that is empty or does not parse, an image
         with no digest or older than v0.16.0, no token file, no Substrate CA
         in the cluster, or the Jobs namespace being pergent.sh's own. Any
         problem is 400 with the whole list in `problems`, and nothing is
         stored. With `enabled` false the fields are stored even when
-        incomplete, but a value that does not parse is 400. The audit log
+        incomplete, but a value that does not parse is 400. Turning it off
+        does not read the cluster: the `problems` of that answer are the
+        field problems only. The audit log
         has `substrate_enabled`, `substrate_disabled` and `substrate_settings`
         (the names of the changed fields, not the values), each only when
         something changed. Without a cluster to check, the switch can't go on.
@@ -6629,6 +6762,13 @@ components:
         The review Job's one-time token, made when the Job was dispatched
         (stored as a SHA-256, valid for a limited time). It opens this run's
         result route only.
+    actorToken:
+      type: http
+      scheme: bearer
+      description: |
+        The token of one actor in a run on Substrate. pergent.sh made it when
+        it started the actor and stores only its SHA-256. It opens that actor's
+        two routes only.
     skillFetchToken:
       type: http
       scheme: bearer
@@ -6654,6 +6794,12 @@ components:
       scheme: bearer
       description: The graph build Job's one-time token. It opens this build's result route only.
   parameters:
+    ActorName:
+      name: name
+      in: path
+      required: true
+      description: The actor's name, a DNS label. It is the name of the run's Job.
+      schema: {type: string}
     InstanceName:
       name: instance
       in: path
@@ -7895,14 +8041,14 @@ components:
       additionalProperties: false
       properties:
         enabled: {type: boolean, description: The install switch.}
-        address: {type: string, description: As host:port, no scheme. Empty means the default.}
-        atespace: {type: string, maxLength: 253, description: No spaces. Required to turn the switch on.}
-        callbackUrl: {type: string, description: An http or https URL with no user info. Empty means the `callback_url` of the config file.}
+        address: {type: string, description: As host:port, no scheme and no path; the host is a DNS name or an IP address. Empty means the default.}
+        atespace: {type: string, maxLength: 63, description: A DNS label (lower case letters, digits and -, starting and ending with a letter or digit). Required to turn the switch on.}
+        callbackUrl: {type: string, description: An http or https URL with a DNS name as host (not an IP address), a port from 1 to 65535, and no user info, query or fragment. Empty means the `callback_url` of the config file, which must then pass the same rule.}
         workerLabels:
           type: [object, 'null']
-          additionalProperties: {type: string, maxLength: 253}
-          maxProperties: 50
-          description: Labels that pick the workers. Null or empty for none.
+          additionalProperties: {type: string, maxLength: 63}
+          maxProperties: 10
+          description: Labels that pick the workers, at most 10. Each key is a Kubernetes label key and each value a label value. Null or empty for none.
     PutSecurityScansSwitchRequest:
       type: object
       required: [enabled]

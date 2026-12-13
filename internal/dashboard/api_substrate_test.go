@@ -81,49 +81,45 @@ func TestPutSubstrateRefusesBeforeTheStore(t *testing.T) {
 		}
 	}
 
-	// Too many labels, or a label with no name.
+	// Too many labels, or a label that is not a Kubernetes label: the rules
+	// of the store, so a save and a launch agree.
 	many := map[string]string{}
-	for i := 0; i <= maxWorkerLabels; i++ {
+	for i := 0; i <= store.MaxWorkerLabels; i++ {
 		many[fmt.Sprintf("k%d", i)] = "v"
 	}
 	for name, labels := range map[string]any{"too many": many, "empty name": map[string]string{"": "v"},
-		"long value": map[string]string{"a": strings.Repeat("v", maxLabelBytes+1)}} {
+		"long value": map[string]string{"a": strings.Repeat("v", 64)}, "space": map[string]string{"a b": "v"}} {
 		code, v := put(substrateBody(func(m map[string]any) { m["workerLabels"] = labels }))
-		if code != http.StatusBadRequest || !slices.Contains(v.Problems, msgBadLabels) {
+		if code != http.StatusBadRequest || len(v.Problems) != 1 || !strings.Contains(v.Problems[0], "worker label") {
 			t.Errorf("labels %s: PUT = %d %+v", name, code, v)
 		}
 	}
+
+	// The switch on lists the field problems and the cluster problems in one
+	// answer, each once: a bad address, an empty atespace and a cluster
+	// problem are 3 reasons.
+	f := &fakeProblems{list: []string{"The cluster has no Substrate CA."}}
+	d.substrateProblems = f.fn
+	code, v = put(`{"enabled":true,"address":"https://x.example.com","atespace":""}`)
+	if code != http.StatusBadRequest || v.Error != msgSubstrateOnRefused || len(v.Problems) != 3 {
+		t.Errorf("on with 3 reasons: PUT = %d %+v", code, v)
+	}
+	// A checker that repeats the field reasons, as the real one does, adds
+	// nothing twice.
+	d.substrateProblems = func(_ context.Context, s store.SubstrateSettings) []string {
+		return append(s.Check(), "The cluster has no Substrate CA.")
+	}
+	code, v = put(`{"enabled":true,"address":"https://x.example.com","atespace":""}`)
+	if code != http.StatusBadRequest || len(v.Problems) != 3 {
+		t.Errorf("on with a checker that repeats: PUT = %d %+v", code, v)
+	}
+	d.substrateProblems = nil
 
 	// With no way to check the cluster the switch can't go on, and says why
 	// in one reason.
 	code, v = put(substrateBody(func(m map[string]any) { m["enabled"] = true }))
 	if code != http.StatusBadRequest || v.Error != msgSubstrateOnRefused || !slices.Equal(v.Problems, []string{msgSubstrateNoCluster}) {
 		t.Errorf("on with no checker: PUT = %d %+v", code, v)
-	}
-}
-
-// fieldProblems: an empty field is fine with the switch off; a value that
-// does not parse is not, and no reason holds the value.
-func TestSubstrateFieldProblems(t *testing.T) {
-	for name, tc := range map[string]struct {
-		v    store.SubstrateSettings
-		want int
-	}{
-		"all empty":        {store.SubstrateSettings{}, 0},
-		"good":             {store.SubstrateSettings{Atespace: "a", Address: "ate.example.com:443", CallbackURL: "http://pergent.svc:8080"}, 0},
-		"scheme in addr":   {store.SubstrateSettings{Address: "https://ate.example.com:443"}, 1},
-		"no port":          {store.SubstrateSettings{Address: "ate.example.com"}, 1},
-		"port 0":           {store.SubstrateSettings{Address: "ate.example.com:0"}, 1},
-		"callback no host": {store.SubstrateSettings{CallbackURL: "https:///x"}, 1},
-		"callback user":    {store.SubstrateSettings{CallbackURL: "https://u:p@x.example.com"}, 1},
-		"atespace space":   {store.SubstrateSettings{Atespace: "a b"}, 1},
-		"atespace tab":     {store.SubstrateSettings{Atespace: "a\tb"}, 1},
-		"atespace long":    {store.SubstrateSettings{Atespace: strings.Repeat("a", 254)}, 1},
-		"all three bad":    {store.SubstrateSettings{Atespace: "a b", Address: "x", CallbackURL: "ftp://x"}, 3},
-	} {
-		if got := fieldProblems(tc.v); len(got) != tc.want {
-			t.Errorf("%s: %d problems %q, want %d", name, len(got), got, tc.want)
-		}
 	}
 }
 
@@ -285,12 +281,14 @@ func TestSubstrateSettingsAPI(t *testing.T) {
 	if v := getJSON[SubstrateView](e, admin, substrateURL); !v.Enabled || !slices.Equal(v.Problems, probs.list) {
 		t.Errorf("GET while on and broken = %+v", v)
 	}
-	// Turning it off is always allowed, with the problem still there.
+	// Turning it off is always allowed, with the problem still there, and
+	// does not ask the cluster.
+	asked := len(probs.asked)
 	v = decode[SubstrateView](t, e.send(admin, "PUT", substrateURL, substrateBody(func(m map[string]any) {
 		m["enabled"], m["address"], m["workerLabels"] = false, "ate.example.com:443", map[string]string{"pool": "fast"}
 	})), "off", http.StatusOK)
-	if v.Enabled {
-		t.Errorf("after off = %+v", v)
+	if v.Enabled || len(probs.asked) != asked {
+		t.Errorf("after off = %+v; the checker was asked %d more times", v, len(probs.asked)-asked)
 	}
 	if got := e.auditOf("substrate_disabled"); len(got) != 1 {
 		t.Errorf("substrate_disabled = %+v", got)

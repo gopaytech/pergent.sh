@@ -3,13 +3,12 @@ package substrate
 import (
 	"errors"
 	"fmt"
-	"net/url"
-	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	endpointpkg "github.com/gopaytech/pergent.sh/internal/endpoint"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
 
@@ -40,53 +39,17 @@ type EgressInput struct {
 }
 
 // endpoint is one exact host, with its scheme and port.
-type endpoint struct {
-	scheme string
-	host   string
-	port   int32
-}
+type endpoint = endpointpkg.Endpoint
 
-// parseEndpoint reads a URL into an exact host. It never repeats the URL in an
-// error, so user info in it cannot reach a log. label names the URL.
+// parseEndpoint reads a URL into an exact host, by the rule the settings use
+// (package endpoint). It never repeats the URL in an error, so user info in it
+// cannot reach a log. label names the URL.
 func parseEndpoint(label, raw string) (endpoint, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return endpoint{}, fmt.Errorf("%s is empty", label)
-	}
-	u, err := url.Parse(raw)
+	ep, err := endpointpkg.Parse(raw)
 	if err != nil {
-		return endpoint{}, fmt.Errorf("%s is not a valid URL", label)
+		return endpoint{}, fmt.Errorf("%s %w", label, err)
 	}
-	if u.User != nil {
-		return endpoint{}, fmt.Errorf("%s has user info; remove it", label)
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return endpoint{}, fmt.Errorf("%s must use http or https", label)
-	}
-	// One trailing dot is the same name; Substrate refuses it in a rule.
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if host == "" {
-		return endpoint{}, fmt.Errorf("%s has no host", label)
-	}
-	// An IP address, a wildcard or a name with a port is not a valid exact
-	// name in a rule, so only a DNS name passes.
-	last := host[strings.LastIndexByte(host, '.')+1:]
-	if len(validation.IsDNS1123Subdomain(host)) != 0 || strings.Trim(last, "0123456789") == "" {
-		return endpoint{}, fmt.Errorf("%s host must be a DNS name, not an IP address or a pattern", label)
-	}
-	port := int32(80)
-	if scheme == "https" {
-		port = 443
-	}
-	if p := u.Port(); p != "" {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 1 || n > 65535 {
-			return endpoint{}, fmt.Errorf("%s has a port outside 1 to 65535", label)
-		}
-		port = int32(n)
-	}
-	return endpoint{scheme: scheme, host: host, port: port}, nil
+	return ep, nil
 }
 
 // ruleSlot is one rule under construction. Substrate takes one rule for a host and
@@ -104,10 +67,10 @@ type policyBuilder struct {
 
 func (b *policyBuilder) add(role string, ep endpoint, h *ateapi.CredentialHeader) error {
 	for _, s := range b.slots {
-		if s.ep.host != ep.host || s.ep.port != ep.port {
+		if s.ep.Host != ep.Host || s.ep.Port != ep.Port {
 			continue
 		}
-		if s.ep.scheme != ep.scheme {
+		if s.ep.Scheme != ep.Scheme {
 			return fmt.Errorf("the %s and the %s use the same host and port with different schemes; Substrate allows one rule for a host and port", s.roles[0], role)
 		}
 		for _, have := range s.headers {
@@ -129,10 +92,10 @@ func (b *policyBuilder) add(role string, ep endpoint, h *ateapi.CredentialHeader
 func (b *policyBuilder) rules() []*ateapi.EgressRule {
 	out := make([]*ateapi.EgressRule, 0, len(b.slots))
 	for _, s := range b.slots {
-		hosts := []string{s.ep.host}
-		ports := &ateapi.Ports{Numbers: []int32{s.ep.port}}
+		hosts := []string{s.ep.Host}
+		ports := &ateapi.Ports{Numbers: []int32{s.ep.Port}}
 		effects := &ateapi.HttpRuleEffects{ReplaceHeaders: s.headers}
-		if s.ep.scheme == "http" {
+		if s.ep.Scheme == "http" {
 			out = append(out, &ateapi.EgressRule{Http: &ateapi.HttpRule{Hostnames: hosts, Ports: ports, Effects: effects}})
 		} else {
 			out = append(out, &ateapi.EgressRule{Https: &ateapi.HttpsRule{Hostnames: hosts, Ports: ports, Effects: effects}})
@@ -175,7 +138,7 @@ func EgressRules(in EgressInput) ([]*ateapi.EgressRule, error) {
 				return nil, err
 			}
 		} else if host, ok := modelHosts[provider]; ok {
-			ep = endpoint{scheme: "https", host: host, port: 443}
+			ep = endpoint{Scheme: "https", Host: host, Port: 443}
 		} else {
 			return nil, errors.New("this model has no base URL; set one to run it on Substrate")
 		}

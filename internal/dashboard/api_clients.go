@@ -45,7 +45,6 @@ const (
 	msgAPICallback      = "the callback URL must be an http or https URL with no user name or password"
 	msgAPICallbackLen   = "the callback URL must be at most 2000 bytes"
 	msgAPILimits        = "limits are required"
-	msgAPIRunBackend    = `runBackend must be "kubernetes", "substrate" or null`
 	msgAPIRequestBytes  = "max request bytes must be from 1024 to 819200"
 	msgAPIFiles         = "max files must be from 1 to 1000"
 	msgAPIInFlight      = "max in flight must be from 1 to 50"
@@ -100,7 +99,7 @@ func (d *Dashboard) checkAPIClientFields(skills []string, modelID, callbackURL s
 	}
 	if runBackend != nil {
 		if *runBackend != runBackendKubernetes && *runBackend != runBackendSubstrate {
-			return f, msgAPIRunBackend
+			return f, msgBadRunBackend
 		}
 		f.runBackend = *runBackend
 	}
@@ -336,7 +335,9 @@ func (d *Dashboard) updateAPIClient(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var was string // the backend before the edit, read under the row lock
 	c, found, err := d.Store.UpdateAPIClient(ctx, r.PathValue("name"), func(c *store.APIClient) {
+		was = c.RunBackend
 		c.Skills, c.ModelID, c.CallbackURL, c.Limits = f.skills, f.modelID, f.callbackURL, f.limits
 		c.RunBackend = f.runBackend
 	})
@@ -355,7 +356,11 @@ func (d *Dashboard) updateAPIClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Log.Info("dashboard: API client updated", "client", c.Name, "by", se.Username)
-	d.audit(ctx, se, "api_client_updated", "", "", c.Name)
+	detail := c.Name
+	if runBackendOf(was) != runBackendOf(c.RunBackend) {
+		detail += ": runBackend=" + runBackendOf(c.RunBackend)
+	}
+	d.audit(ctx, se, "api_client_updated", "", "", detail)
 	writeJSON(w, http.StatusOK, d.apiClientView(c, keys))
 }
 

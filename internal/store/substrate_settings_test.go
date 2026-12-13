@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -73,6 +74,41 @@ func TestSubstrateCheck(t *testing.T) {
 		{"ftp callback", func(s *SubstrateSettings) { s.CallbackURL = "ftp://x" }, "callback URL"},
 		{"callback with user info", func(s *SubstrateSettings) { s.CallbackURL = "https://u:p@x.example.com" }, "callback URL"},
 		{"callback without host", func(s *SubstrateSettings) { s.CallbackURL = "https://" }, "callback URL"},
+		{"callback is an IP", func(s *SubstrateSettings) { s.CallbackURL = "https://198.51.100.7" }, "callback URL"},
+		{"callback with underscore", func(s *SubstrateSettings) { s.CallbackURL = "http://my_host:80" }, "callback URL"},
+		{"callback port too big", func(s *SubstrateSettings) { s.CallbackURL = "https://pergent.example.com:99999" }, "callback URL"},
+		{"callback port zero", func(s *SubstrateSettings) { s.CallbackURL = "https://pergent.example.com:0" }, "callback URL"},
+		{"callback with a query", func(s *SubstrateSettings) { s.CallbackURL = "https://pergent.example.com/?a=1" }, "callback URL"},
+		{"callback with an empty query", func(s *SubstrateSettings) { s.CallbackURL = "https://pergent.example.com/?" }, "callback URL"},
+		{"callback with a fragment", func(s *SubstrateSettings) { s.CallbackURL = "https://pergent.example.com/#top" }, "callback URL"},
+		{"callback with a path and port", func(s *SubstrateSettings) { s.CallbackURL = "http://pergent.svc:8080/base" }, ""},
+		{"address with a path", func(s *SubstrateSettings) { s.Address = "a/b:443" }, "address"},
+		{"address with an underscore", func(s *SubstrateSettings) { s.Address = "my_host:443" }, "address"},
+		{"address is an IP", func(s *SubstrateSettings) { s.Address = "198.51.100.7:443" }, ""},
+		{"atespace with a capital", func(s *SubstrateSettings) { s.Atespace = "Team" }, "atespace"},
+		{"atespace with a dot", func(s *SubstrateSettings) { s.Atespace = "a.b" }, "atespace"},
+		{"atespace with a space", func(s *SubstrateSettings) { s.Atespace = "a b" }, "atespace"},
+		{"atespace of 63", func(s *SubstrateSettings) { s.Atespace = strings.Repeat("a", 63) }, ""},
+		{"atespace of 64", func(s *SubstrateSettings) { s.Atespace = strings.Repeat("a", 64) }, "atespace"},
+		{"good labels", func(s *SubstrateSettings) {
+			s.WorkerLabels = map[string]string{"example.com/pool": "fast", "tier": ""}
+		}, ""},
+		{"label key with a space", func(s *SubstrateSettings) { s.WorkerLabels = map[string]string{"a b": "v"} }, "worker label"},
+		{"empty label key", func(s *SubstrateSettings) { s.WorkerLabels = map[string]string{"": "v"} }, "worker label"},
+		{"label value with a space", func(s *SubstrateSettings) { s.WorkerLabels = map[string]string{"a": "v w"} }, "worker label"},
+		{"label value of 64", func(s *SubstrateSettings) { s.WorkerLabels = map[string]string{"a": strings.Repeat("v", 64)} }, "worker label"},
+		{"11 labels", func(s *SubstrateSettings) {
+			s.WorkerLabels = map[string]string{}
+			for i := 0; i < 11; i++ {
+				s.WorkerLabels[fmt.Sprintf("k%d", i)] = "v"
+			}
+		}, "at most 10 worker labels"},
+		{"10 labels", func(s *SubstrateSettings) {
+			s.WorkerLabels = map[string]string{}
+			for i := 0; i < 10; i++ {
+				s.WorkerLabels[fmt.Sprintf("k%d", i)] = "v"
+			}
+		}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := good
@@ -94,6 +130,35 @@ func TestSubstrateCheck(t *testing.T) {
 	}
 	if got := (SubstrateSettings{}).Check(); len(got) != 3 {
 		t.Errorf("empty settings gave %d reasons, want 3: %q", len(got), got)
+	}
+}
+
+// A callback URL from the config that Substrate can't use says to set it on
+// the card; one typed on the card does not.
+func TestSubstrateCheckBadConfigCallback(t *testing.T) {
+	t.Parallel()
+	typed := SubstrateSettings{Atespace: "team", CallbackURL: "https://198.51.100.7"}.WithDefaults("https://pergent.example.com")
+	if got := typed.Check(); len(got) != 1 || strings.Contains(got[0], "config file") {
+		t.Errorf("typed callback: %q", got)
+	}
+	cfg := SubstrateSettings{Atespace: "team"}.WithDefaults("https://198.51.100.7")
+	if got := cfg.Check(); len(got) != 1 || !strings.Contains(got[0], "callback_url of the config file") || !strings.Contains(got[0], "Set the callback URL on this card") {
+		t.Errorf("config callback: %q", got)
+	}
+	if got := (SubstrateSettings{Atespace: "team"}).WithDefaults("https://pergent.example.com").Check(); len(got) != 0 {
+		t.Errorf("good config callback: %q", got)
+	}
+}
+
+// CheckValues leaves an empty field alone and refuses a value that does not
+// parse.
+func TestSubstrateCheckValues(t *testing.T) {
+	t.Parallel()
+	if got := (SubstrateSettings{}).CheckValues(); len(got) != 0 {
+		t.Errorf("empty: %q", got)
+	}
+	if got := (SubstrateSettings{Atespace: "A", Address: "x", CallbackURL: "ftp://x"}).CheckValues(); len(got) != 3 {
+		t.Errorf("3 bad values: %q", got)
 	}
 }
 
