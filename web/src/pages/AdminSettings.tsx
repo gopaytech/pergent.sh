@@ -272,12 +272,21 @@ function SubstrateForm({ v }: { v: SubstrateView }) {
     labels.trim() !== labelsText(base.workerLabels);
   const storedKey = fieldsKey(v);
   const newer = storedKey !== fieldsKey(base);
+  // The form shows what the server holds now (a save that was stored but whose
+  // answer failed ends like this).
+  const showsStored =
+    enabled === v.enabled &&
+    atespace.trim() === v.atespace &&
+    address.trim() === v.address &&
+    callbackUrl.trim() === v.callbackUrl &&
+    labels.trim() === labelsText(v.workerLabels);
   useEffect(() => {
-    if (!changed && newer) take(v);
+    // The newest stored card, not a render's old one: a save just wrote it.
+    if (newer && (!changed || showsStored)) take(client.getQueryData<SubstrateView>(substrateKey) ?? v);
     // take only sets state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [changed, newer, storedKey]);
-  const stale = changed && newer;
+  }, [changed, newer, showsStored, storedKey]);
+  const stale = changed && newer && !showsStored;
   const save = useMutation({
     mutationFn: (body: SubstrateSave) => write<SubstrateView>("PUT", "/api/admin/substrate", body),
     onSuccess: (saved) => {
@@ -443,7 +452,11 @@ function SubstrateForm({ v }: { v: SubstrateView }) {
         <Alert variant="warn" role={undefined} className="rounded-none border-x-0 border-t-0">
           <div className="flex flex-wrap items-center gap-3">
             <span>These settings changed while you were editing. Saving replaces them with what you see here.</span>
-            <Button type="button" variant="outline" size="sm" className="text-foreground" onClick={() => take(v)}>
+            <Button type="button" variant="outline" size="sm" className="text-foreground" onClick={() => {
+                take(v);
+                setLabelProblems([]);
+                save.reset();
+              }}>
               Use the saved values
             </Button>
           </div>

@@ -2219,4 +2219,50 @@ describe("AdminSettings Substrate", () => {
     const c = await card();
     expect(within(c).getByText(/Then set Run on to Substrate in the settings of each repository that should use it\. A run that has started finishes where it started\./)).toBeInTheDocument();
   });
+
+  it("clears the old label errors when the saved values are taken", async () => {
+    const r = (fakeApi(routes()), await openSettings());
+    const c = await card();
+    await userEvent.click(advanced(c));
+    await userEvent.type(within(c).getByRole("textbox", { name: "Worker labels" }), "broken");
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByText(/^Line 1/)).toBeInTheDocument();
+    r.client.setQueryData(keyOf, { ...substrateOff, atespace: "team-b" });
+    await userEvent.click(await within(c).findByRole("button", { name: "Use the saved values" }));
+    expect(within(c).getByLabelText("Atespace")).toHaveValue("team-b");
+    expect(within(c).getByRole("textbox", { name: "Worker labels" })).toHaveValue("");
+    expect(within(c).queryByText(/^Line 1/)).not.toBeInTheDocument();
+  });
+
+  it("clears the old refusal when the saved values are taken", async () => {
+    fakeApi({ ...routes(), [`PUT ${path}`]: { status: 400, body: { error: "Nothing was saved.", problems: ["The atespace is empty."] } } });
+    const r = await openSettings();
+    const c = await card();
+    await userEvent.type(within(c).getByLabelText("Atespace"), "mine");
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByText("The atespace is empty.")).toBeInTheDocument();
+    r.client.setQueryData(keyOf, { ...substrateOff, atespace: "team-b" });
+    await userEvent.click(await within(c).findByRole("button", { name: "Use the saved values" }));
+    expect(within(c).queryByText("The atespace is empty.")).not.toBeInTheDocument();
+  });
+
+  it("shows no warning when the typed values are the stored ones, as after a save whose answer failed", async () => {
+    let stored = false;
+    fakeApi({
+      ...routes(),
+      [`GET ${path}`]: () => ({ body: stored ? { ...substrateOff, atespace: "team-a" } : substrateOff }),
+      [`PUT ${path}`]: () => {
+        stored = true;
+        return { status: 502, body: { error: "bad gateway" } };
+      },
+    });
+    await openSettings();
+    const c = await card();
+    await userEvent.type(within(c).getByLabelText("Atespace"), "team-a");
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByText("bad gateway")).toBeInTheDocument();
+    await vi.waitFor(() => expect(within(c).getByLabelText("Atespace")).toHaveValue("team-a"));
+    await new Promise((res) => setTimeout(res, 20));
+    expect(within(c).queryByText(/changed while you were editing/)).not.toBeInTheDocument();
+  });
 });
