@@ -40,6 +40,7 @@ Each repository picks its backend, so a team can move one repository at a time.
   run no agent; they stay Jobs on both backends.
 - Using Substrate's suspend, resume or golden snapshots for density. A review is short
   and busy, so they give nothing here.
+- Substrate in another cluster than pergent.sh (§6.6).
 - Live logs while an actor runs (see §7).
 - A config-file backend switch, a team-level setting or an admin default backend.
   A repository runs on Jobs until its maintainers pick Substrate.
@@ -71,7 +72,7 @@ stays a Job with graph and fetch.
 |---|---|
 | API is gRPC only, `service Control`, at `api.ate-system.svc:443` | pergent.sh adds a gRPC client |
 | Go module `go.ate.dev/substrate` needs Go 1.27; pergent.sh is on 1.24.8 | Generate our own stubs from the pinned proto (§6.1) |
-| In-cluster auth: projected ServiceAccount token, audience `api.ate-system.svc`, as a bearer token. Server cert is signed by ClusterTrustBundle signer `servicedns.podcert.ate.dev/identity`. The namespace needs label `ate.dev/api-access=true`. The caller needs the atespace editor role | The chart always mounts the token; the admin pastes the CA (§6.6) |
+| In-cluster auth: projected ServiceAccount token, audience `api.ate-system.svc`, as a bearer token. Server cert is signed by ClusterTrustBundle signer `servicedns.podcert.ate.dev/identity`. The namespace needs label `ate.dev/api-access=true`. The caller needs the atespace editor role | The chart always mounts the token; pergent.sh reads the CA from the cluster (§6.6) |
 | `ActorTemplate` is immutable, created by any atespace editor, image pinned by digest, env is literal values only, limits are CPU and memory | pergent.sh creates templates itself, named by a hash of their content |
 | An actor has no env, args or labels. It can read only its `NAME`, `ATESPACE` and `UID` from a `systemInfo` volume | The actor fetches its inputs from pergent.sh (§5) |
 | `MintActorJwt` is callable by the egress gateway only | pergent.sh does not use actor JWTs; it keeps its own per-run token |
@@ -139,7 +140,7 @@ its only way out, so `security.proxy` applies only to scans that run as Jobs.
   `UpdateActorEgressPolicy`. The proto file is copied with its Apache-2.0
   header and the tag noted. This adds `google.golang.org/grpc`.
 - Auth: reads the projected token file on every call (it rotates) and trusts only the
-  CA certificate from the settings.
+  CA it reads from the cluster (§6.6).
 - `Runner` implements `AgentRunner` (§6.2).
 
 ### 6.2 `AgentRunner` interface in `internal/engine`
@@ -239,7 +240,6 @@ Everything is on **Global settings**, card **Substrate**, admin only, stored in
 | Field | Default | Meaning |
 |---|---|---|
 | **Atespace** | none, required | the atespace pergent.sh is editor of. One pergent.sh install per atespace: the sweep deletes any `pergent-*` actor in it that has no open run |
-| **CA certificate** | none, required | the PEM that signs the Substrate API's certificate. It is public, not a secret. The card shows the `kubectl` command that prints it |
 | **Address** | `api.ate-system.svc:443` | the Substrate API |
 | **Callback URL** | `callback_url` | the pergent.sh URL actors call; its scheme picks an `http` or `https` egress rule |
 | **Worker labels** | none | a map of labels, passed to `CreateActor` as `match_labels` |
@@ -251,22 +251,28 @@ to the atespace.
 **The switch refuses to turn on** and lists every reason when: a required field is empty or
 a value does not parse; `jobs.image` or `jobs.security_image` is not
 `repo:vX.Y.Z@sha256:<digest>` or is older than v0.16.0 (the first with `actor-run`); the
-token file is missing; or the Jobs namespace is pergent.sh's own. pergent.sh always starts.
+token file is missing; the cluster has no Substrate CA; or the Jobs namespace is
+pergent.sh's own. pergent.sh always starts.
 If an image loses its digest later, a Substrate run fails at launch with that reason; it
 does not become a Job.
 
 **Changing a field while runs are active** affects new runs only. Each actor run stores
-the address, atespace and CA it was launched with, and is watched and deleted there. When
-its address is still the current one, the current CA is used, so a renewed CA works at once.
+the address and atespace it was launched with, and is watched and deleted there.
+
+**The CA is never typed.** pergent.sh reads the ClusterTrustBundle of signer
+`servicedns.podcert.ate.dev/identity` with label `podcert.ate.dev/canarying=live` through
+the Kubernetes API. Default Kubernetes RBAC lets every ServiceAccount read it. pergent.sh
+reads it again when a TLS check fails and at least every hour, so a renewed CA just works.
 
 **Chart.** No new value. The Deployment always mounts a projected ServiceAccount token
 with audience `api.ate-system.svc` at `/var/run/secrets/substrate/token`. Only the
 Substrate API accepts that audience, so the token does nothing on an install without
-Substrate. pergent.sh sends it only over TLS to a server the CA certificate signed.
+Substrate. pergent.sh sends it only over TLS to a server this CA signed.
 
-**Same cluster or not.** Both work. From another cluster, the operator exposes ateapi and
-adds pergent.sh's cluster as a trusted issuer in `ate-api-authentication`, and the admin
-sets **Address** and a **Callback URL** the actors can reach over https.
+**Same cluster only.** Substrate and pergent.sh must run in one cluster. The credential
+provider reads Secrets only from its own cluster, so it can't see a run Secret that
+pergent.sh writes in another one. Two clusters would need pergent.sh to write Secrets in
+the Substrate cluster, which is out of scope.
 
 Operator prerequisites on the Substrate side, written in `docs/concepts/substrate.md`: an
 atespace, the editor role for pergent.sh's ServiceAccount, label `ate.dev/api-access=true`
