@@ -357,20 +357,29 @@ change is written to the audit log, as other setting changes are.
 
 | Seen | Observation |
 |---|---|
-| status step `bundle` | `Failure{Step: StepStarting}`, reason from the log tail |
-| status `exit_code != 0` at checkout | `Failure{Step: StepClone}`, reason from the log tail |
+| status step `bundle`, with no `checkout` status | `Failure{Step: StepStarting}`, the log tail in `Detail` |
+| status `exit_code != 0` at checkout | `Failure{Step: StepClone}`, the log tail in `Detail` |
 | status `exit_code` 4, or other non-zero at review | the same mapping `inspect.go` uses for the container exit |
 | status `exit_code 0` and no result | failure "finished without a result", as today |
-| actor `crashed` | failure "the actor crashed: <status message>" (may be an OOM) |
+| actor `crashed` | failure "the actor crashed", with the status message in `Detail` (may be an OOM) |
 | now past `pergent.sh/deadline` | `kube.DeadlineFailure(checkout)`, checkout from the last status |
 | actor not found | `Exists: false`, as for a deleted Job |
 | `RESOURCE_EXHAUSTED` on resume | cleanup, then `postpone` after `waitDelay`: no attempt counted, as a pending Job waits today. There is no time limit and no fall back to a Job: the run shows as queued until a worker is free |
-| git rule removal fails after checkout | delete the actor, failure "couldn't remove the git credential" at `StepClone` |
+| git rule removal fails after checkout (tried again for 15 s) | delete the actor, failure "couldn't remove the git credential" at `StepClone` |
 | any other gRPC error at launch (unavailable, permission denied) | cleanup, then `d.retry`, as a Kubernetes API error at launch is today |
 
 `Logs` and `CheckoutLog` return the stored tail, so logs show after each step, not live.
 `PodState` returns the actor state. `LinkedClones` and `CheckoutRepoURL` read the bundle
-Secret. A gVisor OOM without PSI shows as a deadline failure: a known gap.
+Secret. A gVisor OOM without PSI, or a process that dies with no
+`exit` status, shows as a deadline failure: a known gap.
+
+A log tail is never in `Reason`: the reason is posted on the merge request with no
+redaction. The first status of a step stays, so an agent can't post again to change a
+result or to look as if it just ended. The sweep deletes an actor 5 minutes past its
+deadline whatever its statuses say.
+
+The open `actor_runs` row is the lock of a run name: it is written first and closed last,
+so every object of a run has an open row and a second launch changes nothing.
 
 ## 8. Testing
 
