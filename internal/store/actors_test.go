@@ -1,0 +1,280 @@
+package store
+
+import (
+	"bytes"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func testActor(name string) ActorRun {
+	return ActorRun{Name: name, Kind: "review", TokenHash: hash("tok-" + name), Address: "api.example.svc:443", Atespace: "team"}
+}
+
+func openActor(t *testing.T, s *Store, a ActorRun, now time.Time) {
+	t.Helper()
+	if err := s.OpenActor(ctx, a, now); err != nil {
+		t.Fatalf("OpenActor(%s): %v", a.Name, err)
+	}
+}
+
+// actorClosedAt reads closed_at straight from the table.
+func actorClosedAt(t *testing.T, s *Store, name string) *time.Time {
+	t.Helper()
+	var at *time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT closed_at FROM actor_runs WHERE name = $1`, name).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func TestActorOpenStatusClose(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a := testActor("job-1")
+	openActor(t, s, a, t0)
+
+	t.Run("open", func(t *testing.T) {
+		got, found, err := s.ActorRun(ctx, "job-1")
+		if err != nil || !found {
+			t.Fatalf("ActorRun = %+v, %v, %v", got, found, err)
+		}
+		if got.Name != a.Name || got.Kind != "review" || got.Address != a.Address || got.Atespace != a.Atespace ||
+			!bytes.Equal(got.TokenHash, a.TokenHash) || got.Closed {
+			t.Errorf("ActorRun = %+v, want %+v open", got, a)
+		}
+		if _, found, err := s.ActorRun(ctx, "nobody"); err != nil || found {
+			t.Errorf("ActorRun(nobody) found = %v, %v; want not found", found, err)
+		}
+	})
+	t.Run("a bad actor is refused", func(t *testing.T) {
+		if err := s.OpenActor(ctx, ActorRun{Kind: "review", TokenHash: hash("x")}, t0); err == nil {
+			t.Error("OpenActor with no name = nil, want an error")
+		}
+		if err := s.OpenActor(ctx, ActorRun{Name: "job-x", Kind: "review"}, t0); err == nil {
+			t.Error("OpenActor with no token hash = nil, want an error")
+		}
+		if err := s.OpenActor(ctx, ActorRun{Name: "job-x", Kind: "other", TokenHash: hash("x")}, t0); err == nil {
+			t.Error("OpenActor with a bad kind = nil, want an error")
+		}
+		if _, found, _ := s.ActorRun(ctx, "job-x"); found {
+			t.Error("a refused actor was stored")
+		}
+	})
+	t.Run("no status yet", func(t *testing.T) {
+		got, err := s.ActorStatuses(ctx, "job-1")
+		if err != nil || got == nil || len(got) != 0 {
+			t.Errorf("ActorStatuses = %v, %v; want an empty map", got, err)
+		}
+	})
+	t.Run("put and read", func(t *testing.T) {
+		if err := s.PutActorStatus(ctx, "job-1", ActorStatus{Step: "bundle", ExitCode: 0, LogTail: "ok", UpdatedAt: t0.Add(time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutActorStatus(ctx, "job-1", ActorStatus{Step: "checkout", ExitCode: 2, LogTail: "boom", UpdatedAt: t0.Add(2 * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		// The same step again replaces the first.
+		if err := s.PutActorStatus(ctx, "job-1", ActorStatus{Step: "checkout", ExitCode: 0, LogTail: "fixed", UpdatedAt: t0.Add(3 * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ActorStatuses(ctx, "job-1")
+		if err != nil || len(got) != 2 {
+			t.Fatalf("ActorStatuses = %v, %v; want 2 steps", got, err)
+		}
+		if c := got["checkout"]; c.ExitCode != 0 || c.LogTail != "fixed" || !c.UpdatedAt.Equal(t0.Add(3*time.Second)) || c.Step != "checkout" {
+			t.Errorf("checkout = %+v", c)
+		}
+		if b := got["bundle"]; b.LogTail != "ok" || b.Step != "bundle" {
+			t.Errorf("bundle = %+v", b)
+		}
+	})
+	t.Run("a bad step is refused", func(t *testing.T) {
+		if err := s.PutActorStatus(ctx, "job-1", ActorStatus{Step: "review", UpdatedAt: t0}); err == nil {
+			t.Error("PutActorStatus with an unknown step = nil, want an error")
+		}
+	})
+	t.Run("an unknown actor is not a closed one", func(t *testing.T) {
+		err := s.PutActorStatus(ctx, "nobody", ActorStatus{Step: "bundle", UpdatedAt: t0})
+		if !errors.Is(err, ErrActorUnknown) || errors.Is(err, ErrActorClosed) {
+			t.Errorf("PutActorStatus(nobody) = %v, want ErrActorUnknown only", err)
+		}
+	})
+	t.Run("close", func(t *testing.T) {
+		if err := s.CloseActor(ctx, "job-1", t0.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		// A second close keeps the first time; an unknown name is no error.
+		if err := s.CloseActor(ctx, "job-1", t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CloseActor(ctx, "nobody", t0); err != nil {
+			t.Fatal(err)
+		}
+		if at := actorClosedAt(t, s, "job-1"); at == nil || !at.Equal(t0.Add(time.Minute)) {
+			t.Errorf("closed_at = %v, want the first close", at)
+		}
+		got, _, err := s.ActorRun(ctx, "job-1")
+		if err != nil || !got.Closed {
+			t.Errorf("ActorRun after close = %+v, %v; want Closed", got, err)
+		}
+		err = s.PutActorStatus(ctx, "job-1", ActorStatus{Step: "exit", ExitCode: 1, LogTail: "late", UpdatedAt: t0.Add(2 * time.Minute)})
+		if !errors.Is(err, ErrActorClosed) {
+			t.Errorf("PutActorStatus after close = %v, want ErrActorClosed", err)
+		}
+		st, err := s.ActorStatuses(ctx, "job-1")
+		if err != nil || len(st) != 2 || st["exit"].Step != "" {
+			t.Errorf("statuses after a refused put = %v, %v; want the 2 old ones", st, err)
+		}
+	})
+}
+
+// A launch again with the same name is a new actor: every field is replaced,
+// the old statuses are gone and it takes status again.
+func TestActorReopen(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	openActor(t, s, testActor("job-1"), t0)
+	if err := s.PutActorStatus(ctx, "job-1", ActorStatus{Step: "bundle", LogTail: "old", UpdatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseActor(ctx, "job-1", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	again := ActorRun{Name: "job-1", Kind: "security", TokenHash: hash("new"), Address: "other.example.svc:443", Atespace: "other"}
+	later := t0.Add(time.Hour)
+	openActor(t, s, again, later)
+
+	got, found, err := s.ActorRun(ctx, "job-1")
+	if err != nil || !found || got.Closed || got.Kind != "security" || got.Address != again.Address ||
+		got.Atespace != "other" || !bytes.Equal(got.TokenHash, hash("new")) {
+		t.Fatalf("ActorRun = %+v, %v, %v; want the new fields, open", got, found, err)
+	}
+	var created time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT created_at FROM actor_runs WHERE name = 'job-1'`).Scan(&created); err != nil || !created.Equal(later) {
+		t.Errorf("created_at = %v, %v; want %v", created, err, later)
+	}
+	if st, err := s.ActorStatuses(ctx, "job-1"); err != nil || len(st) != 0 {
+		t.Errorf("statuses after a reopen = %v, %v; want none", st, err)
+	}
+	if err := s.PutActorStatus(ctx, "job-1", ActorStatus{Step: "bundle", LogTail: "new", UpdatedAt: later}); err != nil {
+		t.Errorf("PutActorStatus after a reopen = %v", err)
+	}
+}
+
+func TestOpenActorsOlderThan(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	if got, err := s.OpenActorsOlderThan(ctx, t0.Add(time.Hour)); err != nil || len(got) != 0 {
+		t.Fatalf("on an empty store = %v, %v", got, err)
+	}
+	openActor(t, s, testActor("job-b"), t0.Add(time.Minute))
+	openActor(t, s, testActor("job-a"), t0)
+	openActor(t, s, testActor("job-closed"), t0)
+	openActor(t, s, testActor("job-new"), t0.Add(time.Hour))
+	if err := s.CloseActor(ctx, "job-closed", t0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.OpenActorsOlderThan(ctx, t0.Add(30*time.Minute))
+	if err != nil || !slices.Equal(got, []string{"job-a", "job-b"}) {
+		t.Errorf("OpenActorsOlderThan = %v, %v; want [job-a job-b] oldest first", got, err)
+	}
+	// The time is exclusive.
+	if got, err := s.OpenActorsOlderThan(ctx, t0); err != nil || len(got) != 0 {
+		t.Errorf("OpenActorsOlderThan(t0) = %v, %v; want none", got, err)
+	}
+}
+
+// ActorOwner is Running only for a row the engine still waits for.
+func TestActorOwner(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+
+	t.Run("unknown name", func(t *testing.T) {
+		got, err := s.ActorOwner(ctx, "job-nobody")
+		if err != nil || got != (ActorOwner{}) {
+			t.Errorf("ActorOwner = %+v, %v; want the zero value", got, err)
+		}
+		if got, err := s.ActorOwner(ctx, ""); err != nil || got != (ActorOwner{}) {
+			t.Errorf("ActorOwner(\"\") = %+v, %v; want the zero value", got, err)
+		}
+	})
+	t.Run("run", func(t *testing.T) {
+		id := dispatched(t, s, mr1, "run1", "run1")
+		got, err := s.ActorOwner(ctx, "job-run1")
+		if err != nil || got != (ActorOwner{Recorded: true, Running: true, RunID: id}) {
+			t.Fatalf("running run = %+v, %v", got, err)
+		}
+		// Postponed: it is queued, not waited for, though it keeps its Job name.
+		if err := s.Postpone(ctx, id, t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		got, err = s.ActorOwner(ctx, "job-run1")
+		if err != nil || got != (ActorOwner{Recorded: true, RunID: id}) {
+			t.Errorf("postponed run = %+v, %v; want recorded, not running", got, err)
+		}
+	})
+	t.Run("finished run", func(t *testing.T) {
+		id := reported(t, s, mr2, "run2", `{"status":"completed"}`)
+		got, err := s.ActorOwner(ctx, "job-run2")
+		if err != nil || got != (ActorOwner{Recorded: true, RunID: id}) {
+			t.Errorf("reported run = %+v, %v; want recorded, not running", got, err)
+		}
+	})
+	t.Run("member", func(t *testing.T) {
+		mr := MRKey{Instance: "https://gitlab.example.com", ProjectID: 7, IID: 30}
+		root := multiRun(t, s, mr, "multi1", multiSplit(2, nil))
+		m := reviewerOf(t, s, root, 1)
+		dispatchReviewer(t, s, m.ID, "mem1")
+		got, err := s.ActorOwner(ctx, "job-mem1")
+		if err != nil || got != (ActorOwner{Recorded: true, Running: true, RunID: root}) {
+			t.Fatalf("running member = %+v, %v", got, err)
+		}
+		if err := s.PostponeReviewMember(ctx, m.ID, t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		got, err = s.ActorOwner(ctx, "job-mem1")
+		if err != nil || got != (ActorOwner{Recorded: true, RunID: root}) {
+			t.Errorf("postponed member = %+v, %v; want recorded, not running", got, err)
+		}
+	})
+	t.Run("member whose review no longer waits", func(t *testing.T) {
+		mr := MRKey{Instance: "https://gitlab.example.com", ProjectID: 7, IID: 31}
+		root := multiRun(t, s, mr, "multi2", multiSplit(2, nil))
+		m := reviewerOf(t, s, root, 1)
+		dispatchReviewer(t, s, m.ID, "mem2")
+		if err := s.SupersedeMultiReview(ctx, root, "newer head"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ActorOwner(ctx, "job-mem2")
+		if err != nil || !got.Recorded || got.Running || got.RunID != root {
+			t.Errorf("member of a superseded review = %+v, %v; want recorded, not running", got, err)
+		}
+	})
+	t.Run("scan", func(t *testing.T) {
+		sc := queueSecurity(t, s, scanRequest("main", "acme/owner"), t0)
+		if got, err := s.ActorOwner(ctx, "pergent-security-owner"); err != nil || got.Recorded {
+			t.Fatalf("queued scan with no Job = %+v, %v; want not recorded", got, err)
+		}
+		if _, ok, err := s.ClaimSecurityScan(ctx, 5, t0, t0.Add(time.Hour)); err != nil || !ok {
+			t.Fatalf("claim = %v, %v", ok, err)
+		}
+		start := SecurityJobStart{Runner: RunnerSubstrate, JobName: "pergent-security-owner", TokenHash: hash("tok"), Deadline: t0.Add(time.Hour)}
+		if err := s.StartSecurityJob(ctx, sc.ID, start); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ActorOwner(ctx, "pergent-security-owner")
+		if err != nil || got != (ActorOwner{Recorded: true, Running: true, ScanID: sc.ID}) {
+			t.Fatalf("running scan = %+v, %v", got, err)
+		}
+		// Unclaimed, the scan has no Job name any more.
+		if err := s.UnclaimSecurityScan(ctx, sc.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ActorOwner(ctx, "pergent-security-owner"); err != nil || got.Recorded {
+			t.Errorf("unclaimed scan = %+v, %v; want not recorded", got, err)
+		}
+	})
+}

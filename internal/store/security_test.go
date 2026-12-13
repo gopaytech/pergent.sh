@@ -641,3 +641,96 @@ func TestStartSecurityJobStoresRunner(t *testing.T) {
 		t.Errorf("Runner = %q; want substrate", got.Runner)
 	}
 }
+
+// UnclaimSecurityScan puts a scan that was claimed and given a Job back as it
+// was queued, uses no attempt, and ClaimSecurityScan takes it again. It leaves
+// a scan that is not running, or that has a cancel asked for.
+func TestUnclaimSecurityScan(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	start := func(t *testing.T, sc SecurityScan) {
+		t.Helper()
+		budget := int64(1000)
+		js := SecurityJobStart{Runner: RunnerSubstrate, JobName: "pergent-security-" + sc.ID[:8], TokenHash: hash("tok"),
+			Deadline: t0.Add(3 * time.Hour), Provider: "anthropic", Model: "m1", TokenBudget: &budget, ContinueNote: "note",
+			Entry: RunEntry{Source: SourceGlobal, ID: "e1", Name: "Main", Position: 1, Length: 2}}
+		if err := s.StartSecurityJob(ctx, sc.ID, js); err != nil {
+			t.Fatalf("StartSecurityJob: %v", err)
+		}
+	}
+
+	t.Run("claimed and started", func(t *testing.T) {
+		q := queueSecurity(t, s, scanRequest("main", "acme/one"), t0)
+		if _, ok, err := s.ClaimSecurityScan(ctx, 5, t0, t0.Add(time.Hour)); err != nil || !ok {
+			t.Fatalf("claim = %v, %v", ok, err)
+		}
+		start(t, q)
+		if err := s.UnclaimSecurityScan(ctx, q.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.SecurityScan(ctx, q.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != SecurityQueued || got.StartedAt != nil || got.Deadline != nil || got.JobName != "" || got.Provider != "" ||
+			got.Model != "" || got.EntryName != "" || got.TokenBudget != nil || got.ContinueNote != "" || got.Runner != RunnerKubernetes ||
+			!got.QueuedAt.Equal(q.QueuedAt) || got.Number != q.Number {
+			t.Errorf("unclaimed scan = %+v; want queued, as before the claim", got)
+		}
+		var hashSet bool
+		if err := s.pool.QueryRow(ctx, `SELECT token_hash IS NOT NULL FROM security_scans WHERE id = $1::uuid`, q.ID).Scan(&hashSet); err != nil || hashSet {
+			t.Errorf("token_hash still set = %v, %v", hashSet, err)
+		}
+		var entries int
+		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM runs WHERE id = $1::uuid AND (provider IS NOT NULL OR model IS NOT NULL
+			OR model_entry_name IS NOT NULL OR chain_position IS NOT NULL OR chain_length IS NOT NULL)`, got.RunID).Scan(&entries); err != nil || entries != 0 {
+			t.Errorf("the hidden run keeps its entry: %d, %v", entries, err)
+		}
+		// Claimed again, with the same id.
+		again, ok, err := s.ClaimSecurityScan(ctx, 5, t0.Add(time.Minute), t0.Add(2*time.Hour))
+		if err != nil || !ok || again.ID != q.ID || again.State != SecurityRunning || again.StartedAt == nil || !again.StartedAt.Equal(t0.Add(time.Minute)) {
+			t.Errorf("claim again = %+v, %v, %v; want the same scan, running", again, ok, err)
+		}
+		// It can start again.
+		start(t, again)
+	})
+	t.Run("not running is left alone", func(t *testing.T) {
+		q := queueSecurity(t, s, scanRequest("main", "acme/two"), t0)
+		if err := s.UnclaimSecurityScan(ctx, q.ID); err != nil {
+			t.Fatalf("Unclaim of a queued scan: %v", err)
+		}
+		sc, ok, err := s.RequestSecurityCancel(ctx, q.ID, t0.Add(time.Minute))
+		if err != nil || !ok || sc.State != SecurityPartial {
+			t.Fatalf("cancel = %+v, %v, %v; want partial", sc, ok, err)
+		}
+		if err := s.UnclaimSecurityScan(ctx, q.ID); err != nil {
+			t.Fatalf("Unclaim of a finished scan: %v", err)
+		}
+		got, err := s.SecurityScan(ctx, q.ID)
+		if err != nil || got.State != SecurityPartial || got.FinishedAt == nil || got.Reason != sc.Reason {
+			t.Errorf("finished scan after Unclaim = %+v, %v; want unchanged", got, err)
+		}
+		if err := s.UnclaimSecurityScan(ctx, "00000000-0000-0000-0000-000000000000"); err != nil {
+			t.Errorf("Unclaim of an unknown scan = %v, want nil", err)
+		}
+		if err := s.UnclaimSecurityScan(ctx, "not-an-id"); !errors.Is(err, ErrSecurityScanNotFound) {
+			t.Errorf("Unclaim of a bad id = %v, want ErrSecurityScanNotFound", err)
+		}
+	})
+	t.Run("cancel asked is left running", func(t *testing.T) {
+		q := queueSecurity(t, s, scanRequest("main", "acme/three"), t0)
+		if _, ok, err := s.ClaimSecurityScan(ctx, 5, t0, t0.Add(time.Hour)); err != nil || !ok {
+			t.Fatalf("claim = %v, %v", ok, err)
+		}
+		if _, ok, err := s.RequestSecurityCancel(ctx, q.ID, t0.Add(time.Minute)); err != nil || !ok {
+			t.Fatalf("cancel = %v, %v", ok, err)
+		}
+		if err := s.UnclaimSecurityScan(ctx, q.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.SecurityScan(ctx, q.ID)
+		if err != nil || got.State != SecurityRunning || got.CancelRequestedAt == nil {
+			t.Errorf("scan = %+v, %v; want still running with the cancel", got, err)
+		}
+	})
+}

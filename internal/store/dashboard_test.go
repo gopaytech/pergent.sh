@@ -1224,3 +1224,75 @@ func TestDashboardRepoLinks(t *testing.T) {
 		t.Errorf("DashboardRepos = %+v, %v; want one row with the links", all, err)
 	}
 }
+
+// run_backend is NULL (the default) until it is set, and only the 2 known
+// values are accepted. Every write path stores it.
+func TestDashboardRepoRunBackend(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	read := func(t *testing.T, project string) *string {
+		t.Helper()
+		r, found, err := s.DashboardRepo(ctx, "main", project)
+		if err != nil || !found {
+			t.Fatalf("DashboardRepo(%s) = %v, %v", project, found, err)
+		}
+		return r.RunBackend
+	}
+	t.Run("insert", func(t *testing.T) {
+		if _, err := s.InsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: "acme/none", CreatedBy: "a"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, "acme/none"); got != nil {
+			t.Errorf("RunBackend of a new row = %q, want nil", *got)
+		}
+		if _, err := s.InsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: "acme/ins", CreatedBy: "a", RunBackend: ptrTo("substrate")}); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, "acme/ins"); got == nil || *got != "substrate" {
+			t.Errorf("RunBackend after insert = %v, want substrate", got)
+		}
+	})
+	t.Run("upsert", func(t *testing.T) {
+		if err := s.UpsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: "acme/ups", CreatedBy: "a", RunBackend: ptrTo("kubernetes")}); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, "acme/ups"); got == nil || *got != "kubernetes" {
+			t.Errorf("RunBackend after upsert = %v, want kubernetes", got)
+		}
+		if err := s.UpsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: "acme/ups", CreatedBy: "a"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, "acme/ups"); got != nil {
+			t.Errorf("RunBackend after an upsert with nil = %q, want nil", *got)
+		}
+	})
+	t.Run("update", func(t *testing.T) {
+		if _, err := s.UpdateDashboardRepo(ctx, "main", "acme/none", func(r *DashboardRepo) { r.RunBackend = ptrTo("substrate") }); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, "acme/none"); got == nil || *got != "substrate" {
+			t.Errorf("RunBackend after update = %v, want substrate", got)
+		}
+		// Another change keeps it.
+		if _, err := s.UpdateDashboardRepo(ctx, "main", "acme/none", func(r *DashboardRepo) { r.Approve = ptrTo(false) }); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, "acme/none"); got == nil || *got != "substrate" {
+			t.Errorf("RunBackend after another update = %v, want substrate", got)
+		}
+		if _, err := s.UpdateDashboardRepo(ctx, "main", "acme/none", func(r *DashboardRepo) { r.RunBackend = nil }); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, "acme/none"); got != nil {
+			t.Errorf("RunBackend after reset = %q, want nil", *got)
+		}
+	})
+	t.Run("a bad value is refused", func(t *testing.T) {
+		if _, err := s.UpdateDashboardRepo(ctx, "main", "acme/none", func(r *DashboardRepo) { r.RunBackend = ptrTo("lambda") }); err == nil {
+			t.Error("UpdateDashboardRepo with run backend lambda = nil, want an error")
+		}
+		if err := s.UpsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: "acme/x", RunBackend: ptrTo("lambda")}); err == nil {
+			t.Error("UpsertDashboardRepo with run backend lambda = nil, want an error")
+		}
+	})
+}

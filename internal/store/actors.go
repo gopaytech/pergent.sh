@@ -1,0 +1,223 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	// ErrActorClosed is returned by PutActorStatus for an actor that was
+	// closed, or that was opened again after the call started.
+	ErrActorClosed = errors.New("store: actor is closed")
+	// ErrActorUnknown is returned by PutActorStatus for a name that no actor
+	// was opened with.
+	ErrActorUnknown = errors.New("store: no such actor")
+)
+
+// ActorRun is one actor pergent.sh created on Substrate. Name is the Job name
+// the engine picked. Kind is "review" or "security". TokenHash is the SHA-256
+// of the actor's result token: the token itself is never stored. Closed is
+// set on read; OpenActor ignores it.
+type ActorRun struct {
+	Name, Kind, Address, Atespace string
+	TokenHash                     []byte
+	Closed                        bool
+}
+
+// OpenActor records the actor a, created at now. A name that is used already
+// is replaced: every field is overwritten, created_at is now, closed_at is
+// cleared and the old status rows of that name are deleted, in one
+// transaction, so a launch again never sees the statuses of the actor before.
+func (s *Store) OpenActor(ctx context.Context, a ActorRun, now time.Time) error {
+	if a.Name == "" {
+		return errors.New("store: actor name is empty")
+	}
+	if len(a.TokenHash) == 0 {
+		return errors.New("store: actor token hash is empty")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	// The conflict branch locks the row, so a PutActorStatus or a CloseActor
+	// on the old actor waits for this transaction and then sees the new one.
+	if _, err := tx.Exec(ctx, `INSERT INTO actor_runs (name, kind, token_hash, address, atespace, created_at, closed_at)
+		VALUES ($1, $2, $3, $4, $5, $6, NULL)
+		ON CONFLICT (name) DO UPDATE SET kind = EXCLUDED.kind, token_hash = EXCLUDED.token_hash,
+			address = EXCLUDED.address, atespace = EXCLUDED.atespace, created_at = EXCLUDED.created_at, closed_at = NULL`,
+		a.Name, a.Kind, a.TokenHash, a.Address, a.Atespace, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM actor_status WHERE name = $1`, a.Name); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// CloseActor marks the actor closed at now. A closed actor takes no more
+// status. Closing an actor that is closed already, or that is unknown, is not
+// an error and changes nothing.
+func (s *Store) CloseActor(ctx context.Context, name string, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE actor_runs SET closed_at = $2 WHERE name = $1 AND closed_at IS NULL`, name, now)
+	return err
+}
+
+// ActorRun returns the actor name. found is false when there is none.
+func (s *Store) ActorRun(ctx context.Context, name string) (a ActorRun, found bool, err error) {
+	var closed *time.Time
+	err = s.pool.QueryRow(ctx, `SELECT name, kind, token_hash, address, atespace, closed_at FROM actor_runs WHERE name = $1`, name).
+		Scan(&a.Name, &a.Kind, &a.TokenHash, &a.Address, &a.Atespace, &closed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ActorRun{}, false, nil
+	}
+	if err != nil {
+		return ActorRun{}, false, err
+	}
+	a.Closed = closed != nil
+	return a, true, nil
+}
+
+// ActorOwner says which row of the store owns an actor, found by its Job
+// name. Recorded is true when a run, a review member or a security scan has
+// that name. Running is true when one of them is in the state the engine
+// still waits for: a run or a scan in state running, or a member in state
+// running whose review still waits for its members. A row that was postponed,
+// queued again, ended or superseded does not count. RunID is the run, or the
+// review's first run for a member; ScanID is the scan. Both are empty when
+// nothing is recorded.
+type ActorOwner struct {
+	Recorded, Running bool
+	RunID, ScanID     string
+}
+
+// ActorOwner looks the Job name up in runs (the judge of a multi review is a
+// run), review_members and security_scans. When more than one row has the
+// name, a row that is running wins.
+func (s *Store) ActorOwner(ctx context.Context, name string) (ActorOwner, error) {
+	if name == "" {
+		return ActorOwner{}, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT 'run', id::text, state = 'running' FROM runs WHERE job_name = $1
+		UNION ALL
+		SELECT 'member', m.run_id::text, m.state = 'running' AND `+reviewMemberRunWaitsSQL+` FROM review_members m WHERE m.job_name = $1
+		UNION ALL
+		SELECT 'scan', id::text, state = 'running' FROM security_scans WHERE job_name = $1`, name)
+	if err != nil {
+		return ActorOwner{}, err
+	}
+	defer rows.Close()
+	var out ActorOwner
+	for rows.Next() {
+		var kind, id string
+		var running bool
+		if err := rows.Scan(&kind, &id, &running); err != nil {
+			return ActorOwner{}, err
+		}
+		if out.Recorded && (out.Running || !running) {
+			continue // keep the first running row, or the first row
+		}
+		out.Recorded, out.Running = true, running
+		out.RunID, out.ScanID = "", ""
+		switch kind {
+		case "scan":
+			out.ScanID = id
+		default:
+			out.RunID = id
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return ActorOwner{}, err
+	}
+	return out, nil
+}
+
+// ActorStatus is the last status an actor reported for one step ("bundle",
+// "checkout" or "exit").
+type ActorStatus struct {
+	Step      string
+	ExitCode  int
+	LogTail   string
+	UpdatedAt time.Time
+}
+
+// PutActorStatus stores st for the actor name, replacing the status of the
+// same step. It is one statement that takes a share lock on the actor's row
+// while it checks that the actor is open. CloseActor needs a stronger lock, so
+// it waits for the write, and a write that starts after the close finds the
+// actor closed: nothing is written after CloseActor, even when the two run at
+// the same moment. An actor that is closed is ErrActorClosed; a
+// name that is not known is ErrActorUnknown.
+func (s *Store) PutActorStatus(ctx context.Context, name string, st ActorStatus) error {
+	tag, err := s.pool.Exec(ctx, `WITH live AS (SELECT name FROM actor_runs WHERE name = $1 AND closed_at IS NULL FOR SHARE)
+		INSERT INTO actor_status (name, step, exit_code, log_tail, updated_at)
+		SELECT live.name, $2::text, $3::integer, $4::text, $5::timestamptz FROM live
+		ON CONFLICT (name, step) DO UPDATE SET exit_code = EXCLUDED.exit_code, log_tail = EXCLUDED.log_tail,
+			updated_at = EXCLUDED.updated_at`,
+		name, st.Step, int32(st.ExitCode), st.LogTail, st.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	// Nothing was written: say why. An actor opened again meanwhile is
+	// closed for this call, which belongs to the actor before.
+	var closed bool
+	err = s.pool.QueryRow(ctx, `SELECT closed_at IS NOT NULL FROM actor_runs WHERE name = $1`, name).Scan(&closed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %q", ErrActorUnknown, name)
+	}
+	if err != nil {
+		return err
+	}
+	return ErrActorClosed
+}
+
+// ActorStatuses returns the statuses stored for the actor name, by step. It
+// is empty, never nil, when there are none.
+func (s *Store) ActorStatuses(ctx context.Context, name string) (map[string]ActorStatus, error) {
+	rows, err := s.pool.Query(ctx, `SELECT step, exit_code, log_tail, updated_at FROM actor_status WHERE name = $1`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ActorStatus{}
+	for rows.Next() {
+		var st ActorStatus
+		var code int32
+		if err := rows.Scan(&st.Step, &code, &st.LogTail, &st.UpdatedAt); err != nil {
+			return nil, err
+		}
+		st.ExitCode = int(code)
+		out[st.Step] = st
+	}
+	return out, rows.Err()
+}
+
+// OpenActorsOlderThan returns the names of the actors that are not closed and
+// were opened before the given time, oldest first. It is nil when there are
+// none.
+func (s *Store) OpenActorsOlderThan(ctx context.Context, before time.Time) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name FROM actor_runs WHERE closed_at IS NULL AND created_at < $1
+		ORDER BY created_at, name`, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	return names, rows.Err()
+}
