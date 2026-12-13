@@ -137,6 +137,7 @@ function SettingsForm({ client }: { client: APIClientView }) {
     skills: client.skills,
     modelId: client.modelId,
     callbackUrl: client.callbackUrl,
+    runBackend: client.runBackend,
   });
   const [limits, setLimits] = useState<Record<keyof APILimits, string>>(() => {
     const l = client.limits;
@@ -164,6 +165,9 @@ function SettingsForm({ client }: { client: APIClientView }) {
       skills: inLibraryOrder(fields.skills, library.data?.map((s) => s.name) ?? []),
       modelId: fields.modelId,
       callbackUrl: fields.callbackUrl.trim(),
+      // Always sent, shown or not: the edit replaces the client, so a body
+      // without it would move the client to Jobs.
+      runBackend: fields.runBackend ?? client.runBackend,
       limits: {
         maxRequestBytes: Number(limits.maxRequestBytes),
         maxFiles: Number(limits.maxFiles),

@@ -406,6 +406,10 @@ export type CIJobResult = {
   blocks: boolean;
 };
 
+// RunBackend is where a run happens: "kubernetes" is a Job, "substrate" is an
+// Agent Substrate actor.
+export type RunBackend = "kubernetes" | "substrate";
+
 export type RepoSettings = {
   approve: SettingView<boolean>;
   reviewDrafts: SettingView<boolean>;
@@ -455,11 +459,16 @@ export type RepoSettings = {
   // pergent's order; [] is none (the default).
   ruleSets: SettingView<string[] | null>;
   builtInRules: SettingView<string[]>;
+  // Where a run goes. A repository that sets nothing shows "kubernetes", which
+  // the page calls Jobs; null is read the same.
+  runBackend: SettingView<RunBackend | null>;
 };
 
 export type RepositoryDetailView = {
   repo: RepositoryView;
   settings: RepoSettings;
+  // substrateAvailable is whether an admin has turned Substrate on.
+  substrateAvailable: boolean;
   attention: AttentionView[];
   // role is the session's role on this repository.
   role: Role;
@@ -1018,6 +1027,8 @@ export type SettingsUpdate = Partial<{
   ruleSets: string[] | null;
   // The built-in rules chosen, by name; null or [] is none.
   builtInRules: string[] | null;
+  // A maintainer may set this; null is the same as "kubernetes".
+  runBackend: RunBackend | null;
 }>;
 
 // InputSkill is one skill of the set a review would run. source is
@@ -1433,6 +1444,7 @@ export type APIClientView = {
   callbackUrl: string;
   previousSecretUntil?: string;
   limits: APILimits;
+  runBackend: RunBackend;
   keys: APIKeyView[];
   createdAt: string;
 };
@@ -1449,7 +1461,38 @@ export type APIClientInput = {
 
 // APIClientEdit is the body of PUT /api/admin/api-clients/{name}: the name
 // never changes, and limits are required.
-export type APIClientEdit = Omit<APIClientInput, "name"> & { limits: APILimits };
+// runBackend is always sent: the edit is a full replace, so a body without it
+// would move the client to Jobs.
+export type APIClientEdit = Omit<APIClientInput, "name"> & { limits: APILimits; runBackend: RunBackend };
+
+// SubstrateView is GET and PUT /api/admin/substrate: the Substrate card as
+// stored. An empty address or callbackUrl means the default beside it.
+// problems is why the switch can't go on now. In the answer of a save with the
+// switch off it holds the field problems only, so an empty list there does not
+// mean that Substrate is ready: GET checks everything.
+export type SubstrateView = {
+  enabled: boolean;
+  address: string;
+  atespace: string;
+  callbackUrl: string;
+  workerLabels: Record<string, string>;
+  defaultAddress: string;
+  defaultCallbackUrl: string;
+  jobsNamespace: string;
+  problems: string[];
+};
+
+// SubstrateProblems is the body of the 400 of a Substrate save with problems.
+export type SubstrateProblems = { error: string; problems: string[] };
+
+// SubstrateSave is the body of PUT /api/admin/substrate: a full replace.
+export type SubstrateSave = {
+  enabled: boolean;
+  atespace: string;
+  address: string;
+  callbackUrl: string;
+  workerLabels: Record<string, string>;
+};
 
 // APIClientCreated is the 201 of a new client: the only time its callback
 // secret is shown.

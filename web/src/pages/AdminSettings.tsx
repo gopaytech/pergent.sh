@@ -1,15 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
+import { ChevronRight } from "lucide-react";
+
+import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { NativeSelect } from "@/components/ui/native-select";
 import { cn } from "@/lib/utils";
 
 import {
   api,
+  ApiError,
   paths,
   skillBudget,
   type ChainEntryView,
@@ -21,6 +26,9 @@ import {
   type LibrarySkill,
   type RuleSet,
   type SecurityScansSwitchView,
+  type SubstrateProblems,
+  type SubstrateSave,
+  type SubstrateView,
   type ModelAdminView,
   type ModelsAdminView,
   type TeamLimitView,
@@ -80,6 +88,7 @@ export default function AdminSettings() {
       {models.isError && <ErrorBox error={models.error} />}
       {models.isSuccess && <Models v={models.data} />}
       <GlobalScan />
+      <SubstrateCard />
     </div>
   );
 }
@@ -136,6 +145,265 @@ function CommentFooter({ v }: { v: CommentFooterView }) {
         </div>
       </form>
     </FoldCard>
+  );
+}
+
+// --- the Substrate card ---
+
+const substrateKey = ["admin-substrate"];
+// The most labels Substrate takes for a worker.
+const maxWorkerLabels = 10;
+
+// labelsText is the worker labels as the field shows them: one key=value per
+// line, in name order.
+const labelsText = (labels: Record<string, string>) =>
+  Object.keys(labels)
+    .sort()
+    .map((k) => `${k}=${labels[k]}`)
+    .join("\n");
+
+// parseLabels reads the field. A blank line is skipped. A line that can't be
+// read is named by its number, so the admin finds it before anything is sent.
+function parseLabels(text: string): { labels: Record<string, string>; problems: string[] } {
+  const labels: Record<string, string> = {};
+  const problems: string[] = [];
+  text.split("\n").forEach((raw, i) => {
+    if (raw.trim() === "") return;
+    const at = raw.indexOf("=");
+    if (at < 0) {
+      problems.push(`Line ${i + 1} has no =. Write it as key=value.`);
+      return;
+    }
+    const key = raw.slice(0, at).trim();
+    if (key === "") {
+      problems.push(`Line ${i + 1} has no name before the =.`);
+      return;
+    }
+    if (key in labels) {
+      problems.push(`Line ${i + 1} names ${key} twice.`);
+      return;
+    }
+    labels[key] = raw.slice(at + 1).trim();
+  });
+  const count = Object.keys(labels).length;
+  if (problems.length === 0 && count > maxWorkerLabels) problems.push(`Use at most ${maxWorkerLabels} labels. There are ${count}.`);
+  return { labels, problems };
+}
+
+// problemsOf is the list a refused save carries, or null for any other error.
+function problemsOf(err: unknown): SubstrateProblems | null {
+  if (!(err instanceof ApiError)) return null;
+  const b = err.body as Partial<SubstrateProblems> | undefined;
+  if (!b || !Array.isArray(b.problems) || b.problems.length === 0) return null;
+  return { error: err.message, problems: b.problems.filter((p): p is string => typeof p === "string") };
+}
+
+// SubstrateCard reads the card, and shows it once it is there.
+function SubstrateCard() {
+  const sub = useQuery({ queryKey: substrateKey, queryFn: () => api.get<SubstrateView>("/api/admin/substrate") });
+  return (
+    <FoldCard label="Substrate" title="Substrate">
+      {sub.isPending && <Loading />}
+      {sub.isError && (
+        <div className="px-4 py-3">
+          <ErrorBox error={sub.error} onRetry={() => void sub.refetch()} />
+        </div>
+      )}
+      {sub.isSuccess && <SubstrateForm v={sub.data} fetching={sub.isFetching} />}
+    </FoldCard>
+  );
+}
+
+// SubstrateForm is the card. The atespace and the switch are in plain view;
+// the address, the callback URL and the worker labels are under Advanced, and
+// an empty one means the default. One save holds all of it. The save with the
+// switch on is checked by the server as the switch is, and a refused save
+// lists every problem. A save with the switch off lists field problems only,
+// so after any save the card is read again.
+function SubstrateForm({ v, fetching }: { v: SubstrateView; fetching: boolean }) {
+  const client = useQueryClient();
+  const write = useWrite();
+  const id = useId();
+  const [enabled, setEnabled] = useState(v.enabled);
+  const [atespace, setAtespace] = useState(v.atespace);
+  const [address, setAddress] = useState(v.address);
+  const [callbackUrl, setCallbackUrl] = useState(v.callbackUrl);
+  const [labels, setLabels] = useState(labelsText(v.workerLabels));
+  const [open, setOpen] = useState(false);
+  const [labelProblems, setLabelProblems] = useState<string[]>([]);
+  const [note, setNote] = useState("");
+  const save = useMutation({
+    mutationFn: (body: SubstrateSave) => write<SubstrateView>("PUT", "/api/admin/substrate", body),
+    onMutate: () => setNote(""),
+    onSuccess: (saved) => {
+      setNote(saved.enabled ? "Saved. Substrate is on." : "Saved. Substrate is off.");
+      // The answer of a save with the switch off has field problems only.
+      void client.invalidateQueries({ queryKey: substrateKey });
+    },
+    onError: (err) => {
+      // A value under Advanced is easy to miss: show it when a save is refused.
+      if (problemsOf(err) !== null && (address.trim() !== "" || callbackUrl.trim() !== "" || labels.trim() !== "")) setOpen(true);
+    },
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const parsed = parseLabels(labels);
+    setLabelProblems(parsed.problems);
+    if (parsed.problems.length > 0) {
+      setOpen(true);
+      return;
+    }
+    if (v.enabled && !enabled && !window.confirm("Repositories set to Substrate will run as Jobs until you turn this back on.")) return;
+    save.mutate({ enabled, atespace: atespace.trim(), address: address.trim(), callbackUrl: callbackUrl.trim(), workerLabels: parsed.labels });
+  };
+  const refused = save.isError ? problemsOf(save.error) : null;
+  // The card is on and the server finds something broken now.
+  const broken = v.enabled && !fetching && v.problems.length > 0;
+  return (
+    <form aria-label="Substrate" onSubmit={submit}>
+      {broken && (
+        <Alert variant="warn" className="rounded-none border-x-0 border-t-0">
+          <div>Substrate is on, but these problems need a fix:</div>
+          <ul className="m-0 mt-1 list-disc pl-5">
+            {v.problems.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </Alert>
+      )}
+      <div className={muted}>
+        Run reviews and scans on Agent Substrate instead of Jobs. Set the atespace pergent.sh runs in, then turn it on. Runs that are
+        already going finish where they started.
+      </div>
+      <div className="grid gap-2 border-b p-4">
+        <Label htmlFor={`${id}-atespace`}>Atespace</Label>
+        <Input
+          id={`${id}-atespace`}
+          type="text"
+          {...noFill}
+          spellCheck={false}
+          maxLength={63}
+          aria-describedby={`${id}-atespace-hint`}
+          value={atespace}
+          onChange={(e) => setAtespace(e.target.value)}
+        />
+        <div className={hint} id={`${id}-atespace-hint`}>
+          The atespace pergent.sh is an editor of. Use one pergent.sh for each atespace: pergent.sh deletes its own old actors there.
+        </div>
+      </div>
+      <div className={setRow}>
+        <div>
+          <div className={setName}>Turn on Substrate</div>
+          <div className={setHelp}>Repositories can run on Substrate only while this is on. Turn it off and they run as Jobs.</div>
+        </div>
+        <div className="flex items-center gap-3">
+          <Switch label="Turn on Substrate" checked={enabled} disabled={save.isPending} onChange={setEnabled} />
+        </div>
+      </div>
+      <div className="border-b px-4 py-3">
+        <button
+          type="button"
+          className="focus-visible:ring-ring/50 flex cursor-pointer items-center gap-2 rounded-md text-sm font-semibold outline-none focus-visible:ring-[3px]"
+          aria-expanded={open}
+          aria-controls={`${id}-advanced`}
+          onClick={() => setOpen(!open)}
+        >
+          <ChevronRight className={cn("text-muted-foreground size-4 shrink-0 transition-transform", open && "rotate-90")} aria-hidden="true" />
+          Advanced
+        </button>
+        <div id={`${id}-advanced`} hidden={!open} className="mt-3 grid gap-4">
+          <div className="grid gap-2">
+            <Label htmlFor={`${id}-address`}>Address</Label>
+            <Input
+              id={`${id}-address`}
+              type="text"
+              {...noFill}
+              spellCheck={false}
+              placeholder={v.defaultAddress}
+              aria-describedby={`${id}-address-hint`}
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+            />
+            <div className={hint} id={`${id}-address-hint`}>
+              Where the Substrate API is, as host:port. Empty uses {v.defaultAddress}.
+            </div>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor={`${id}-callback`}>Callback URL</Label>
+            <Input
+              id={`${id}-callback`}
+              type="text"
+              {...noFill}
+              spellCheck={false}
+              placeholder={v.defaultCallbackUrl || "The callback_url setting"}
+              aria-describedby={`${id}-callback-hint`}
+              value={callbackUrl}
+              onChange={(e) => setCallbackUrl(e.target.value)}
+            />
+            <div className={hint} id={`${id}-callback-hint`}>
+              The URL a run calls to reach pergent.sh. Empty uses {v.defaultCallbackUrl || "the callback_url setting"}.
+            </div>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor={`${id}-labels`}>Worker labels</Label>
+            <Textarea
+              id={`${id}-labels`}
+              rows={3}
+              spellCheck={false}
+              placeholder="pool=fast"
+              aria-invalid={labelProblems.length > 0}
+              aria-describedby={`${id}-labels-hint${labelProblems.length > 0 ? ` ${id}-labels-problems` : ""}`}
+              value={labels}
+              onChange={(e) => setLabels(e.target.value)}
+            />
+            <div className={hint} id={`${id}-labels-hint`}>
+              One label on each line, as key=value. Use at most {maxWorkerLabels}. Empty lets a run use any worker.
+            </div>
+            {labelProblems.length > 0 && (
+              <ul className="text-bad m-0 list-none p-0 text-sm" id={`${id}-labels-problems`}>
+                {labelProblems.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="grid gap-1 border-b px-4 py-3 text-sm">
+        <div className="font-semibold">Jobs namespace</div>
+        <div>
+          <code>{v.jobsNamespace}</code>
+        </div>
+        <div className={hint}>Read-only. Runs on Substrate use this namespace. Let the atespace use it.</div>
+      </div>
+      {refused && (
+        <div className="border-b p-4">
+          <Alert variant="destructive" className="error">
+            <div>{refused.error}</div>
+            <ul className="m-0 mt-1 list-disc pl-5">
+              {refused.problems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          </Alert>
+        </div>
+      )}
+      {save.isError && !refused && (
+        <div className="border-b p-4">
+          <ErrorBox error={save.error} />
+        </div>
+      )}
+      <div className={foot}>
+        {note && (
+          <span className="text-muted-foreground min-w-0 flex-1 text-sm" role="status">
+            {note}
+          </span>
+        )}
+        <Button type="submit" size="sm" disabled={save.isPending}>
+          Save Substrate
+        </Button>
+      </div>
+    </form>
   );
 }
 

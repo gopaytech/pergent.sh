@@ -24,6 +24,7 @@ import type {
   SecurityScanListView,
   PastDismissalView,
   RepositoryDetailView,
+  SubstrateView,
   RepositoryView,
   RepoTeamsView,
   ReviewDetailView,
@@ -341,6 +342,7 @@ export const builtInLayout = ["summary:open", "findings:collapsed", "dismissed:c
 export const repoDetail = (repo: RepositoryView, role: Role = "admin"): RepositoryDetailView => ({
   repo,
   role,
+  substrateAvailable: false,
   settings: {
     approve: { value: true, overridden: true },
     reviewDrafts: { value: false, overridden: false },
@@ -369,6 +371,7 @@ export const repoDetail = (repo: RepositoryView, role: Role = "admin"): Reposito
     ...(role === "admin" ? { monthlyTokenQuota: { value: null, overridden: false } } : {}),
     ruleSets: { value: null, overridden: false },
     builtInRules: { value: [], overridden: false },
+    runBackend: { value: "kubernetes", overridden: false },
   },
   attention: repo.health === "attention" ? [paymentsAttention] : [],
   waiting: [],
@@ -950,8 +953,22 @@ export const apiClientFastgateway: APIClientView = {
   modelId: "",
   callbackUrl: "https://fastgateway.example.com/hooks/pergent",
   limits: { maxRequestBytes: 524288, maxFiles: 200, maxInFlight: 5, requestsPerHour: 600, monthlyTokenBudget: 10_000_000 },
+  runBackend: "kubernetes",
   keys: [apiKeyFresh, apiKeyUsed],
   createdAt: "2026-10-30T08:00:00Z",
+};
+
+// The Substrate card of Global settings, with nothing set and the switch off.
+export const substrateOff: SubstrateView = {
+  enabled: false,
+  address: "",
+  atespace: "",
+  callbackUrl: "",
+  workerLabels: {},
+  defaultAddress: "api.ate-system.svc:443",
+  defaultCallbackUrl: "https://pergent.example.com",
+  jobsNamespace: "pergent-jobs",
+  problems: [],
 };
 
 export const apiClientRows: APIClientRow[] = [

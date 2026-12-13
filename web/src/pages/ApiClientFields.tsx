@@ -6,12 +6,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 
-import { api, type LibrarySkill, type ModelsAdminView } from "../api";
+import { api, type LibrarySkill, type ModelsAdminView, type RunBackend, type SubstrateView } from "../api";
 import { ErrorBox, Loading, Switch } from "../ui";
 
 // ClientFieldsValue is what the new-client form and the settings tab share:
 // the skills, the model ("" is the default model) and the callback URL.
-export type ClientFieldsValue = { skills: string[]; modelId: string; callbackUrl: string };
+// runBackend is only there in the settings of a client that exists: a new
+// client has no choice yet and runs as a Job.
+export type ClientFieldsValue = { skills: string[]; modelId: string; callbackUrl: string; runBackend?: RunBackend };
 
 // inLibraryOrder puts the skills that are in the library in its order, then
 // the rest as they were, so a body does not depend on the order of clicks.
@@ -26,6 +28,14 @@ export function ClientFields({ value, onChange }: { value: ClientFieldsValue; on
   const id = useId();
   const skills = useQuery({ queryKey: ["skills"], queryFn: () => api.get<LibrarySkill[]>("/api/skills") });
   const models = useQuery({ queryKey: ["admin-models"], queryFn: () => api.get<ModelsAdminView>("/api/admin/models") });
+  // The switch is read only for a client that has a backend to show.
+  const hasBackend = value.runBackend !== undefined;
+  const substrate = useQuery({
+    queryKey: ["admin-substrate"],
+    queryFn: () => api.get<SubstrateView>("/api/admin/substrate"),
+    enabled: hasBackend,
+  });
+  const substrateOn = substrate.data?.enabled === true;
   const library = skills.data?.map((s) => s.name) ?? [];
   const names = [...library, ...value.skills.filter((n) => !library.includes(n))];
   const choices = models.data?.models ?? [];
@@ -75,6 +85,26 @@ export function ClientFields({ value, onChange }: { value: ClientFieldsValue; on
         </NativeSelect>
         {models.isError && <ErrorBox error={models.error} />}
       </div>
+      {hasBackend && (substrateOn || value.runBackend === "substrate") && (
+        <div className="grid gap-2">
+          <Label htmlFor={`${id}-run-on`}>Run on</Label>
+          <NativeSelect
+            id={`${id}-run-on`}
+            value={value.runBackend}
+            // Off, or not read yet: the stored value stays and can't be changed.
+            disabled={!substrateOn}
+            onChange={(e) => onChange({ ...value, runBackend: e.target.value as RunBackend })}
+          >
+            <option value="kubernetes">Jobs</option>
+            <option value="substrate">{substrate.isSuccess && !substrateOn ? "Substrate (turned off by an admin)" : "Substrate"}</option>
+          </NativeSelect>
+          <div className="text-muted-foreground text-sm">
+            {substrate.isSuccess && !substrateOn
+              ? "Reviews of this client are Jobs until an admin turns Substrate on again."
+              : "Jobs run in Kubernetes. Substrate runs on Agent Substrate."}
+          </div>
+        </div>
+      )}
       <div className="grid gap-2">
         <Label htmlFor={`${id}-callback`}>Callback URL</Label>
         <Input

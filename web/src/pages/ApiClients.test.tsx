@@ -44,6 +44,14 @@ describe("API clients", () => {
     ]);
   });
 
+  it("has no Run on choice in the new client form: a new client runs as a Job", async () => {
+    fakeApi({ ...base, "GET /api/admin/api-clients": { body: { items: [] } } });
+    renderApp("/api-clients");
+    await userEvent.click(await screen.findByRole("button", { name: "New client" }));
+    await screen.findByLabelText("Callback URL");
+    expect(screen.queryByLabelText("Run on")).not.toBeInTheDocument();
+  });
+
   it("says so when there are no clients", async () => {
     fakeApi({ ...base, "GET /api/admin/api-clients": { body: { items: [] } } });
     renderApp("/api-clients");

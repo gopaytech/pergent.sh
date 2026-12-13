@@ -26,6 +26,7 @@ import {
   type LinkableView,
   type Link as RepoLink,
   type RepoSettings,
+  type RunBackend,
   type OwnerTeamView,
   type RepoTeamsView,
   type TeamSkillOption,
@@ -164,6 +165,7 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
         canSetQuota={view.role === "admin"}
         // And the two status settings.
         canSetStatus={view.role === "admin"}
+        substrateAvailable={view.substrateAvailable}
         instanceTrust={view.instanceTrustedAuthorsOnly}
         platform={repo.platform}
         ciNames={ciNames.isSuccess ? ciNames.data.names : null}
@@ -449,6 +451,8 @@ type Draft = {
   commentLayout: string[] | null;
   failureStatus: string;
   blockingStatus: string;
+  // Where a run goes: "kubernetes" is a Job. An unset value reads as that.
+  runBackend: RunBackend;
   // mode "default" is a null skills setting: the default list.
   skillsMode: "default" | "choose";
   skills: string[];
@@ -518,6 +522,7 @@ function Form({
   canSetTrust,
   canSetQuota,
   canSetStatus,
+  substrateAvailable,
   instanceTrust,
   platform,
   ciNames,
@@ -551,6 +556,8 @@ function Form({
   canSetTrust: boolean;
   canSetQuota: boolean;
   canSetStatus: boolean;
+  // substrateAvailable is whether an admin turned Substrate on.
+  substrateAvailable: boolean;
   // instanceTrust is the instance's mode, which "Instance default" follows.
   instanceTrust: TrustMode;
   platform: string;
@@ -589,6 +596,7 @@ function Form({
     commentLayout: settings.commentLayout.overridden ? settings.commentLayout.value : null,
     failureStatus: settings.failureStatus.value,
     blockingStatus: settings.blockingStatus.value,
+    runBackend: settings.runBackend.value ?? "kubernetes",
     skillsMode: settings.skills.value === null ? "default" : "choose",
     skills: skillsNow,
     repoSkills: settings.repoSkills.value,
@@ -711,6 +719,9 @@ function Form({
       if (d.failureStatus !== initial.failureStatus) body.failureStatus = d.failureStatus;
       if (d.blockingStatus !== initial.blockingStatus) body.blockingStatus = d.blockingStatus;
     }
+    // A maintainer may change this, so it is not behind canSetStatus. Only the
+    // changed key is sent.
+    if (d.runBackend !== initial.runBackend) body.runBackend = d.runBackend;
     if (d.skillsMode === "default" && !holdsTeamSkills) {
       // Back to the default list: null resets the setting.
       if (initial.skillsMode === "choose") body.skills = null;
@@ -818,6 +829,26 @@ function Form({
           </NativeSelect>
           {!locked && !canSetStatus && <div className="text-muted-foreground text-xs">Only an admin changes this.</div>}
         </Setting>
+        {(substrateAvailable || settings.runBackend.value === "substrate") && (
+          <Setting
+            name="Run on"
+            overridden={settings.runBackend.overridden}
+            help="Jobs run in Kubernetes. Substrate runs on Agent Substrate. A review that is running now does not move."
+          >
+            <NativeSelect
+              aria-label="Run on"
+              value={d.runBackend}
+              disabled={disabled || !substrateAvailable}
+              onChange={(e) => set("runBackend", e.target.value as RunBackend)}
+            >
+              <option value="kubernetes">Jobs</option>
+              <option value="substrate">{substrateAvailable ? "Substrate" : "Substrate (turned off by an admin)"}</option>
+            </NativeSelect>
+            {!substrateAvailable && (
+              <div className="text-muted-foreground text-xs">Runs of this repository are Jobs until an admin turns Substrate on again.</div>
+            )}
+          </Setting>
+        )}
         <Setting name={failureLabel} overridden={settings.failureStatus.overridden} help={failureHelp}>
           <NativeSelect
             aria-label={failureLabel}

@@ -19,6 +19,7 @@ import {
   operator,
   ruleSets,
   ssoAdmin,
+  substrateOff,
   teamEmpty,
   teamPayments,
   viewer,
@@ -76,6 +77,7 @@ const routes = (me = ssoAdmin) => ({
   "GET /api/admin/defaults": { body: defaults },
   "GET /api/admin/comment-footer": { body: commentFooter },
   "GET /api/admin/security-scans": { body: { enabled: true } },
+  "GET /api/admin/substrate": { body: substrateOff },
   "GET /api/skills": { body: librarySkills },
   "GET /api/rule-sets": { body: ruleSets },
   "GET /api/admin/models": { body: models },
@@ -229,12 +231,12 @@ describe("AdminSettings global page", () => {
     fakeApi(routes());
     await openSettings();
     const labels = [...document.querySelectorAll("[data-fold-card]")].map((c) => c.getAttribute("aria-label"));
-    const wanted = ["Reviews", "Linked repositories", "Comment layout", "Skills", "Rule sets", "Review Job", "Comment footer", "Model list", "Review models", "Security scan"];
+    const wanted = ["Reviews", "Linked repositories", "Comment layout", "Skills", "Rule sets", "Review Job", "Comment footer", "Model list", "Review models", "Security scan", "Substrate"];
     // The listed cards come in this order; other cards may sit between or after them.
     let at = 0;
     for (const label of labels) if (label === wanted[at]) at++;
     expect(at).toBe(wanted.length);
-    expect(labels[labels.length - 1]).toBe("Security scan");
+    expect(labels[labels.length - 1]).toBe("Substrate");
     expect(labels.filter((l) => l?.startsWith("Security scan"))).toEqual(["Security scan"]);
   });
 
@@ -1784,5 +1786,200 @@ describe("AdminSettings security scan models", () => {
     await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/security/chain")).toHaveLength(1));
     expect(fake.find("PUT", "/api/admin/security/chain")[0].body).toEqual({ entries: [{ source: "global", id: "config" }] });
+  });
+});
+
+describe("AdminSettings Substrate", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const card = () => screen.findByRole("region", { name: "Substrate" });
+  const path = "/api/admin/substrate";
+  const advanced = (c: HTMLElement) => within(c).getByRole("button", { name: "Advanced" });
+  const saveButton = (c: HTMLElement) => within(c).getByRole("button", { name: "Save Substrate" });
+  const gets = (fake: ReturnType<typeof fakeApi>) => fake.find("GET", path).length;
+
+  it("shows only the atespace and the switch, with the rest under Advanced and its defaults", async () => {
+    fakeApi(routes());
+    await openSettings();
+    const c = await card();
+    expect(within(c).getByLabelText("Atespace")).toBeVisible();
+    expect(within(c).getByRole("switch", { name: "Turn on Substrate" })).not.toBeChecked();
+    expect(advanced(c)).toHaveAttribute("aria-expanded", "false");
+    expect(within(c).queryByRole("textbox", { name: "Address" })).not.toBeInTheDocument();
+    expect(within(c).getByText("pergent-jobs")).toBeInTheDocument();
+    await userEvent.click(advanced(c));
+    expect(advanced(c)).toHaveAttribute("aria-expanded", "true");
+    expect(within(c).getByRole("textbox", { name: "Address" })).toHaveAttribute("placeholder", "api.ate-system.svc:443");
+    expect(within(c).getByRole("textbox", { name: "Callback URL" })).toHaveAttribute("placeholder", "https://pergent.example.com");
+    expect(within(c).getByRole("textbox", { name: "Worker labels" })).toBeVisible();
+    expect(within(c).getByText(/Empty uses api\.ate-system\.svc:443/)).toBeInTheDocument();
+  });
+
+  it("saves the atespace and the switch in one request, with empty fields empty", async () => {
+    const fake = fakeApi({ ...routes(), [`PUT ${path}`]: { body: { ...substrateOff, enabled: true, atespace: "team-a" } } });
+    await openSettings();
+    const c = await card();
+    await userEvent.type(within(c).getByLabelText("Atespace"), " team-a ");
+    await userEvent.click(within(c).getByRole("switch", { name: "Turn on Substrate" }));
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByRole("status")).toHaveTextContent("Saved. Substrate is on.");
+    const [put] = fake.find("PUT", path);
+    expect(put.headers.get("X-CSRF-Token")).toBe("csrf-123");
+    expect(put.body).toEqual({ enabled: true, atespace: "team-a", address: "", callbackUrl: "", workerLabels: {} });
+  });
+
+  it("saves the fields with the switch off, reads the card again, and never says ready", async () => {
+    const fake = fakeApi({ ...routes(), [`PUT ${path}`]: { body: { ...substrateOff, atespace: "team-a", problems: [] } } });
+    await openSettings();
+    const c = await card();
+    const before = gets(fake);
+    await userEvent.type(within(c).getByLabelText("Atespace"), "team-a");
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByRole("status")).toHaveTextContent("Saved. Substrate is off.");
+    expect(fake.find("PUT", path)[0].body).toMatchObject({ enabled: false, atespace: "team-a" });
+    await vi.waitFor(() => expect(gets(fake)).toBe(before + 1));
+    expect(within(c).queryByText(/\bready\b/i)).not.toBeInTheDocument();
+  });
+
+  it("sends the advanced values and the worker labels as typed", async () => {
+    const fake = fakeApi({ ...routes(), [`PUT ${path}`]: { body: substrateOff } });
+    await openSettings();
+    const c = await card();
+    await userEvent.type(within(c).getByLabelText("Atespace"), "team-a");
+    await userEvent.click(advanced(c));
+    await userEvent.type(within(c).getByRole("textbox", { name: "Address" }), "substrate.example.com:443");
+    await userEvent.type(within(c).getByRole("textbox", { name: "Callback URL" }), "https://cb.example.com");
+    await userEvent.type(within(c).getByRole("textbox", { name: "Worker labels" }), "pool=fast{enter}zone = a{enter}{enter}");
+    await userEvent.click(saveButton(c));
+    await within(c).findByRole("status");
+    expect(fake.find("PUT", path)[0].body).toEqual({
+      enabled: false,
+      atespace: "team-a",
+      address: "substrate.example.com:443",
+      callbackUrl: "https://cb.example.com",
+      workerLabels: { pool: "fast", zone: "a" },
+    });
+  });
+
+  it("explains a label line that can't be read, next to the field, and sends nothing", async () => {
+    const fake = fakeApi({ ...routes(), [`PUT ${path}`]: { body: substrateOff } });
+    await openSettings();
+    const c = await card();
+    await userEvent.click(advanced(c));
+    const labels = within(c).getByRole("textbox", { name: "Worker labels" });
+    await userEvent.type(labels, "pool=fast{enter}broken{enter}=x{enter}pool=slow");
+    await userEvent.click(saveButton(c));
+    const problems = await within(c).findAllByText(/^Line \d/);
+    expect(problems.map((p) => p.textContent)).toEqual([
+      "Line 2 has no =. Write it as key=value.",
+      "Line 3 has no name before the =.",
+      "Line 4 names pool twice.",
+    ]);
+    expect(labels).toHaveAccessibleDescription(/Line 2 has no =/);
+    expect(fake.find("PUT", path)).toHaveLength(0);
+  });
+
+  it("refuses more than 10 labels before sending", async () => {
+    const fake = fakeApi(routes());
+    await openSettings();
+    const c = await card();
+    await userEvent.click(advanced(c));
+    const lines = Array.from({ length: 11 }, (_, i) => `k${i}=v`).join("{enter}");
+    await userEvent.type(within(c).getByRole("textbox", { name: "Worker labels" }), lines);
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByText("Use at most 10 labels. There are 11.")).toBeInTheDocument();
+    expect(fake.find("PUT", path)).toHaveLength(0);
+  });
+
+  it("lists every problem of a refused save in the server's words, and opens Advanced when a value there is set", async () => {
+    fakeApi({
+      ...routes(),
+      [`PUT ${path}`]: {
+        status: 400,
+        body: {
+          error: "Substrate was not turned on and nothing was saved. Fix these problems first.",
+          problems: ["The address is not a host and port.", "The token file is missing.", "The cluster has no Substrate CA."],
+        },
+      },
+    });
+    await openSettings();
+    const c = await card();
+    await userEvent.type(within(c).getByLabelText("Atespace"), "team-a");
+    await userEvent.click(advanced(c));
+    await userEvent.type(within(c).getByRole("textbox", { name: "Address" }), "bad");
+    await userEvent.click(advanced(c));
+    expect(advanced(c)).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(within(c).getByRole("switch", { name: "Turn on Substrate" }));
+    await userEvent.click(saveButton(c));
+    const alert = await within(c).findByRole("alert");
+    expect(alert).toHaveTextContent("Substrate was not turned on and nothing was saved. Fix these problems first.");
+    expect(within(alert).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "The address is not a host and port.",
+      "The token file is missing.",
+      "The cluster has no Substrate CA.",
+    ]);
+    expect(advanced(c)).toHaveAttribute("aria-expanded", "true");
+    // The typed values stay.
+    expect(within(c).getByLabelText("Atespace")).toHaveValue("team-a");
+    expect(within(c).getByRole("switch", { name: "Turn on Substrate" })).toBeChecked();
+  });
+
+  it("leaves Advanced alone when a refused save has no value there", async () => {
+    fakeApi({ ...routes(), [`PUT ${path}`]: { status: 400, body: { error: "Nothing was saved.", problems: ["The atespace is empty."] } } });
+    await openSettings();
+    const c = await card();
+    await userEvent.click(saveButton(c));
+    expect(await within(c).findByText("The atespace is empty.")).toBeInTheDocument();
+    expect(advanced(c)).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("shows the problems on the card when it is on and the server finds something broken", async () => {
+    fakeApi({
+      ...routes(),
+      [`GET ${path}`]: { body: { ...substrateOff, enabled: true, atespace: "team-a", problems: ["The cluster has no Substrate CA."] } },
+    });
+    await openSettings();
+    const c = await card();
+    expect(await within(c).findByText("The cluster has no Substrate CA.")).toBeInTheDocument();
+    expect(within(c).getByText(/Substrate is on, but/)).toBeInTheDocument();
+  });
+
+  it("shows no problem list while it is off", async () => {
+    fakeApi({ ...routes(), [`GET ${path}`]: { body: { ...substrateOff, problems: ["The atespace is empty."] } } });
+    await openSettings();
+    const c = await card();
+    await within(c).findByLabelText("Atespace");
+    expect(within(c).queryByText("The atespace is empty.")).not.toBeInTheDocument();
+  });
+
+  it("asks before turning it off, and saves nothing when you say no", async () => {
+    const on = { ...substrateOff, enabled: true, atespace: "team-a" };
+    const fake = fakeApi({ ...routes(), [`GET ${path}`]: { body: on }, [`PUT ${path}`]: { body: substrateOff } });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await openSettings();
+    const c = await card();
+    await userEvent.click(await within(c).findByRole("switch", { name: "Turn on Substrate" }));
+    await userEvent.click(saveButton(c));
+    expect(confirm).toHaveBeenCalledWith("Repositories set to Substrate will run as Jobs until you turn this back on.");
+    expect(fake.find("PUT", path)).toHaveLength(0);
+    confirm.mockReturnValue(true);
+    await userEvent.click(saveButton(c));
+    await within(c).findByRole("status");
+    expect(fake.find("PUT", path)[0].body).toEqual({ enabled: false, atespace: "team-a", address: "", callbackUrl: "", workerLabels: {} });
+  });
+
+  it("does not ask when it was off already", async () => {
+    fakeApi({ ...routes(), [`PUT ${path}`]: { body: substrateOff } });
+    const confirm = vi.spyOn(window, "confirm");
+    await openSettings();
+    const c = await card();
+    await userEvent.click(saveButton(c));
+    await within(c).findByRole("status");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("isn't asked of a viewer", async () => {
+    const fake = fakeApi(routes(viewer));
+    renderApp("/admin/settings");
+    await waitFor(() => expect(fake.find("GET", path)).toHaveLength(0));
   });
 });
