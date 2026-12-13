@@ -70,6 +70,9 @@ type Deps struct {
 	// Reviewers serves a multi review's judge Job its reviewers' results:
 	// GET /runs/{id}/reviewers/{n}. Nil leaves the route off.
 	Reviewers callback.ReviewerResults
+	// Actors serves the runs on Substrate (substrate.Runner). Nil: no run uses
+	// Substrate, and both /actors/ routes answer 404.
+	Actors ActorBackend
 	// ReviewAPI serves /v1/, the review API. Nil, when the dashboard is off:
 	// the paths are absent.
 	ReviewAPI *reviewapi.Handler
@@ -100,6 +103,8 @@ type Deps struct {
 //   - GET /runs/{id}/reviewers/{n}: reviewer n's result for the judge Job of a
 //     multi review, when Reviewers is set (401 for a bad token, 404 for no
 //     result);
+//   - GET /actors/{name}/bundle and POST /actors/{name}/status: the work and the
+//     reports of a run on Substrate (404 when Actors is not set);
 //   - GET /healthz: 200 "ok";
 //   - /v1/: the review API (reviewapi.Handler), when ReviewAPI is set and
 //     dashboard.url is configured;
@@ -153,6 +158,7 @@ func Routes(d Deps) *http.ServeMux {
 	if d.Reviewers != nil {
 		mux.Handle("GET /runs/{id}/reviewers/{n}", &callback.ReviewersHandler{Reviewers: d.Reviewers, Log: d.Log})
 	}
+	(&actorHandler{backend: d.Actors, store: d.Store, now: d.Now, log: d.Log}).routes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok")

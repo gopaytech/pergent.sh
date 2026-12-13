@@ -182,6 +182,11 @@ func reported(statuses map[string]store.ActorStatus) (kube.Observation, bool) {
 		obs.FinishedAt, obs.Failure = st.UpdatedAt, kube.ExitFailure(st.ExitCode, detail(st.LogTail))
 		return obs, true
 	}
+	if cloned && checkout.ExitCode == exitGitNotRemoved {
+		obs.FinishedAt = checkout.UpdatedAt
+		obs.Failure = kube.Failure{Step: kube.StepClone, Reason: reasonGitNotRemoved, Detail: detail(checkout.LogTail)}
+		return obs, true
+	}
 	if cloned && checkout.ExitCode != 0 {
 		obs.FinishedAt, obs.Failure = checkout.UpdatedAt, kube.CheckoutFailure(checkout.ExitCode, detail(checkout.LogTail))
 		return obs, true

@@ -48,7 +48,7 @@ type ReviewersHandler struct {
 
 func (h *ReviewersHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	token, ok := bearer(r.Header.Get("Authorization"))
+	token, ok := Bearer(r.Header.Get("Authorization"))
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return

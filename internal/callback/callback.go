@@ -1,7 +1,7 @@
 // Package callback receives the result a review Job posts when it is done.
 // The Job holds a one-time bearer token; the token is checked before anything
 // else, so a bad token can never fail anyone's run. Every result route checks
-// it before it reads a byte of the body (readBody), so a caller without the
+// it before it reads a byte of the body (ReadBody), so a caller without the
 // live token can't make pergent.sh hold a body.
 package callback
 
@@ -65,7 +65,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	token, ok := bearer(r.Header.Get("Authorization"))
+	token, ok := Bearer(r.Header.Get("Authorization"))
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -81,7 +81,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	body, ok := readBody(w, r, maxBodyBytes)
+	body, ok := ReadBody(w, r, maxBodyBytes)
 	if !ok {
 		return
 	}
@@ -335,16 +335,16 @@ func (h *Handler) invalid(w http.ResponseWriter, ctx context.Context, id string,
 	http.Error(w, "unusable result: "+reason, http.StatusBadRequest)
 }
 
-// readBody reads the body of a request whose token was checked, at most
+// ReadBody reads the body of a request whose token was checked, at most
 // limit bytes. A Content-Length over limit is answered 413 before a byte is
 // read, a body that grows past limit 413 too, and one that can't be read 400;
 // ok is false after any of them. A handler that must act on a body that is
 // too large reads it with readBodyOr.
-func readBody(w http.ResponseWriter, r *http.Request, limit int64) (body []byte, ok bool) {
+func ReadBody(w http.ResponseWriter, r *http.Request, limit int64) (body []byte, ok bool) {
 	return readBodyOr(w, r, limit, nil)
 }
 
-// readBodyOr is readBody that calls tooLarge, when set, before it answers
+// readBodyOr is ReadBody that calls tooLarge, when set, before it answers
 // 413.
 func readBodyOr(w http.ResponseWriter, r *http.Request, limit int64, tooLarge func()) (body []byte, ok bool) {
 	var err error
@@ -368,8 +368,8 @@ func readBodyOr(w http.ResponseWriter, r *http.Request, limit int64, tooLarge fu
 	return body, true
 }
 
-// bearer extracts the token of an "Authorization: Bearer <token>" header.
-func bearer(header string) (string, bool) {
+// Bearer extracts the token of an "Authorization: Bearer <token>" header.
+func Bearer(header string) (string, bool) {
 	const prefix = "Bearer "
 	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
 		return "", false
