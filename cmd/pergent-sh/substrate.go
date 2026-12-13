@@ -11,10 +11,18 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
+	"github.com/gopaytech/pergent.sh/internal/engine"
+	"github.com/gopaytech/pergent.sh/internal/server"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/substrate"
+)
+
+var (
+	_ engine.AgentRunner  = (*substrate.Runner)(nil)
+	_ server.ActorBackend = (*substrate.Runner)(nil)
 )
 
 const (
@@ -34,6 +42,21 @@ type substrateChecker struct {
 	readCA    func(ctx context.Context) ([]byte, error)
 	caTimeout time.Duration
 	log       *slog.Logger
+}
+
+// newSubstrate makes what a running pergent.sh has for Substrate: the runner of
+// the reviews and scans that go there, and the checker of its switch. Both use
+// the same Jobs namespace, token file and CA, so the card never says that all is
+// well while a launch can't work. The images come from cfg too: the engine gives
+// the runner jobs.image and jobs.security_image at each launch. Nothing connects
+// to Substrate here: the first call that needs it does.
+func newSubstrate(cfg *config.Config, client kubernetes.Interface, dyn dynamic.Interface, st substrate.ActorStore, log *slog.Logger) (*substrate.Runner, substrateChecker) {
+	checker := newSubstrateChecker(cfg, dyn, log)
+	clients := &substrate.Clients{TokenFile: checker.tokenFile, CA: checker.readCA}
+	return &substrate.Runner{
+		Clients: clients.For, Kube: client, Namespace: checker.jobsNamespace,
+		CallbackURL: cfg.CallbackURL, Store: st, Log: log,
+	}, checker
 }
 
 // newSubstrateChecker is the checker of a running pergent.sh. dyn reads the

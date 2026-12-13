@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
@@ -173,5 +174,29 @@ func TestSubstrateCAForbiddenThroughTheClusterRead(t *testing.T) {
 	got := c.caProblem(context.Background())
 	if !strings.Contains(got, "not allowed to read the Substrate CA") {
 		t.Errorf("reason = %q", got)
+	}
+}
+
+// The runner and the checker look at the same places, and building them asks
+// nothing of the cluster or of Substrate.
+func TestNewSubstrate(t *testing.T) {
+	t.Parallel()
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), bundleGVRs, liveBundle())
+	client := kubefake.NewSimpleClientset()
+	cfg := &config.Config{CallbackURL: "https://pergent.example.com", Jobs: config.Jobs{
+		Image: "ghcr.io/x/pergent:v0.16.0" + goodDigest, SecurityImage: "ghcr.io/x/pergent-security:v0.16.0" + goodDigest, Namespace: "pergent-jobs"}}
+	r, c := newSubstrate(cfg, client, dyn, nil, nil)
+	if n := len(dyn.Actions()) + len(client.Actions()); n != 0 {
+		t.Errorf("%d calls to the cluster while building; want none", n)
+	}
+	if r.Namespace != c.jobsNamespace || r.Namespace != "pergent-jobs" || r.CallbackURL != cfg.CallbackURL || r.Kube == nil || r.Clients == nil {
+		t.Errorf("runner = namespace %q, callback %q; want the config's, as the checker", r.Namespace, r.CallbackURL)
+	}
+	// Both read the CA from the cluster.
+	_, _ = r.Clients(context.Background(), "api.example.com:443")
+	byRunner := len(dyn.Actions())
+	_ = c.caProblem(context.Background())
+	if byRunner == 0 || len(dyn.Actions()) == byRunner {
+		t.Errorf("%d reads by the runner, %d in all; want each to read the CA", byRunner, len(dyn.Actions()))
 	}
 }
