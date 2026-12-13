@@ -173,8 +173,8 @@ func (s *Store) PutActorStatus(ctx context.Context, name string, tokenHash []byt
 	}
 	// Nothing was written: say why. An actor that is open but has another
 	// hash was opened again, so it is closed for this call.
-	var closed bool
-	err = s.pool.QueryRow(ctx, `SELECT closed_at IS NOT NULL FROM actor_runs WHERE name = $1`, name).Scan(&closed)
+	var exists bool
+	err = s.pool.QueryRow(ctx, `SELECT true FROM actor_runs WHERE name = $1`, name).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: %q", ErrActorUnknown, name)
 	}

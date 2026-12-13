@@ -300,7 +300,7 @@ func TestAPIClientRunBackend(t *testing.T) {
 	if err != nil || made.RunBackend != "substrate" || byName(t, "sub").RunBackend != "substrate" {
 		t.Fatalf("create with substrate = %+v, %v", made, err)
 	}
-	k := newAPIKey(t, s, made.ID, "k1", "sub-prefix")
+	k := newAPIKey(t, s, made.ID, "k1", "5ab5ab05")
 	if _, bc, found, err := s.APIKeyByPrefix(ctx, k.Prefix); err != nil || !found || bc.RunBackend != "substrate" {
 		t.Errorf("APIKeyByPrefix client = %+v, %v, %v; want RunBackend substrate", bc, found, err)
 	}
