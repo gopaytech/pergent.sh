@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,6 +46,12 @@ const (
 
 	// caMaxAge is how long a copy of the CA is used before it is read again.
 	caMaxAge = time.Hour
+
+	// caReadTimeout limits one CA read. It does not depend on any caller.
+	caReadTimeout = 10 * time.Second
+
+	// refreshRetry is the wait after a failed refresh of an old copy.
+	refreshRetry = time.Minute
 
 	// retireAfter is how long a connection stays open after a new CA replaced
 	// it. A call that began on it has this long to finish.
@@ -87,12 +95,20 @@ type Clients struct {
 	slots map[string]*slot
 }
 
-// slot is one address. Its mutex is held while the CA is read, so only one
-// goroutine does that per address. Calls on a good connection never wait for
-// it.
+// slot is one address. Its mutex guards everything below it and is never held
+// during network work.
 type slot struct {
-	mu  sync.Mutex
-	cur atomic.Pointer[entry]
+	mu      sync.Mutex
+	cur     *entry
+	flight  *flight   // the CA read in progress, if any
+	nextTry time.Time // no background refresh before this
+}
+
+// flight is one CA read that many callers share.
+type flight struct {
+	done chan struct{}
+	api  API   // set before done closes, when err is nil
+	err  error // set before done closes
 }
 
 // entry is one connection and the CA it was built with.
@@ -101,67 +117,94 @@ type entry struct {
 	conn *grpc.ClientConn
 	ca   []byte
 
-	readAt atomic.Int64 // unix nanoseconds of the last CA read
-	bad    atomic.Bool  // a call failed to verify the server certificate
+	readAt time.Time   // when the CA was last read; guarded by the slot mutex
+	bad    atomic.Bool // a call failed to verify the server certificate
 }
 
-// For returns the client for an address. The connection opens on the first
-// call and is kept. The CA is read again when the copy is 1 hour old, or when
-// a call on the connection failed to verify the server certificate. A changed
-// CA opens a new connection, so the next call after a TLS error works.
+// For returns the client for an address. Call it again for each operation and
+// do not keep the result: a kept client can be one that was replaced.
 //
-// The old connection is not closed at once: calls that began on it can still
-// finish. It closes after retireAfter.
+// The connection opens on the first call. The CA is read again when the copy
+// is 1 hour old, or when a call failed to verify the server certificate. A
+// changed CA opens a new connection, so the next call after a TLS error works.
+//
+//   - First open, or a connection that failed verification: callers wait for
+//     one shared CA read and all get its result or its error. A caller whose
+//     context ends leaves at once.
+//   - A copy that is only old: the old client is returned at once and one
+//     background read renews it. If that read fails, the next try is 1 minute
+//     later.
+//
+// A CA read has its own limit of caReadTimeout and does not use the context
+// of the caller that started it. A replaced connection is not closed at once,
+// because a call that began on it can still finish. It closes after
+// retireAfter.
 func (c *Clients) For(ctx context.Context, address string) (API, error) {
 	s := c.slotFor(address)
-	if e := s.cur.Load(); e != nil && c.fresh(e) {
-		return e.api, nil
-	}
-
-	e := s.cur.Load()
-	if e != nil && !s.mu.TryLock() {
-		// Another goroutine is reading the CA. A copy that is only old still
-		// works, so use it. One that failed verification waits for the new one.
-		if !e.bad.Load() {
-			return e.api, nil
+	s.mu.Lock()
+	e := s.cur
+	now := c.now()
+	if e != nil && !e.bad.Load() {
+		if now.Sub(e.readAt) >= caMaxAge && s.flight == nil && !now.Before(s.nextTry) {
+			c.startRead(s, address)
 		}
-		s.mu.Lock()
-	} else if e == nil {
-		s.mu.Lock()
-	}
-	defer s.mu.Unlock()
-
-	// Another goroutine may have renewed it while this one waited.
-	e = s.cur.Load()
-	if e != nil && c.fresh(e) {
+		s.mu.Unlock()
 		return e.api, nil
 	}
+	if s.flight == nil {
+		c.startRead(s, address)
+	}
+	f := s.flight
+	s.mu.Unlock()
 
-	ca, err := c.readCA(ctx)
-	if err != nil {
-		if e != nil && !e.bad.Load() {
-			// Reading the CA failed, but the copy only got old. Keep going.
-			return e.api, nil
+	select {
+	case <-f.done:
+		return f.api, f.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// startRead begins a CA read in the background. The caller holds s.mu.
+func (c *Clients) startRead(s *slot, address string) {
+	f := &flight{done: make(chan struct{})}
+	s.flight = f
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), caReadTimeout)
+		defer cancel()
+		ca, err := c.readCA(ctx)
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		defer close(f.done)
+		s.flight = nil
+		e := s.cur
+		switch {
+		case err != nil:
+			f.err = err
+			s.nextTry = c.now().Add(refreshRetry)
+		case e != nil && bytes.Equal(ca, e.ca):
+			// Same CA. A TLS error with the same CA is a real failure, so
+			// the connection stays.
+			if e.bad.Swap(false) {
+				e.conn.ResetConnectBackoff()
+			}
+			e.readAt = c.now()
+			f.api = e.api
+		default:
+			ne, err := c.open(address, ca)
+			if err != nil {
+				f.err = err
+				s.nextTry = c.now().Add(refreshRetry)
+				return
+			}
+			s.cur = ne
+			if e != nil {
+				c.retireConn(e.conn)
+			}
+			f.api = ne.api
 		}
-		return nil, err
-	}
-	if e != nil && bytes.Equal(ca, e.ca) {
-		// Same CA. A TLS error with the same CA is a real failure, so the
-		// connection stays.
-		e.readAt.Store(c.now().UnixNano())
-		e.bad.Store(false)
-		return e.api, nil
-	}
-
-	ne, err := c.open(address, ca)
-	if err != nil {
-		return nil, err
-	}
-	s.cur.Store(ne)
-	if e != nil {
-		c.retireConn(e.conn)
-	}
-	return ne.api, nil
+	}()
 }
 
 func (c *Clients) slotFor(address string) *slot {
@@ -183,13 +226,6 @@ func (c *Clients) now() time.Time {
 		return c.Now()
 	}
 	return time.Now()
-}
-
-func (c *Clients) fresh(e *entry) bool {
-	if e.bad.Load() {
-		return false
-	}
-	return c.now().Sub(time.Unix(0, e.readAt.Load())) < caMaxAge
 }
 
 func (c *Clients) readCA(ctx context.Context) ([]byte, error) {
@@ -222,8 +258,7 @@ func (c *Clients) open(address string, ca []byte) (*entry, error) {
 		tokenFile = TokenFile
 	}
 
-	e := &entry{ca: ca}
-	e.readAt.Store(c.now().UnixNano())
+	e := &entry{ca: ca, readAt: c.now()}
 
 	target := "dns:///" + address
 	opts := []grpc.DialOption{
@@ -232,6 +267,8 @@ func (c *Clients) open(address string, ca []byte) (*entry, error) {
 			RootCAs:    pool,
 			ServerName: host,
 		})),
+		// Substrate is in the same cluster: never go through a proxy.
+		grpc.WithNoProxy(),
 		grpc.WithPerRPCCredentials(tokenCreds{file: tokenFile}),
 		// The Substrate Service is headless: one address per replica.
 		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"round_robin":{}}]}`),
@@ -264,21 +301,11 @@ func (c *Clients) retireConn(conn io.Closer) {
 	time.AfterFunc(retireAfter, func() { _ = conn.Close() })
 }
 
-// closeAll closes every connection. Tests use it.
-func (c *Clients) closeAll() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, s := range c.slots {
-		if e := s.cur.Load(); e != nil {
-			_ = e.conn.Close()
-		}
-	}
-}
-
 // isTLSVerifyError says a call failed because the server certificate did not
 // verify, which is what a renewed CA looks like.
 func isTLSVerifyError(err error) bool {
-	if err == nil {
+	// An application error that only mentions x509 is not a TLS failure.
+	if code := status.Code(err); code != codes.Unavailable && code != codes.DeadlineExceeded {
 		return false
 	}
 	msg := err.Error()
@@ -311,7 +338,6 @@ func (tokenCreds) RequireTransportSecurity() bool { return true }
 // certificates.k8s.io v1, then v1beta1 when v1 is not served.
 func ClusterCA(dyn dynamic.Interface) func(ctx context.Context) ([]byte, error) {
 	return func(ctx context.Context) ([]byte, error) {
-		var lastErr error
 		for _, version := range []string{"v1", "v1beta1"} {
 			gvr := schema.GroupVersionResource{Group: "certificates.k8s.io", Version: version, Resource: "clustertrustbundles"}
 			list, err := dyn.Resource(gvr).List(ctx, metav1.ListOptions{LabelSelector: caLabel + "=" + caLive})
@@ -319,8 +345,7 @@ func ClusterCA(dyn dynamic.Interface) func(ctx context.Context) ([]byte, error) 
 				if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 					continue // this version is not served
 				}
-				lastErr = fmt.Errorf("read the Substrate CA: %w", err)
-				break
+				return nil, fmt.Errorf("read the Substrate CA: %w", err)
 			}
 			var out []byte
 			for i := range list.Items {
@@ -338,9 +363,6 @@ func ClusterCA(dyn dynamic.Interface) func(ctx context.Context) ([]byte, error) 
 			}
 			// A served version with no bundle: v1beta1 would say the same.
 			return nil, errNoCA
-		}
-		if lastErr != nil {
-			return nil, lastErr
 		}
 		return nil, errNoCA
 	}

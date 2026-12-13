@@ -27,7 +27,8 @@ helm.create.releases:
 	helm repo index charts/releases
 
 # Generates the Substrate API stubs from the copied proto. It needs `protoc` on
-# the PATH. The two Go plugins are installed into ./bin at fixed versions, so a
+# the PATH. The committed files were made with protoc 36.2 (the header says
+# v7.36.2). The two Go plugins are installed into ./bin at fixed versions, so a
 # second run gives the same files.
 .PHONY: substrate-proto
 substrate-proto:

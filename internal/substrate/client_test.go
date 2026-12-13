@@ -130,6 +130,9 @@ type testEnv struct {
 	caReads atomic.Int32
 	now     time.Time
 	retired []io.Closer
+	gate    chan struct{} // when set, a CA read waits until it is closed
+	started chan struct{} // when set, a CA read says it began
+	caErr   error         // when set, a CA read fails with it
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -159,7 +162,19 @@ func newTestEnv(t *testing.T) *testEnv {
 		CA: func(context.Context) ([]byte, error) {
 			e.caReads.Add(1)
 			e.mu.Lock()
+			gate, started := e.gate, e.started
+			e.mu.Unlock()
+			if started != nil {
+				started <- struct{}{}
+			}
+			if gate != nil {
+				<-gate
+			}
+			e.mu.Lock()
 			defer e.mu.Unlock()
+			if e.caErr != nil {
+				return nil, e.caErr
+			}
 			return e.caPEM, nil
 		},
 		Now: func() time.Time {
@@ -174,7 +189,7 @@ func newTestEnv(t *testing.T) *testEnv {
 			e.retired = append(e.retired, c)
 		},
 	}
-	t.Cleanup(e.clients.closeAll)
+	t.Cleanup(func() { closeAll(e.clients) })
 	return e
 }
 
@@ -212,6 +227,50 @@ func (e *testEnv) retiredCount() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return len(e.retired)
+}
+
+// closeAll closes every connection of c.
+func closeAll(c *Clients) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.slots {
+		s.mu.Lock()
+		if s.cur != nil {
+			_ = s.cur.conn.Close()
+		}
+		s.mu.Unlock()
+	}
+}
+
+// settle waits for the CA read in progress at an address, if there is one.
+func settle(c *Clients, address string) {
+	s := c.slotFor(address)
+	s.mu.Lock()
+	f := s.flight
+	s.mu.Unlock()
+	if f != nil {
+		<-f.done
+	}
+}
+
+// block makes the next CA reads wait until release is called. Each read that
+// begins sends on the returned channel.
+func (e *testEnv) block(t *testing.T) (started <-chan struct{}, release func()) {
+	t.Helper()
+	gate, st := make(chan struct{}), make(chan struct{}, 64)
+	e.mu.Lock()
+	e.gate, e.started = gate, st
+	e.mu.Unlock()
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return st, release
+}
+
+func (e *testEnv) failCA(err error) {
+	e.mu.Lock()
+	e.caErr = err
+	e.mu.Unlock()
 }
 
 func call(t *testing.T, c *Clients) error {
@@ -472,6 +531,7 @@ func TestClientsStaleCA(t *testing.T) {
 	if _, err := e.clients.For(ctx, testAddress); err != nil {
 		t.Fatal(err)
 	}
+	settle(e.clients, testAddress)
 	if n := e.caReads.Load(); n != 1 {
 		t.Fatalf("read the CA after 59 minutes: %d reads, want 1", n)
 	}
@@ -482,6 +542,7 @@ func TestClientsStaleCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	settle(e.clients, testAddress)
 	if n := e.caReads.Load(); n != 2 || same != first {
 		t.Fatalf("reads = %d, same client = %v, want 2 and true", n, same == first)
 	}
@@ -489,6 +550,10 @@ func TestClientsStaleCA(t *testing.T) {
 	// A changed CA opens a new connection.
 	e.setCA(e.newServerCA(t))
 	e.advance(time.Hour)
+	if _, err := e.clients.For(ctx, testAddress); err != nil {
+		t.Fatal(err)
+	}
+	settle(e.clients, testAddress)
 	changed, err := e.clients.For(ctx, testAddress)
 	if err != nil {
 		t.Fatal(err)
@@ -543,5 +608,171 @@ func TestClientsConcurrent(t *testing.T) {
 	}
 	if n := e.caReads.Load(); n != 1 {
 		t.Fatalf("the CA was read %d times, want 1", n)
+	}
+}
+
+// For must not block a caller past its own context, must not let a slow read
+// hurt a good connection, and must not read the CA more often than it needs.
+func TestClientsRefresh(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	boom := errors.New("API server is down")
+
+	t.Run("an old copy with a failing read keeps the connection and waits 1 minute", func(t *testing.T) {
+		t.Parallel()
+		e := newTestEnv(t)
+		first, err := e.clients.For(ctx, testAddress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.failCA(boom)
+		e.advance(61 * time.Minute)
+		got, err := e.clients.For(ctx, testAddress)
+		if err != nil || got != first {
+			t.Fatalf("an old copy must give the old client at once: %v", err)
+		}
+		settle(e.clients, testAddress)
+		if err := call(t, e.clients); err != nil {
+			t.Fatalf("the old connection must still work: %v", err)
+		}
+		if n := e.caReads.Load(); n != 2 {
+			t.Fatalf("reads = %d, want 2", n)
+		}
+		e.advance(59 * time.Second)
+		_, _ = e.clients.For(ctx, testAddress)
+		settle(e.clients, testAddress)
+		if n := e.caReads.Load(); n != 2 {
+			t.Fatalf("read again before 1 minute: reads = %d, want 2", n)
+		}
+		e.advance(2 * time.Second)
+		_, _ = e.clients.For(ctx, testAddress)
+		settle(e.clients, testAddress)
+		if n := e.caReads.Load(); n != 3 {
+			t.Fatalf("reads = %d, want 3 after 1 minute", n)
+		}
+	})
+
+	t.Run("other callers use the old connection while one refreshes", func(t *testing.T) {
+		t.Parallel()
+		e := newTestEnv(t)
+		first, err := e.clients.For(ctx, testAddress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, release := e.block(t)
+		e.advance(61 * time.Minute)
+		for range 10 {
+			got, err := e.clients.For(ctx, testAddress)
+			if err != nil || got != first {
+				t.Fatalf("want the old client at once, got err %v", err)
+			}
+		}
+		<-started
+		if n := e.caReads.Load(); n != 2 {
+			t.Fatalf("reads = %d, want 1 refresh in flight (2 in all)", n)
+		}
+		release()
+		settle(e.clients, testAddress)
+		if n := e.caReads.Load(); n != 2 {
+			t.Fatalf("reads = %d, want 2", n)
+		}
+	})
+
+	t.Run("a bad connection with a failing read gives the error", func(t *testing.T) {
+		t.Parallel()
+		e := newTestEnv(t)
+		e.newServerCA(t)
+		if err := call(t, e.clients); err == nil {
+			t.Fatal("want a TLS error")
+		}
+		e.failCA(boom)
+		for range 2 {
+			if _, err := e.clients.For(ctx, testAddress); !errors.Is(err, boom) {
+				t.Fatalf("err = %v, want the read error", err)
+			}
+		}
+		if n := e.caReads.Load(); n != 3 {
+			t.Fatalf("reads = %d, want 3: a bad connection is not held back", n)
+		}
+	})
+
+	t.Run("many callers renew after a TLS error with one read and one retired connection", func(t *testing.T) {
+		t.Parallel()
+		e := newTestEnv(t)
+		if _, err := e.clients.For(ctx, testAddress); err != nil {
+			t.Fatal(err)
+		}
+		e.setCA(e.newServerCA(t))
+		if err := call(t, e.clients); err == nil {
+			t.Fatal("want a TLS error")
+		}
+		started, release := e.block(t)
+		var wg sync.WaitGroup
+		errs := make(chan error, 16)
+		for range 16 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs <- call(t, e.clients)
+			}()
+		}
+		<-started
+		release()
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := e.caReads.Load(); n != 2 {
+			t.Fatalf("reads = %d, want 2", n)
+		}
+		if n := e.retiredCount(); n != 1 {
+			t.Fatalf("%d connections retired, want 1", n)
+		}
+	})
+
+	t.Run("a waiter whose context ends returns at once", func(t *testing.T) {
+		t.Parallel()
+		e := newTestEnv(t)
+		started, release := e.block(t)
+		ended, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := e.clients.For(ended, testAddress); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		<-started
+		// The read goes on without that caller and serves the next one.
+		release()
+		settle(e.clients, testAddress)
+		if err := call(t, e.clients); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.caReads.Load(); n != 1 {
+			t.Fatalf("reads = %d, want 1", n)
+		}
+	})
+}
+
+// An application error that only mentions x509 must not mark a good
+// connection as bad.
+func TestIsTLSVerifyError(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"none", nil, false},
+		{"handshake", status.Error(codes.Unavailable, `connection error: desc = "transport: authentication handshake failed: tls: failed to verify certificate: x509: certificate signed by unknown authority"`), true},
+		{"deadline", status.Error(codes.DeadlineExceeded, "x509: certificate has expired"), true},
+		{"application error", status.Error(codes.InvalidArgument, "bad name, x509: not a cert"), false},
+		{"plain error", errors.New("x509: broken"), false},
+	}
+	for _, tt := range tests {
+		if got := isTLSVerifyError(tt.err); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
