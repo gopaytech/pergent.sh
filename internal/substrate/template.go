@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
 
@@ -39,10 +40,6 @@ const (
 	caBundlePath  = "certs/ca.pem"
 	caBundleFile  = mountPath + "/" + caBundlePath
 
-	// Substrate refuses a template with no CPU or no memory limit. These are
-	// used only when the run's resources set neither a limit nor a request.
-	floorMillicores = 1000
-	floorMemory     = 1 << 30
 	// maxMillicores is the proto limit, less than 1000 cores.
 	maxMillicores = 999999
 )
@@ -71,6 +68,11 @@ func Template(kind Kind, image string, res corev1.ResourceRequirements, callback
 			Image:   image,
 			Command: []string{"/usr/local/bin/pergent", "actor-run", "--base-url=" + callbackURL},
 			Env:     env,
+			// The Jobs drop every capability (kube lockedDown). The proto
+			// can express only this part of their security context.
+			SecurityContext: &ateapi.SecurityContext{
+				Capabilities: &ateapi.Capabilities{Drop: []string{"ALL"}},
+			},
 			VolumeMounts: []*ateapi.VolumeMount{
 				{Name: volumeName, MountPath: mountPath},
 			},
@@ -120,26 +122,27 @@ func templateHash(tpl *ateapi.ActorTemplate) string {
 	return hex.EncodeToString(sum[:])[:10]
 }
 
-// limits turns the Job's resources into the 2 limits Substrate needs. A
-// missing limit falls back to the request, as a scan sets no CPU limit.
+// limits turns the Job's resources into the 2 limits Substrate needs. A limit
+// that is set is used as it is. In a Job a request is only a minimum and no
+// limit means no maximum; in Substrate the value is a hard limit. So a missing
+// limit becomes the larger of the request and the default Job limit.
 func limits(res corev1.ResourceRequirements) *ateapi.Resources {
+	def := config.DefaultJobLimits()
 	quantity := func(name corev1.ResourceName) resource.Quantity {
 		if q, ok := res.Limits[name]; ok && !q.IsZero() {
 			return q
 		}
-		return res.Requests[name]
+		q := def[name]
+		if r := res.Requests[name]; r.Cmp(q) > 0 {
+			q = r
+		}
+		return q
 	}
 	cpu := quantity(corev1.ResourceCPU)
 	mem := quantity(corev1.ResourceMemory)
-	millicores, memory := cpu.MilliValue(), mem.Value()
-	if millicores <= 0 {
-		millicores = floorMillicores
-	}
+	millicores := cpu.MilliValue()
 	if millicores > maxMillicores {
 		millicores = maxMillicores
 	}
-	if memory <= 0 {
-		memory = floorMemory
-	}
-	return &ateapi.Resources{CpuMillicores: millicores, MemoryBytes: memory}
+	return &ateapi.Resources{CpuMillicores: millicores, MemoryBytes: mem.Value()}
 }

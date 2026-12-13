@@ -248,22 +248,50 @@ func TestTemplateVolumes(t *testing.T) {
 
 func TestTemplateResourceFallback(t *testing.T) {
 	t.Parallel()
-	// A scan sets a memory limit and only a CPU request.
-	scan := corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("100m"),
-			corev1.ResourceMemory: resource.MustParse("128Mi"),
-		},
-		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")},
+	req := func(cpu, mem string) corev1.ResourceList {
+		l := corev1.ResourceList{}
+		if cpu != "" {
+			l[corev1.ResourceCPU] = resource.MustParse(cpu)
+		}
+		if mem != "" {
+			l[corev1.ResourceMemory] = resource.MustParse(mem)
+		}
+		return l
 	}
-	tpl := Template(KindSecurity, testImage, scan, "https://pergent.example.com")
-	if got := tpl.GetResources().GetLimits().GetCpuMillicores(); got != 100 {
-		t.Errorf("cpu = %d, want the 100m request", got)
+	// In a Job a request is a minimum and no limit means no maximum. In
+	// Substrate the value is a hard limit, so a missing limit becomes the
+	// larger of the request and the default Job limit (2 CPU, 4Gi).
+	for _, tc := range []struct {
+		name     string
+		res      corev1.ResourceRequirements
+		cpu, mem int64
+	}{
+		{"nothing set", corev1.ResourceRequirements{}, 2000, 4 << 30},
+		{"small cpu request, no limit", corev1.ResourceRequirements{Requests: req("250m", "")}, 2000, 4 << 30},
+		{"big cpu request, no limit", corev1.ResourceRequirements{Requests: req("4", "")}, 4000, 4 << 30},
+		{"small memory request, no limit", corev1.ResourceRequirements{Requests: req("", "1Gi")}, 2000, 4 << 30},
+		{"limit that is set stays", corev1.ResourceRequirements{Requests: req("100m", "1Gi"), Limits: req("500m", "512Mi")}, 500, 512 << 20},
+		{"request and memory limit, no cpu limit", corev1.ResourceRequirements{Requests: req("250m", ""), Limits: req("", "2Gi")}, 2000, 2 << 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl := Template(KindSecurity, testImage, tc.res, "https://pergent.example.com")
+			l := tpl.GetResources().GetLimits()
+			if l.GetCpuMillicores() != tc.cpu || l.GetMemoryBytes() != tc.mem {
+				t.Errorf("limits = %dm, %d bytes; want %dm, %d bytes", l.GetCpuMillicores(), l.GetMemoryBytes(), tc.cpu, tc.mem)
+			}
+			checkTemplateLikeSubstrate(t, tpl)
+		})
 	}
-	if got := tpl.GetResources().GetLimits().GetMemoryBytes(); got != 512<<20 {
-		t.Errorf("memory = %d, want the 512Mi limit", got)
+}
+
+func TestTemplateDropsCapabilities(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []Kind{KindReview, KindSecurity} {
+		tpl := Template(kind, testImage, testResources("2Gi"), "https://pergent.example.com")
+		got := tpl.GetContainers()[0].GetSecurityContext().GetCapabilities()
+		if len(got.GetDrop()) != 1 || got.GetDrop()[0] != "ALL" || len(got.GetAdd()) != 0 {
+			t.Errorf("%s capabilities = %v", kind, got)
+		}
 	}
-	// Nothing set: Substrate would refuse a zero, so a floor is used.
-	empty := Template(KindReview, testImage, corev1.ResourceRequirements{}, "https://pergent.example.com")
-	checkTemplateLikeSubstrate(t, empty)
 }
