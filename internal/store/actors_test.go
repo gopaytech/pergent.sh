@@ -365,3 +365,75 @@ func TestActorOwner(t *testing.T) {
 		}
 	})
 }
+
+// The actors to delete are the open ones whose run, member or scan is over: not
+// of one that runs, not of one that is closed and not the Job of a row on
+// Kubernetes.
+func TestEndedRowsWithActor(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	open := func(name string) {
+		t.Helper()
+		if err := s.OpenActor(ctx, ActorRun{Name: name, Kind: "review", Address: "a:443", Atespace: "x", TokenHash: hash(name)}, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	onSubstrate := func(table, id string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `UPDATE `+table+` SET runner = 'substrate' WHERE id = $1::uuid`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mr := func(iid int64) MRKey { return MRKey{Instance: "https://gitlab.example.com", ProjectID: 7, IID: iid} }
+
+	over := reported(t, s, mr(40), "over", `{}`)
+	onSubstrate("runs", over)
+	open("job-over")
+	running := dispatched(t, s, mr(41), "running", "running")
+	onSubstrate("runs", running)
+	open("job-running")
+	closed := reported(t, s, mr(42), "closed", `{}`)
+	onSubstrate("runs", closed)
+	open("job-closed")
+	if err := s.CloseActor(ctx, "job-closed", t0); err != nil {
+		t.Fatal(err)
+	}
+	reported(t, s, mr(43), "job", `{}`) // on Kubernetes
+	open("job-job")
+	if got, err := s.EndedRunsWithActor(ctx); err != nil || len(got) != 1 || got[0].ID != over {
+		t.Errorf("runs = %+v, %v; want %s alone", got, err, over)
+	}
+
+	root := multiRun(t, s, mr(44), "multi", multiSplit(2, nil))
+	m := reviewerOf(t, s, root, 1)
+	dispatchReviewer(t, s, m.ID, "mem")
+	onSubstrate("review_members", m.ID)
+	open("job-mem")
+	if got, err := s.EndedReviewMembersWithActor(ctx); err != nil || len(got) != 0 {
+		t.Errorf("members while it runs = %+v, %v; want none", got, err)
+	}
+	if ok, err := s.ReportReviewMemberFailure(ctx, m.ID, Failure{Reason: "x"}, t0); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if got, err := s.EndedReviewMembersWithActor(ctx); err != nil || len(got) != 1 || got[0].ID != m.ID {
+		t.Errorf("members = %+v, %v; want reviewer 1", got, err)
+	}
+
+	sc := queueSecurity(t, s, scanRequest("main", "acme/ended"), t0)
+	if _, ok, err := s.ClaimSecurityScan(ctx, 5, t0, t0.Add(time.Hour)); err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	if err := s.StartSecurityJob(ctx, sc.ID, SecurityJobStart{Runner: RunnerSubstrate, JobName: "job-scan", TokenHash: hash("tok"), Deadline: t0.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	open("job-scan")
+	if got, err := s.EndedSecurityScansWithActor(ctx); err != nil || len(got) != 0 {
+		t.Errorf("scans while it runs = %+v, %v; want none", got, err)
+	}
+	if ok, err := s.FinishSecurityScan(ctx, sc.ID, nil, SecurityResult{Status: SecurityFailed, Reason: "x", Commit: sc.Commit}, t0); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if got, err := s.EndedSecurityScansWithActor(ctx); err != nil || len(got) != 1 || got[0].ID != sc.ID {
+		t.Errorf("scans = %+v, %v; want the scan", got, err)
+	}
+}

@@ -236,11 +236,15 @@ func (s *Store) tryQueueSecurityScan(ctx context.Context, q SecurityScanRequest,
 
 // ClaimSecurityScan moves the oldest queued scan (by queued_at) to running,
 // stamping started_at with now and deadline, and returns it; ok is false when
-// none is queued or limit scans already run. The count and the claim are one
+// none is queued or limit scans already run. The scans with an id in skip stay
+// queued, and those behind them are claimed. The count and the claim are one
 // transaction under a lock, so claimers at once never run more than limit.
-func (s *Store) ClaimSecurityScan(ctx context.Context, limit int, now, deadline time.Time) (SecurityScan, bool, error) {
+func (s *Store) ClaimSecurityScan(ctx context.Context, limit int, now, deadline time.Time, skip ...string) (SecurityScan, bool, error) {
 	if limit <= 0 {
 		return SecurityScan{}, false, nil
+	}
+	if skip == nil {
+		skip = []string{} // an empty array, not NULL: `<> ALL(NULL)` is never true
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -259,9 +263,9 @@ func (s *Store) ClaimSecurityScan(ctx context.Context, limit int, now, deadline 
 		return SecurityScan{}, false, nil
 	}
 	sc, err := scanSecurity(tx.QueryRow(ctx, `UPDATE security_scans SET state = 'running', started_at = $1, deadline = $2
-		WHERE id = (SELECT id FROM security_scans WHERE state = 'queued' ORDER BY queued_at, id LIMIT 1
-			FOR UPDATE SKIP LOCKED)
-		RETURNING `+securityColumns, now, deadline))
+		WHERE id = (SELECT id FROM security_scans WHERE state = 'queued' AND id::text <> ALL($3::text[])
+			ORDER BY queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING `+securityColumns, now, deadline, skip))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SecurityScan{}, false, nil
 	}

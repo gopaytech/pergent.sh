@@ -195,12 +195,14 @@ type SplitReviewer struct {
 // MultiReviewSplit is what StartMultiReview records: the merge request's
 // base and start SHAs, which every reviewer reviews; the run's inputs as
 // SetRunInputs records them, which their results are checked against; every
-// reviewer (1 first); and the frozen judge chain.
+// reviewer (1 first); the frozen judge chain; and the runner that starts every
+// Job of the review ("" is RunnerKubernetes).
 type MultiReviewSplit struct {
 	BaseSHA, StartSHA string
 	Inputs            RunInputs
 	Reviewers         []SplitReviewer
 	Judge             FrozenChain
+	Runner            string
 }
 
 // check reports why split can't be recorded: the reviewers must be 1 to at
@@ -266,9 +268,9 @@ func (s *Store) StartMultiReview(ctx context.Context, runID string, split MultiR
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE runs SET state = 'waiting', skip_reason = $2, dispatched_at = $3,
-		base_sha = $4, start_sha = $5
+		base_sha = $4, start_sha = $5, runner = COALESCE(NULLIF($6::text, ''), 'kubernetes')
 		WHERE id = $1::uuid AND state = 'running' AND job_name = '' AND dispatched_at IS NULL`,
-		runID, WaitReviewers, now, split.BaseSHA, split.StartSHA)
+		runID, WaitReviewers, now, split.BaseSHA, split.StartSHA, split.Runner)
 	if err != nil {
 		return false, err
 	}
@@ -1292,7 +1294,7 @@ func (s *Store) EnqueueJudgeRetry(ctx context.Context, from Run) (id string, cre
 // there, so these are what the split recorded and its dispatch: the base and
 // start SHAs, the model and entry, the skills, the step limit, the rules
 // hash and built-in note, whether it is quiet or incremental, the layout,
-// the links and the change's details. It is never the review's first run as
+// the links, the runner and the change's details. It is never the review's first run as
 // such: a review can fall back on reviewer 1's chain before it is split, and
 // those attempts carry older values. The judge Job writes none of them itself, and its
 // result is checked against them. Any other run is an error.
@@ -1305,7 +1307,7 @@ func (s *Store) InheritMultiReviewSplit(ctx context.Context, id string) error {
 			incremental = r.incremental, base_run_id = r.base_run_id, linked_repos = r.linked_repos,
 			model_source = r.model_source, model_entry_id = r.model_entry_id, model_entry_name = r.model_entry_name,
 			model_team_id = r.model_team_id, chain_position = r.chain_position, chain_length = r.chain_length,
-			fallback_class = r.fallback_class,
+			fallback_class = r.fallback_class, runner = r.runner,
 			title = r.title, web_url = r.web_url, source_branch = r.source_branch, author = r.author
 		FROM runs r WHERE a.id = $1::uuid AND a.state = 'running' AND a.dispatched_at IS NULL AND a.attempt_of IS NOT NULL
 		  AND r.id = (SELECT x.id FROM runs x

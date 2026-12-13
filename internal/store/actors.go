@@ -245,3 +245,33 @@ func (s *Store) OpenActorsOlderThan(ctx context.Context, before time.Time) ([]st
 	}
 	return names, rows.Err()
 }
+
+// openActorSQL is the condition of a run, a review member or a security scan
+// whose actor is not closed yet. It names the empty job_name so the partial
+// indexes on job_name can be used.
+const openActorSQL = `runner = 'substrate' AND job_name <> ''
+	AND job_name IN (SELECT a.name FROM actor_runs a WHERE a.closed_at IS NULL)`
+
+// EndedRunsWithActor returns the runs that have a result or a failure and whose
+// actor is still open, oldest report first. The actor of a superseded run goes
+// with its cleanup (RunsToCleanUp).
+func (s *Store) EndedRunsWithActor(ctx context.Context) ([]Run, error) {
+	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs
+		WHERE state IN ('reported', 'published', 'publish_failed') AND `+openActorSQL+`
+		ORDER BY reported_at, id`)
+}
+
+// EndedReviewMembersWithActor is EndedRunsWithActor for review members, oldest
+// member first (see ReviewMembersToCleanUp for the superseded ones).
+func (s *Store) EndedReviewMembersWithActor(ctx context.Context) ([]ReviewMember, error) {
+	return s.queryReviewMembers(ctx, `SELECT `+reviewMemberColumns+` FROM review_members
+		WHERE state IN ('reported', 'done', 'failed', 'fell_back') AND `+openActorSQL)
+}
+
+// EndedSecurityScansWithActor is EndedRunsWithActor for security scans, the one
+// that ended first at the front.
+func (s *Store) EndedSecurityScansWithActor(ctx context.Context) ([]SecurityScan, error) {
+	return s.querySecurityScans(ctx, `SELECT `+securityColumns+` FROM security_scans
+		WHERE state IN ('complete', 'partial', 'failed') AND `+openActorSQL+`
+		ORDER BY finished_at, id`)
+}

@@ -734,3 +734,22 @@ func TestUnclaimSecurityScan(t *testing.T) {
 		}
 	})
 }
+
+// A skipped scan stays queued and the next one is claimed. With every one
+// skipped there is none.
+func TestClaimSecurityScanSkips(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	a := queueSecurity(t, s, scanRequest("main", "acme/a"), t0)
+	b := queueSecurity(t, s, scanRequest("main", "acme/b"), t0.Add(time.Second))
+	now, deadline := t0.Add(time.Minute), t0.Add(time.Hour)
+	if _, ok, err := s.ClaimSecurityScan(ctx, 5, now, deadline, a.ID, b.ID); err != nil || ok {
+		t.Errorf("claim with both skipped = %v, %v; want none", ok, err)
+	}
+	if got, ok, err := s.ClaimSecurityScan(ctx, 5, now, deadline, a.ID); err != nil || !ok || got.ID != b.ID {
+		t.Errorf("claim = %s, %v, %v; want the one behind", got.ID, ok, err)
+	}
+	if got, ok, err := s.ClaimSecurityScan(ctx, 5, now, deadline); err != nil || !ok || got.ID != a.ID {
+		t.Errorf("claim = %s, %v, %v; want the first one", got.ID, ok, err)
+	}
+}
