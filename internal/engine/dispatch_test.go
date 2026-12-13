@@ -1688,3 +1688,144 @@ func TestDispatchLeftoverJobStillDeleted(t *testing.T) {
 		t.Errorf("run = state %s attempts %d; want queued with 1 attempt", r.State, r.Attempts)
 	}
 }
+
+// substrateOn sets acme/widgets to Substrate, as a dashboard repository, with
+// the switch on, and gives the engine a fake Substrate runner.
+func substrateOn(t *testing.T, env *testEnv) *fakeRunner {
+	t.Helper()
+	f := &fakeRunner{store: env.Store}
+	env.Engine.Substrate = f
+	env.Engine.Config.Dashboard.URL = "https://pergent.example.com"
+	env.Engine.Config.Repositories = nil // the config's would win
+	backend := store.RunnerSubstrate
+	dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: testProjectPath, CreatedBy: "alice", RunBackend: &backend})
+	substrateSwitch(t, env, true)
+	return f
+}
+
+func substrateSwitch(t *testing.T, env *testEnv, on bool) {
+	t.Helper()
+	if _, err := env.Store.SaveSubstrateSettings(env.ctx, store.SubstrateSettings{Enabled: on, Atespace: "reviews"}, env.Now()); err != nil {
+		t.Fatalf("SaveSubstrateSettings: %v", err)
+	}
+}
+
+// dispatchedActor starts a review of head on merge request 1 on Substrate.
+func dispatchedActor(t *testing.T, env *testEnv, head string) (id, name string) {
+	t.Helper()
+	servePublish(env, 1, head)
+	id = env.Enqueue(1, head)
+	dispatch(t, env)
+	if r := env.Run(id); r.State != store.Running || r.Runner != store.RunnerSubstrate || r.JobName != kube.JobName(id) {
+		t.Fatalf("run = %s on %q, job %q; want it running on Substrate\n%s", r.State, r.Runner, r.JobName, env.Logs())
+	}
+	return id, kube.JobName(id)
+}
+
+// A review of a repository set to Substrate starts there and its run says so.
+func TestDispatchSubstrateStoresRunner(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	f := substrateOn(t, env)
+	_, name := dispatchedActor(t, env, sha('a'))
+	if got := f.Events("launch"); !slices.Equal(got, []string{"launch " + name}) {
+		t.Errorf("launches = %q; want one", got)
+	}
+	if n := len(env.Jobs()); n != 0 {
+		t.Errorf("%d Jobs; want none", n)
+	}
+	if p := f.reviews[0]; p.Image != testImage || !strings.HasPrefix(p.ResultURL, testCallbackURL) {
+		t.Errorf("image %q, result URL %q; want the config's", p.Image, p.ResultURL)
+	}
+}
+
+// With the switch off, or the dashboard off, the same repository runs as a Job.
+func TestDispatchSwitchOffRunsJob(t *testing.T) {
+	t.Parallel()
+	for name, off := range map[string]func(t *testing.T, env *testEnv){
+		"switch off":    func(t *testing.T, env *testEnv) { substrateSwitch(t, env, false) },
+		"dashboard off": func(_ *testing.T, env *testEnv) { env.Engine.Config.Dashboard.URL = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			f := substrateOn(t, env)
+			off(t, env)
+			servePublish(env, 1, sha('a'))
+			id := env.Enqueue(1, sha('a'))
+			dispatch(t, env)
+			if env.Job(id) == nil || env.Run(id).Runner != store.RunnerKubernetes || len(f.Events("launch")) != 0 {
+				t.Errorf("run on %q, launches %q; want a Job\n%s", env.Run(id).Runner, f.Events("launch"), env.Logs())
+			}
+		})
+	}
+}
+
+// With no free worker a review waits 30 s, and no attempt is counted.
+func TestDispatchNoCapacityPostpones(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	f := substrateOn(t, env)
+	f.launchErr = fmt.Errorf("start actor: %w", kube.ErrNoCapacity)
+	servePublish(env, 1, sha('a'))
+	id := env.Enqueue(1, sha('a'))
+	// More often than a review may fail to start.
+	for range maxDispatchAttempts + 1 {
+		dispatch(t, env)
+		if r := env.Run(id); r.State != store.Queued || r.Attempts != 0 || r.JobName != "" {
+			t.Fatalf("run = %s, %d attempts, job %q; want it queued with none counted\n%s", r.State, r.Attempts, r.JobName, env.Logs())
+		}
+		env.SetNow(env.Now().Add(waitDelay - time.Second))
+		before := len(f.Events("launch"))
+		dispatch(t, env)
+		if n := len(f.Events("launch")); n != before {
+			t.Fatalf("launched again before %s passed", waitDelay)
+		}
+		env.SetNow(env.Now().Add(time.Second))
+	}
+	if got := f.Events("delete"); len(got) != 0 {
+		t.Errorf("deletes = %q; want none, the launch left nothing", got)
+	}
+	f.launchErr = nil
+	dispatch(t, env)
+	if r := env.Run(id); r.State != store.Running || r.Runner != store.RunnerSubstrate {
+		t.Errorf("run = %s on %q; want it running on Substrate", r.State, r.Runner)
+	}
+}
+
+// An actor that an earlier launch left behind is deleted and the launch tried
+// again. The actor of a run that is recorded as running is never touched.
+func TestDispatchLeftoverActor(t *testing.T) {
+	t.Parallel()
+	t.Run("leftover", func(t *testing.T) {
+		t.Parallel()
+		env := newTestEnv(t)
+		f := substrateOn(t, env)
+		f.launchErr = fmt.Errorf("record actor: %w", kube.ErrAlreadyExists)
+		servePublish(env, 1, sha('a'))
+		id := env.Enqueue(1, sha('a'))
+		dispatch(t, env)
+		if r := env.Run(id); r.State != store.Queued || r.Attempts != 1 || len(f.Events("delete "+kube.JobName(id))) != 1 {
+			t.Errorf("run = %s, %d attempts, events %q; want the leftover deleted and one attempt counted", r.State, r.Attempts, f.Events(""))
+		}
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		env := newTestEnv(t)
+		f := substrateOn(t, env)
+		servePublish(env, 1, sha('a'))
+		id := env.Enqueue(1, sha('a'))
+		f.launchErr = fmt.Errorf("record actor: %w", kube.ErrAlreadyExists)
+		f.during = func(name string) {
+			// Another pergent.sh claimed the run before and records it now.
+			if err := env.Store.MarkDispatched(env.ctx, id, name, store.RunnerSubstrate, sha('b'), sha('5'), hashToken("other"),
+				env.Now().Add(time.Hour), env.Now()); err != nil {
+				t.Errorf("MarkDispatched: %v", err)
+			}
+		}
+		dispatch(t, env)
+		if r := env.Run(id); r.State != store.Running || r.Attempts != 0 || len(f.Events("delete")) != 0 {
+			t.Errorf("run = %s, %d attempts, events %q; want it left running", r.State, r.Attempts, f.Events(""))
+		}
+	})
+}

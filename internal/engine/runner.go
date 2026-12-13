@@ -11,9 +11,10 @@ import (
 )
 
 // AgentRunner starts, watches and cleans up the Job of a review or a security
-// scan. *kube.Launcher is the one backend today. A run, a reviewer and a scan
-// each record the runner that started them (Run.Runner), so the engine asks
-// that runner later, not the one now in use.
+// scan. *kube.Launcher runs it as a Kubernetes Job, and *substrate.Runner as a
+// Substrate actor. A run, a reviewer and a scan each record the runner that
+// started them (Run.Runner), so the engine asks that runner later, not the one
+// now in use.
 type AgentRunner interface {
 	Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) error
 	LaunchSecurity(ctx context.Context, p kube.SecurityJobParams, llmKey, resultToken string) error
@@ -31,8 +32,13 @@ type AgentRunner interface {
 
 var _ AgentRunner = (*kube.Launcher)(nil)
 
-// errNoLauncher is why agentRunner has no runner: the engine has no cluster.
-var errNoLauncher = errors.New("no Kubernetes launcher is set")
+var (
+	// errNoLauncher is why agentRunner has no runner: the engine has no
+	// cluster.
+	errNoLauncher = errors.New("no Kubernetes launcher is set")
+	// errNoSubstrate is the same for a run on Substrate.
+	errNoSubstrate = errors.New("no Substrate runner is set")
+)
 
 // agentRunner is the runner that started a Job, by the name its row holds.
 // "" is Kubernetes too: no stored row has it (the column is NOT NULL with a
@@ -48,19 +54,68 @@ func (e *Engine) agentRunner(name string) (AgentRunner, error) {
 			return nil, errNoLauncher
 		}
 		return e.Launcher, nil
+	case store.RunnerSubstrate:
+		if e.Substrate == nil {
+			return nil, errNoSubstrate
+		}
+		return e.Substrate, nil
 	default:
 		return nil, fmt.Errorf("unknown runner %q", name)
 	}
 }
 
-// DeleteAgentJob deletes the Job name of the runner that started it. It is
-// for callers outside the engine, such as the removal of an API client. An
-// error is returned when the runner can't be built, so the Job is not
-// forgotten silently.
+// noCluster says that a row of runner is a Job and the engine has no cluster to
+// ask for it. A row on Substrate never is: it has its own runner.
+func (e *Engine) noCluster(runner string) bool {
+	_, err := e.agentRunner(runner)
+	return errors.Is(err, errNoLauncher)
+}
+
+// resolveRunner is the runner of a new run: value is what its repository or API
+// client is set to, and switchOn the admin's Substrate switch.
+func resolveRunner(value string, switchOn bool) string {
+	if value == store.RunnerSubstrate && switchOn {
+		return store.RunnerSubstrate
+	}
+	return store.RunnerKubernetes
+}
+
+// pickRunner is resolveRunner with the switch read by switchOn, and only when
+// value asks for Substrate. With the dashboard off there is no switch, so the
+// run is a Job. An error says that the switch can't be read: nothing may start
+// then, on either backend.
+func pickRunner(value string, dashboard bool, switchOn func() (bool, error)) (string, error) {
+	if !dashboard || resolveRunner(value, true) != store.RunnerSubstrate {
+		return store.RunnerKubernetes, nil
+	}
+	on, err := switchOn()
+	if err != nil {
+		return "", fmt.Errorf("read the Substrate switch: %w", err)
+	}
+	return resolveRunner(value, on), nil
+}
+
+// launchRunner is the runner that starts a new run whose repository or API
+// client is set to value, as the switch is now. It is read once per launch.
+func (e *Engine) launchRunner(ctx context.Context, value string) (string, error) {
+	return pickRunner(value, e.Config.DashboardEnabled(), func() (bool, error) {
+		set, err := e.Store.SubstrateSettings(ctx)
+		return set.Enabled, err
+	})
+}
+
+// DeleteAgentJob deletes the Job name of the runner that started it. An error
+// is returned when the runner can't be built, so the Job is not forgotten
+// silently. Callers outside the engine use it too, such as the removal of an
+// API client.
 func (e *Engine) DeleteAgentJob(ctx context.Context, runner, name string) error {
 	r, err := e.agentRunner(runner)
 	if err != nil {
 		return err
 	}
-	return r.Delete(ctx, name)
+	err = r.Delete(ctx, name)
+	if runner == store.RunnerSubstrate {
+		e.noteActorDelete(name, err)
+	}
+	return err
 }

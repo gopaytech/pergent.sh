@@ -71,7 +71,12 @@ type Engine struct {
 	// are created with.
 	WebhookSecrets *syncmap.Map[string]
 	Launcher       *kube.Launcher
-	Box            *secretbox.Box
+	// Substrate runs the reviews and security scans of the repositories and
+	// API clients set to it (substrate.Runner). Nil, as in most tests: such a
+	// run can't start, and one that is there already waits for its token to
+	// expire.
+	Substrate AgentRunner
+	Box       *secretbox.Box
 	// OnInstanceRemoved is called, after the engine deleted an instance of
 	// the dashboard that was being removed, to take it out of use (the
 	// connector's Disconnect). May be nil.
@@ -149,6 +154,14 @@ type Engine struct {
 	logMu    sync.Mutex
 	logTried map[string]time.Time
 
+	// actorMu guards actorFailed: when the last delete of an actor failed, by
+	// name (see noteActorDelete).
+	actorMu     sync.Mutex
+	actorFailed map[string]time.Time
+	// actorSwept is when the last sweep of the actors began. Only the engine
+	// loop touches it.
+	actorSwept time.Time
+
 	// upgradeDone is set once the after-upgrade scans are queued
 	// (upgradeScans); upgradeMu makes the Run and RunScans calls one.
 	upgradeMu   sync.Mutex
@@ -165,6 +178,10 @@ type Engine struct {
 
 	securityWakeOnce sync.Once
 	securityWake     chan struct{}
+	// securityHeld holds the queued scans that are not claimed before a time
+	// (holdSecurityScan). Only the security scan loop touches it; a restart
+	// forgets it.
+	securityHeld map[string]time.Time
 	// securitySources holds the running scans' source downloads.
 	securitySources sourceGate
 

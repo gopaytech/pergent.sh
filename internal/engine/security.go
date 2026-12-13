@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -42,8 +44,9 @@ const (
 	// securityDeadlineGrace is the Job's time beyond the scan's timeout: the
 	// source download before the scan and the post after it.
 	securityDeadlineGrace = 10 * time.Minute
-	// securityLaunchTimeout bounds creating the Job.
-	securityLaunchTimeout = 30 * time.Second
+	// securityLaunchTimeout bounds the launch of a scan, as a Job or on
+	// Substrate, where it takes longer.
+	securityLaunchTimeout = time.Minute
 )
 
 // Loop intervals of RunSecurityScans. They are variables so tests can
@@ -314,7 +317,7 @@ func (e *Engine) cancelSecurityScanOf(ctx context.Context, instance, project str
 // stopSecurityJob takes the log of a running scan's Job, then deletes the
 // Job: its pod gets SIGTERM and pergent posts what it has.
 func (e *Engine) stopSecurityJob(ctx context.Context, sc store.SecurityScan) {
-	if sc.JobName == "" || e.Launcher == nil {
+	if sc.JobName == "" || e.noCluster(sc.Runner) {
 		return
 	}
 	log := e.log().With("scan", sc.ID, "job", sc.JobName)
@@ -323,15 +326,10 @@ func (e *Engine) stopSecurityJob(ctx context.Context, sc store.SecurityScan) {
 }
 
 func (e *Engine) deleteSecurityJob(ctx context.Context, sc store.SecurityScan, log *slog.Logger) {
-	if sc.JobName == "" || e.Launcher == nil {
+	if sc.JobName == "" || e.noCluster(sc.Runner) {
 		return
 	}
-	runner, err := e.agentRunner(sc.Runner)
-	if err != nil {
-		log.Info("security scan: couldn't delete the Job", "job", sc.JobName, "error", e.redact(err.Error()))
-		return
-	}
-	if err := runner.Delete(ctx, sc.JobName); err != nil {
+	if err := e.DeleteAgentJob(ctx, sc.Runner, sc.JobName); err != nil {
 		log.Info("security scan: couldn't delete the Job", "job", sc.JobName, "error", e.redact(err.Error()))
 	}
 }
@@ -394,12 +392,14 @@ func (e *Engine) securityWakeCh() chan struct{} {
 
 // launchSecurityScans claims queued scans and starts them, one after
 // another, while fewer than security.max_running run. A claimed scan has
-// until its Job exists to get one, or the sweep fails it.
+// until its Job exists to get one, or the sweep fails it. A scan that found no
+// free Substrate worker is held back for a while (holdSecurityScan), so the
+// scans behind it start.
 func (e *Engine) launchSecurityScans(ctx context.Context) {
 	for ctx.Err() == nil {
 		now := e.now()
 		sc, ok, err := e.Store.ClaimSecurityScan(ctx, e.Config.Security.MaxRunning, now,
-			now.Add(securityLaunchTimeout+time.Minute))
+			now.Add(securityLaunchTimeout+time.Minute), e.heldSecurityScans(now)...)
 		if err != nil {
 			if ctx.Err() == nil {
 				e.log().Error("security scan: claiming a scan failed", "error", e.redact(err.Error()))
@@ -413,15 +413,63 @@ func (e *Engine) launchSecurityScans(ctx context.Context) {
 	}
 }
 
+// holdSecurityScan keeps the scan id from being claimed before until.
+func (e *Engine) holdSecurityScan(id string, until time.Time) {
+	if e.securityHeld == nil {
+		e.securityHeld = map[string]time.Time{}
+	}
+	e.securityHeld[id] = until
+}
+
+// heldSecurityScans are the ids held back at now, in order. It forgets those
+// whose time passed.
+func (e *Engine) heldSecurityScans(now time.Time) []string {
+	for id, until := range e.securityHeld {
+		if !now.Before(until) {
+			delete(e.securityHeld, id)
+		}
+	}
+	return slices.Sorted(maps.Keys(e.securityHeld))
+}
+
+// requeueSecurityScan puts a claimed scan whose launch left nothing behind back
+// in the queue, and holds it back for waitDelay. A scan that someone cancelled
+// during the launch ends instead. When the store fails the scan stays running
+// with no Job, and the sweep ends it.
+func (e *Engine) requeueSecurityScan(ctx context.Context, sc store.SecurityScan, log *slog.Logger) {
+	e.holdSecurityScan(sc.ID, e.now().Add(waitDelay))
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	if err := e.Store.UnclaimSecurityScan(sctx, sc.ID); err != nil {
+		log.Error("security scan: putting the scan back in the queue failed", "error", e.redact(err.Error()))
+		return
+	}
+	e.endCancelledLaunch(sctx, sc, log)
+}
+
+// endCancelledLaunch ends a scan whose launch failed, if someone asked to cancel
+// it meanwhile, and says whether it did. On Substrate that cancel stops the
+// launch, so its error is not why the scan ended.
+func (e *Engine) endCancelledLaunch(ctx context.Context, sc store.SecurityScan, log *slog.Logger) bool {
+	again, err := e.Store.SecurityScan(ctx, sc.ID)
+	if err != nil || again.State != store.SecurityRunning || again.CancelRequestedAt == nil {
+		return false
+	}
+	log.Info("security scan: cancelled while it was launched")
+	e.endSecurityScan(ctx, again, store.SecurityPartial, reasonSecurityCancelled)
+	return true
+}
+
 // startSecurityScan starts a claimed scan's Job. The repository is read
 // again (gone or paused fails it), then the entry and the budget; the Job's
 // name, token hash, deadline, entry and note are stored (on the hidden run
 // too, so the model and team limits count its tokens) before the Job is
 // created, so a fast Job never posts before its token is known. Any stop
 // fails the scan with its reason: a scope with a scan image that ignores it
-// fails with ScopeOff, so it never runs as a full scan. The commit was read
-// at Start; a Continue asks the platform only for the files changed since
-// its base (changedSince).
+// fails with ScopeOff, so it never runs as a full scan. Only a launch that
+// found no free Substrate worker, or what an earlier one left behind, puts the
+// scan back in the queue. The commit was read at Start; a Continue asks the
+// platform only for the files changed since its base (changedSince).
 func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	log := e.log().With("scan", sc.ID, "instance", sc.Instance, "project", sc.Project)
 	// A scan queued before an admin switched scans off is never launched.
@@ -437,7 +485,7 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	case !e.SecurityEgress:
 		e.failSecurityScan(ctx, sc, security.ErrOff.Error())
 		return
-	case e.SecurityImage == "" || e.Launcher == nil:
+	case e.SecurityImage == "" || (e.Launcher == nil && e.Substrate == nil):
 		e.failSecurityScan(ctx, sc, msgSecurityNoImage)
 		return
 	}
@@ -466,6 +514,12 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		return
 	case repo.Paused:
 		e.failSecurityScan(ctx, sc, security.ErrPaused.Error())
+		return
+	}
+	runnerName, err := e.launchRunner(ctx, repo.RunBackend)
+	if err != nil {
+		log.Error("security scan: choosing where to run failed", "error", e.redact(err.Error()))
+		e.failSecurityScan(ctx, sc, msgSecurityRead)
 		return
 	}
 	dec, ownerTeam, stop, err := e.securityEntry(ctx, sc, repo)
@@ -513,7 +567,6 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	// scan waits a little longer, for the post a SIGTERM at that deadline
 	// makes.
 	jobDeadline := timeout + securityDeadlineGrace
-	runnerName := store.RunnerKubernetes
 	err = e.Store.StartSecurityJob(ctx, sc.ID, store.SecurityJobStart{
 		Runner:  runnerName,
 		JobName: name, TokenHash: hash, Deadline: e.now().Add(jobDeadline + securityCancelGrace),
@@ -559,8 +612,26 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		err = runner.LaunchSecurity(lctx, p, dec.Entry.Key, token)
 	}
 	cancel()
-	if err != nil {
+	switch afterLaunch(err) {
+	case launchNoCapacity:
+		log.Info("security scan: no Substrate worker is free; the scan waits for one", "job", name, "delay", waitDelay)
+		e.requeueSecurityScan(ctx, sc, log)
+		return
+	case launchLeftover:
+		// Of an earlier launch of this scan: its token is not the scan's any
+		// more, so no result can come from it.
+		log.Warn("security scan: an earlier launch left something behind; deleting it and trying again", "job", name,
+			"error", e.redact(err.Error()))
+		if err := e.DeleteAgentJob(ctx, runnerName, name); err != nil {
+			log.Warn("security scan: couldn't delete what an earlier launch left", "job", name, "error", e.redact(err.Error()))
+		}
+		e.requeueSecurityScan(ctx, sc, log)
+		return
+	case launchFailed:
 		log.Error("security scan: starting the Job failed", "job", name, "error", e.redact(err.Error()))
+		if runnerName == store.RunnerSubstrate && e.endCancelledLaunch(ctx, sc, log) {
+			return
+		}
 		e.failSecurityScan(ctx, sc, msgSecurityStart)
 		return
 	}
@@ -746,7 +817,8 @@ func (e *Engine) endSecurityScan(ctx context.Context, sc store.SecurityScan, sta
 }
 
 // sweepSecurityScans checks on the running scans (sweepSecurityScan), then
-// takes the log of the scans that ended lately.
+// takes the log of the scans that ended lately, and on Substrate deletes the
+// actor of each one whose log is taken.
 func (e *Engine) sweepSecurityScans(ctx context.Context) {
 	scans, err := e.Store.RunningSecurityScans(ctx)
 	if err != nil {
@@ -763,6 +835,7 @@ func (e *Engine) sweepSecurityScans(ctx context.Context) {
 		e.sweepSecurityScan(ctx, sc, now)
 	}
 	e.captureSecurityLogs(ctx, now)
+	e.freeSecurityActors(ctx, now)
 }
 
 // sweepSecurityScan checks on one running scan. A cancelled scan that has not
@@ -785,7 +858,7 @@ func (e *Engine) sweepSecurityScan(ctx context.Context, sc store.SecurityScan, n
 		return
 	}
 	late := sc.Deadline != nil && now.After(*sc.Deadline)
-	if sc.JobName == "" || e.Launcher == nil {
+	if sc.JobName == "" || e.noCluster(sc.Runner) {
 		if late {
 			e.failSecurityScan(ctx, sc, msgSecurityLost)
 		}
@@ -837,7 +910,7 @@ func (e *Engine) sweepSecurityScan(ctx context.Context, sc store.SecurityScan, n
 // logWindow and whose Job has finished, into its hidden run's log. A Job that
 // is gone has no log to take.
 func (e *Engine) captureSecurityLogs(ctx context.Context, now time.Time) {
-	if e.Launcher == nil {
+	if e.Launcher == nil && e.Substrate == nil {
 		return
 	}
 	scans, err := e.Store.SecurityScansToLog(ctx, now.Add(-logWindow))

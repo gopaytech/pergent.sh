@@ -1,0 +1,274 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/kube"
+	"github.com/gopaytech/pergent.sh/internal/store"
+)
+
+// What the engine does for runs on Substrate only. A Job that ends frees its
+// node, and Kubernetes deletes it an hour later. An actor holds its worker until
+// it is deleted, so the engine deletes it once its run is over and its log is
+// taken, and sweeps what is left.
+
+const (
+	// actorLaunchTimeout bounds the launch of a review on Substrate: the loop
+	// that launches it watches and publishes every other review too.
+	actorLaunchTimeout = time.Minute
+	// actorExitGrace is how long after its run ended an actor may take to
+	// exit. It sends its log when it exits, a moment after the result.
+	actorExitGrace = time.Minute
+	// actorFreeTime is when one pass stops to start more deletes. One that gets
+	// no answer takes about that long.
+	actorFreeTime = 5 * time.Second
+	// actorDeleteWait is how long the cleanup of superseded reviews, which runs
+	// every 2 seconds, leaves an actor whose delete failed.
+	actorDeleteWait = time.Minute
+	// actorSweepEvery is the least time between two sweeps.
+	actorSweepEvery = 5 * time.Minute
+)
+
+// actorSweeper is a runner that deletes what no delete reached
+// (substrate.Runner). It bounds its own time.
+type actorSweeper interface {
+	Sweep(ctx context.Context, now time.Time) error
+}
+
+// launchOutcome is what the engine does after a launch.
+type launchOutcome int
+
+const (
+	// launchStarted: no error.
+	launchStarted launchOutcome = iota
+	// launchNoCapacity: no worker is free. Nothing is left of the launch, and
+	// the same one is tried later. It is not a failed attempt.
+	launchNoCapacity
+	// launchLeftover: something of that name is there from an earlier launch.
+	// This launch changed nothing.
+	launchLeftover
+	// launchFailed: any other error.
+	launchFailed
+)
+
+// afterLaunch reads the error of a launch.
+func afterLaunch(err error) launchOutcome {
+	switch {
+	case err == nil:
+		return launchStarted
+	case errors.Is(err, kube.ErrNoCapacity):
+		return launchNoCapacity
+	case errors.Is(err, kube.ErrAlreadyExists):
+		return launchLeftover
+	}
+	return launchFailed
+}
+
+// endedActor is an actor that is not deleted yet and whose run, reviewer or
+// scan is over since ended.
+type endedActor struct {
+	job   jobLog
+	ended time.Time
+	log   *slog.Logger
+}
+
+// actorDue says whether the actor of a run that is over since ended can go:
+// its log was taken (or there is none to take), or it had its time to exit. The
+// log pass takes the log of one that exits in that time.
+func actorDue(logDone bool, ended, now time.Time) bool {
+	return logDone || now.Sub(ended) >= actorExitGrace
+}
+
+// freeActors deletes the actors in list that are due, each after its log: the
+// secrets to hide in it go with the actor. A delete that fails is tried again
+// on the next pass, after the others. The sweep is the last to try.
+func (e *Engine) freeActors(ctx context.Context, list []endedActor, now time.Time) {
+	start := time.Now()
+	for _, a := range e.failedLast(list) {
+		if ctx.Err() != nil || time.Since(start) >= actorFreeTime {
+			return
+		}
+		if a.job.runner != store.RunnerSubstrate || !actorDue(e.logTriedAlready(a.job.key), a.ended, now) {
+			continue
+		}
+		// Nothing when the log was taken already.
+		e.captureJobLog(ctx, a.job, kube.Observation{}, a.log, supersededLogTimeout)
+		if err := e.DeleteAgentJob(ctx, a.job.runner, a.job.jobName); err != nil {
+			a.log.Warn("couldn't delete the actor of a run that is over; will try again", "error", e.redact(err.Error()))
+			continue
+		}
+		a.log.Info("deleted the actor of a run that is over")
+	}
+}
+
+// failedLast is list with the actors whose delete failed at the end, the one
+// that waits the longest first.
+func (e *Engine) failedLast(list []endedActor) []endedActor {
+	e.actorMu.Lock()
+	defer e.actorMu.Unlock()
+	list = slices.Clone(list)
+	slices.SortStableFunc(list, func(a, b endedActor) int {
+		return e.actorFailed[a.job.jobName].Compare(e.actorFailed[b.job.jobName])
+	})
+	return list
+}
+
+// noteActorDelete remembers when the delete of the actor name failed, and
+// forgets it when err is nil. The names that are old go too.
+func (e *Engine) noteActorDelete(name string, err error) {
+	now := e.now()
+	e.actorMu.Lock()
+	defer e.actorMu.Unlock()
+	for n, at := range e.actorFailed {
+		if now.Sub(at) > logWindow {
+			delete(e.actorFailed, n)
+		}
+	}
+	if err == nil {
+		delete(e.actorFailed, name)
+		return
+	}
+	if e.actorFailed == nil {
+		e.actorFailed = map[string]time.Time{}
+	}
+	e.actorFailed[name] = now
+}
+
+// actorDeleteWaits says whether the delete of the Job name failed a moment ago,
+// on Substrate. A Job never waits.
+func (e *Engine) actorDeleteWaits(runner, name string) bool {
+	if runner != store.RunnerSubstrate {
+		return false
+	}
+	e.actorMu.Lock()
+	defer e.actorMu.Unlock()
+	at, failed := e.actorFailed[name]
+	return failed && e.now().Sub(at) < actorDeleteWait
+}
+
+// freeReviewActors is freeActors for the runs and the reviewers that are over.
+// It reads the store only when there is a Substrate runner. A failure is
+// logged, never returned.
+func (e *Engine) freeReviewActors(ctx context.Context, now time.Time) {
+	if e.Substrate == nil || ctx.Err() != nil {
+		return
+	}
+	var list []endedActor
+	runs, err := e.Store.EndedRunsWithActor(ctx)
+	if err != nil {
+		e.log().Warn("couldn't list the actors of the reviews that are over; will try again", "error", e.redact(err.Error()))
+	}
+	for _, run := range runs {
+		list = append(list, endedActor{job: e.runJob(run), ended: run.ReportedAt, log: e.log().With("run", run.ID, "job", run.JobName)})
+	}
+	ms, err := e.Store.EndedReviewMembersWithActor(ctx)
+	if err != nil {
+		e.log().Warn("couldn't list the actors of the reviewers that are over; will try again", "error", e.redact(err.Error()))
+	}
+	for _, m := range ms {
+		list = append(list, endedActor{job: e.memberJob(m, false), ended: m.ReportedAt,
+			log: e.log().With("run", m.RunID, "member", m.ID, "reviewer", m.Reviewer, "job", m.JobName)})
+	}
+	e.freeActors(ctx, list, now)
+}
+
+// freeSecurityActors is freeActors for the security scans that are over.
+func (e *Engine) freeSecurityActors(ctx context.Context, now time.Time) {
+	if e.Substrate == nil || ctx.Err() != nil {
+		return
+	}
+	scans, err := e.Store.EndedSecurityScansWithActor(ctx)
+	if err != nil {
+		e.log().Warn("security scan: couldn't list the actors of the scans that are over; will try again", "error", e.redact(err.Error()))
+		return
+	}
+	var list []endedActor
+	for _, sc := range scans {
+		var at time.Time
+		if sc.FinishedAt != nil {
+			at = *sc.FinishedAt
+		}
+		list = append(list, endedActor{job: e.securityJob(sc), ended: at, log: e.log().With("scan", sc.ID, "job", sc.JobName)})
+	}
+	e.freeActors(ctx, list, now)
+}
+
+// sweepActors asks the Substrate runner to delete what no delete reached, at
+// most every actorSweepEvery. An error is logged: the next sweep tries again.
+// Only the engine's loop calls it.
+func (e *Engine) sweepActors(ctx context.Context, now time.Time) {
+	s, ok := e.Substrate.(actorSweeper)
+	if !ok || ctx.Err() != nil || (!e.actorSwept.IsZero() && now.Sub(e.actorSwept) < actorSweepEvery) {
+		return
+	}
+	e.actorSwept = now
+	if err := s.Sweep(ctx, now); err != nil && ctx.Err() == nil {
+		e.log().Warn("the sweep of the Substrate actors failed; the next one tries again", "error", e.redact(err.Error()))
+	}
+}
+
+// deleteStuck deletes a stuck Job before its run is reported. An actor stays
+// until after the report (freeReviewActors): without it the next look at a run
+// that could not be reported would give the wrong reason.
+func deleteStuck(ctx context.Context, runner AgentRunner, runnerName, jobName string) error {
+	if runnerName == store.RunnerSubstrate {
+		return nil
+	}
+	return runner.Delete(ctx, jobName)
+}
+
+// launchJob starts the Job p of the dispatch on its runner. Substrate gets a
+// time limit.
+func (d *dispatcher) launchJob(ctx context.Context, p kube.JobParams, s kube.Secrets) error {
+	runner, err := d.e.agentRunner(d.runner)
+	if err != nil {
+		return err
+	}
+	if d.runner == store.RunnerSubstrate {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, actorLaunchTimeout)
+		defer cancel()
+	}
+	return runner.Launch(ctx, p, s)
+}
+
+// launchFailed decides what follows err, the error of the launch of the Job
+// name. With no free worker the run waits, and no attempt is counted. Anything
+// else is a failed attempt. A Job left over from an earlier attempt of this run
+// that never got recorded is removed first, so the next attempt can start
+// afresh.
+func (d *dispatcher) launchFailed(ctx context.Context, name string, err error) error {
+	switch afterLaunch(err) {
+	case launchNoCapacity:
+		d.log.Info("no Substrate worker is free; the review waits for one", "delay", waitDelay)
+		return d.postpone(ctx, d.e.now().Add(waitDelay))
+	case launchLeftover:
+		if d.runner == store.RunnerSubstrate {
+			live, oerr := d.liveActor(ctx, name)
+			if oerr != nil {
+				return d.retry(ctx, fmt.Errorf("launch job: %w (reading its run failed too: %v)", err, oerr))
+			}
+			if live {
+				d.log.Warn("not starting the review again: its actor runs already", "job", name)
+				return nil
+			}
+		}
+		d.deleteJob(ctx, d.runner, name)
+	}
+	return d.retry(ctx, fmt.Errorf("launch job: %w", err))
+}
+
+// liveActor says whether the actor name is recorded on a run that runs. This
+// dispatch recorded none yet, so it is of another pergent.sh that claimed the
+// run before it, as during a rollout. It is watched by its row.
+func (d *dispatcher) liveActor(ctx context.Context, name string) (bool, error) {
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	owner, err := d.e.Store.ActorOwner(sctx, name)
+	return owner.Running, err
+}

@@ -100,8 +100,8 @@ func (d *dispatcher) split(ctx context.Context, mr forge.Change, fitted *inputs.
 	}
 
 	// The run keeps the merge request's base, which every reviewer reviews,
-	// and its skills as a review records them, which their results are
-	// checked against.
+	// its skills as a review records them, which their results are checked
+	// against, and its runner, which starts every reviewer and the judge.
 	sources, versions, hashes := d.runInputs(fitted)
 	started, err := e.Store.StartMultiReview(ctx, d.run.ID, store.MultiReviewSplit{
 		BaseSHA: mr.BaseSHA, StartSHA: mr.StartSHA,
@@ -109,6 +109,7 @@ func (d *dispatcher) split(ctx context.Context, mr forge.Change, fitted *inputs.
 			Sources: sources, Versions: versions, Hashes: hashes},
 		Reviewers: reviewers,
 		Judge:     chain.Freeze(rs.Judge),
+		Runner:    d.runner,
 	}, e.now())
 	if err != nil {
 		return false, err
