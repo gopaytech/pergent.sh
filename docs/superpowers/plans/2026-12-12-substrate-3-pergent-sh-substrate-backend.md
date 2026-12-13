@@ -2,31 +2,31 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Run reviews and security scans as Agent Substrate actors for repositories and API clients that choose it, when an admin has switched Substrate on and the config has a `substrate` block.
+**Goal:** Run reviews and security scans as Agent Substrate actors for repositories and API clients that choose it, when an admin has set up Substrate and turned it on in Global settings. No new Helm value and no new config key.
 
-**Architecture:** `internal/substrate` holds a gRPC client generated from the pinned Substrate proto, pure builders for templates and egress policies, and `Runner`, which implements `engine.AgentRunner` (part 2). The runner writes the same per-run objects a Job gets, in `substrate.secret_namespace`, plus a non-secret `actor-bundle.json`; the actor fetches its inputs from 2 new pergent.sh endpoints and reports its steps. The backend for each run is resolved at launch from the repository or API client setting, the admin switch and the config block, and stored in the `runner` column from part 2.
+**Architecture:** `internal/substrate` holds a gRPC client generated from the pinned Substrate proto, pure builders for templates and egress policies, and `Runner`, which implements `engine.AgentRunner` (part 2). The runner writes the same per-run objects a Job gets, in the Jobs namespace, plus a non-secret `actor-bundle.json`; the actor fetches its inputs from 2 new pergent.sh endpoints and reports its steps. The backend for each run is resolved at launch from the repository or API client setting, and the admin switch, and stored in the `runner` column from part 2.
 
 **Tech Stack:** Go 1.24.8, `google.golang.org/grpc` and `google.golang.org/protobuf` (new), client-go, pgx, React + TypeScript (web), Helm.
 
 **Spec:** `docs/superpowers/specs/2026-12-11-substrate-backend-design.md` (all of it; §6.7.1 is the actor protocol, §6.8 the backend choice, §7 the failure table).
 
-**Where this runs:** worktree `pergent.sh-substrate`, branch `feat/substrate-backend`, rebased on `origin/main` after part 2 (PR A) is merged. Part 1 (pergent v0.16.0) must be released: Task 1's version gate and Task 11's docs name it.
+**Where this runs:** worktree `pergent.sh-substrate`, branch `feat/substrate-backend`, rebased on `origin/main` after part 2 (PR A) is merged. Part 1 (pergent v0.16.0) must be released: Task 1 pins its image digests as the defaults, and Task 11's docs name it.
 
 ## Global Constraints
 
 - Substrate API v1.0.1, `api/ateapi/v1/ateapi.proto`, copied with its Apache-2.0 header and the tag noted; generated Go package `github.com/gopaytech/pergent.sh/internal/substrate/ateapi` (override `go_package` with `--go_opt=M...`). The proto imports only `google/protobuf/descriptor.proto` and `timestamp.proto`.
 - Only these RPCs are called: `CreateActorTemplate`, `GetActorTemplate`, `CreateActor`, `GetActor`, `ListActors`, `ResumeActor`, `DeleteActor`, `CreateActorEgressPolicy`, `GetActorEgressPolicy`, `UpdateActorEgressPolicy`.
-- Auth: read `substrate.token_file` on every call (it rotates) as `authorization: Bearer <token>`; TLS with roots from `substrate.ca_file` and server name = the host of `substrate.address`.
-- Config keys (spec §6.6), all under an optional `substrate` block: `address` (default `api.ate-system.svc:443`), `token_audience` (default `api.ate-system.svc`), `actor_callback_url` (default `callback_url`), `atespace` (required), `secret_namespace` (required, must differ from `jobs.namespace`), `worker_selector` (map, optional), `token_file` (default `/var/run/secrets/substrate/token`), `ca_file` (default `/var/run/secrets/substrate/ca.crt`).
-- With the block present: `jobs.image` and `jobs.security_image` must be `repo:vX.Y.Z@sha256:<64 hex>` and at least `v0.16.0` (`ActorRunMinVersion = "v0.16.0"`, checked with `imageGate`). Without the block nothing new is checked.
-- Template name `pergent-<review|security>-<first 10 hex of sha256 of the marshalled template spec>`; `ALREADY_EXISTS` is success; golden snapshots `GOLDEN_SNAPSHOT_MODE_DISABLED`; command `["/usr/local/bin/pergent", "actor-run", "--base-url=<actor_callback_url>"]`.
+- Auth: read `/var/run/secrets/substrate/token` on every call (it rotates) as `authorization: Bearer <token>`; TLS 1.2 or later with roots only from the CA certificate in the settings, and server name = the host of the address.
+- Settings (spec §6.6), set on the **Substrate** card of Global settings and stored in `repo_defaults`: atespace (required), CA certificate (PEM, required), address (default `api.ate-system.svc:443`), callback URL (default `callback_url`), worker labels (map, optional), the switch. **No new Helm value and no new config key, in any task.** Per-run objects go to `jobs.namespace`, under the Role the chart already creates.
+- The switch refuses to turn on, with every reason, when: a required field is empty or does not parse; `jobs.image` or `jobs.security_image` is not `repo:vX.Y.Z@sha256:<64 hex>` or is older than `v0.16.0` (`ActorRunMinVersion = "v0.16.0"`, checked with `imageGate`); the token file is missing; or `jobs.namespace` is pergent.sh's own namespace. Startup never checks any of this. A launch checks the image again and fails with the same reason.
+- Template name `pergent-<review|security>-<first 10 hex of sha256 of the marshalled template spec>`; `ALREADY_EXISTS` is success; golden snapshots `GOLDEN_SNAPSHOT_MODE_DISABLED`; command `["/usr/local/bin/pergent", "actor-run", "--base-url=<callback URL>"]`.
 - Template literal env: `PERGENT_RESULT_TOKEN`, `OPENCODE_API_KEY` and (review only) `GIT_TOKEN` = `substrate.Placeholder` (`"pergent-substrate-placeholder"`); `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS` = `/run/pergent/certs/ca.pem`. systemInfo: NAME at `/run/pergent/actor/actor-name`; trust bundles `egress-mitm.ate.dev` and `system-roots.ate.dev` at `/run/pergent/certs/ca.pem`.
 - Actor name = the Job name the engine already picks (`kube.JobName`, `kube.SecurityJobName`, member names).
-- Egress rules (spec §5): callback host (`http` or `https` by the URL scheme, port from the URL) gives `Authorization`, prefix `Bearer `, key `result-token`; model host gives `anthropic`: `x-api-key`, no prefix; any other provider: `Authorization`, prefix `Bearer `; key `llm-api-key`; git host and each linked-repo host (review only) gives `Authorization`, prefix `Basic `, key `git-basic` (= base64 of `user:token`, written by pergent.sh). URIs `ate-secret://k8s.io/default/<secret_namespace>/<name>-secrets/<key>`. No model rule when the Job gets no model key.
+- Egress rules (spec §5): callback host (`http` or `https` by the URL scheme, port from the URL) gives `Authorization`, prefix `Bearer `, key `result-token`; model host gives `anthropic`: `x-api-key`, no prefix; any other provider: `Authorization`, prefix `Bearer `; key `llm-api-key`; git host and each linked-repo host (review only) gives `Authorization`, prefix `Basic `, key `git-basic` (= base64 of `user:token`, written by pergent.sh). URIs `ate-secret://k8s.io/default/<jobs.namespace>/<name>-secrets/<key>`. No model rule when the Job gets no model key.
 - **Model host when `base_url` is empty (planner's call):** a fixed table, `anthropic` gives `api.anthropic.com`, `openai` gives `api.openai.com`; any other provider with no `base_url` fails the launch with `this model has no base URL; set one to run it on Substrate`. This is the only launch-time refusal for a model.
 - After the checkout status, remove every git rule with `UpdateActorEgressPolicy` (Get for uid and version first), then answer `{"wait_seconds": 12}`. If the update fails: delete the actor, failure `couldn't remove the git credential` at `StepClone`, answer 409 so the actor stops.
 - Actor protocol: spec §6.7.1 exactly (paths, 409, `version: 1`, steps, 32768-byte tail).
-- Backend choice: spec §6.8 exactly. Settings key `runBackend`, values `"kubernetes"`, `"substrate"`, `null`; maintainers change it on repositories; admins on API clients; the switch is admin only and refuses to turn on without the config block (400 `Substrate isn't configured: add the substrate block to the config file first.`). UI label for the choice: **Run on**, options **Jobs** and **Substrate**; off-switch hint `Substrate (turned off by an admin)`. Never the word "chosen" in UI copy.
+- Backend choice: spec §6.8 exactly. Settings key `runBackend`, values `"kubernetes"`, `"substrate"`, `null`; maintainers change it on repositories; admins on API clients; the switch is admin only and answers 400 with every reason when it refuses. UI label for the choice: **Run on**, options **Jobs** and **Substrate**; off-switch hint `Substrate (turned off by an admin)`. Never the word "chosen" in UI copy.
 - `RESOURCE_EXHAUSTED` on resume gives `kube.ErrNoCapacity` gives a review or member is postponed by `waitDelay` (30 s) with no attempt counted; a security scan goes back to `queued`.
 - Migration `0063_substrate.sql`, additive only.
 - Focused tests only locally; DB-gated tests run in CI. No local containers, no DB, no paid model. Public repo name scan before every push. Easy English. `git commit -s` + `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Push and PR on the owner's word; never merge.
@@ -35,35 +35,41 @@
 
 1. **A secret value in the bundle response.** The bundle endpoint must never return a credential key, even for a judge, an API review or a security scan; a test decodes every response shape and checks no byte sequence equal to the test git token, model key or result token appears (Task 7).
 2. **The git rule still present when the agent starts.** A failed `UpdateActorEgressPolicy` must delete the actor and never answer a `wait_seconds`; a test makes Update fail and asserts DeleteActor was called and the response was 409 (Task 7).
-3. **A repository set to Substrate while the switch is off or the block is missing** must run as a Job, and its stored runner must read `kubernetes` (Task 10).
+3. **A repository set to Substrate while the switch is off** must run as a Job, and its stored runner must read `kubernetes` (Task 10).
 4. **The final exit status after a passing result**: the run is already `reported`, but the status post must still be stored (the actor is not closed yet) (Task 7).
 5. **A per-repo memory size never seen before** creates a second template, and a repeated launch with the same size reuses the first (`ALREADY_EXISTS` path) (Task 3 and Task 5).
 
 ---
 
-### Task 1: The `substrate` config block
+### Task 1: Settings type, checks and pinned default images
 
 **Files:**
-- Modify: `internal/config/config.go` (`fileConfig` :492-508: `Substrate *fileSubstrate`; `Config.Substrate *Substrate`; defaults in `Load`; `Validate` :914 calls `c.Substrate.check(c)`)
-- Create: `internal/config/substrate.go` (`type Substrate`, `fileSubstrate`, `check`, `ActorRunMinVersion`, `checkImageTagAndDigest`)
-- Test: `internal/config/substrate_test.go`, testdata files under `internal/config/testdata/`
+- Create: `internal/store/substrate_settings.go` (the type and `Check`; no SQL yet, Task 4 adds it)
+- Create: `internal/config/substrate.go` (`ActorRunMinVersion`, `SubstrateImage`)
+- Modify: `internal/config/config.go:34-37` (`defaultImage` and `defaultSecurityImage` become `...:v0.16.0@sha256:<digest>`, the digests recorded in part 1)
+- Test: `internal/store/substrate_settings_test.go`, `internal/config/substrate_test.go`
 
 **Interfaces:**
-- Produces: `type Substrate struct { Address, TokenAudience, ActorCallbackURL, Atespace, SecretNamespace, TokenFile, CAFile string; WorkerSelector map[string]string }`; `Config.Substrate *Substrate` (nil = no block); `const ActorRunMinVersion = "v0.16.0"`.
+- Produces:
+  - `type SubstrateSettings struct { Enabled bool; Address, Atespace, CA, CallbackURL string; WorkerLabels map[string]string }` in package `store`
+  - `const DefaultSubstrateAddress = "api.ate-system.svc:443"`
+  - `func (s SubstrateSettings) WithDefaults(callbackURL string) SubstrateSettings` (fills an empty address and callback URL)
+  - `func (s SubstrateSettings) Check() []string`: one reason per bad field, empty when good. It checks fields only.
+  - `func SubstrateImage(key, image string) string` in package `config`: `""`, or the reason, naming `key`.
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the failing tests** (no DB)
 
 | Test | Input | Expect |
 |---|---|---|
-| `TestSubstrateAbsent` | no block | `cfg.Substrate == nil`; images with plain tags still valid |
-| `TestSubstrateDefaults` | block with `atespace`, `secret_namespace`, pinned images | `Address == "api.ate-system.svc:443"`, `TokenAudience == "api.ate-system.svc"`, `ActorCallbackURL == cfg.CallbackURL`, the 2 file defaults |
-| `TestSubstrateRejects` (table) | missing atespace; missing secret_namespace; secret_namespace == jobs.namespace; `jobs.image` tag only; digest only; `v0.15.0@sha256:...`; `actor_callback_url` `ftp://x`; unknown key in the block | one error each, naming the key (`substrate.atespace`, `jobs.image`, ...) |
-| `TestImageTagAndDigest` | `ghcr.io/gopaytech/pergent:v0.16.0@sha256:<64 hex>` | ok; and `ImageTag` of it is `v0.16.0` |
+| `TestSubstrateWithDefaults` | empty address and callback URL | the default address; the given callback URL; set values stay |
+| `TestSubstrateCheck` (table) | empty atespace; empty CA; CA that is not PEM; address without a port; callback URL `ftp://x` or with user info; all good | one reason naming the field; none when good |
+| `TestSubstrateImage` (table) | tag only; digest only; `v0.15.0@sha256:...`; `ghcr.io/gopaytech/pergent:v0.16.0@sha256:<64 hex>` | a reason naming `jobs.image`; `""` for the last |
+| `TestDefaultImagesRunOnSubstrate` | `defaultImage`, `defaultSecurityImage` | `SubstrateImage` gives `""`; the 2 tags are equal (extend the test that pins this today) |
 
-- [ ] **Step 2:** Run `go test ./internal/config/ -run 'Substrate|TagAndDigest' -v`. Expected: FAIL (undefined).
-- [ ] **Step 3:** Implement. `checkImageTagAndDigest(key, image string) error` checks the `@sha256:` part (64 lowercase hex) and a tag, then `imageGate(image, ActorRunMinVersion)`; errors name `key`.
-- [ ] **Step 4:** Run `go test ./internal/config/ -v`. Expected: PASS.
-- [ ] **Step 5: Commit**: `feat(config): add the optional substrate block`
+- [ ] **Step 2:** Run `go test ./internal/config/ ./internal/store/ -run 'Substrate|DefaultImages' -v`. Expected: FAIL (undefined).
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Same command, then `go test ./internal/config/`. Expected: PASS.
+- [ ] **Step 5: Commit**: `feat: add the Substrate settings type and pin the default images`
 
 ---
 
@@ -80,12 +86,14 @@
 **Interfaces:**
 - Produces:
   - `type API interface` with exactly the 10 RPCs of the Global Constraints, signatures as generated (`ateapi.ControlClient` satisfies it).
-  - `func Dial(cfg config.Substrate) (*grpc.ClientConn, API, error)`
+  - `type Clients struct { TokenFile string }` with `func (c *Clients) For(address, ca string) (API, error)`: one connection per (address, ca), opened on first use and kept.
+  - `const TokenFile = "/var/run/secrets/substrate/token"`
   - `type tokenCreds struct{ file string }` implementing `credentials.PerRPCCredentials` (`RequireTransportSecurity() == true`).
 
 - [ ] **Step 1: Write the failing tests** over `bufconn` with a fake `ateapi.ControlServer`:
   - `TestTokenReadEachCall`: token file `a`, call, rewrite to `b`, call gives the fake saw `Bearer a` then `Bearer b`.
-  - `TestDialRefusesBadCA`: `ca_file` with no PEM gives `Dial` error naming `substrate.ca_file`.
+  - `TestClientsRefuseBadCA`: a CA with no PEM gives an error naming the CA certificate.
+  - `TestClientsReuse`: the same address and CA twice gives the same connection; another CA gives a new one.
 - [ ] **Step 2:** `make substrate-proto` (needs a local `protoc`; install with the OS package manager if missing: a dev tool, not a container), then `go test ./internal/substrate/ -run 'Token|BadCA' -v`. Expected: FAIL (client missing).
 - [ ] **Step 3:** Implement `client.go`.
 - [ ] **Step 4:** `go build ./... && go test ./internal/substrate/ -v`. Expected: PASS.
@@ -100,12 +108,12 @@
 - Test: `internal/substrate/template_test.go`, `internal/substrate/egress_test.go`
 
 **Interfaces:**
-- Consumes: `ateapi` types (Task 2), `config.Substrate` (Task 1), `kube.JobParams`, `kube.SecurityJobParams`.
+- Consumes: `ateapi` types (Task 2), `store.SubstrateSettings` (Task 1), `kube.JobParams`, `kube.SecurityJobParams`.
 - Produces:
   - `const Placeholder = "pergent-substrate-placeholder"`, `const KeyGitBasic = "git-basic"`
   - `type Kind string` with `KindReview = "review"`, `KindSecurity = "security"`
   - `func Template(kind Kind, image string, res corev1.ResourceRequirements, callbackURL string) *ateapi.ActorTemplate` (name set as in Global Constraints)
-  - `type EgressInput struct { CallbackURL, SecretNamespace, SecretName string; Provider, BaseURL string; HasModelKey bool; GitURLs []string }`
+  - `type EgressInput struct { CallbackURL, Namespace, SecretName string; Provider, BaseURL string; HasModelKey bool; GitURLs []string }`
   - `func EgressRules(in EgressInput) ([]*ateapi.EgressRule, error)`
   - `func WithoutGit(rules []*ateapi.EgressRule, gitHosts []string) []*ateapi.EgressRule`
 
@@ -131,9 +139,9 @@
 - Create: `internal/store/actors.go`
 - Modify: `internal/store/dashboard.go` (`DashboardRepo.RunBackend *string`; the column list :195-199, the scan :201-206, and every insert and update at :342-373, :445-455, :688-700)
 - Modify: `internal/store/apiclients.go` (`APIClient.RunBackend string`, `""` = kubernetes; columns :64, scan :70, params :90, create :140, update :194)
-- Create: `internal/store/substrate_switch.go` (modelled on `security_switch.go`)
+- Modify: `internal/store/substrate_settings.go` (the SQL, modelled on `security_switch.go`)
 - Modify: `internal/store/security.go` (`UnclaimSecurityScan`)
-- Test: `internal/store/actors_test.go`, `internal/store/substrate_switch_test.go`, additions to `dashboard_test.go`, `apiclients_test.go`, `security_test.go`
+- Test: `internal/store/actors_test.go`, `internal/store/substrate_settings_test.go`, additions to `dashboard_test.go`, `apiclients_test.go`, `security_test.go`
 
 Migration content:
 
@@ -142,6 +150,9 @@ CREATE TABLE actor_runs (
     name       text        PRIMARY KEY,
     kind       text        NOT NULL CHECK (kind IN ('review', 'security')),
     token_hash bytea       NOT NULL,
+    address    text        NOT NULL,
+    atespace   text        NOT NULL,
+    ca         text        NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     closed_at  timestamptz
 );
@@ -153,26 +164,32 @@ CREATE TABLE actor_status (
     updated_at timestamptz NOT NULL,
     PRIMARY KEY (name, step)
 );
-ALTER TABLE repo_defaults ADD COLUMN substrate_enabled boolean;
+ALTER TABLE repo_defaults
+    ADD COLUMN substrate_enabled       boolean,
+    ADD COLUMN substrate_address       text,
+    ADD COLUMN substrate_atespace      text,
+    ADD COLUMN substrate_ca            text,
+    ADD COLUMN substrate_callback_url  text,
+    ADD COLUMN substrate_worker_labels jsonb;
 ALTER TABLE dashboard_repos ADD COLUMN run_backend text CHECK (run_backend IN ('kubernetes', 'substrate'));
 ALTER TABLE api_clients ADD COLUMN run_backend text CHECK (run_backend IN ('kubernetes', 'substrate'));
 ```
 
 **Interfaces:**
 - Produces:
-  - `func (s *Store) OpenActor(ctx context.Context, name, kind string, tokenHash []byte, now time.Time) error` (upsert: a relaunch with the same name replaces the hash and clears `closed_at`)
+  - `func (s *Store) OpenActor(ctx context.Context, a ActorRun, now time.Time) error` (upsert: a relaunch with the same name replaces every field and clears `closed_at`)
   - `func (s *Store) CloseActor(ctx context.Context, name string, now time.Time) error`
-  - `type ActorRun struct { Name, Kind string; TokenHash []byte; Closed bool }`; `func (s *Store) ActorRun(ctx context.Context, name string) (ActorRun, bool, error)`
+  - `type ActorRun struct { Name, Kind, Address, Atespace, CA string; TokenHash []byte; Closed bool }`; `func (s *Store) ActorRun(ctx context.Context, name string) (ActorRun, bool, error)`
   - `type ActorOwner struct { Recorded, Running bool; RunID, ScanID string }`; `func (s *Store) ActorOwner(ctx context.Context, name string) (ActorOwner, error)` (looks up `job_name` in `runs`, `review_members`, `security_scans`)
   - `type ActorStatus struct { Step string; ExitCode int; LogTail string; UpdatedAt time.Time }`; `func (s *Store) PutActorStatus(ctx context.Context, name string, st ActorStatus) error` (refuses with `ErrActorClosed` when closed); `func (s *Store) ActorStatuses(ctx context.Context, name string) (map[string]ActorStatus, error)`
   - `func (s *Store) OpenActorsOlderThan(ctx context.Context, before time.Time) ([]string, error)`
-  - `func (s *Store) SubstrateEnabled(ctx context.Context) (bool, error)` (NULL = false); `func (s *Store) SetSubstrateEnabled(ctx context.Context, on bool, now time.Time) (changed bool, err error)` (writes only its own column, as the security switch does)
+  - `func (s *Store) SubstrateSettings(ctx context.Context) (SubstrateSettings, error)` (NULL = the zero value, switch off); `func (s *Store) SaveSubstrateSettings(ctx context.Context, v SubstrateSettings, now time.Time) (before SubstrateSettings, err error)` (one transaction; writes only its own 6 columns, as the security switch does)
   - `func (s *Store) UnclaimSecurityScan(ctx context.Context, id string) error` (`running` gives `queued`, clearing what `ClaimSecurityScan` and `StartSecurityJob` set; read both to list the columns)
-- [ ] **Step 1: Write the failing tests** (DB-gated): open, status put and read, close then put gives `ErrActorClosed`; reopen clears `closed_at`; `ActorOwner` for a run, a member, a scan, an unknown name (`Recorded false`) and a finished run (`Running false`); the switch default false and `changed` semantics; another `repo_defaults` writer (the admin defaults save) leaves `substrate_enabled` alone; `RunBackend` round trip on a repo row and an API client; `UnclaimSecurityScan` puts a claimed scan back and `ClaimSecurityScan` takes it again.
+- [ ] **Step 1: Write the failing tests** (DB-gated): open, status put and read, close then put gives `ErrActorClosed`; reopen clears `closed_at`; `ActorOwner` for a run, a member, a scan, an unknown name (`Recorded false`) and a finished run (`Running false`); the settings default to empty and off; a save and read round trip with worker labels, and `before` holds the old values; another `repo_defaults` writer (the admin defaults save) leaves the 6 Substrate columns alone, and the reverse; `RunBackend` round trip on a repo row and an API client; `UnclaimSecurityScan` puts a claimed scan back and `ClaimSecurityScan` takes it again.
 - [ ] **Step 2:** `go vet ./internal/store/`. Expected: FAIL (undefined).
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** `go build ./... && go vet ./internal/store/ && go test ./internal/store/ -run 'Actor|Substrate|RunBackend|Unclaim' -v`. Expected: clean; tests PASS in CI.
-- [ ] **Step 5: Commit**: `feat(store): add actor runs, actor status and the Substrate switch`
+- [ ] **Step 5: Commit**: `feat(store): add actor runs, actor status and the Substrate settings`
 
 ---
 
@@ -190,23 +207,24 @@ ALTER TABLE api_clients ADD COLUMN run_backend text CHECK (run_backend IN ('kube
 - Produces:
   - `type ActorSpec struct { Args []string; Env map[string]string; Checkout *ActorCheckout; Mounts []ActorMount; Downloads []ActorDownload }`; `ActorCheckout{Script string; Env map[string]string; Dir string}`; `ActorMount{Path, Object, Key string}` (Object `"configmap"` or `"files"`, the key the Job mounts at Path); `ActorDownload{URL, Path string}`. Non-secret only: env that the Job takes from a Secret is left out.
   - `func ReviewActorSpec(p JobParams) ActorSpec`, `func SecurityActorSpec(p SecurityJobParams) ActorSpec`
-  - `type Runner struct { API API; Kube kubernetes.Interface; Store ActorStore; Cfg config.Substrate; Now func() time.Time }`, where `ActorStore` is the subset of store methods from Task 4 it uses.
+  - `type Runner struct { Clients func(address, ca string) (API, error); Kube kubernetes.Interface; Namespace, CallbackURL string; Store ActorStore; Now func() time.Time }`, where `ActorStore` is the subset of store methods from Task 4 it uses. `Namespace` is `jobs.namespace`. A launch reads `SubstrateSettings` with its defaults once. Every later call on an actor uses the address and atespace of its `actor_runs` row, with the current CA when the address is still the current one, else the stored CA.
   - `func (r *Runner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) error`
   - `func (r *Runner) LaunchSecurity(ctx context.Context, p kube.SecurityJobParams, llmKey, resultToken string) error`
 - Launch order (any failure after an object exists runs the same cleanup `Delete` does):
-  1. Credential Secret `<name>-secrets` in `secret_namespace` with the extra key `git-basic` and annotation `pergent.sh/deadline` (RFC 3339, launch time + `kube.Deadline`); inputs ConfigMap with an extra key `actor-bundle.json` (the `ActorSpec` as JSON); the files Secret for an API review; for a security scan its secret and prior-state object.
-  2. `OpenActor(name, kind, sha256(resultToken))` (hash the way `callback.go` checks tokens).
+  1. Check the image with `config.SubstrateImage` (a reason fails the launch). Then: credential Secret `<name>-secrets` in `jobs.namespace` with the extra key `git-basic` and annotation `pergent.sh/deadline` (RFC 3339, launch time + `kube.Deadline`); inputs ConfigMap with an extra key `actor-bundle.json` (the `ActorSpec` as JSON); the files Secret for an API review; for a security scan its secret and prior-state object.
+  2. `OpenActor` with the address, atespace, CA and `sha256(resultToken)` (hash the way `callback.go` checks tokens).
   3. `CreateActorTemplate`, `ALREADY_EXISTS` is fine.
-  4. `CreateActor` (worker selector from config), `ALREADY_EXISTS` gives `kube.ErrAlreadyExists`.
+  4. `CreateActor` (worker labels from the settings), `ALREADY_EXISTS` gives `kube.ErrAlreadyExists`.
   5. `CreateActorEgressPolicy` from `EgressRules`.
   6. `ResumeActor`; `RESOURCE_EXHAUSTED` gives cleanup, then return an error wrapping `kube.ErrNoCapacity`.
 
 - [ ] **Step 1: Write the failing tests**
   - `TestBuildJobUnchanged` (kube): a JSON golden of `BuildJob`, `BuildSecurityJob` and a judge Job for 4 fixed `JobParams` shapes, taken **before** the refactor (commit the golden first), still equal after.
   - `TestReviewActorSpecNoSecrets` (kube): no `Env` key is `GIT_TOKEN`, `OPENCODE_API_KEY` or `PERGENT_RESULT_TOKEN`; `Args[0] == "agent"`; the judge's reviewer fetches appear as `Downloads`. `TestSecurityActorSpecNoProxy`: with `p.Proxy` set, `Env` has no `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, their lower-case forms or `PERGENT_SCAN_KEEP_PROXY` (spec §5: the gateway is the only way out).
-  - `TestLaunchOrder` (substrate, fake `API` + fake clientset + fake store): calls in the order above; the Secret is in `secret_namespace`; `git-basic` = base64 of `user:token`; deadline annotation set; `actor-bundle.json` contains no secret value.
+  - `TestLaunchOrder` (substrate, fake `API` + fake clientset + fake store): calls in the order above; the Secret is in `jobs.namespace`; `git-basic` = base64 of `user:token`; deadline annotation set; `actor-bundle.json` contains no secret value.
   - `TestLaunchNoCapacity`: Resume returns `RESOURCE_EXHAUSTED` gives `errors.Is(err, kube.ErrNoCapacity)`; actor deleted; objects deleted; actor run closed.
   - `TestLaunchAlreadyExists`: CreateActor returns `ALREADY_EXISTS` gives `errors.Is(err, kube.ErrAlreadyExists)`.
+  - `TestLaunchImageNotPinned`: an image with no digest fails with the `SubstrateImage` reason; nothing is created.
   - `TestLaunchTemplateReused`: CreateActorTemplate returns `ALREADY_EXISTS` gives the launch goes on.
 - [ ] **Step 2:** `go test ./internal/kube/ -run 'BuildJobUnchanged|ActorSpec' -v && go test ./internal/substrate/ -run Launch -v`. Expected: FAIL.
 - [ ] **Step 3:** Implement.
@@ -239,8 +257,8 @@ ALTER TABLE api_clients ADD COLUMN run_backend text CHECK (run_backend IN ('kube
   `Checkout` is 2 after a `checkout` status with exit 0, 1 while the actor runs with none, 0 before. `PodName` stays empty.
   - `Delete`: `DeleteActor` (NotFound is fine), delete the objects, `CloseActor`. `DeleteFiles`: delete the files Secret.
   - `Logs` / `CheckoutLog`: the `exit` / `checkout` status tail, cut to `keepBytes`. `PodState`: `"actor " + lower-case state`, `false`. `JobSecrets`: from the credential Secret. `LinkedClones` / `CheckoutRepoURL`: from `actor-bundle.json`. `SecurityFailure`: the `exit` tail, the way `kube.(*Launcher).SecurityFailure` words it.
-  - `func (r *Runner) Sweep(ctx context.Context, now time.Time) error`: for each `OpenActorsOlderThan(now - 15m)` whose `ActorOwner` is not running, `Delete`; for each actor from `ListActors` named `pergent-*` with no open actor run, `DeleteActor`.
-- [ ] **Step 1: Write the failing tests**: one table test row per line of the table above; `TestDeleteNotFoundOK`; `TestLogsCut`; `TestSweepDeletesOrphans` (an open actor run whose scan finished is deleted; a young one is kept; a stray `pergent-x` actor is deleted; an actor named `other-x` is left).
+  - `func (r *Runner) Sweep(ctx context.Context, now time.Time) error`: for each `OpenActorsOlderThan(now - 15m)` whose `ActorOwner` is not running, `Delete`; for each actor from `ListActors` in the current atespace named `pergent-*` with no open actor run, `DeleteActor`.
+- [ ] **Step 1: Write the failing tests**: one table test row per line of the table above; `TestDeleteNotFoundOK`; `TestLogsCut`; `TestOldAtespace` (the atespace setting changes after a launch: Inspect and Delete still use the old one); `TestRenewedCA` (same address, new CA: the new CA is used); `TestSweepDeletesOrphans` (an open actor run whose scan finished is deleted; a young one is kept; a stray `pergent-x` actor is deleted; an actor named `other-x` is left).
 - [ ] **Step 2:** `go test ./internal/substrate/ -run 'Inspect|Delete|Logs|Sweep' -v`. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** `go test ./internal/substrate/ -v`. Expected: PASS.
@@ -274,14 +292,14 @@ ALTER TABLE api_clients ADD COLUMN run_backend text CHECK (run_backend IN ('kube
 **Files:**
 - Modify: `internal/settings/settings.go` (`KeyRunBackend = "run_backend"` in the key block :31-61; `Effective.RunBackend string`; `fromDashboard` :613 copies `row.RunBackend`; Overridden seed :354)
 - Modify: `internal/dashboard/api_write.go` (`parseSettings` :1301 case `runBackend` with a validator like `blockingStatusSetting`, message `runBackend must be "kubernetes", "substrate" or null`; `msgBadSettings` list :67; maintainer may write it (no admin gate); while the switch is off a `"substrate"` value is refused with 409 `Substrate is turned off: an admin turns it on in Global settings.`; `resetSettings` :1163 clears it; audit detail `runBackend=<value>` like `statusDetail`)
-- Modify: `internal/dashboard/api_read.go:1511` (`"runBackend"` view, plus a top-level `substrateAvailable bool` in the repository settings view = switch on and block present)
-- Create: `internal/dashboard/api_substrate_switch.go` (GET and PUT `/api/admin/substrate`, body `{"enabled": bool}`, audit `substrate_enabled` / `substrate_disabled` only when changed; PUT on with no block gives 400 with the Global Constraints text); register in `api_operator.go` next to `:96-97`
+- Modify: `internal/dashboard/api_read.go:1511` (`"runBackend"` view, plus a top-level `substrateAvailable bool` in the repository settings view = the switch is on)
+- Create: `internal/dashboard/api_substrate.go` (GET and PUT `/api/admin/substrate`, admin only). Body: `enabled`, `address`, `atespace`, `caCertificate`, `callbackUrl`, `workerLabels`. GET adds the read-only `jobsNamespace`, the 2 defaults and `problems` (a list of reasons, spec §6.6). PUT with `enabled: true` and any problem gives 400 with the list and stores nothing; with `enabled: false` the fields are stored even when incomplete, but a value that does not parse gives 400. Audit, only when changed: `substrate_enabled`, `substrate_disabled`, `substrate_settings` (names the changed fields). Register in `api_operator.go` next to `:96-97`
 - Modify: `internal/dashboard/api_clients.go` (`APIClientEdit.runBackend`, `APIClientView.runBackend`; validated in `checkAPIClientFields`; same switch-off refusal)
 - Modify: `internal/dashboard/view.go`, `openapi.yaml` (the switch path and 2 schemas near `:6041`/`:7784`/`:8149`; `runBackend` in the repo settings schemas and the API client schemas; the key list prose at `:1709`), `internal/dashboard/openapi_test.go` (:940, :1145 entries)
-- Test: `internal/dashboard/api_substrate_switch_test.go`, additions to `api_write_test.go`, `api_read_test.go`, `api_clients_test.go`
-- [ ] **Step 1: Write the failing tests**: maintainer PUT `{"runBackend":"substrate"}` with the switch on gives 200 and stored, audit detail `runBackend=substrate`; viewer gives 403 as for other keys; switch off gives 409 with the text above; `{"runBackend":"docker"}` gives 400; reset clears it; GET shows `runBackend` and `substrateAvailable`; switch PUT as non-admin gives 404 (admin route); switch on without the block gives 400; API client edit with `runBackend` round trip; openapi test passes with the new schemas.
-- [ ] **Step 2:** `go test ./internal/dashboard/ -run 'RunBackend|SubstrateSwitch|APIClient|OpenAPI' -v`. Expected: FAIL.
-- [ ] **Step 3:** Implement. The dashboard needs to know whether the block is present: pass `SubstrateConfigured bool` into the dashboard struct from `main.go`.
+- Test: `internal/dashboard/api_substrate_test.go`, additions to `api_write_test.go`, `api_read_test.go`, `api_clients_test.go`
+- [ ] **Step 1: Write the failing tests**: maintainer PUT `{"runBackend":"substrate"}` with the switch on gives 200 and stored, audit detail `runBackend=substrate`; viewer gives 403 as for other keys; switch off gives 409 with the text above; `{"runBackend":"docker"}` gives 400; reset clears it; GET shows `runBackend` and `substrateAvailable`; switch PUT as non-admin gives 404 (admin route); switch on gives 400 and stores nothing for each problem (no atespace, bad CA, image with no digest, no token file, Jobs namespace equal to pergent.sh's own); saving with the switch off and no atespace gives 200; API client edit with `runBackend` round trip; openapi test passes with the new schemas.
+- [ ] **Step 2:** `go test ./internal/dashboard/ -run 'RunBackend|Substrate|APIClient|OpenAPI' -v`. Expected: FAIL.
+- [ ] **Step 3:** Implement. `main.go` passes the dashboard a `SubstrateProblems func(store.SubstrateSettings) []string`: `Check`, `config.SubstrateImage` on both images, the token file, and the pod's own namespace (`/var/run/secrets/kubernetes.io/serviceaccount/namespace`; skipped when the file is absent).
 - [ ] **Step 4:** Same command. Expected: PASS (DB-gated in CI).
 - [ ] **Step 5: Commit**: `feat(dashboard): let maintainers pick Substrate per repository`
 
@@ -290,33 +308,33 @@ ALTER TABLE api_clients ADD COLUMN run_backend text CHECK (run_backend IN ('kube
 ### Task 9: Backend choice, web
 
 **Files:**
-- Modify: `web/src/api.ts` (`RepoSettings.runBackend: SettingView<"kubernetes" | "substrate" | null>`, `substrateAvailable: boolean`; `SubstrateSwitchView = { enabled: boolean }`; `APIClientView.runBackend`)
+- Modify: `web/src/api.ts` (`RepoSettings.runBackend: SettingView<"kubernetes" | "substrate" | null>`, `substrateAvailable: boolean`; `SubstrateView` with the fields of Task 8; `APIClientView.runBackend`)
 - Modify: `web/src/pages/RepositorySettings.tsx` (a **Run on** `NativeSelect` with **Jobs** / **Substrate**, modelled on the `blockingStatus` select at :836-854 but without the admin gate; shown only when `substrateAvailable` or the stored value is `substrate`; when the value is `substrate` and `substrateAvailable` is false, the select is disabled with the hint `Substrate (turned off by an admin)`)
-- Modify: `web/src/pages/AdminSettings.tsx` (a **Substrate** switch next to the security scans switch :145-185; turning it off asks `Repositories set to Substrate will run as Jobs until you turn this back on.` with `window.confirm`)
+- Modify: `web/src/pages/AdminSettings.tsx` (a **Substrate** card next to the security scans switch :145-185: **Atespace**, **CA certificate** (a text area, with the command that prints it: `kubectl get clustertrustbundle --field-selector spec.signerName=servicedns.podcert.ate.dev/identity -o jsonpath='{.items[0].spec.trustBundle}'`), then **Address**, **Callback URL** and **Worker labels** under **Advanced** with their defaults shown, the Jobs namespace as read-only text, and the switch **Turn on Substrate**; a refused save lists the problems; turning it off asks `Repositories set to Substrate will run as Jobs until you turn this back on.` with `window.confirm`)
 - Modify: `web/src/pages/ApiClientFields.tsx`, `ApiClient.tsx`, `ApiClients.tsx` (the same **Run on** select in `ClientFields`)
 - Modify: `web/src/test/fixtures.ts` (:351, :617, :637 and every `RepoSettings` / `APIClientView` fixture)
 - Test: `RepositorySettings.test.tsx`, `AdminSettings.test.tsx`, `ApiClient.test.tsx` (:53 body gains `runBackend`), `ApiClients.test.tsx`
-- [ ] **Step 1: Write the failing tests**: a maintainer picks **Substrate** gives the PUT body is exactly `{ runBackend: "substrate" }`; the select is absent when `substrateAvailable` is false and the value is null; disabled with the hint when the value is `substrate` and unavailable; the admin switch PUTs `{enabled: true}` and asks before turning off; the API client form sends `runBackend`.
+- [ ] **Step 1: Write the failing tests**: a maintainer picks **Substrate** gives the PUT body is exactly `{ runBackend: "substrate" }`; the select is absent when `substrateAvailable` is false and the value is null; disabled with the hint when the value is `substrate` and unavailable; the admin fills the atespace and the CA, turns the switch on and the PUT body holds them; a 400 shows every problem; turning off asks first; the API client form sends `runBackend`.
 - [ ] **Step 2:** `cd web && npx vitest run src/pages/RepositorySettings.test.tsx src/pages/AdminSettings.test.tsx src/pages/ApiClient.test.tsx src/pages/ApiClients.test.tsx`. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Same command, then `npx tsc --noEmit`. Expected: PASS, no type errors.
-- [ ] **Step 5: Commit**: `feat(web): add the Run on setting and the Substrate switch`
+- [ ] **Step 5: Commit**: `feat(web): add the Run on setting and the Substrate card`
 
 ---
 
 ### Task 10: Engine wiring
 
 **Files:**
-- Modify: `internal/engine/runner.go` (`Engine.Substrate AgentRunner` field, `nil` without the block; `agentRunner("substrate")` gives `e.Substrate` or `nil, errNoSubstrate`; `var _ AgentRunner = (*substrate.Runner)(nil)`; `func resolveRunner(value string, switchOn, configured bool) string`)
-- Modify: `internal/engine/dispatch.go` (set `d.runner` from `resolveRunner(repo.RunBackend, ...)`; on `errors.Is(err, kube.ErrNoCapacity)` gives `d.postpone(ctx, e.now().Add(waitDelay))`, no attempt; on Substrate, `JobParams.ResultURL`, `GraphURL` and the judge's reviewer URLs use `actor_callback_url` instead of `callback_url`)
-- Modify: `internal/engine/apireview.go` (`client.RunBackend`), `internal/engine/multi_review.go` (members and the judge take the run's runner), `internal/engine/security.go` (the repo's value; `ErrNoCapacity` gives `Store.UnclaimSecurityScan`; `SourceURL` and `ResultURL` from `actor_callback_url`)
-- Modify: the periodic loop that calls `watch` (`internal/engine/watch.go`): call `Substrate.(*substrate.Runner).Sweep` at most every 5 minutes when `e.Substrate != nil`
-- Modify: `cmd/pergent-sh/main.go` (when `cfg.Substrate != nil`: `substrate.Dial`, build the `Runner`, set `Engine.Substrate`, `Server.Actors`, `Dashboard.SubstrateConfigured`)
+- Modify: `internal/engine/runner.go` (`Engine.Substrate AgentRunner` field, always set by `main.go`, `nil` only in tests; `agentRunner("substrate")` gives `e.Substrate` or `nil, errNoSubstrate`; `var _ AgentRunner = (*substrate.Runner)(nil)`; `func resolveRunner(value string, switchOn bool) string`)
+- Modify: `internal/engine/dispatch.go` (set `d.runner` from `resolveRunner(repo.RunBackend, ...)`; on `errors.Is(err, kube.ErrNoCapacity)` gives `d.postpone(ctx, e.now().Add(waitDelay))`, no attempt; on Substrate, `JobParams.ResultURL`, `GraphURL` and the judge's reviewer URLs use the callback URL from the Substrate settings instead of `callback_url`)
+- Modify: `internal/engine/apireview.go` (`client.RunBackend`), `internal/engine/multi_review.go` (members and the judge take the run's runner), `internal/engine/security.go` (the repo's value; `ErrNoCapacity` gives `Store.UnclaimSecurityScan`; `SourceURL` and `ResultURL` from the same callback URL)
+- Modify: the periodic loop that calls `watch` (`internal/engine/watch.go`): call `Substrate.(*substrate.Runner).Sweep` at most every 5 minutes when `e.Substrate != nil`; with no atespace set and no open actor it makes no call
+- Modify: `cmd/pergent-sh/main.go` (always: build `substrate.Clients` and the `Runner`, set `Engine.Substrate`, `Server.Actors`, `Dashboard.SubstrateProblems`; nothing connects until the first launch)
 - Modify: `internal/engine/runner_test.go` (part 2's `TestWatchUnknownRunnerWaits` becomes `TestWatchSubstrateNotConfiguredWaits`: runner `substrate`, `e.Substrate == nil` gives watch waits while the token is valid; keep part 2's expired-token failure tests passing with `e.Substrate == nil`; `Engine.DeleteAgentJob` from part 2 gets the substrate case through `agentRunner`, so removing an API client deletes its actors)
 - Test: `internal/engine/runner_test.go`, `dispatch_test.go`, `security_test.go`
 - [ ] **Step 1: Write the failing tests**
-  - `TestResolveRunner` (table): `("substrate", true, true)` gives `substrate`; `("substrate", false, true)`, `("substrate", true, false)`, `("", true, true)`, `("kubernetes", true, true)` gives `kubernetes`.
-  - `TestDispatchSubstrateStoresRunner`: a fake `AgentRunner` as `e.Substrate`, repo set to `substrate`, switch on gives the fake's `Launch` was called, not the Job path; the run reads back `Runner == "substrate"`; `ResultURL` starts with the actor callback URL.
+  - `TestResolveRunner` (table): `("substrate", true)` gives `substrate`; `("substrate", false)`, `("", true)`, `("kubernetes", true)` gives `kubernetes`.
+  - `TestDispatchSubstrateStoresRunner`: a fake `AgentRunner` as `e.Substrate`, repo set to `substrate`, switch on gives the fake's `Launch` was called, not the Job path; the run reads back `Runner == "substrate"`; `ResultURL` starts with the callback URL from the settings.
   - `TestDispatchSwitchOffRunsJob`: same repo, switch off gives a Job exists in the fake clientset; `Runner == "kubernetes"`.
   - `TestDispatchNoCapacityPostpones`: the fake returns `kube.ErrNoCapacity` gives the run is postponed by 30 s and its attempt count is unchanged.
   - `TestSecurityNoCapacityRequeues`: the scan is `queued` again.
@@ -331,16 +349,13 @@ ALTER TABLE api_clients ADD COLUMN run_backend text CHECK (run_backend IN ('kube
 ### Task 11: Chart and docs
 
 **Files:**
-- Modify: `charts/pergent-sh/values.yaml` (a `substrate:` section: `enabled: false`, `tokenAudience: api.ate-system.svc`, `caConfigMap: ""`, `secretNamespace: ""`; helm-docs comments; a commented `config.substrate` example near :95-105)
-- Modify: `charts/pergent-sh/templates/deployment.yaml` (when enabled: a projected volume with a `serviceAccountToken` (audience `tokenAudience`, path `token`) and either a `clusterTrustBundle` (signerName `servicedns.podcert.ate.dev/identity`, path `ca.crt`) or the `caConfigMap` key `ca.crt`, mounted at `/var/run/secrets/substrate`)
-- Modify: `charts/pergent-sh/templates/rbac.yaml` (when enabled: Role + RoleBinding in `secretNamespace` for secrets and configmaps `create,get,list,delete`)
-- Modify: `charts/pergent-sh/templates/_helpers.tpl` (`pergent-sh.validate`: enabled needs `config.substrate`, `secretNamespace` equal to `config.substrate.secret_namespace` and different from `.Release.Namespace`)
-- Modify: `.github/workflows/ci.yml` (chart checks :97-126: render with `substrate.enabled=true` and grep for the projected token audience and the Role in the secret namespace)
-- Create: `docs/concepts/substrate.md` (what it is, what changes for secrets, operator prerequisites from spec §6.6, the config block, the chart values, the **Run on** setting and the switch, what logs look like, the known gaps from spec §10, including no disk limit on the work directory, and the rule of one pergent.sh install per atespace)
-- Modify: `docs/upgrading.md` `## Unreleased` (new config block and chart values; migration 0063 only adds; rollback: remove the `substrate` block first because the previous release refuses unknown keys), the config reference page, `README.md` docs index
+- Modify: `charts/pergent-sh/templates/deployment.yaml` (always: a projected volume with one `serviceAccountToken`, audience `api.ate-system.svc`, path `token`, mounted read-only at `/var/run/secrets/substrate`). `values.yaml`, `rbac.yaml` and `_helpers.tpl` do not change.
+- Modify: `.github/workflows/ci.yml` (chart checks :97-126: the default render holds the token audience)
+- Create: `docs/concepts/substrate.md` (what it is, what changes for secrets, the operator prerequisites and the card fields from spec §6.6, the **Run on** setting and the switch, what logs look like, the known gaps from spec §10, including no disk limit on the work directory, and the rule of one pergent.sh install per atespace)
+- Modify: `docs/upgrading.md` `## Unreleased` (no new Helm value or config key; the default images now carry a digest; an install that sets its own images adds a digest before it turns Substrate on; migration 0063 only adds; rollback: turn Substrate off and let its runs finish first), `docs/setup/install.md` (the token mount), `README.md` docs index
 - Then `make readme` for the chart README (helm-docs 1.14.2).
-- [ ] **Step 1:** `helm lint charts/pergent-sh -f charts/pergent-sh/ci-values.yaml` and `helm template` with `--set substrate.enabled=true,...` render; the new CI greps pass when run by hand.
+- [ ] **Step 1:** `helm lint charts/pergent-sh -f charts/pergent-sh/ci-values.yaml` and `helm template` render; `git diff --stat charts/pergent-sh/values.yaml` is empty; the new CI greps pass when run by hand.
 - [ ] **Step 2:** `prose-slop-check` exits 0 on every changed doc.
 - [ ] **Step 3:** The private-name scan and the local-path and email scan from the pergent-developer memory, on the tree and on the changed files. Both print nothing.
-- [ ] **Step 4: Commit**: `docs: add the Substrate backend guide and chart values`
+- [ ] **Step 4: Commit**: `docs: add the Substrate guide and mount its token`
 - [ ] **Step 5:** When the owner says so: push, open the PR with the `mattpocock-skills:pr` body. Do not merge. The first real run (spec §11 step 5) is the owner's.
