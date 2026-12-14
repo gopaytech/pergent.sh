@@ -679,8 +679,8 @@ paths:
         gets the same 401 as a wrong token. Answers the work of the actor as
         JSON. It holds no secret. A 409 means the engine has not recorded the
         actor as the Job of a run yet: the actor asks again. The route is
-        always there, and answers 404 when Substrate is not set up. Another
-        method is 405.
+        always there. When Substrate is not set up there is no actor, so every
+        call gets the 401. Another method is 405.
       x-pergent-access: none
       security:
         - actorToken: []
@@ -696,11 +696,6 @@ paths:
                 description: What the actor needs to do its work.
         '401':
           description: The bearer token is missing or is not this actor's, or no actor has this name.
-          content:
-            text/plain:
-              schema: {type: string}
-        '404':
-          description: Substrate is not set up.
           content:
             text/plain:
               schema: {type: string}
@@ -735,8 +730,8 @@ paths:
         actor how many seconds to wait. A security scan has no git credential
         and waits 0. When the credential can't be removed, the run ends and
         the answer is 409, so the actor stops. It is 409 too when the stored
-        checkout failed. The route is always there, and answers 404 when
-        Substrate is not set up. Another method is 405.
+        checkout failed. The route is always there. When Substrate is not set
+        up there is no actor, so every call gets the 401. Another method is 405.
       x-pergent-access: none
       security:
         - actorToken: []
@@ -770,11 +765,6 @@ paths:
               schema: {type: string}
         '401':
           description: The bearer token is missing or is not this actor's, or no actor has this name.
-          content:
-            text/plain:
-              schema: {type: string}
-        '404':
-          description: Substrate is not set up.
           content:
             text/plain:
               schema: {type: string}

@@ -22,8 +22,29 @@ By default every review and security scan runs as a Kubernetes Job. You can run 
 
 1. **Install Substrate v1.0.1** in the cluster. Follow its [operator install guide](https://github.com/agent-substrate/substrate/blob/v1.0.1/docs/guides/operator-install.md). Three things in it matter here:
    - **Feature gates.** Substrate's own kind script turns on `ClusterTrustBundle`, `ClusterTrustBundleProjection` and `PodCertificateRequest`, and serves `certificates.k8s.io/v1beta1`. Its comment says they are off by default on Kubernetes 1.36.
-   - **The snapshot location.** The API server does not start without `--snapshot-location`, an object storage address such as `gs://BUCKET/PREFIX/` (`SNAPSHOT_LOCATION` for `ate-setup`). The bucket must exist, and Substrate needs access to it. The install does not create it.
-   - **The credential provider.** Select it when you deploy the gateway: `ate-setup deploy atenet --credential-provider='{"name":"k8s.io"}'` (or `ATE_CREDENTIAL_PROVIDER`).
+   - **The snapshot location.** The API server does not start without `--snapshot-location`, an object storage address such as `gs://BUCKET/PREFIX/`. The bucket must exist, and Substrate needs access to it. The install does not create it.
+   - **The credential provider.** Select the one named `k8s.io` in the install command. It reads the Secrets of the cluster.
+
+   The releases have no `ate-setup` binary. It runs from a checkout of v1.0.1, with Go. Without the image flags it builds every image and pushes it to your registry:
+
+   ```bash
+   git clone --depth 1 --branch v1.0.1 https://github.com/agent-substrate/substrate.git
+   cd substrate
+   go run ./cmd/ate-setup deploy ate-system \
+     --image-repo ghcr.io/agent-substrate/substrate --image-tag v1.0.1 \
+     --snapshot-location=gs://BUCKET/PREFIX/ \
+     --credential-provider='{"name":"k8s.io"}' --sandbox-classes=gvisor
+   ```
+
+   Your cluster may need more settings. GKE needs `--snapshot-transfer-gsa-name`, for example. The operator install guide lists them.
+
+   To add the provider to a Substrate that is installed already, deploy only the gateway. Use the same image and provider flags, plus the other settings of that install:
+
+   ```bash
+   go run ./cmd/ate-setup deploy atenet \
+     --image-repo ghcr.io/agent-substrate/substrate --image-tag v1.0.1 \
+     --credential-provider='{"name":"k8s.io"}'
+   ```
 
    Keep the gateway's `--egress-policy-cache-ttl` at its default of 10 seconds. Do not raise it (see [What is different for secrets](#what-is-different-for-secrets)).
 2. **Get `kubectl-ate` v1.0.1.** It is attached to the Substrate v1.0.1 release on GitHub, for Linux and macOS, amd64 and arm64. Download the binary and its `.sha256` file, check it with `shasum -a 256 -c`, and put it on your `PATH` as `kubectl-ate`.
@@ -80,7 +101,7 @@ By default every review and security scan runs as a Kubernetes Job. You can run 
          limits: {cpu: "16", memory: 32Gi}
    ```
 
-   The limits are the capacity of one worker. Each actor takes the limits of its template. With the defaults (`jobs.max_running` 5 and `security.max_running` 1) 6 actors can run together. At 2 CPU and 4Gi each that is 12 CPU and 24Gi. The example adds a margin for the overhead of each actor, so one worker holds them all.
+   The limits are the capacity of one worker. Each actor takes the limits of its template. With the defaults (`jobs.max_running` 5 and `security.max_running` 1) 6 actors can run together. At 2 CPU and 4Gi each that is 12 CPU and 24Gi. The example adds a margin, because the worker keeps some memory for itself. So one worker holds them all.
 6. **Let the atespace read the Jobs namespace.** pergent.sh writes the Secret of each run in `jobs.namespace` (`pergent` in the install guide). The gateway reads it from there. Edit the policy of the credential provider, then restart the provider, which reads the policy only at startup:
 
    ```bash
@@ -150,7 +171,7 @@ A multi review that is already split keeps its reviewers and its judge on Substr
 | --- | --- |
 | No free worker | The run waits and is tried again every 30 seconds. There is no limit of time and no attempt is counted. A security scan goes back to `queued`. |
 | Wrong address, or Substrate is down | A launch that gets no answer pauses all new starts on Substrate for a minute. The runs wait and are tried again. Only the pergent.sh log says so. |
-| Any other error at launch | It counts as a failed attempt, as for a Job. |
+| Any other error at launch | It counts as a failed attempt, as for a Job. After the last one the review fails with `pergent.sh couldn't start the review on Substrate`. The text of the error is for admins: on the review page, and in the pergent.sh log. For one reviewer of a multi review it is only in the log. |
 
 ## What is different for secrets
 
@@ -168,11 +189,11 @@ A multi review that is already split keeps its reviewers and its judge on Substr
 
 ## What refuses to start
 
-A run on Substrate fails at launch when:
+A run on Substrate fails at launch in the cases below. The comment on the merge request says which one. An API review and a security scan say only that they couldn't start, and the pergent.sh log has the reason.
 
 - a git, model or callback URL has an IP address as host (a rule needs a DNS name);
 - a git host has the same host and port as the callback URL (both need the `Authorization` header, and Substrate allows one rule for a host and port);
-- a model other than `anthropic` has the same host and port as the callback URL or a git host (the same reason);
+- a model has the same host and port as the callback URL or a git host (the same reason). Only `anthropic` with no base URL sends its key in another header, `x-api-key`. With a base URL, pergent calls every provider as an OpenAI-compatible one, and the key goes in `Authorization`;
 - two of those URLs share a host and port but not the scheme;
 - a model provider other than `anthropic` or `openai` has no base URL. The message is `this model has no base URL; set one to run it on Substrate`. For `anthropic` and `openai` the host is `api.anthropic.com` and `api.openai.com`.
 
@@ -184,6 +205,9 @@ A run on Substrate fails at launch when:
 - A review's temporary files are in memory.
 - A process that dies with no exit status shows as a deadline failure. An out of memory kill can show that way, or as a crash.
 - **A log exists only after a step ended.** The actor posts the end of its log (32 KiB) when the checkout and the run end. There is no live log.
+- **An https host with a certificate of a private CA fails.** The gateway trusts public roots only. Jobs are not affected.
+- A model call that sends nothing for more than 5 minutes may be cut by the gateway.
+- On a cluster whose DNS domain is not `cluster.local`, use full names for in-cluster hosts if pergent.sh can't read the domain from its own `/etc/resolv.conf`.
 - Substrate has no deadline. pergent.sh keeps its own and deletes the actor. It also deletes an actor 5 minutes past its deadline.
 
 ## How pergent.sh reads the CA

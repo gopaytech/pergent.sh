@@ -77,7 +77,8 @@ type actorStore interface {
 }
 
 // actorHandler serves the 2 actor endpoints. Each one answers, in this order:
-//   - 404 when there is no backend (Substrate is not set up);
+//   - 404 when there is no backend. A running pergent.sh always has one, also
+//     when Substrate is not set up: no actor exists then, so it is the 401;
 //   - 405 for another method;
 //   - 401 with no bearer token, for a name that no actor has, and for a token
 //     that is not the one of that actor. They look the same, so the answer
