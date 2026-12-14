@@ -432,10 +432,11 @@ function Facts({ run }: { run: RunDetailView }) {
 
 // Kubernetes is where an admin finds the run's Job, with the commands to read
 // it. The server leaves k out for everyone else. Without a pod yet, the
-// commands that name one are left out.
+// commands that name one are left out. A launch that failed has no Job and only
+// its detail.
 function Kubernetes({ k }: { k: NonNullable<RunDetailView["kubernetes"]> }) {
   const base = `kubectl -n ${k.namespace}`;
-  const commands: [string, string][] = [["Pod status", `${base} get pods -l job-name=${k.job}`]];
+  const commands: [string, string][] = k.job === "" ? [] : [["Pod status", `${base} get pods -l job-name=${k.job}`]];
   if (k.pod !== "") {
     commands.push(
       ["Checkout log", `${base} logs ${k.pod} -c checkout`],
@@ -452,11 +453,11 @@ function Kubernetes({ k }: { k: NonNullable<RunDetailView["kubernetes"]> }) {
           <span className="font-mono text-xs">{k.namespace}</span>
         </Fact>
         <Fact k="Job">
-          <span className="font-mono text-xs wrap-anywhere">{k.job}</span>
+          {k.job === "" ? "none" : <span className="font-mono text-xs wrap-anywhere">{k.job}</span>}
         </Fact>
         <Fact k="Pod">
           {k.pod === "" ? (
-            "none yet"
+            k.job === "" ? "none" : "none yet"
           ) : (
             <span className="font-mono text-xs wrap-anywhere">{k.pod}</span>
           )}
@@ -473,7 +474,9 @@ function Kubernetes({ k }: { k: NonNullable<RunDetailView["kubernetes"]> }) {
           <code className="block overflow-x-auto px-2.5 py-2 font-mono text-xs whitespace-nowrap">{command}</code>
         </div>
       ))}
-      <div className={cn(muted, "px-4 pt-1 pb-3")}>The Job is deleted an hour after it finishes. After that, only what is shown here is left.</div>
+      {k.job !== "" && (
+        <div className={cn(muted, "px-4 pt-1 pb-3")}>The Job is deleted an hour after it finishes. After that, only what is shown here is left.</div>
+      )}
     </div>
   );
 }

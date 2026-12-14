@@ -65,6 +65,9 @@ const (
 	reasonNoDiff       = "GitLab hasn't computed this merge request's diff yet"
 	reasonNoMergeBase  = "GitHub hasn't computed this pull request's merge base yet"
 	reasonCouldntStart = "pergent.sh couldn't start the review: "
+	// reasonCouldntStartSubstrate is the whole reason of a launch that failed on
+	// Substrate (launchFailure).
+	reasonCouldntStartSubstrate = "pergent.sh couldn't start the review on Substrate"
 	// reasonModelUnusable reaches the comment: it names neither the model nor
 	// the provider.
 	reasonModelUnusable = "the model chosen for this repository can't be used: an admin can change it on the repository's Settings tab"
@@ -1452,14 +1455,19 @@ func (d *dispatcher) supersedeDraft(ctx context.Context) error {
 // fail reports the run with reason; the publisher posts it. In stageMember it
 // reports the member only: the run goes on waiting for its members.
 func (d *dispatcher) fail(ctx context.Context, reason string) error {
+	return d.failWith(ctx, store.Failure{Reason: reason})
+}
+
+// failWith is fail with the failure f, its reason and detail redacted.
+func (d *dispatcher) failWith(ctx context.Context, f store.Failure) error {
 	if d.isMember() {
-		return d.failMember(ctx, store.Failure{Reason: reason})
+		return d.failMember(ctx, f)
 	}
-	reason = d.redact(reason)
+	f.Reason, f.Detail = d.redact(f.Reason), d.redact(f.Detail)
 	sctx, cancel := settleCtx(ctx)
 	defer cancel()
-	d.log.Warn("review can't start; reporting the run as failed", "reason", reason)
-	if _, err := d.e.Store.ReportFailure(sctx, d.run.ID, store.Failure{Reason: reason}, d.e.now()); err != nil {
+	d.log.Warn("review can't start; reporting the run as failed", "reason", f.Reason)
+	if _, err := d.e.Store.ReportFailure(sctx, d.run.ID, f, d.e.now()); err != nil {
 		return fmt.Errorf("report failure: %w", err)
 	}
 	return nil
@@ -1470,6 +1478,20 @@ func (d *dispatcher) fail(ctx context.Context, reason string) error {
 // dispatch context was cancelled (shutdown), the error is ours, not GitLab's
 // or Kubernetes': the run is postponed to now and no attempt is counted.
 func (d *dispatcher) retry(ctx context.Context, cause error) error {
+	return d.retryAs(ctx, cause, startFailure(d.api, cause))
+}
+
+// startFailure is what a run ends with after its last attempt to start failed
+// with cause. An API review's reason reaches its caller, so it has no cause.
+func startFailure(api bool, cause error) store.Failure {
+	if api {
+		return store.Failure{Reason: reasonAPICouldntStart}
+	}
+	return store.Failure{Reason: reasonCouldntStart + cause.Error()}
+}
+
+// retryAs is retry that reports f after the last attempt.
+func (d *dispatcher) retryAs(ctx context.Context, cause error, f store.Failure) error {
 	text := d.redact(cause.Error())
 	if ctx.Err() != nil {
 		d.log.Info("dispatch interrupted; the run goes back to the queue", "error", text)
@@ -1482,10 +1504,7 @@ func (d *dispatcher) retry(ctx context.Context, cause error) error {
 	attempt := attempts + 1
 	if attempt >= maxDispatchAttempts {
 		d.log.Error("couldn't start the review; giving up", "attempt", attempt, "error", text)
-		if d.api {
-			return d.fail(ctx, reasonAPICouldntStart)
-		}
-		return d.fail(ctx, reasonCouldntStart+text)
+		return d.failWith(ctx, f)
 	}
 	notBefore := d.e.now().Add(dispatchBackoff << attempts)
 	d.log.Warn("couldn't start the review; will retry", "attempt", attempt, "retry_at", notBefore, "error", text)

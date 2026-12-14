@@ -935,10 +935,38 @@ func TestLaunchRefused(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err = %v, want %q", err, c.want)
 			}
+			// Only pergent.sh's own words may go on the merge request.
+			if own := name != "settings not read"; kube.IsRefused(err) != own {
+				t.Errorf("refused = %v for %v, want %v", !own, err, own)
+			}
 			if len(e.log) != 0 {
 				t.Errorf("steps = %v, want none", e.log)
 			}
 		})
+	}
+}
+
+// What Substrate, Kubernetes or the store answered is never pergent.sh's own
+// words: it can name things of the cluster.
+func TestLaunchErrorIsNotRefused(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"OpenActor", "create secrets", "create configmaps", "connect", "CreateActorTemplate",
+		"CreateActor", "CreateActorEgressPolicy", "ResumeActor"} {
+		for _, code := range []codes.Code{codes.FailedPrecondition, codes.PermissionDenied, codes.Internal, codes.ResourceExhausted, codes.AlreadyExists} {
+			t.Run(step+" "+code.String(), func(t *testing.T) {
+				t.Parallel()
+				e := newLaunchEnv(t)
+				e.fail[step] = status.Error(code, "dial 10.0.0.9:443")
+				review := e.Launch(t.Context(), reviewParams(), runSecrets)
+				scan := e.LaunchSecurity(t.Context(), scanParams(), "llm-key-value", "result-token-value")
+				if step == "CreateActorTemplate" && code == codes.AlreadyExists {
+					return // it is there already: no error
+				}
+				if review == nil || kube.IsRefused(review) || scan == nil || kube.IsRefused(scan) {
+					t.Errorf("review: %v, scan: %v; want errors that are no refusal", review, scan)
+				}
+			})
+		}
 	}
 }
 
@@ -947,7 +975,7 @@ func TestLaunchImageNotPinned(t *testing.T) {
 	e, p := newLaunchEnv(t), reviewParams()
 	p.Image = "ghcr.io/example/pergent:v0.16.0"
 	err := e.Launch(t.Context(), p, runSecrets)
-	if want := config.SubstrateImage("jobs.image", p.Image); err == nil || !strings.Contains(err.Error(), want) {
+	if want := config.SubstrateImage("jobs.image", p.Image); !kube.IsRefused(err) || !strings.Contains(err.Error(), want) {
 		t.Errorf("err = %v, want %q", err, want)
 	}
 	if len(e.log) != 0 {

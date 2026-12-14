@@ -3,11 +3,15 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/kube"
@@ -303,6 +307,80 @@ func TestJudgeUsesRunRunner(t *testing.T) {
 	watch(t, env)
 	if got := f.Events("delete"); len(got) != len(ms) || slices.Contains(got, "delete "+kube.JobName(id)) {
 		t.Errorf("deletes = %q; want the reviewers' actors, not the judge's", got)
+	}
+}
+
+// Reviewers whose last launch fails on Substrate give a fixed reason, and so does
+// the review that has no other. Their rows keep the text.
+// Not parallel: newThreeReviewers writes a package global.
+func TestReviewersFailOnSubstrate(t *testing.T) {
+	e := newThreeReviewers(t)
+	env := e.env
+	f := substrateOn(t, env)
+	f.launchErr = fmt.Errorf("create actor: %w", status.Error(codes.PermissionDenied, "atespace reviews at 10.0.0.9"))
+	id := splitReview(t, env, 1, sha('a'))
+	for range maxDispatchAttempts {
+		dispatch(t, env)
+		env.SetNow(env.Now().Add(time.Hour))
+	}
+	for _, m := range reviewMembers(t, env, id) {
+		if m.State != store.MemberReported || m.FailureReason != reasonCouldntStartSubstrate || !strings.Contains(m.FailureDetail, "10.0.0.9") {
+			t.Errorf("reviewer %d = %s, reason %q, detail %q", m.Reviewer, m.State, m.FailureReason, m.FailureDetail)
+		}
+	}
+	publish(t, env)
+	if r := env.Run(id); !strings.Contains(r.FailureReason, reasonCouldntStartSubstrate) || strings.Contains(r.FailureReason, "10.0.0.9") {
+		t.Errorf("the review's reason = %q; want the fixed one", r.FailureReason)
+	}
+}
+
+// A judge is a run: its last failed launch gives the fixed reason too.
+// Not parallel: newThreeReviewers writes a package global.
+func TestJudgeFailsOnSubstrate(t *testing.T) {
+	e := newThreeReviewers(t)
+	env := e.env
+	f := substrateOn(t, env)
+	head := sha('a')
+	id := splitReview(t, env, 1, head)
+	dispatch(t, env)
+	for _, m := range reviewMembers(t, env, id) {
+		if out, err := env.Store.StoreReviewMemberResult(env.ctx, m.RunID, m.ID, f.tokens[kube.JobName(m.ID)], clean(t, head), env.Now()); err != nil || out != store.ResultStored {
+			t.Fatalf("reviewer %d's result = %v, %v", m.Reviewer, out, err)
+		}
+	}
+	publish(t, env) // settles the reviewers and releases the run
+	f.launchErr = fmt.Errorf("create actor: %w", status.Error(codes.PermissionDenied, "atespace reviews at 10.0.0.9"))
+	for range maxDispatchAttempts {
+		dispatch(t, env)
+		env.SetNow(env.Now().Add(time.Hour))
+	}
+	if r := env.Run(id); r.State != store.Reported || r.FailureReason != reasonCouldntStartSubstrate || !strings.Contains(r.FailureDetail, "10.0.0.9") {
+		t.Errorf("run = %s, reason %q, detail %q; want the fixed reason\n%s", r.State, r.FailureReason, r.FailureDetail, env.Logs())
+	}
+}
+
+// The caller of an API review gets the reason it always gets. The detail is for
+// admins.
+func TestAPIReviewFailsOnSubstrate(t *testing.T) {
+	t.Parallel()
+	a := newAPIE2E(t)
+	env := a.env
+	f := substrateOn(t, env)
+	if _, found, err := env.Store.UpdateAPIClient(env.ctx, a.client.Name, func(c *store.APIClient) { c.RunBackend = store.RunnerSubstrate }); err != nil || !found {
+		t.Fatalf("UpdateAPIClient = %v, %v", found, err)
+	}
+	f.launchErr = fmt.Errorf("create actor: %w", status.Error(codes.PermissionDenied, "atespace reviews at 10.0.0.9"))
+	id := a.ask(t, "route-1", twoFiles())
+	for range maxDispatchAttempts {
+		dispatch(t, env)
+		env.SetNow(env.Now().Add(time.Hour))
+	}
+	if r := env.Run(id); r.State != store.Reported || r.FailureReason != reasonAPICouldntStart || !strings.Contains(r.FailureDetail, "10.0.0.9") {
+		t.Fatalf("run = %s, reason %q, detail %q\n%s", r.State, r.FailureReason, r.FailureDetail, env.Logs())
+	}
+	publish(t, env)
+	if body := string(a.rawReview(t, id)); !strings.Contains(body, reasonAPICouldntStart) || strings.Contains(body, "10.0.0.9") {
+		t.Errorf("answer = %s; want the fixed reason only", body)
 	}
 }
 

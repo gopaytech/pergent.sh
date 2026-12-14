@@ -393,7 +393,7 @@ func (d *dispatcher) afterFailedLaunch(ctx context.Context, name string, err err
 		if d.runner == store.RunnerSubstrate {
 			live, oerr := d.liveActor(ctx, name)
 			if oerr != nil {
-				return d.retry(ctx, fmt.Errorf("launch job: %w (reading its run failed too: %v)", err, oerr))
+				return d.retryLaunch(ctx, fmt.Errorf("launch job: %w (reading its run failed too: %v)", err, oerr))
 			}
 			if live {
 				d.log.Warn("not starting the review again: its actor runs already", "job", name)
@@ -408,7 +408,30 @@ func (d *dispatcher) afterFailedLaunch(ctx context.Context, name string, err err
 			return d.postpone(ctx, d.e.now().Add(outcome.retryDelay()))
 		}
 	}
-	return d.retry(ctx, fmt.Errorf("launch job: %w", err))
+	return d.retryLaunch(ctx, fmt.Errorf("launch job: %w", err))
+}
+
+// retryLaunch is retry for err, the error of a launch.
+func (d *dispatcher) retryLaunch(ctx context.Context, err error) error {
+	return d.retryAs(ctx, err, launchFailure(d.runner, d.api, err))
+}
+
+// launchFailure is what a run ends with when the last launch it gets failed with
+// err. On Substrate err can name the actor, the atespace, the registry and
+// addresses of the cluster, and the reason is on the merge request. So the reason
+// is a fixed one and err goes in the detail, which only admins see. An error in
+// pergent.sh's own words (kube.Refused) is the reason itself, except for an API
+// review: its caller gets a fixed one always. A Job has no detail, as before.
+func launchFailure(runner string, api bool, err error) store.Failure {
+	f := startFailure(api, err)
+	if runner != store.RunnerSubstrate || (!api && kube.IsRefused(err)) {
+		return f
+	}
+	if !api {
+		f.Reason = reasonCouldntStartSubstrate
+	}
+	f.Detail = err.Error()
+	return f
 }
 
 // liveActor says whether the actor name is recorded on a run that runs. This

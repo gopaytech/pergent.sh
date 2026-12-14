@@ -1922,3 +1922,40 @@ func TestDispatchWorkerDown(t *testing.T) {
 		}
 	}
 }
+
+// The last launch that fails on Substrate ends the run. The comment names
+// nothing of the cluster; the detail has the text, without the secrets.
+func TestDispatchSubstrateLastFailure(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		err            error
+		reason, detail string
+	}{
+		"Substrate's words": {fmt.Errorf("create actor: %w", status.Error(codes.PermissionDenied, "atespace reviews at 10.0.0.9 with "+testLLMKey)),
+			reasonCouldntStartSubstrate, "launch job: create actor: rpc error: code = PermissionDenied desc = atespace reviews at 10.0.0.9 with ***"},
+		"own words": {kube.Refused(errors.New("jobs.image needs a sha256 digest")),
+			reasonCouldntStart + "launch job: jobs.image needs a sha256 digest", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			f := substrateOn(t, env)
+			f.launchErr = c.err
+			servePublish(env, 1, sha('a'))
+			id := env.Enqueue(1, sha('a'))
+			for range maxDispatchAttempts {
+				dispatch(t, env)
+				env.SetNow(env.Now().Add(time.Hour))
+			}
+			r := env.Run(id)
+			if r.State != store.Reported || r.FailureReason != c.reason || r.FailureDetail != c.detail {
+				t.Fatalf("run = %s, reason %q, detail %q; want %q, %q\n%s", r.State, r.FailureReason, r.FailureDetail, c.reason, c.detail, env.Logs())
+			}
+			publish(t, env)
+			body := createdComment(t, env, 1)
+			if !strings.Contains(body, c.reason) || strings.Contains(body, "10.0.0.9") || strings.Contains(body, "PermissionDenied") {
+				t.Errorf("comment = %s; want the reason, and nothing of the cluster", body)
+			}
+		})
+	}
+}

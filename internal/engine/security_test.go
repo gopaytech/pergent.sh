@@ -1095,3 +1095,19 @@ func TestSecurityWorkerDownRequeues(t *testing.T) {
 		t.Errorf("scan = %s on %q; want it running on Substrate\n%s", got.State, got.Runner, env.Logs())
 	}
 }
+
+// A scan whose launch fails shows a fixed reason. The log of pergent.sh has the
+// text of Substrate.
+func TestSecurityLaunchFailsOnSubstrate(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	f.launchErr = fmt.Errorf("create actor: %w", status.Error(codes.PermissionDenied, "atespace reviews at 10.0.0.9"))
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityFailed || got.Reason != msgSecurityStart {
+		t.Errorf("scan = %s %q; want it failed with the fixed reason", got.State, got.Reason)
+	}
+	if !strings.Contains(env.Logs(), "10.0.0.9") {
+		t.Errorf("log = %s; want the text", env.Logs())
+	}
+}

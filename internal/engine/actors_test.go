@@ -575,3 +575,35 @@ func TestNoCluster(t *testing.T) {
 		}
 	}
 }
+
+// What a run ends with after its last launch failed. The text of a failure on
+// Substrate goes in the detail only, unless it is pergent.sh's own words. A Job
+// is as before.
+func TestLaunchFailure(t *testing.T) {
+	t.Parallel()
+	const refused = "launch job: this model has no base URL; set one to run it on Substrate"
+	refusal := fmt.Errorf("launch job: %w", kube.Refused(errors.New("this model has no base URL; set one to run it on Substrate")))
+	rpc := fmt.Errorf("launch job: create actor pergent-1: %w", status.Error(codes.PermissionDenied, "atespace reviews at 10.0.0.9"))
+	cluster := fmt.Errorf("launch job: create the secret of actor pergent-1: %w", errors.New("dial 10.0.0.9:443"))
+	_, missing := (&Engine{}).agentRunner(store.RunnerSubstrate)
+	const fixed, apiFixed = "pergent.sh couldn't start the review on Substrate", "pergent.sh couldn't start the review"
+	for name, c := range map[string]struct {
+		runner string
+		api    bool
+		err    error
+		want   store.Failure
+	}{
+		"Job":                     {store.RunnerKubernetes, false, cluster, store.Failure{Reason: reasonCouldntStart + cluster.Error()}},
+		"Job, API":                {store.RunnerKubernetes, true, cluster, store.Failure{Reason: apiFixed}},
+		"Substrate, gRPC":         {store.RunnerSubstrate, false, rpc, store.Failure{Reason: fixed, Detail: rpc.Error()}},
+		"Substrate, Kubernetes":   {store.RunnerSubstrate, false, cluster, store.Failure{Reason: fixed, Detail: cluster.Error()}},
+		"Substrate, own words":    {store.RunnerSubstrate, false, refusal, store.Failure{Reason: reasonCouldntStart + refused}},
+		"Substrate, no runner":    {store.RunnerSubstrate, false, missing, store.Failure{Reason: reasonCouldntStart + "no Substrate runner is set"}},
+		"Substrate, API, gRPC":    {store.RunnerSubstrate, true, rpc, store.Failure{Reason: apiFixed, Detail: rpc.Error()}},
+		"Substrate, API, refused": {store.RunnerSubstrate, true, refusal, store.Failure{Reason: apiFixed, Detail: refused}},
+	} {
+		if got := launchFailure(c.runner, c.api, c.err); got != c.want {
+			t.Errorf("%s: %+v; want %+v", name, got, c.want)
+		}
+	}
+}

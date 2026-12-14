@@ -27,11 +27,14 @@ const (
 	// startTimeout bounds the whole start, image pull included.
 	startTimeout = 5 * time.Minute
 
-	// stepBundle and exitSetup are what an actor reports when it can't set
-	// itself up. A start that fails after its launch returned is reported the
-	// same way, because the actor can't report it.
+	// stepBundle is the step an actor reports when it can't set itself up. A
+	// start that fails after its launch returned is reported the same way,
+	// because the actor can't report it.
 	stepBundle = "bundle"
-	exitSetup  = 70
+	// exitNotStarted is the exit code of such a start. No process can end with
+	// it and the status endpoint refuses it, so only pergent.sh stores it. The
+	// log tail is the text of Substrate then, for admins only (Logs).
+	exitNotStarted = 1001
 )
 
 // start is one actor on its way up.
@@ -198,9 +201,12 @@ func (r *Runner) storeStartFailure(ctx context.Context, run store.ActorRun, fail
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	_, err := r.Store.PutActorStatus(ctx, run.Name, run.TokenHash, store.ActorStatus{
-		Step: stepBundle, ExitCode: exitSetup, LogTail: failure.Error(), UpdatedAt: r.now(),
+		Step: stepBundle, ExitCode: exitNotStarted, LogTail: failure.Error(), UpdatedAt: r.now(),
 	})
-	if err != nil && !errors.Is(err, store.ErrActorClosed) {
+	switch {
+	case err == nil:
+		r.log().Warn("substrate: an actor did not start", "actor", run.Name, "error", failure.Error())
+	case !errors.Is(err, store.ErrActorClosed):
 		r.log().Error("substrate: an actor did not start, and that couldn't be stored; its deadline ends the run",
 			"actor", run.Name, "start_error", failure.Error(), "error", err.Error())
 	}
@@ -229,15 +235,6 @@ func (r *Runner) forget(s *start) {
 	if r.starts[s.name] == s {
 		delete(r.starts, s.name)
 	}
-}
-
-// startInFlight says whether this process is starting the actor name now. An
-// actor that is not running and not in flight lost its start, as after a
-// restart of pergent.sh.
-func (r *Runner) startInFlight(name string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.starts[name] != nil
 }
 
 // busy says whether this process launches, starts or deletes the actor name

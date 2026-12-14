@@ -9479,7 +9479,9 @@ components:
       required: [namespace, job, pod, detail]
       properties:
         namespace: {type: string}
-        job: {type: string}
+        job:
+          type: string
+          description: '"" for a run whose launch failed.'
         pod:
           type: string
           description: '"" until a pod was seen.'
@@ -9997,7 +9999,7 @@ components:
           description: True for the one run of the change that dismiss and restore act on.
         kubernetes:
           description: The run's Job and pod. Admins only, and the key is left out for others, never null.
-            Present from the moment the run has a Job.
+            Present from the moment the run has a Job, and for a run whose launch failed with more to say.
           oneOf:
           - $ref: '#/components/schemas/KubernetesView'
           - type: 'null'

@@ -331,7 +331,7 @@ func TestInspectRestartsStart(t *testing.T) {
 				}
 			}
 			cancel() // the start goes on without the caller
-			if !e.startInFlight(n) {
+			if !e.busy(n) {
 				t.Error("no start is in flight")
 			}
 			answer <- c.answer
@@ -512,7 +512,7 @@ func TestLogs(t *testing.T) {
 	}
 	e.report(n, "bundle", 70, "no bundle")
 	if got, err := e.Logs(t.Context(), n, 100); err != nil || got != "no bundle" {
-		t.Errorf("Logs = %q, %v; want why it did not start", got, err)
+		t.Errorf("Logs = %q, %v; want what the actor said", got, err)
 	}
 	e.report(n, "checkout", 0, "cloned")
 	if got, err := e.Logs(t.Context(), n, 100); err == nil {
@@ -528,6 +528,26 @@ func TestLogs(t *testing.T) {
 	e.fail["ActorStatuses"] = errors.New("db is down")
 	if _, err := e.Logs(t.Context(), n, 100); err == nil {
 		t.Error("no error when the store can't be read")
+	}
+}
+
+// Everyone who sees a review can read its log. Why a start failed is the text of
+// Substrate, so it is only in the detail, which admins see.
+func TestLogsHideStartFailure(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	answer := e.slowStart()
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Fatal(err)
+	}
+	answer(status.Error(codes.FailedPrecondition, "pull registry.example.com/x from 10.0.0.9"))
+	e.work.Wait()
+	if got, err := e.Logs(t.Context(), p.Name, 1000); err == nil || got != "" || strings.Contains(err.Error(), "10.0.0.9") {
+		t.Errorf("Logs = %q, %v; want none", got, err)
+	}
+	obs, err := e.Inspect(t.Context(), p.Name, runTime)
+	if err != nil || !obs.Finished || obs.Failure.Reason != reasonNotStarted || !strings.Contains(obs.Failure.Detail, "10.0.0.9") {
+		t.Errorf("Inspect = %+v, %v; want the fixed reason and the text in the detail", obs, err)
 	}
 }
 
@@ -749,8 +769,8 @@ func TestStopStartByIdentity(t *testing.T) {
 	}
 	e.stopStart("x")
 	e.work.Wait()
-	if e.startInFlight("x") || len(e.statuses) != 0 {
-		t.Errorf("in flight = %v, statuses = %+v", e.startInFlight("x"), e.statuses)
+	if e.busy("x") || len(e.statuses) != 0 {
+		t.Errorf("in flight = %v, statuses = %+v", e.busy("x"), e.statuses)
 	}
 }
 

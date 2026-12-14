@@ -47,18 +47,20 @@ func TestLaunchSlowStart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e, p := newLaunchEnv(t), reviewParams()
+			var logs bytes.Buffer
+			e.Log = slog.New(slog.NewTextHandler(&logs, nil))
 			answer := e.slowStart()
 			ctx, cancel := context.WithCancel(t.Context())
 			if err := e.Launch(ctx, p, runSecrets); err != nil {
 				t.Fatal(err)
 			}
 			cancel()
-			if !e.startInFlight(p.Name) || e.startInFlight("other") {
+			if !e.busy(p.Name) || e.busy("other") {
 				t.Error("the start is not in flight")
 			}
 			answer(c.answer)
 			e.work.Wait()
-			if e.startInFlight(p.Name) {
+			if e.busy(p.Name) {
 				t.Error("the start is still in flight")
 			}
 			if len(e.deleted) != 0 || len(e.objects(t)) == 0 || e.rows[p.Name].Closed {
@@ -75,8 +77,12 @@ func TestLaunchSlowStart(t *testing.T) {
 			}
 			st := e.statuses[0]
 			if st.name != p.Name || !bytes.Equal(st.tokenHash, e.rows[p.Name].TokenHash) || st.ActorStatus != (store.ActorStatus{
-				Step: "bundle", ExitCode: 70, LogTail: strings.ReplaceAll(c.want, "NAME", p.Name), UpdatedAt: runTime}) {
+				Step: "bundle", ExitCode: exitNotStarted, LogTail: strings.ReplaceAll(c.want, "NAME", p.Name), UpdatedAt: runTime}) {
 				t.Errorf("status = %+v", st)
+			}
+			// A scan shows no detail, so the log has the text too.
+			if !strings.Contains(logs.String(), "did not start") || !strings.Contains(logs.String(), status.Convert(c.answer).Message()) {
+				t.Errorf("log = %q", logs.String())
 			}
 		})
 	}
@@ -101,8 +107,8 @@ func TestLaunchUnclearStart(t *testing.T) {
 			}
 			answer(status.Error(code, "connection lost"))
 			e.work.Wait()
-			if len(e.statuses) != 0 || e.startInFlight(p.Name) {
-				t.Errorf("statuses = %+v, in flight = %v; want neither", e.statuses, e.startInFlight(p.Name))
+			if len(e.statuses) != 0 || e.busy(p.Name) {
+				t.Errorf("statuses = %+v, in flight = %v; want neither", e.statuses, e.busy(p.Name))
 			}
 			if !strings.Contains(logs.String(), "connection lost") {
 				t.Errorf("log = %q", logs.String())
@@ -148,7 +154,7 @@ func TestLaunchSlowStartNotStored(t *testing.T) {
 			if got := strings.Contains(logs.String(), "db is down") && strings.Contains(logs.String(), "boom"); got != c.logged {
 				t.Errorf("log = %q", logs.String())
 			}
-			if e.startInFlight(p.Name) {
+			if e.busy(p.Name) {
 				t.Error("the start is still in flight")
 			}
 		})
@@ -174,8 +180,8 @@ func TestLaunchContextEnds(t *testing.T) {
 	if got := e.objects(t); len(got) != 0 || len(e.deleted) != 1 || !e.rows[p.Name].Closed {
 		t.Errorf("left behind: %v, deleted actors %v", got, e.deleted)
 	}
-	if len(e.statuses) != 0 || e.startInFlight(p.Name) {
-		t.Errorf("statuses = %+v, in flight = %v", e.statuses, e.startInFlight(p.Name))
+	if len(e.statuses) != 0 || e.busy(p.Name) {
+		t.Errorf("statuses = %+v, in flight = %v", e.statuses, e.busy(p.Name))
 	}
 }
 

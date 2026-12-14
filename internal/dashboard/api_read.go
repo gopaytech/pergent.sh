@@ -730,7 +730,8 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 	}
 	// The cluster's names and its words about a failure are for admins: a
 	// viewer's JSON has no kubernetes key at all.
-	if run.JobName != "" && se.Role(run.MR.Instance, run.ProjectPath) >= RoleAdmin {
+	// A launch that failed leaves no Job, but may have words about why.
+	if (run.JobName != "" || run.FailureDetail != "") && se.Role(run.MR.Instance, run.ProjectPath) >= RoleAdmin {
 		view.Kubernetes = &KubernetesView{Namespace: d.cfg.Jobs.Namespace, Job: run.JobName, Pod: run.PodName,
 			Detail: run.FailureDetail}
 	}

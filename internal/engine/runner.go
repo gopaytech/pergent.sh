@@ -37,7 +37,7 @@ var (
 	// cluster.
 	errNoLauncher = errors.New("no Kubernetes launcher is set")
 	// errNoSubstrate is the same for a run on Substrate.
-	errNoSubstrate = errors.New("no Substrate runner is set")
+	errNoSubstrate = kube.Refused(errors.New("no Substrate runner is set"))
 )
 
 // agentRunner is the runner that started a Job, by the name its row holds.

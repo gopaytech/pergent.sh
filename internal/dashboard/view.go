@@ -342,8 +342,8 @@ type AttemptView struct {
 }
 
 // KubernetesView is the cluster side of a run, for an admin to look it up
-// with kubectl. Pod is "" until a pod was seen; Detail is more text about
-// the failure ("" when there is none).
+// with kubectl. Job is "" for a run whose launch failed. Pod is "" until a pod
+// was seen; Detail is more text about the failure ("" when there is none).
 type KubernetesView struct {
 	Namespace string `json:"namespace"`
 	Job       string `json:"job"`

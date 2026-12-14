@@ -133,14 +133,14 @@ func SameNamespace(own, jobs string) string {
 // was turned on.
 func (r *Runner) launchSettings(ctx context.Context) (store.SubstrateSettings, error) {
 	if reason := SameNamespace(r.OwnNamespace, r.Namespace); reason != "" {
-		return store.SubstrateSettings{}, errors.New(reason)
+		return store.SubstrateSettings{}, kube.Refused(errors.New(reason))
 	}
 	set, err := r.settings(ctx)
 	if err != nil {
 		return store.SubstrateSettings{}, err
 	}
 	if reasons := set.Check(); len(reasons) > 0 {
-		return store.SubstrateSettings{}, fmt.Errorf("the Substrate settings are not complete: %s", strings.Join(reasons, " "))
+		return store.SubstrateSettings{}, kube.Refused(fmt.Errorf("the Substrate settings are not complete: %s", strings.Join(reasons, " ")))
 	}
 	return set, nil
 }
@@ -213,14 +213,15 @@ type launch struct {
 // error wraps kube.ErrAlreadyExists when a run of that name is there already,
 // kube.ErrNoCapacity when no worker has room, and kube.ErrWorkerDown when the
 // worker that Substrate picked does not answer. What this launch made is
-// removed when it fails. No error means the actor started or is still starting:
-// a start that fails later is stored as the actor's status.
+// removed when it fails. A launch that pergent.sh refuses itself, before it
+// creates anything, is kube.Refused. No error means the actor started or is still
+// starting: a start that fails later is stored as the actor's status.
 func (r *Runner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) error {
 	if reason := config.SubstrateImage("jobs.image", p.Image); reason != "" {
-		return errors.New(reason)
+		return kube.Refused(errors.New(reason))
 	}
 	if err := kube.CheckReview(p); err != nil {
-		return err
+		return kube.Refused(err)
 	}
 	set, err := r.launchSettings(ctx)
 	if err != nil {
@@ -228,7 +229,7 @@ func (r *Runner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) e
 	}
 	p.Namespace = r.Namespace
 	if p, err = r.swapReviewURLs(p, set.CallbackURL); err != nil {
-		return err
+		return kube.Refused(err)
 	}
 	rules, err := EgressRules(EgressInput{
 		CallbackURL: set.CallbackURL, ClusterDomain: r.ClusterDomain, Namespace: r.Namespace, SecretName: kube.SecretName(p.Name),
@@ -238,7 +239,7 @@ func (r *Runner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) e
 		GitURLs:     kube.CloneURLs(p),
 	})
 	if err != nil {
-		return err
+		return kube.Refused(err)
 	}
 	objects, err := reviewObjects(p, s, r.now().Add(kube.JobDeadline(p)))
 	if err != nil {
@@ -254,10 +255,10 @@ func (r *Runner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) e
 // The proxy of p is not used: the egress gateway is the only way out.
 func (r *Runner) LaunchSecurity(ctx context.Context, p kube.SecurityJobParams, llmKey, resultToken string) error {
 	if reason := config.SubstrateImage("jobs.security_image", p.Image); reason != "" {
-		return errors.New(reason)
+		return kube.Refused(errors.New(reason))
 	}
 	if err := kube.CheckSecurity(p); err != nil {
-		return err
+		return kube.Refused(err)
 	}
 	set, err := r.launchSettings(ctx)
 	if err != nil {
@@ -265,17 +266,17 @@ func (r *Runner) LaunchSecurity(ctx context.Context, p kube.SecurityJobParams, l
 	}
 	p.Namespace = r.Namespace
 	if p.SourceURL, err = swapBase("source URL", p.SourceURL, r.CallbackURL, set.CallbackURL); err != nil {
-		return err
+		return kube.Refused(err)
 	}
 	if p.ResultURL, err = swapBase("result URL", p.ResultURL, r.CallbackURL, set.CallbackURL); err != nil {
-		return err
+		return kube.Refused(err)
 	}
 	rules, err := EgressRules(EgressInput{
 		CallbackURL: set.CallbackURL, ClusterDomain: r.ClusterDomain, Namespace: r.Namespace, SecretName: kube.SecretName(p.Name),
 		Provider: p.LLM.Provider, BaseURL: p.LLM.BaseURL, HasModelKey: true,
 	})
 	if err != nil {
-		return err
+		return kube.Refused(err)
 	}
 	objects, err := securityObjects(p, llmKey, resultToken, r.now().Add(p.Deadline))
 	if err != nil {
@@ -315,7 +316,7 @@ func (r *Runner) swapReviewURLs(p kube.JobParams, to string) (kube.JobParams, er
 // the first error is returned.
 func (r *Runner) start(ctx context.Context, l launch) error {
 	if l.resultToken == "" {
-		return errors.New("an actor needs a result token")
+		return kube.Refused(errors.New("an actor needs a result token"))
 	}
 	done, ok := r.launching(l.name)
 	if !ok {

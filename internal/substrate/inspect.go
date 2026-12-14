@@ -304,9 +304,11 @@ func (r *Runner) SecurityFailure(ctx context.Context, name string) (string, erro
 }
 
 // Logs returns the last keepBytes bytes of what the review or scan printed, cut
-// on a UTF-8 boundary. For an actor that could not set itself up it is why. The
-// text is raw, as a Job's: the caller hides the secrets in it. It fails when
-// there is none.
+// on a UTF-8 boundary. For an actor that could not set itself up it is what the
+// actor said. The text is raw, as a Job's: the caller hides the secrets in it. It
+// fails when there is none, as for an actor that never started. Why that was is
+// in the failure's detail: it can name things of the cluster, and everyone who
+// sees a review can read its log.
 func (r *Runner) Logs(ctx context.Context, name string, keepBytes int) (string, error) {
 	statuses, err := r.statuses(ctx, name)
 	if err != nil {
@@ -315,6 +317,7 @@ func (r *Runner) Logs(ctx context.Context, name string, keepBytes int) (string, 
 	st, ok := statuses[stepExit]
 	if _, cloned := statuses[stepCheckout]; !ok && !cloned {
 		st, ok = statuses[stepBundle]
+		ok = ok && st.ExitCode != exitNotStarted
 	}
 	if !ok {
 		return "", fmt.Errorf("actor %s reported no log", name)
@@ -351,8 +354,8 @@ func lastBytes(s string, keep int) string {
 	return s
 }
 
-// detail is the end of a log or a message for the detail of a failure. A cut starts at a
-// whole line: half a secret is one that nothing can hide.
+// detail is the end of a log or a message for the detail of a failure. A cut
+// starts at a whole line: half a secret is one that nothing can hide.
 func detail(log string) string {
 	if len(log) <= detailBytes {
 		return log

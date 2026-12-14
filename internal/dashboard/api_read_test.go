@@ -1008,13 +1008,21 @@ func TestRunKubernetesAdminOnly(t *testing.T) {
 	if _, ok := rawKeys(e, admin, "/api/runs/"+queued)["kubernetes"]; ok {
 		t.Error("a run with no Job has a kubernetes key")
 	}
+	// A run on Substrate whose launch failed has no Job, but why it failed.
+	unstarted := e.addRun(runFix{project: "acme/widgets", number: 6, head: head('d'), outcome: OutcomeFailed,
+		failure: "pergent.sh couldn't start the review on Substrate"})
+	e.setJob(unstarted, "", "", "create actor: insufficient memory at 10.0.0.9")
+	v = getJSON[RunDetailView](e, admin, "/api/runs/"+unstarted)
+	if v.Kubernetes == nil || *v.Kubernetes != (KubernetesView{Namespace: "pergent-jobs", Detail: "create actor: insufficient memory at 10.0.0.9"}) {
+		t.Errorf("admin kubernetes of a failed launch = %+v; want the detail alone", v.Kubernetes)
+	}
 
 	// Below admin (a viewer, a maintainer of the repository, a maintainer of
 	// the whole instance) the JSON has no kubernetes key, and nothing of the
 	// Job or the detail anywhere in the body.
 	below := belowAdmin(e)
 	for who, c := range below {
-		for _, id := range []string{failed, running} {
+		for _, id := range []string{failed, running, unstarted} {
 			rec := e.wantStatus(c, "/api/runs/"+id, http.StatusOK)
 			if _, ok := rawKeys(e, c, "/api/runs/"+id)["kubernetes"]; ok {
 				t.Errorf("%s's run %s has a kubernetes key", who, id)

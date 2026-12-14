@@ -16,3 +16,19 @@ var ErrNoCapacity = errors.New("no free worker")
 // worker it picked for the run does not. It says nothing about the next launch,
 // which may get another worker.
 var ErrWorkerDown = errors.New("the worker did not answer")
+
+// Refused marks err, why a Launch did not begin, as pergent.sh's own words: they
+// name a setting or a value that has to change, and nothing of the cluster. So
+// they may be shown to everyone. Never mark what Kubernetes, Substrate or the
+// store answered.
+func Refused(err error) error { return refusedError{err} }
+
+// IsRefused says whether err is one that Refused marked.
+func IsRefused(err error) bool {
+	var r refusedError
+	return errors.As(err, &r)
+}
+
+type refusedError struct{ error }
+
+func (r refusedError) Unwrap() error { return r.error }
