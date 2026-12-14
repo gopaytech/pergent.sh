@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Agent Substrate is an optional run backend. There is no new Helm value and no new config key.** An admin sets it up on the **Substrate** card of Global settings, then sets **Run on** for each repository and API client. Every run is still a Job until then. See [Run on Agent Substrate](concepts/substrate.md).
+- **Migration 0063 only adds.** It adds 2 tables (`actor_runs` and `actor_status`), columns for the Substrate card and for **Run on**, and 3 indexes. The previous release does not read them.
+- **The chart always mounts a token for Substrate.** The Deployment has a projected `serviceAccountToken` with the audience `api.ate-system.svc`, at `/var/run/secrets/substrate/token`, read-only. It needs nothing from Substrate: the kubelet asks the Kubernetes API for a token with any audience, and the API does not check that a service of that name exists. So the pod starts on a cluster with no Substrate too. Only the Substrate API accepts that audience, so the token does nothing elsewhere. The pod restarts once, because the Deployment changed.
+- **An install that sets its own images adds a digest before it turns Substrate on.** `jobs.image` and `jobs.security_image` must be `repo:vX.Y.Z@sha256:<64 hex>`, with a tag of v0.16.0 or later. The switch refuses any other image and lists why. Jobs do not need a digest.
+- **Rolling back: turn Substrate off and let its runs finish first.** Do this before you go back to a release without Substrate. That release does not know actors. After a rollback and a later upgrade, a multi review that was split on Substrate can end as failed. It never ends as passed.
+- **Security scans have 60 seconds to start,** on Jobs and on Substrate. Before, they had 30.
 - **One migration, no config change.** Migration 0062 adds a `runner` column to the `runs`, `review_members` and `security_scans` tables. Every row gets `kubernetes`, and every run is still a Job. The migration only adds a column, so rolling back to 0.35.0 still works.
 - **The audit log has a What filter.** It lists each action the log holds and keeps only the entries of the one you choose, together with the search. The new route `GET /api/audit/actions` lists the actions, and `GET /api/audit` takes `action`, an exact match. See [Audit log](concepts/dashboard.md#audit-log).
 - **Folded settings cards show only their title.** The text after a card's title, such as the model names or `approves clean reviews`, is gone on the repository, team and global pages. Open a card to see what it holds.

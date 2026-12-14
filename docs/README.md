@@ -47,6 +47,7 @@
 | [Trusted authors](concepts/trusted-authors.md) | Who gets reviewed without being started |
 | [Monthly token quota](concepts/token-quota.md) | A ceiling on the tokens an instance or repository spends |
 | [What a Job can and cannot see](concepts/job-isolation.md) | How a review is sandboxed |
+| [Run on Agent Substrate (optional)](concepts/substrate.md) | Run reviews and scans as Substrate actors that hold no secret, and how to set it up |
 | [Fork merge requests](concepts/fork-merge-requests.md) | Changes from forks |
 | [Pausing and removing a repository](concepts/switching-off.md) | What's paused, what's removed and what's kept |
 
