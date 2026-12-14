@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -66,11 +67,10 @@ var errNoCA = errors.New("Substrate is not installed in this cluster: its CA was
 func IsNoCA(err error) bool { return errors.Is(err, errNoCA) }
 
 // API is the part of the Substrate Control service that pergent.sh calls.
-// ateapi.ControlClient satisfies it. Keeping it to these 10 calls keeps fakes
+// ateapi.ControlClient satisfies it. Keeping it to these 9 calls keeps fakes
 // small and stops other calls from creeping in.
 type API interface {
 	CreateActorTemplate(ctx context.Context, in *ateapi.CreateActorTemplateRequest, opts ...grpc.CallOption) (*ateapi.ActorTemplate, error)
-	GetActorTemplate(ctx context.Context, in *ateapi.GetActorTemplateRequest, opts ...grpc.CallOption) (*ateapi.ActorTemplate, error)
 	CreateActor(ctx context.Context, in *ateapi.CreateActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error)
 	GetActor(ctx context.Context, in *ateapi.GetActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error)
 	ListActors(ctx context.Context, in *ateapi.ListActorsRequest, opts ...grpc.CallOption) (*ateapi.ListActorsResponse, error)
@@ -90,6 +90,8 @@ type Clients struct {
 	CA func(ctx context.Context) ([]byte, error)
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
+	// Log gets a panic in a read of the CA. Nil means slog.Default.
+	Log *slog.Logger
 
 	// Test hooks. Nil in production.
 	dialer func(ctx context.Context, address string) (net.Conn, error)
@@ -169,46 +171,65 @@ func (c *Clients) For(ctx context.Context, address string) (API, error) {
 	}
 }
 
-// startRead begins a CA read in the background. The caller holds s.mu.
+// startRead begins a CA read in the background. The caller holds s.mu. A panic
+// in it becomes the error of the read: in a goroutine it would stop the process.
 func (c *Clients) startRead(s *slot, address string) {
 	f := &flight{done: make(chan struct{})}
 	s.flight = f
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), caReadTimeout)
-		defer cancel()
-		ca, err := c.readCA(ctx)
-
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		defer close(f.done)
-		s.flight = nil
-		e := s.cur
-		switch {
-		case err != nil:
+		defer func() {
+			if p := recover(); p != nil {
+				c.log().Error("substrate: reading the CA panicked", "panic", fmt.Sprint(p))
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.flight == f {
+					s.flight = nil
+				}
+				s.nextTry = c.now().Add(refreshRetry)
+				f.api, f.err = nil, errors.New("pergent.sh failed while it read the Substrate CA")
+			}
+		}()
+		c.read(s, f, address)
+	}()
+}
+
+// read reads the CA for the flight f of s, and renews the connection of s with
+// it.
+func (c *Clients) read(s *slot, f *flight, address string) {
+	ctx, cancel := context.WithTimeout(context.Background(), caReadTimeout)
+	defer cancel()
+	ca, err := c.readCA(ctx)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flight = nil
+	e := s.cur
+	switch {
+	case err != nil:
+		f.err = err
+		s.nextTry = c.now().Add(refreshRetry)
+	case e != nil && bytes.Equal(ca, e.ca):
+		// Same CA. A TLS error with the same CA is a real failure, so
+		// the connection stays.
+		if e.bad.Swap(false) {
+			e.conn.ResetConnectBackoff()
+		}
+		e.readAt = c.now()
+		f.api = e.api
+	default:
+		ne, err := c.open(address, ca)
+		if err != nil {
 			f.err = err
 			s.nextTry = c.now().Add(refreshRetry)
-		case e != nil && bytes.Equal(ca, e.ca):
-			// Same CA. A TLS error with the same CA is a real failure, so
-			// the connection stays.
-			if e.bad.Swap(false) {
-				e.conn.ResetConnectBackoff()
-			}
-			e.readAt = c.now()
-			f.api = e.api
-		default:
-			ne, err := c.open(address, ca)
-			if err != nil {
-				f.err = err
-				s.nextTry = c.now().Add(refreshRetry)
-				return
-			}
-			s.cur = ne
-			if e != nil {
-				c.retireConn(e.conn)
-			}
-			f.api = ne.api
+			return
 		}
-	}()
+		s.cur = ne
+		if e != nil {
+			c.retireConn(e.conn)
+		}
+		f.api = ne.api
+	}
 }
 
 func (c *Clients) slotFor(address string) *slot {
@@ -223,6 +244,13 @@ func (c *Clients) slotFor(address string) *slot {
 		c.slots[address] = s
 	}
 	return s
+}
+
+func (c *Clients) log() *slog.Logger {
+	if c.Log != nil {
+		return c.Log
+	}
+	return slog.Default()
 }
 
 func (c *Clients) now() time.Time {

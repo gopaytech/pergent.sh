@@ -1,6 +1,7 @@
 package substrate
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -11,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"os"
@@ -576,6 +578,30 @@ func TestClientsCAErrors(t *testing.T) {
 	e.clients.CA = func(context.Context) ([]byte, error) { return nil, io.ErrUnexpectedEOF }
 	if _, err := e.clients.For(context.Background(), testAddress); err == nil {
 		t.Fatal("a CA read error must reach the caller")
+	}
+}
+
+// A panic in the read of the CA would stop the process: the read has its own
+// goroutine. Each waiting caller gets an error, and the next read works.
+func TestClientsCAPanic(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	var logs bytes.Buffer
+	e.clients.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	read := e.clients.CA
+	e.clients.CA = func(context.Context) ([]byte, error) { panic("boom") }
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if api, err := e.clients.For(ctx, testAddress); err == nil || api != nil || ctx.Err() != nil || strings.Contains(err.Error(), "boom") {
+		t.Fatalf("For = %v, %v; want an error without the panic's text", api, err)
+	}
+	settle(e.clients, testAddress)
+	if !strings.Contains(logs.String(), "boom") {
+		t.Errorf("log = %q", logs.String())
+	}
+	e.clients.CA = read
+	if err := call(t, e.clients); err != nil {
+		t.Errorf("the next read: %v", err)
 	}
 }
 

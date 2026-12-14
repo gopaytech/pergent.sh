@@ -55,7 +55,7 @@ type substrateChecker struct {
 // to Substrate here: the first call that needs it does.
 func newSubstrate(cfg *config.Config, client kubernetes.Interface, dyn dynamic.Interface, st substrate.ActorStore, log *slog.Logger) (*substrate.Runner, substrateChecker) {
 	checker := newSubstrateChecker(cfg, dyn, log)
-	clients := &substrate.Clients{TokenFile: checker.tokenFile, CA: checker.readCA}
+	clients := &substrate.Clients{TokenFile: checker.tokenFile, CA: checker.readCA, Log: log}
 	// With no such file the domain is the default one.
 	resolvConf, _ := os.ReadFile(resolvConfFile)
 	return &substrate.Runner{
