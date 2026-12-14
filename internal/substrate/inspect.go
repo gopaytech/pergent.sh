@@ -325,14 +325,16 @@ func (r *Runner) Logs(ctx context.Context, name string, keepBytes int) (string, 
 	return lastBytes(st.LogTail, keepBytes), nil
 }
 
-// CheckoutLog is Logs for the checkout.
+// CheckoutLog is Logs for the checkout. The status that pergent.sh stores when it
+// can't remove the git credential has no log of the checkout: its text is the
+// error of Substrate, which is for admins only (reported gives it to them).
 func (r *Runner) CheckoutLog(ctx context.Context, name string, keepBytes int) (string, error) {
 	statuses, err := r.statuses(ctx, name)
 	if err != nil {
 		return "", err
 	}
 	st, ok := statuses[stepCheckout]
-	if !ok {
+	if !ok || st.ExitCode == exitGitNotRemoved {
 		return "", fmt.Errorf("actor %s reported no checkout", name)
 	}
 	return lastBytes(st.LogTail, keepBytes), nil

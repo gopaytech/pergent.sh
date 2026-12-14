@@ -299,6 +299,11 @@ func TestStopGitNotRemoved(t *testing.T) {
 			if err != nil || !obs.Finished || obs.Failure != want {
 				t.Errorf("Inspect = %+v, %v; want %+v", obs, err, want)
 			}
+			// The text is Substrate's own: the admin detail has it, and the
+			// checkout log, which every viewer can read, does not.
+			if text, err := a.CheckoutLog(t.Context(), n, 1000); err == nil || text != "" || strings.Contains(err.Error(), "refused") {
+				t.Errorf("CheckoutLog = %q, %v; want no log and an error without the text", text, err)
+			}
 			if a.busy(n) {
 				t.Error("the name is still taken")
 			}
