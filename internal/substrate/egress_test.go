@@ -109,6 +109,8 @@ func baseInput() EgressInput {
 
 const uriBase = "ate-secret://k8s.io/default/pergent-jobs/run-1-secrets/"
 
+// The gateway replaces only a header that the request has, so the header of the
+// model rule must be the one that the client sends.
 func TestEgressReview(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -118,9 +120,13 @@ func TestEgressReview(t *testing.T) {
 	}{
 		{"anthropic", "", "api.anthropic.com", "x-api-key", ""},
 		{"openai", "", "api.openai.com", "Authorization", "Bearer "},
+		// With a base URL the client is always the openai-compatible one.
+		{"anthropic", "https://llm.example.com/v1", "llm.example.com", "Authorization", "Bearer "},
+		{"anthropic", "https://api.anthropic.com/v1", "api.anthropic.com", "Authorization", "Bearer "},
+		{"openai", "https://llm.example.com/v1", "llm.example.com", "Authorization", "Bearer "},
 		{"openai-compatible", "https://llm.example.com/v1", "llm.example.com", "Authorization", "Bearer "},
 	} {
-		t.Run(tc.provider, func(t *testing.T) {
+		t.Run(tc.provider+" "+tc.baseURL, func(t *testing.T) {
 			t.Parallel()
 			in := baseInput()
 			in.Provider, in.BaseURL = tc.provider, tc.baseURL
@@ -191,7 +197,7 @@ func TestEgressServiceNames(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("rules =\n%v\nwant\n%v", got, want)
 	}
-	if after := flatten(t, WithoutGit(rules, nil)); len(after) != 2 || after[0].Host+after[1].Host !=
+	if after := flatten(t, WithoutGit(rules)); len(after) != 2 || after[0].Host+after[1].Host !=
 		"pergent-sh.pergent.svc,pergent-sh.pergent.svc.k8s.example.orgllm.models.svc,llm.models.svc.k8s.example.org" {
 		t.Errorf("without git = %v; want the callback and the model with both names", after)
 	}
@@ -209,8 +215,9 @@ func TestEgressServiceSameHost(t *testing.T) {
 		"git on the callback, full":      {"https://" + full, "", "https://" + short + "/a.git", true},
 		"git on it, other scheme":        {"http://" + short + ":443", "", "https://" + full + "/a.git", true},
 		"git on it, other port":          {"http://" + short + ":8080", "", "https://" + full + "/a.git", false},
-		"model on the callback":          {"https://" + short, "https://" + full + "/v1", "", false}, // x-api-key, one rule
-		"model on the callback, full":    {"https://" + full, "https://" + short + "/v1", "", false},
+		"model on the callback":          {"https://" + short, "https://" + full + "/v1", "", true},
+		"model on the callback, full":    {"https://" + full, "https://" + short + "/v1", "", true},
+		"model on it, other port":        {"https://" + short, "https://" + full + ":8443/v1", "", false},
 		"another domain is another host": {"https://" + short, "", "https://" + short + ".example.com/a.git", false},
 	} {
 		in := baseInput()
@@ -223,9 +230,6 @@ func TestEgressServiceSameHost(t *testing.T) {
 			t.Errorf("%s: err = %v; want an error: %v", name, err, tc.wantErr)
 		}
 		checkRulesLikeSubstrate(t, rules)
-		if tc.model != "" && (len(rules) != 1 || len(flatten(t, rules)[0].Headers) != 2 || len(rules[0].GetHttps().GetHostnames()) != 2) {
-			t.Errorf("%s: rules = %v; want one, with both names and both headers", name, flatten(t, rules))
-		}
 	}
 }
 
@@ -392,38 +396,36 @@ func TestEgressBadURLs(t *testing.T) {
 // header per name. These cases can be kept or must be refused.
 func TestEgressSharedHost(t *testing.T) {
 	t.Parallel()
-	t.Run("git host is the anthropic model host: one rule, two headers", func(t *testing.T) {
+	t.Run("git host is the host of the Anthropic API: one rule, two headers", func(t *testing.T) {
 		t.Parallel()
 		in := baseInput()
-		in.BaseURL = "https://git.example.com:443/v1"
+		in.GitURLs = []string{"https://api.anthropic.com/a.git"}
 		rules, err := EgressRules(in)
 		if err != nil {
 			t.Fatal(err)
 		}
 		checkRulesLikeSubstrate(t, rules)
-		var onGit flatRule
-		for _, f := range flatten(t, rules) {
-			if f.Host == "git.example.com" {
-				onGit = f
-			}
+		if got := flatten(t, rules); len(got) != 2 || len(got[1].Headers) != 2 {
+			t.Fatalf("want x-api-key and Authorization on one rule, got %v", got)
 		}
-		if len(onGit.Headers) != 2 {
-			t.Fatalf("want x-api-key and Authorization on one rule, got %v", onGit)
-		}
-		after := flatten(t, WithoutGit(rules, []string{"git.example.com", "git.example.org"}))
-		var kept flatRule
-		for _, f := range after {
-			if f.Host == "git.example.com" {
-				kept = f
-			}
-			if f.Host == "git.example.org" {
-				t.Errorf("the linked host rule must be gone")
-			}
-		}
-		if len(kept.Headers) != 1 || kept.Headers[0].Header != "x-api-key" {
-			t.Errorf("the model credential must stay and the git one go, got %v", kept)
+		after := flatten(t, WithoutGit(rules))
+		if len(after) != 2 || len(after[1].Headers) != 1 || after[1].Headers[0].Header != "x-api-key" {
+			t.Errorf("the model credential must stay and the git one go, got %v", after)
 		}
 	})
+	for name, base := range map[string]string{"git": "https://git.example.com:443/v1", "callback": "https://pergent.example.com/v1"} {
+		for _, provider := range []string{"anthropic", "openai"} {
+			t.Run(provider+" with a base URL on the "+name+" host: refused", func(t *testing.T) {
+				t.Parallel()
+				in := baseInput()
+				in.Provider, in.BaseURL = provider, base
+				rules, err := EgressRules(in)
+				if err == nil || rules != nil || !strings.Contains(err.Error(), "model") || !strings.Contains(err.Error(), name) {
+					t.Errorf("rules %v, err = %v; want an error that names both uses", rules, err)
+				}
+			})
+		}
+	}
 	t.Run("git host is the callback host on the same port: refused", func(t *testing.T) {
 		t.Parallel()
 		in := baseInput()
@@ -445,19 +447,10 @@ func TestEgressSharedHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkRulesLikeSubstrate(t, rules)
-		after := WithoutGit(rules, []string{"git.example.com", "git.example.org"})
+		after := WithoutGit(rules)
 		got := flatten(t, after)
 		if len(got) != 2 || got[0].Port != 8443 || got[1].Host != "api.anthropic.com" {
 			t.Errorf("callback and model must stay: %v", got)
-		}
-	})
-	t.Run("model host is the callback host with the same header: refused", func(t *testing.T) {
-		t.Parallel()
-		in := baseInput()
-		in.Provider = "openai"
-		in.BaseURL = "https://pergent.example.com/v1"
-		if _, err := EgressRules(in); err == nil {
-			t.Fatal("want an error")
 		}
 	})
 	t.Run("same host and port, one http one https: refused", func(t *testing.T) {
@@ -490,7 +483,7 @@ func TestWithoutGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := flatten(t, rules)
-	after := WithoutGit(rules, []string{"Git.Example.com", "git.example.org"})
+	after := WithoutGit(rules)
 	got := flatten(t, after)
 	want := []flatRule{before[0], before[1]}
 	if !reflect.DeepEqual(got, want) {
@@ -510,39 +503,10 @@ func TestWithoutGit(t *testing.T) {
 		}
 	}
 	// A rule list without git rules comes back the same.
-	if again := flatten(t, WithoutGit(after, []string{"git.example.com"})); !reflect.DeepEqual(again, want) {
+	if again := flatten(t, WithoutGit(after)); !reflect.DeepEqual(again, want) {
 		t.Errorf("second call = %v", again)
 	}
-	if got := WithoutGit(nil, nil); len(got) != 0 {
+	if got := WithoutGit(nil); len(got) != 0 {
 		t.Errorf("nil in, got %v", got)
-	}
-}
-
-// A git credential on a host that is not in the list is still removed: the
-// agent must never start with one.
-func TestWithoutGitUnlistedHost(t *testing.T) {
-	t.Parallel()
-	rules, err := EgressRules(baseInput())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := flatten(t, WithoutGit(rules, nil))
-	if len(got) != 2 {
-		t.Errorf("want callback and model only, got %v", got)
-	}
-}
-
-// A Basic header on a listed git host goes even when it names another secret.
-func TestWithoutGitBasicOnGitHost(t *testing.T) {
-	t.Parallel()
-	rule := &ateapi.EgressRule{Https: &ateapi.HttpsRule{
-		Hostnames: []string{"git.example.com"},
-		Ports:     &ateapi.Ports{Numbers: []int32{443}},
-		Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{
-			{Header: "Authorization", Prefix: "Basic ", CredentialUri: uriBase + "other"},
-		}},
-	}}
-	if got := WithoutGit([]*ateapi.EgressRule{rule}, []string{"git.example.com"}); len(got) != 0 {
-		t.Errorf("got %v", got)
 	}
 }

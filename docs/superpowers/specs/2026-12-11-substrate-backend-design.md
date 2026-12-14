@@ -117,7 +117,7 @@ way out:
 |---|---|---|
 | `PERGENT_RESULT_TOKEN` | pergent.sh `callback_url` host | `Authorization: Bearer <result-token>` |
 | `GIT_TOKEN` (review only) | git host, and each linked repo host | `Authorization: Basic <base64(user:token)>`, stored pre-encoded as key `git-basic` |
-| `OPENCODE_API_KEY` | the model's `base_url` host | provider `anthropic`: `x-api-key: <key>`; every other provider: `Authorization: Bearer <key>` |
+| `OPENCODE_API_KEY` | the model's `base_url` host | provider `anthropic` with no `base_url`: `x-api-key: <key>`; `anthropic` with a `base_url` and every other provider: `Authorization: Bearer <key>` (with a `base_url` pergent always uses the OpenAI-compatible client) |
 
 **The git rule lives only for the checkout**, as the git token lives only in the checkout
 init container today (`docs/concepts/job-isolation.md`). The checkout status call removes it
@@ -388,8 +388,9 @@ so every object of a run has an open row and a second launch changes nothing.
 - Table tests for the failure mapping in §7.
 - Bundle endpoint: no secret value in any response; a finished run is refused; a wrong
   token is refused.
-- Egress policy builder: each Job shape gets exactly the rules of §5; `anthropic` gets
-  `x-api-key` and any other provider `Authorization: Bearer `.
+- Egress policy builder: each Job shape gets exactly the rules of §5; `anthropic` with
+  no `base_url` gets `x-api-key`; `anthropic` with one, and any other provider, gets
+  `Authorization: Bearer `.
 - Backend choice: a table test over repository value, API client value and switch, as in
   §6.8; the switch can't be turned on for each reason in §6.6; a maintainer can change a
   repository's value and a viewer can't.

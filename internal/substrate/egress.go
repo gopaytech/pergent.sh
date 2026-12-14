@@ -20,7 +20,11 @@ const (
 )
 
 // modelHosts is the host of a provider that has no base URL. Any other
-// provider needs a base URL.
+// provider needs a base URL. Of these only anthropic gets its key in x-api-key.
+// With a base URL pergent uses the OpenAI-compatible client for every provider,
+// anthropic too, and that one sends Authorization: Bearer. A review and a scan
+// use the same client. The gateway replaces only a header that the request has,
+// so a wrong one here fails every model call.
 var modelHosts = map[string]string{
 	"anthropic": "api.anthropic.com",
 	"openai":    "api.openai.com",
@@ -85,10 +89,10 @@ func parseEndpoint(label, raw string) (endpoint, error) {
 	return ep, nil
 }
 
-// ruleSlot is one rule under construction. Substrate takes one rule for a host and
-// a port, whatever the scheme, and one replacement per header name in it, so
-// credentials for the same host and port share a ruleSlot. hosts are the names of
-// ep's host that the rule lists.
+// ruleSlot is one rule under construction. Substrate takes one rule for a host
+// and a port, whatever the scheme, and one replacement per header name in it, so
+// credentials for the same host and port share a ruleSlot. hosts are the names
+// of ep's host that the rule lists.
 type ruleSlot struct {
 	ep      endpoint
 	hosts   []string
@@ -173,8 +177,9 @@ func (b *policyBuilder) rules() []*ateapi.EgressRule {
 }
 
 // EgressRules builds the rules of one run's egress policy. Each rule matches
-// one exact host, scheme and port; a Service of the cluster has 2 names. The actor holds placeholders; the gateway
-// swaps in the real value from the run's Secret for these hosts only.
+// one exact host, scheme and port; a Service of the cluster has 2 names. The
+// actor holds placeholders; the gateway swaps in the real value from the run's
+// Secret for these hosts only.
 //
 // Order: callback, model, then git hosts in the order given. An error means
 // the run cannot be launched on Substrate, and no rules are returned.
@@ -204,7 +209,8 @@ func EgressRules(in EgressInput) ([]*ateapi.EgressRule, error) {
 	if in.HasModelKey {
 		provider := strings.ToLower(strings.TrimSpace(in.Provider))
 		var ep endpoint
-		if strings.TrimSpace(in.BaseURL) != "" {
+		hasBaseURL := strings.TrimSpace(in.BaseURL) != ""
+		if hasBaseURL {
 			if ep, err = parseEndpoint("model base URL", in.BaseURL); err != nil {
 				return nil, err
 			}
@@ -214,7 +220,7 @@ func EgressRules(in EgressInput) ([]*ateapi.EgressRule, error) {
 			return nil, errors.New("this model has no base URL; set one to run it on Substrate")
 		}
 		h := &ateapi.CredentialHeader{Header: "Authorization", Prefix: "Bearer ", CredentialUri: uri(keyModel)}
-		if provider == "anthropic" {
+		if provider == "anthropic" && !hasBaseURL {
 			h = &ateapi.CredentialHeader{Header: "x-api-key", CredentialUri: uri(keyModel)}
 		}
 		if err := b.add("model", ep, h); err != nil {
@@ -234,38 +240,20 @@ func EgressRules(in EgressInput) ([]*ateapi.EgressRule, error) {
 	return b.rules(), nil
 }
 
-// WithoutGit returns the rules with every git credential taken out. The input
-// is not changed. A rule left with no credential is dropped, so the host is no
-// longer allowed; a rule that also holds another credential (the model on the
-// same host and port) stays with that one.
-//
-// A header goes when it reads the git key of the credential Secret, anywhere,
-// or when it is a Basic Authorization header on one of gitHosts. Host names
-// compare in lower case.
-func WithoutGit(rules []*ateapi.EgressRule, gitHosts []string) []*ateapi.EgressRule {
-	hosts := make(map[string]bool, len(gitHosts))
-	for _, h := range gitHosts {
-		hosts[strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")] = true
-	}
-	onGitHost := func(names []string) bool {
-		for _, n := range names {
-			if hosts[strings.TrimSuffix(strings.ToLower(n), ".")] {
-				return true
-			}
-		}
-		return false
-	}
+// WithoutGit returns the rules with every git credential taken out: each header
+// that reads the git key of the credential Secret. A launch gives every git rule
+// that key. The input is not changed. A rule left with no credential is dropped,
+// so the host is no longer allowed. A rule that also holds another credential
+// (the model on the same host and port) stays with that one.
+func WithoutGit(rules []*ateapi.EgressRule) []*ateapi.EgressRule {
 	// strip returns false when the rule has no credential left.
-	strip := func(names []string, eff *ateapi.HttpRuleEffects) bool {
+	strip := func(eff *ateapi.HttpRuleEffects) bool {
 		if eff == nil {
 			return true
 		}
-		gitHost := onGitHost(names)
 		kept := eff.ReplaceHeaders[:0:0]
 		for _, h := range eff.ReplaceHeaders {
-			isGit := strings.HasSuffix(h.GetCredentialUri(), "/"+KeyGitBasic) ||
-				(gitHost && strings.EqualFold(h.GetHeader(), "Authorization") && h.GetPrefix() == "Basic ")
-			if !isGit {
+			if !strings.HasSuffix(h.GetCredentialUri(), "/"+KeyGitBasic) {
 				kept = append(kept, h)
 			}
 		}
@@ -277,11 +265,11 @@ func WithoutGit(rules []*ateapi.EgressRule, gitHosts []string) []*ateapi.EgressR
 		c := proto.Clone(r).(*ateapi.EgressRule)
 		switch {
 		case c.GetHttp() != nil:
-			if !strip(c.Http.GetHostnames(), c.Http.GetEffects()) {
+			if !strip(c.Http.GetEffects()) {
 				continue
 			}
 		case c.GetHttps() != nil:
-			if !strip(c.Https.GetHostnames(), c.Https.GetEffects()) {
+			if !strip(c.Https.GetEffects()) {
 				continue
 			}
 		}

@@ -181,13 +181,12 @@ func (r *Runner) removeGit(ctx context.Context, api API, run store.ActorRun) err
 	case now.Closed || !bytes.Equal(now.TokenHash, run.TokenHash):
 		return store.ErrActorClosed
 	}
-	// No host is needed: a launch gives every git rule the key KeyGitBasic.
 	want := &ateapi.EgressPolicy{
 		Metadata: &ateapi.ResourceMetadata{
 			Atespace: run.Atespace, Name: policyName,
 			Uid: policy.GetMetadata().GetUid(), Version: policy.GetMetadata().GetVersion(),
 		},
-		Rules: WithoutGit(policy.GetRules(), nil),
+		Rules: WithoutGit(policy.GetRules()),
 	}
 	if proto.Equal(&ateapi.EgressPolicy{Rules: policy.GetRules()}, &ateapi.EgressPolicy{Rules: want.Rules}) {
 		return nil
