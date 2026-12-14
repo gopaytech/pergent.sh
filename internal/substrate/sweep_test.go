@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/store"
@@ -90,7 +91,7 @@ func TestSweepDeletesOrphans(t *testing.T) {
 	now := runTime.Add(17 * time.Minute) // before the limit of deadline and 5 minutes
 	finished, live, young, closed := n[0], n[1], n[2], n[3]
 	e.owners = map[string]store.ActorOwner{
-		finished: {Recorded: true, ScanID: "1"}, live: {Recorded: true, Running: true, RunID: "2"},
+		finished: {Recorded: true}, live: {Recorded: true, Running: true},
 	}
 	e.opened = map[string]time.Time{young: now.Add(-13 * time.Minute)}
 	if err := e.Delete(t.Context(), closed); err != nil {
@@ -365,9 +366,9 @@ func TestSweepRepeatedStatus(t *testing.T) {
 		gone  time.Duration // when the sweep takes it, after runTime
 	}{
 		// 5 minutes after the first exit, at the first sweep that looks at it.
-		"its run is over": {store.ActorOwner{Recorded: true, ScanID: "1"}, 16 * time.Minute},
+		"its run is over": {store.ActorOwner{Recorded: true}, 16 * time.Minute},
 		// 5 minutes after the deadline of 100 minutes.
-		"its run still counts as running": {store.ActorOwner{Recorded: true, Running: true, ScanID: "1"}, 106 * time.Minute},
+		"its run still counts as running": {store.ActorOwner{Recorded: true, Running: true}, 106 * time.Minute},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -401,12 +402,36 @@ func TestSweepRepeatedStatus(t *testing.T) {
 // Past its deadline an actor goes whatever its statuses say, also with none.
 func TestSweepPastDeadline(t *testing.T) {
 	t.Parallel()
+	// A deadline that is missing or can't be read has passed, also for a run
+	// that still runs.
+	for name, change := range map[string]func(map[string]string){
+		"no deadline":  func(a map[string]string) { delete(a, annotationDeadline) },
+		"bad deadline": func(a map[string]string) { a[annotationDeadline] = "tomorrow" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newLaunchEnv(t)
+			n := launchAll(t, e, 1)[0]
+			e.owners = map[string]store.ActorOwner{n: {Recorded: true, Running: true}}
+			sec := e.secret(t, kube.SecretName(n))
+			change(sec.Annotations)
+			if _, err := e.kube.CoreV1().Secrets(jobsNamespace).Update(t.Context(), sec, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Sweep(t.Context(), runTime.Add(sweepAfter-time.Second)); err != nil || len(e.deleted) != 0 {
+				t.Errorf("deleted %v, %v; want nothing yet", e.deleted, err)
+			}
+			if err := e.Sweep(t.Context(), runTime.Add(sweepAfter+time.Second)); err != nil || len(e.deleted) != 1 || !e.rows[n].Closed {
+				t.Errorf("deleted %v, %v; want the actor", e.deleted, err)
+			}
+		})
+	}
 	for _, step := range []string{"", "bundle", "checkout", "exit"} {
 		t.Run("status "+step, func(t *testing.T) {
 			t.Parallel()
 			e := newLaunchEnv(t)
 			n := launchAll(t, e, 1)[0]
-			e.owners = map[string]store.ActorOwner{n: {Recorded: true, Running: true, RunID: "1"}}
+			e.owners = map[string]store.ActorOwner{n: {Recorded: true, Running: true}}
 			limit := runTime.Add(19 * time.Minute) // 14 and 5
 			if step != "" {
 				if _, err := e.PutActorStatus(t.Context(), n, nil, store.ActorStatus{Step: step, UpdatedAt: limit}); err != nil {

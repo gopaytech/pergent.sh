@@ -40,7 +40,8 @@ const (
 //     when pergent.sh stopped during a launch;
 //   - each of those actor runs that is past its deadline by 5 minutes, whatever
 //     the actor reported and also when its run still runs. Substrate has no
-//     deadline of its own, and what is in the actor must not be able to stay;
+//     deadline of its own, and what is in the actor must not be able to stay. A
+//     deadline that is missing or can't be read counts as passed long ago;
 //   - each actor of the current atespace with a name of pergent.sh and no open
 //     actor run. An atespace must belong to one pergent.sh only.
 //

@@ -100,49 +100,35 @@ func (s *Store) ActorRun(ctx context.Context, name string) (a ActorRun, found bo
 // that name. Running is true when one of them is in the state the engine
 // still waits for: a run or a scan in state running, or a member in state
 // running whose review still waits for its members. A row that was postponed,
-// queued again, ended or superseded does not count. RunID is the run, or the
-// review's first run for a member; ScanID is the scan. Both are empty when
-// nothing is recorded.
+// queued again, ended or superseded does not count.
 type ActorOwner struct {
 	Recorded, Running bool
-	RunID, ScanID     string
 }
 
 // ActorOwner looks the Job name up in runs (the judge of a multi review is a
 // run), review_members and security_scans. When more than one row has the
-// name, a row that is running wins.
+// name, one that is running is enough for Running.
 func (s *Store) ActorOwner(ctx context.Context, name string) (ActorOwner, error) {
 	if name == "" {
 		return ActorOwner{}, nil
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT 'run', id::text, state = 'running' FROM runs WHERE job_name = $1 AND job_name <> ''
+		SELECT state = 'running' FROM runs WHERE job_name = $1 AND job_name <> ''
 		UNION ALL
-		SELECT 'member', m.run_id::text, m.state = 'running' AND `+reviewMemberRunWaitsSQL+` FROM review_members m WHERE m.job_name = $1 AND m.job_name <> ''
+		SELECT m.state = 'running' AND `+reviewMemberRunWaitsSQL+` FROM review_members m WHERE m.job_name = $1 AND m.job_name <> ''
 		UNION ALL
-		SELECT 'scan', id::text, state = 'running' FROM security_scans WHERE job_name = $1 AND job_name <> ''`, name)
+		SELECT state = 'running' FROM security_scans WHERE job_name = $1 AND job_name <> ''`, name)
 	if err != nil {
 		return ActorOwner{}, err
 	}
 	defer rows.Close()
 	var out ActorOwner
 	for rows.Next() {
-		var kind, id string
 		var running bool
-		if err := rows.Scan(&kind, &id, &running); err != nil {
+		if err := rows.Scan(&running); err != nil {
 			return ActorOwner{}, err
 		}
-		if out.Recorded && (out.Running || !running) {
-			continue // keep the first running row, or the first row
-		}
-		out.Recorded, out.Running = true, running
-		out.RunID, out.ScanID = "", ""
-		switch kind {
-		case "scan":
-			out.ScanID = id
-		default:
-			out.RunID = id
-		}
+		out.Recorded, out.Running = true, out.Running || running
 	}
 	if err := rows.Err(); err != nil {
 		return ActorOwner{}, err

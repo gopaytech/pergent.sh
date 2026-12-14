@@ -291,7 +291,7 @@ func TestActorOwner(t *testing.T) {
 	t.Run("run", func(t *testing.T) {
 		id := dispatched(t, s, mr1, "run1", "run1")
 		got, err := s.ActorOwner(ctx, "job-run1")
-		if err != nil || got != (ActorOwner{Recorded: true, Running: true, RunID: id}) {
+		if err != nil || got != (ActorOwner{Recorded: true, Running: true}) {
 			t.Fatalf("running run = %+v, %v", got, err)
 		}
 		// Postponed: it is queued, not waited for, though it keeps its Job name.
@@ -299,14 +299,14 @@ func TestActorOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err = s.ActorOwner(ctx, "job-run1")
-		if err != nil || got != (ActorOwner{Recorded: true, RunID: id}) {
+		if err != nil || got != (ActorOwner{Recorded: true}) {
 			t.Errorf("postponed run = %+v, %v; want recorded, not running", got, err)
 		}
 	})
 	t.Run("finished run", func(t *testing.T) {
-		id := reported(t, s, mr2, "run2", `{"status":"completed"}`)
+		reported(t, s, mr2, "run2", `{"status":"completed"}`)
 		got, err := s.ActorOwner(ctx, "job-run2")
-		if err != nil || got != (ActorOwner{Recorded: true, RunID: id}) {
+		if err != nil || got != (ActorOwner{Recorded: true}) {
 			t.Errorf("reported run = %+v, %v; want recorded, not running", got, err)
 		}
 	})
@@ -316,14 +316,14 @@ func TestActorOwner(t *testing.T) {
 		m := reviewerOf(t, s, root, 1)
 		dispatchReviewer(t, s, m.ID, "mem1")
 		got, err := s.ActorOwner(ctx, "job-mem1")
-		if err != nil || got != (ActorOwner{Recorded: true, Running: true, RunID: root}) {
+		if err != nil || got != (ActorOwner{Recorded: true, Running: true}) {
 			t.Fatalf("running member = %+v, %v", got, err)
 		}
 		if err := s.PostponeReviewMember(ctx, m.ID, t0.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		got, err = s.ActorOwner(ctx, "job-mem1")
-		if err != nil || got != (ActorOwner{Recorded: true, RunID: root}) {
+		if err != nil || got != (ActorOwner{Recorded: true}) {
 			t.Errorf("postponed member = %+v, %v; want recorded, not running", got, err)
 		}
 	})
@@ -336,7 +336,7 @@ func TestActorOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := s.ActorOwner(ctx, "job-mem2")
-		if err != nil || !got.Recorded || got.Running || got.RunID != root {
+		if err != nil || got != (ActorOwner{Recorded: true}) {
 			t.Errorf("member of a superseded review = %+v, %v; want recorded, not running", got, err)
 		}
 	})
@@ -353,7 +353,7 @@ func TestActorOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := s.ActorOwner(ctx, "pergent-security-owner")
-		if err != nil || got != (ActorOwner{Recorded: true, Running: true, ScanID: sc.ID}) {
+		if err != nil || got != (ActorOwner{Recorded: true, Running: true}) {
 			t.Fatalf("running scan = %+v, %v", got, err)
 		}
 		// Unclaimed, the scan has no Job name any more.

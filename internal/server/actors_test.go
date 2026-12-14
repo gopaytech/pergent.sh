@@ -61,7 +61,7 @@ func newFakeActors() *fakeActors {
 	hash := sha256.Sum256([]byte(actorToken))
 	return &fakeActors{
 		runs:   map[string]store.ActorRun{actorName: {Name: actorName, Kind: "review", TokenHash: hash[:]}},
-		owners: map[string]store.ActorOwner{actorName: {Recorded: true, Running: true, RunID: "r1"}},
+		owners: map[string]store.ActorOwner{actorName: {Recorded: true, Running: true}},
 	}
 }
 
@@ -285,7 +285,7 @@ func TestBundle409BeforeRecorded(t *testing.T) {
 func TestBundle410AfterFinish(t *testing.T) {
 	t.Parallel()
 	f := newFakeActors()
-	f.owners[actorName] = store.ActorOwner{Recorded: true, RunID: "r1"}
+	f.owners[actorName] = store.ActorOwner{Recorded: true}
 	h, _ := f.handler()
 	if rec := getBundle(h, actorName, actorToken); rec.Code != http.StatusGone || slices.Contains(f.log, "bundle "+actorName) {
 		t.Errorf("got %d after %v", rec.Code, f.log)
@@ -474,7 +474,7 @@ func (h hangUp) Read([]byte) (int, error) { h(); return 0, io.EOF }
 func TestStatusAfterResult(t *testing.T) {
 	t.Parallel()
 	f := newFakeActors()
-	f.owners[actorName] = store.ActorOwner{Recorded: true, RunID: "r1"}
+	f.owners[actorName] = store.ActorOwner{Recorded: true}
 	h, _ := f.handler()
 	if rec := postStatus(h, `{"step":"exit","exit_code":0,"log_tail":"done"}`); rec.Code != 200 || len(f.stored) != 1 {
 		t.Errorf("got %d, stored %v", rec.Code, f.stored)
