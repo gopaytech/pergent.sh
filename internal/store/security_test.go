@@ -294,12 +294,6 @@ func TestSecurityScanMigrationPreviousRelease(t *testing.T) {
 
 	applyUpTo(t, s, 55)
 
-	if r := getRun(t, s, oldMR); r.Kind != KindMR {
-		t.Errorf("old merge request run kind = %q", r.Kind)
-	}
-	if r := getRun(t, s, oldAPI); r.Kind != KindAPI || r.APIClientID == nil || *r.APIClientID != client {
-		t.Errorf("old API review = kind %q, client %v", r.Kind, r.APIClientID)
-	}
 	var id string
 	if err := s.pool.QueryRow(ctx, mrInsert, 2).Scan(&id); err != nil {
 		t.Errorf("previous release's merge request insert after 0055: %v", err)
@@ -321,8 +315,14 @@ func TestSecurityScanMigrationPreviousRelease(t *testing.T) {
 		}
 	}
 	// This release's code needs the later migrations too (0057 adds the
-	// scan's categories).
+	// scan's categories, 0062 the runner).
 	applyUpTo(t, s, math.MaxInt)
+	if r := getRun(t, s, oldMR); r.Kind != KindMR {
+		t.Errorf("old merge request run kind = %q", r.Kind)
+	}
+	if r := getRun(t, s, oldAPI); r.Kind != KindAPI || r.APIClientID == nil || *r.APIClientID != client {
+		t.Errorf("old API review = kind %q, client %v", r.Kind, r.APIClientID)
+	}
 	if _, err := s.QueueSecurityScan(ctx, scanRequest("main", "acme/api"), t0); err != nil {
 		t.Errorf("QueueSecurityScan after every migration: %v", err)
 	}

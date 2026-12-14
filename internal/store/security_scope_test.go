@@ -1,6 +1,7 @@
 package store
 
 import (
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func TestSecurityCategorySQLMatchesGo(t *testing.T) {
 
 // A database of the previous release gets the new columns: its scan is a
 // full, fresh scan that continues from none, its finding gets the category
-// of its rule, and the previous release still inserts both after 0057.
+// of its rule, and the previous release still inserts both after it.
 func TestScanScopeMigration(t *testing.T) {
 	s := newStoreAt(t, 56)
 	runInsert := `INSERT INTO runs (instance, project_id, mr_iid, head_sha, kind, state, usage_recorded)
@@ -94,7 +95,9 @@ func TestScanScopeMigration(t *testing.T) {
 		t.Fatalf("security finding: %v", err)
 	}
 
-	applyUpTo(t, s, 57)
+	// This release's code reads the columns of the later migrations too (0062
+	// adds the runner).
+	applyUpTo(t, s, math.MaxInt)
 
 	full := func(t *testing.T, id string) {
 		t.Helper()
@@ -121,7 +124,7 @@ func TestScanScopeMigration(t *testing.T) {
 		// keeps the default until a scan of this release reports it again.
 		var id int64
 		if err := s.pool.QueryRow(ctx, findingInsert, "B", oldScan, t0).Scan(&id); err != nil {
-			t.Fatalf("previous release's finding insert after 0057: %v", err)
+			t.Fatalf("previous release's finding insert after every migration: %v", err)
 		}
 		f, found, err := s.SecurityFinding(ctx, "main", "acme/api", id)
 		if err != nil || !found || f.Category != category.Other {
