@@ -190,7 +190,8 @@ func TestResolverConfigKeys(t *testing.T) {
 	if eff.BlockingStatus != config.BlockingStatusNeutral {
 		t.Errorf("BlockingStatus = %q, want neutral", eff.BlockingStatus)
 	}
-	wantOverridden(t, eff, allKeys...)
+	// The config file has no key for run_backend.
+	wantOverridden(t, eff, slices.DeleteFunc(slices.Clone(allKeys), func(k string) bool { return k == KeyRunBackend })...)
 
 	plain := get(t, r, "main", "ACME/widgets")
 	if plain.Platform != config.PlatformGitLab || plain.Project != "acme/widgets" || plain.Source != SourceConfig {
@@ -256,6 +257,7 @@ func TestResolverDefaultsAndOverrides(t *testing.T) {
 		LinkedReposEnabled: ptr(true),
 		MonthlyTokenQuota:  ptr(int64(5000)),
 		CIJobs:             &store.CIJobs{WaitSeconds: 600, Jobs: []store.CIJob{{Name: "test", Read: "status"}}},
+		RunBackend:         ptr("substrate"),
 	})
 	// A row of an instance no longer configured is not a repository.
 	upsert(t, st, store.DashboardRepo{Instance: "gone", Project: "acme/old"})
@@ -295,6 +297,9 @@ func TestResolverDefaultsAndOverrides(t *testing.T) {
 	}
 	if full.BlockingStatus != config.BlockingStatusNeutral {
 		t.Errorf("BlockingStatus = %q, want neutral", full.BlockingStatus)
+	}
+	if full.RunBackend != "substrate" {
+		t.Errorf("RunBackend = %q, want substrate", full.RunBackend)
 	}
 	wantOverridden(t, full, allKeys...)
 
