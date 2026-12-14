@@ -11,23 +11,31 @@ By default every review and security scan runs as a Kubernetes Job. You can run 
 
 **What the cluster needs**
 
-- Substrate v1.0.1, installed, with the Kubernetes features it needs.
+- Substrate v1.0.1 with its Kubernetes features, a snapshot bucket and its credential provider.
 - One atespace for pergent.sh, with pergent.sh's ServiceAccount as an editor.
 - A WorkerPool with room for the actors.
 - A grant that lets the atespace read Secrets of the Jobs namespace.
-- Network paths from pergent.sh to Substrate, and from Substrate's egress gateway to pergent.sh, the git host and the model provider.
+- Network paths between pergent.sh, Substrate and the hosts a run calls.
+- Images with a digest.
 
 **Steps, in order**
 
-1. **Install Substrate v1.0.1** in the cluster. Substrate's own scripts turn on these Kubernetes feature gates: `ClusterTrustBundle`, `ClusterTrustBundleProjection` and `PodCertificateRequest`. They also serve `certificates.k8s.io/v1beta1`. On Kubernetes 1.36 these gates are off by default. Follow Substrate's install guide for the version of your cluster. Turn on its credential provider with the name `k8s.io`.
-2. **Set the API server's snapshot location.** Substrate refuses to create a template without it (`--snapshot-location`, an object storage address such as `gs://BUCKET/PREFIX/`).
+1. **Install Substrate v1.0.1** in the cluster. Follow its [operator install guide](https://github.com/agent-substrate/substrate/blob/v1.0.1/docs/guides/operator-install.md). Three things in it matter here:
+   - **Feature gates.** Substrate's own kind script turns on `ClusterTrustBundle`, `ClusterTrustBundleProjection` and `PodCertificateRequest`, and serves `certificates.k8s.io/v1beta1`. Its comment says they are off by default on Kubernetes 1.36.
+   - **The snapshot location.** The API server does not start without `--snapshot-location`, an object storage address such as `gs://BUCKET/PREFIX/` (`SNAPSHOT_LOCATION` for `ate-setup`). The bucket must exist, and Substrate needs access to it. The install does not create it.
+   - **The credential provider.** Select it when you deploy the gateway: `ate-setup deploy atenet --credential-provider='{"name":"k8s.io"}'` (or `ATE_CREDENTIAL_PROVIDER`).
+
+   Keep the gateway's `--egress-policy-cache-ttl` at its default of 10 seconds. Do not raise it (see [What is different for secrets](#what-is-different-for-secrets)).
+2. **Get `kubectl-ate` v1.0.1.** It is attached to the Substrate v1.0.1 release on GitHub, for Linux and macOS, amd64 and arm64. Download the binary and its `.sha256` file, check it with `shasum -a 256 -c`, and put it on your `PATH` as `kubectl-ate`.
 3. **Label pergent.sh's namespace**, so that it may call the Substrate API:
 
    ```bash
    kubectl label namespace pergent-sh ate.dev/api-access=true
    ```
 
-4. **Create the atespace** and make pergent.sh's ServiceAccount an editor of it:
+4. **Create the atespace** and make pergent.sh's ServiceAccount an editor of it. Only a global owner may create an atespace. By default `kubectl ate` uses the shared `ate-client` ServiceAccount. For another identity, pass `--token-file` (see Substrate's [authentication guide](https://github.com/agent-substrate/substrate/blob/v1.0.1/docs/guides/authentication.md#people-running-kubectl-ate)).
+
+   The ServiceAccount is named like the Helm release (`pergent-sh` for `helm install pergent-sh`), or `serviceAccount.name`. Read it with `kubectl -n pergent-sh get serviceaccount`.
 
    ```bash
    kubectl ate create atespace my-atespace
@@ -47,7 +55,11 @@ By default every review and security scan runs as a Kubernetes Job. You can run 
    kubectl ate create access-policy -a my-atespace -f policy.yaml
    ```
 
-5. **Create a WorkerPool.** It needs room for `jobs.max_running` review actors and `security.max_running` scan actors at the same time. Each one has the CPU and memory limit of a Job (2 CPU and 4Gi by default).
+5. **Create a WorkerPool.** Create its namespace first. Use the release image of the same version. A digest is better than the tag. Set `template.resources`, or Substrate sees each worker as unlimited and does not check capacity.
+
+   ```bash
+   kubectl create namespace my-workers
+   ```
 
    ```yaml
    apiVersion: ate.dev/v1
@@ -55,21 +67,29 @@ By default every review and security scan runs as a Kubernetes Job. You can run 
    metadata:
      name: my-pool
      namespace: my-workers
+     labels:
+       pool: my-pool          # the worker labels on the card match these
    spec:
-     replicas: 3
-     workerImage: ko://go.ate.dev/substrate/cmd/ateworker-gvisor
+     replicas: 2
+     workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1
      sandboxClasses:
      - name: gvisor
+     template:
+       resources:
+         requests: {cpu: "16", memory: 32Gi}
+         limits: {cpu: "16", memory: 32Gi}
    ```
 
-6. **Let the atespace read the Jobs namespace.** pergent.sh writes the Secret of each run in `jobs.namespace` (`pergent` in the install guide). The gateway reads it from there. Add the namespace to the policy of the credential provider, then restart the provider, which reads the policy only at startup:
+   The limits are the capacity of one worker. Each actor takes the limits of its template. With the defaults (`jobs.max_running` 5 and `security.max_running` 1) 6 actors can run together. At 2 CPU and 4Gi each that is 12 CPU and 24Gi. The example adds a margin for the overhead of each actor, so one worker holds them all.
+6. **Let the atespace read the Jobs namespace.** pergent.sh writes the Secret of each run in `jobs.namespace` (`pergent` in the install guide). The gateway reads it from there. Edit the policy of the credential provider, then restart the provider, which reads the policy only at startup:
 
    ```bash
    kubectl -n ate-system edit configmap k8s-credential-provider-namespace-policy
    ```
 
+   Replace the line `policies: []` with:
+
    ```yaml
-     namespace-policy.yaml: |
        policies:
        - atespace: my-atespace
          allowedNamespaces:
@@ -85,13 +105,16 @@ By default every review and security scan runs as a Kubernetes Job. You can run 
    | From | To | Why |
    | --- | --- | --- |
    | pergent.sh | the Substrate API, `api.ate-system.svc:443` | create and watch actors |
+   | the workers | Substrate's egress gateway, and the cluster DNS | the only way out of an actor |
    | the egress gateway | the callback URL of pergent.sh | the actor gets its work and posts its result |
    | the egress gateway | the git host | the checkout of a review |
    | the egress gateway | the model provider | the model calls |
 
-   The `jobEgress` and `securityJobEgress` NetworkPolicies do not apply to an actor. Its only way out is the gateway.
+   The `jobEgress` and `securityJobEgress` NetworkPolicies do not apply to an actor. An empty `securityJobEgress.cidrs` still turns scans off, on Substrate too.
+
+   **An in-cluster host must be written as `name.namespace.svc` or with its full name.** `name` or `name.namespace` alone doesn't resolve in an actor.
 8. **Use one pergent.sh for each atespace.** pergent.sh deletes every `pergent-` actor in its atespace that has no open run of its own. A second pergent.sh in the same atespace would lose its actors.
-9. **Set the images.** `jobs.image` and `jobs.security_image` must have the form `repo:vX.Y.Z@sha256:<64 hex>`. The tag must be v0.16.0 or later, the first pergent release with `actor-run`. Set both in the Helm values (`config.jobs.image` and `config.jobs.security_image`) with the digest of the image you use.
+9. **Set the images.** Every install must set both images, v0.16.0 or later with a digest, before it turns Substrate on. The form is `repo:vX.Y.Z@sha256:<64 hex>`. v0.16.0 is the first pergent release with `actor-run`. Set `config.jobs.image` and `config.jobs.security_image` in the Helm values. Read a digest with `docker buildx imagetools inspect <image>:<tag>` or `crane digest <image>:<tag>`. Substrate pulls the images itself. The image pull Secret of the Jobs namespace does not apply, so the registry must let the workers pull.
 10. **Fill in the card** (below), then set **Run on** for each repository and API client.
 
 ## The card
@@ -109,7 +132,8 @@ Open **Global settings** as an admin. The **Substrate** card has:
 The card also shows the **Jobs namespace**, as read-only text.
 
 - **The switch lists every problem and stores nothing until all are solved.** It is refused when: a field is empty or does not parse; `jobs.image` or `jobs.security_image` has no digest or a tag older than v0.16.0; the token file is missing; the cluster has no Substrate CA; or `jobs.namespace` is the namespace of pergent.sh itself. With the switch off, **Save Substrate** stores incomplete fields. A value that does not parse is still refused.
-- **Nothing to set in Helm or the config file.** The chart always mounts the token, and the whole setup is on the card. pergent.sh starts without any of this. The checks run when you turn the switch on, and again at each launch.
+- **Nothing to set in Helm or the config file, except the 2 images** (step 9). The chart always mounts the token, and the rest of the setup is on the card. pergent.sh starts without any of it.
+- **The checks.** The switch checks everything above: the fields, the images, the token file, the CA and the Jobs namespace. A launch checks the image, the fields of the card, and that `jobs.namespace` is not the namespace of pergent.sh itself.
 - A change of a field affects new runs only. A started run is watched and deleted at the address and atespace it started with.
 
 **Run on.** Set **Run on** to **Substrate** in the Settings tab of a repository (its maintainers can) and in the Settings tab of an API client (admins only). **Jobs** is the default. The choice is offered only while the switch is on.
@@ -137,7 +161,8 @@ A multi review that is already split keeps its reviewers and its judge on Substr
 | Git token | In the checkout container | A placeholder. The gateway puts in the git access for the git host. |
 
 - The gateway rule names one exact host and port. A header goes out only there.
-- **The git access is removed after the checkout and before the agent starts.** pergent.sh deletes the git rule, then the actor waits 15 seconds, so the gateway's cache of the rule is gone. A Substrate install that sets a longer `--egress-policy-cache-ttl` keeps the git access in reach for that time. If the rule cannot be removed, pergent.sh deletes the actor and the run fails. The agent never runs with the git access in place.
+- **The git access is removed after the checkout and before the agent starts.** pergent.sh deletes the git rule, then the actor waits 15 seconds. With Substrate's default cache time of 10 seconds (`--egress-policy-cache-ttl`), the agent starts after the git access is gone. Don't raise it. If the rule cannot be removed, pergent.sh deletes the actor and the run fails.
+- **The agent cannot read the model key. It can use it through the gateway while the run is alive,** for calls to the model host.
 - The Secrets and the inputs of a run are in the Jobs namespace. The bundle the actor downloads holds no secret.
 - A security scan has no git rule.
 
@@ -146,7 +171,8 @@ A multi review that is already split keeps its reviewers and its judge on Substr
 A run on Substrate fails at launch when:
 
 - a git, model or callback URL has an IP address as host (a rule needs a DNS name);
-- a git host has the same host and port as the callback URL, or a model other than `anthropic` has. Substrate allows one rule for a host and port, and both need the `Authorization` header. The same holds for a git host and a model other than `anthropic` that share a host and port;
+- a git host has the same host and port as the callback URL (both need the `Authorization` header, and Substrate allows one rule for a host and port);
+- a model other than `anthropic` has the same host and port as the callback URL or a git host (the same reason);
 - two of those URLs share a host and port but not the scheme;
 - a model provider other than `anthropic` or `openai` has no base URL. The message is `this model has no base URL; set one to run it on Substrate`. For `anthropic` and `openai` the host is `api.anthropic.com` and `api.openai.com`.
 
@@ -157,7 +183,7 @@ A run on Substrate fails at launch when:
 - There is **no disk limit on the work directory**. A large change can fill the disk of a worker.
 - A review's temporary files are in memory.
 - A process that dies with no exit status shows as a deadline failure. An out of memory kill can show that way, or as a crash.
-- **A log exists only after the run ended.** The actor posts the end of its log (32 KiB) when a step ends. There is no live log.
+- **A log exists only after a step ended.** The actor posts the end of its log (32 KiB) when the checkout and the run end. There is no live log.
 - Substrate has no deadline. pergent.sh keeps its own and deletes the actor. It also deletes an actor 5 minutes past its deadline.
 
 ## How pergent.sh reads the CA
