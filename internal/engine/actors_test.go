@@ -30,11 +30,12 @@ type fakeRunner struct {
 	tokens  map[string]string // the result token of each launch, by name
 	obs     map[string]kube.Observation
 
-	launchErr error            // what each launch returns
-	limit     time.Duration    // the time that the last review launch had
-	deleteErr map[string]error // what Delete of a name returns
-	sweepErr  error
-	reason    string // what SecurityFailure says
+	launchErr  error            // what each launch returns
+	limit      time.Duration    // the time that the last review launch had
+	deleteErr  map[string]error // what Delete of a name returns
+	sweepErr   error
+	inspectErr error  // what Inspect returns
+	reason     string // what SecurityFailure says
 	// during, when set, runs in each launch, before it answers.
 	during func(name string)
 	// store, when set, gets the actor runs, as the real runner writes them.
@@ -113,7 +114,7 @@ func (f *fakeRunner) set(name string, obs kube.Observation) {
 func (f *fakeRunner) Inspect(_ context.Context, name string, _ time.Time) (kube.Observation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.obs[name], nil
+	return f.obs[name], f.inspectErr
 }
 
 func (f *fakeRunner) Delete(_ context.Context, name string) error {
@@ -227,6 +228,8 @@ func TestAfterLaunch(t *testing.T) {
 			fmt.Errorf("start: %w", kube.ErrNoCapacity), status.Error(codes.Unavailable, "down")), launchNoCapacity},
 		"call timed out": {fmt.Errorf("create actor x: %w", status.Error(codes.DeadlineExceeded, "late")), launchNoAnswer},
 		"unavailable":    {fmt.Errorf("create the actor template: %w", status.Error(codes.Unavailable, "refused")), launchNoAnswer},
+		"worker down":    {fmt.Errorf("start actor x: %w: %w", kube.ErrWorkerDown, status.Error(codes.Unavailable, "refused")), launchWorkerDown},
+		"start late":     {fmt.Errorf("start actor x: %w", status.Error(codes.DeadlineExceeded, "late")), launchNoAnswer},
 		"time limit":     {fmt.Errorf("start actor x: %w", context.DeadlineExceeded), launchNoAnswer},
 		"stopped":        {fmt.Errorf("start actor x: %w", context.Canceled), launchFailed},
 		"refused":        {status.Error(codes.PermissionDenied, "no role"), launchFailed},
@@ -293,14 +296,27 @@ func TestAwaitExit(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
 	f := &fakeRunner{}
-	e := actorEngine(f, &now, &strings.Builder{})
+	var buf strings.Builder
+	e := actorEngine(f, &now, &buf)
 	a := ended("a", now, map[string]string{})
+	// Substrate is silent: the passes of a minute write one line.
+	f.inspectErr = errors.New("no answer")
+	for range 3 {
+		if _, wait := e.awaitExit(context.Background(), a.job, a.ended); !wait {
+			t.Error("does not wait when the actor can't be read")
+		}
+		now = now.Add(passInterval)
+	}
+	if n := strings.Count(buf.String(), "no answer"); n != 1 {
+		t.Errorf("%d log lines; want 1\n%s", n, buf.String())
+	}
+	f.inspectErr = nil
 	f.set("a", kube.Observation{Exists: true})
-	if _, wait := e.awaitExit(context.Background(), a.job, a.ended, a.log); !wait || e.logTriedAlready(a.job.key) {
+	if _, wait := e.awaitExit(context.Background(), a.job, a.ended); !wait || e.logTriedAlready(a.job.key) {
 		t.Errorf("while it runs: wait = %v, log tried = %v; want it to wait with the try left", wait, e.logTriedAlready(a.job.key))
 	}
 	f.set("a", kube.Observation{Exists: true, Finished: true})
-	if obs, wait := e.awaitExit(context.Background(), a.job, a.ended, a.log); wait || !obs.Finished {
+	if obs, wait := e.awaitExit(context.Background(), a.job, a.ended); wait || !obs.Finished {
 		t.Errorf("after its exit: obs = %+v, wait = %v; want it done", obs, wait)
 	}
 }
@@ -373,6 +389,7 @@ func TestSubstratePauseNotStarted(t *testing.T) {
 		"no capacity":      {context.Background(), store.RunnerSubstrate, kube.ErrNoCapacity},
 		"leftover":         {context.Background(), store.RunnerSubstrate, kube.ErrAlreadyExists},
 		"refused":          {context.Background(), store.RunnerSubstrate, status.Error(codes.PermissionDenied, "no role")},
+		"worker down":      {context.Background(), store.RunnerSubstrate, fmt.Errorf("start actor a: %w: %w", kube.ErrWorkerDown, status.Error(codes.Unavailable, "refused"))},
 		"a Job":            {context.Background(), store.RunnerKubernetes, context.DeadlineExceeded},
 		"pergent.sh stops": {stopped, store.RunnerSubstrate, down},
 	} {

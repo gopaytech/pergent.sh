@@ -1893,3 +1893,32 @@ func TestDispatchNoAnswerLeftActor(t *testing.T) {
 		t.Errorf("run = %s, %d attempts; want it queued with one counted\n%s", r.State, r.Attempts, env.Logs())
 	}
 }
+
+// A worker that is down concerns one review: it waits 30 s with no attempt
+// counted, and the next review is launched at once.
+func TestDispatchWorkerDown(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	f := substrateOn(t, env)
+	f.launchErr = fmt.Errorf("start actor: %w: %w", kube.ErrWorkerDown, status.Error(codes.Unavailable, "connection refused"))
+	servePublish(env, 1, sha('a'))
+	servePublish(env, 2, sha('c'))
+	ids := []string{env.Enqueue(1, sha('a')), env.Enqueue(2, sha('c'))}
+	dispatch(t, env)
+	if n := len(f.Events("launch")); n != 2 {
+		t.Errorf("%d launches; want both\n%s", n, env.Logs())
+	}
+	f.launchErr = nil
+	for _, step := range []struct {
+		after time.Duration
+		want  store.RunState
+	}{{waitDelay - time.Second, store.Queued}, {time.Second, store.Running}} {
+		env.SetNow(env.Now().Add(step.after))
+		dispatch(t, env)
+		for _, id := range ids {
+			if r := env.Run(id); r.State != step.want || r.Attempts != 0 {
+				t.Errorf("run = %s, %d attempts; want %s with none counted\n%s", r.State, r.Attempts, step.want, env.Logs())
+			}
+		}
+	}
+}

@@ -63,6 +63,9 @@ const (
 	// launchNoAnswer: Substrate did not answer, or not in time. The launch may
 	// have left something behind (actorLeft).
 	launchNoAnswer
+	// launchWorkerDown: Substrate answered, but the worker it picked did not.
+	// The launch may have left something behind too. Other launches go on.
+	launchWorkerDown
 	// launchFailed: any other error.
 	launchFailed
 )
@@ -76,10 +79,24 @@ func afterLaunch(err error) launchOutcome {
 		return launchNoCapacity
 	case errors.Is(err, kube.ErrAlreadyExists):
 		return launchLeftover
+	case errors.Is(err, kube.ErrWorkerDown):
+		return launchWorkerDown
 	case errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.DeadlineExceeded, status.Code(err) == codes.Unavailable:
 		return launchNoAnswer
 	}
 	return launchFailed
+}
+
+// retryDelay is how long a run waits after a launch that got no answer and left
+// nothing behind. It is 0 for any other outcome.
+func (o launchOutcome) retryDelay() time.Duration {
+	switch o {
+	case launchNoAnswer:
+		return launchPauseTime
+	case launchWorkerDown:
+		return waitDelay
+	}
+	return 0
 }
 
 // pausedError is why a launch was not tried: an earlier one got no answer from
@@ -99,8 +116,9 @@ func pausedUntil(err error) (until time.Time, ok bool) {
 }
 
 // launchPause says whether a launch on runner has to wait, and until when. A Job
-// never does. A launch that gets no answer holds the loop it runs in for up to its
-// time limit, and the reviews on Kubernetes wait behind it. Once the pause is over the next launch tries again.
+// never does. A launch that gets no answer holds the loop it runs in for up to
+// its time limit, and the reviews on Kubernetes wait behind it. Once the pause is
+// over the next launch tries again.
 func (e *Engine) launchPause(runner string) (until time.Time, paused bool) {
 	if runner != store.RunnerSubstrate {
 		return time.Time{}, false
@@ -120,9 +138,9 @@ func (e *Engine) launchPause(runner string) (until time.Time, paused bool) {
 }
 
 // noteLaunch starts a pause when err, the error of a launch on runner, says that
-// Substrate did not answer. ctx is the context of the caller: when it ended,
-// pergent.sh stops, and that says nothing about Substrate. The review loop and
-// the scan loop share the pause.
+// Substrate did not answer. One worker that is down starts none. ctx is the
+// context of the caller: when it ended, pergent.sh stops, and that says nothing
+// about Substrate. The review loop and the scan loop share the pause.
 func (e *Engine) noteLaunch(ctx context.Context, runner string, err error) {
 	if runner != store.RunnerSubstrate || ctx.Err() != nil || afterLaunch(err) != launchNoAnswer {
 		return
@@ -177,7 +195,7 @@ func cleanupDue(runner string, reported time.Time, logDone bool, obs kube.Observ
 // that its actor still has to exit (cleanupDue): the cleanup leaves the row, and
 // the one try to take its log, for a later pass. obs is what it saw, the zero
 // value when it did not have to look.
-func (e *Engine) awaitExit(ctx context.Context, j jobLog, reported time.Time, log *slog.Logger) (obs kube.Observation, wait bool) {
+func (e *Engine) awaitExit(ctx context.Context, j jobLog, reported time.Time) (obs kube.Observation, wait bool) {
 	now := e.now()
 	logDone := e.logTriedAlready(j.key)
 	if cleanupDue(j.runner, reported, logDone, kube.Observation{Exists: true}, now) {
@@ -189,7 +207,9 @@ func (e *Engine) awaitExit(ctx context.Context, j jobLog, reported time.Time, lo
 	}
 	obs, err = runner.Inspect(ctx, j.jobName, now)
 	if err != nil {
-		log.Info("couldn't inspect the superseded job for its log", "error", e.redact(err.Error()))
+		// The cleanup comes back every 2 seconds.
+		e.warnEvery("await-exit", "couldn't inspect a superseded job for its log; will try again", "job", j.jobName,
+			"error", e.redact(err.Error()))
 		return kube.Observation{}, true
 	}
 	return obs, !cleanupDue(j.runner, reported, logDone, obs, now)
@@ -356,15 +376,16 @@ func (d *dispatcher) launchJob(ctx context.Context, p kube.JobParams, s kube.Sec
 
 // afterFailedLaunch decides what follows err, the error of the launch of the Job
 // name. With no free worker the run waits, and no attempt is counted. The same
-// goes for a Substrate that does not answer, unless something may be left of
-// the launch. Anything else is a failed attempt. A Job left over from an earlier
-// attempt of this run that never got recorded is removed first, so the next
-// attempt can start afresh.
+// goes for a Substrate or a worker that does not answer, unless something may be
+// left of the launch. Anything else is a failed attempt. A Job left over from an
+// earlier attempt of this run that never got recorded is removed first, so the
+// next attempt can start afresh.
 func (d *dispatcher) afterFailedLaunch(ctx context.Context, name string, err error) error {
 	if until, paused := pausedUntil(err); paused {
 		return d.postpone(ctx, until)
 	}
-	switch afterLaunch(err) {
+	outcome := afterLaunch(err)
+	switch outcome {
 	case launchNoCapacity:
 		d.log.Info("no Substrate worker is free; the review waits for one", "delay", waitDelay)
 		return d.postpone(ctx, d.e.now().Add(waitDelay))
@@ -380,10 +401,11 @@ func (d *dispatcher) afterFailedLaunch(ctx context.Context, name string, err err
 			}
 		}
 		d.deleteJob(ctx, d.runner, name)
-	case launchNoAnswer:
+	case launchNoAnswer, launchWorkerDown:
 		if d.runner == store.RunnerSubstrate && ctx.Err() == nil && !d.e.actorLeft(ctx, name) {
-			d.log.Info("the launch got no answer from Substrate; the review waits", "delay", launchPauseTime)
-			return d.postpone(ctx, d.e.now().Add(launchPauseTime))
+			d.log.Info("the launch on Substrate got no answer; the review waits", "delay", outcome.retryDelay(),
+				"error", d.redact(err.Error()))
+			return d.postpone(ctx, d.e.now().Add(outcome.retryDelay()))
 		}
 	}
 	return d.retry(ctx, fmt.Errorf("launch job: %w", err))

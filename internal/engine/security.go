@@ -489,8 +489,8 @@ func (e *Engine) endCancelledLaunch(ctx context.Context, sc store.SecurityScan, 
 // created, so a fast Job never posts before its token is known. Any stop
 // fails the scan with its reason: a scope with a scan image that ignores it
 // fails with ScopeOff, so it never runs as a full scan. Only a launch that
-// found no free Substrate worker, got no answer from Substrate and left nothing
-// there, or found what an earlier one left behind, puts the scan back in the
+// found no free Substrate worker, got no answer there and left nothing behind,
+// or found what an earlier one left behind, puts the scan back in the
 // queue, and so does a pause of the launches on Substrate (launchPause). The
 // commit was read at Start; a Continue asks the platform only for the files
 // changed since its base (changedSince).
@@ -642,7 +642,7 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	cancel()
 	e.noteLaunch(ctx, runnerName, err)
 	outcome := afterLaunch(err)
-	if outcome == launchNoAnswer && (runnerName != store.RunnerSubstrate || ctx.Err() != nil || e.actorLeft(ctx, name)) {
+	if outcome.retryDelay() > 0 && (runnerName != store.RunnerSubstrate || ctx.Err() != nil || e.actorLeft(ctx, name)) {
 		outcome = launchFailed
 	}
 	switch outcome {
@@ -650,9 +650,10 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		log.Info("security scan: no Substrate worker is free; the scan waits for one", "job", name, "delay", waitDelay)
 		e.requeueSecurityScan(ctx, sc, e.now().Add(waitDelay), log)
 		return
-	case launchNoAnswer:
-		log.Info("security scan: the launch got no answer from Substrate; the scan waits", "job", name, "delay", launchPauseTime)
-		e.requeueSecurityScan(ctx, sc, e.now().Add(launchPauseTime), log)
+	case launchNoAnswer, launchWorkerDown:
+		log.Info("security scan: the launch on Substrate got no answer; the scan waits", "job", name,
+			"delay", outcome.retryDelay(), "error", e.redact(err.Error()))
+		e.requeueSecurityScan(ctx, sc, e.now().Add(outcome.retryDelay()), log)
 		return
 	case launchLeftover:
 		// Of an earlier launch of this scan: its token is not the scan's any
@@ -879,13 +880,14 @@ func (e *Engine) sweepSecurityScans(ctx context.Context) {
 
 // sweepSecurityScan checks on one running scan. A cancelled scan that has not
 // posted within securityCancelGrace ends partial, cancelled; one on Substrate
-// as soon as its actor is deleted. A scan with no Job past its deadline (pergent.sh stopped before the Job) fails. A Job that
-// failed or is gone fails the scan with kube.SecurityFailure's reason, once
-// the Job has had securityCancelGrace to post after its SIGTERM (a missing
-// Job counts as gone only once the launch had time to create it); a scan past
-// its deadline with no post fails as too slow. The Job of a scan ended past
-// its deadline, or after a cancel, is deleted after its log is taken. Lost
-// scans are not started again: a person starts a new one.
+// as soon as its actor is deleted. A scan with no Job past its deadline
+// (pergent.sh stopped before the Job) fails. A Job that failed or is gone fails
+// the scan with kube.SecurityFailure's reason, once the Job has had
+// securityCancelGrace to post after its SIGTERM (a missing Job counts as gone
+// only once the launch had time to create it); a scan past its deadline with no
+// post fails as too slow. The Job of a scan ended past its deadline, or after a
+// cancel, is deleted after its log is taken. Lost scans are not started again: a
+// person starts a new one.
 func (e *Engine) sweepSecurityScan(ctx context.Context, sc store.SecurityScan, now time.Time) {
 	log := e.log().With("scan", sc.ID, "job", sc.JobName)
 	if sc.CancelRequestedAt != nil {

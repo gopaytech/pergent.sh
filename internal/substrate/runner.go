@@ -192,7 +192,8 @@ type launch struct {
 
 // Launch starts a review, a reviewer, a judge or an API review as an actor. An
 // error wraps kube.ErrAlreadyExists when a run of that name is there already,
-// and kube.ErrNoCapacity when no worker has room. What this launch made is
+// kube.ErrNoCapacity when no worker has room, and kube.ErrWorkerDown when the
+// worker that Substrate picked does not answer. What this launch made is
 // removed when it fails. No error means the actor started or is still starting:
 // a start that fails later is stored as the actor's status.
 func (r *Runner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) error {

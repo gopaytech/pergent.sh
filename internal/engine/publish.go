@@ -1277,7 +1277,7 @@ func (e *Engine) cleanUpMembers(ctx context.Context) error {
 func (e *Engine) cleanUpMember(ctx context.Context, m store.ReviewMember, log *slog.Logger) error {
 	if m.JobName != "" {
 		job, log := e.memberJob(m, false), log.With("job", m.JobName)
-		obs, wait := e.awaitExit(ctx, job, m.ReportedAt, log)
+		obs, wait := e.awaitExit(ctx, job, m.ReportedAt)
 		if wait {
 			return nil
 		}
@@ -1299,7 +1299,7 @@ func (e *Engine) cleanUpMember(ctx context.Context, m store.ReviewMember, log *s
 func (e *Engine) cleanUp(ctx context.Context, run store.Run, log *slog.Logger) error {
 	if run.JobName != "" {
 		log := log.With("job", run.JobName)
-		obs, wait := e.awaitExit(ctx, e.runJob(run), run.ReportedAt, log)
+		obs, wait := e.awaitExit(ctx, e.runJob(run), run.ReportedAt)
 		if wait {
 			return nil
 		}

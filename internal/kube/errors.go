@@ -11,3 +11,8 @@ var ErrAlreadyExists = errors.New("already exists")
 // run now. Nothing of the run is left, and the caller may try again later
 // without counting a failed attempt.
 var ErrNoCapacity = errors.New("no free worker")
+
+// ErrWorkerDown is what a Launch returns when the backend answers, but the
+// worker it picked for the run does not. It says nothing about the next launch,
+// which may get another worker.
+var ErrWorkerDown = errors.New("the worker did not answer")

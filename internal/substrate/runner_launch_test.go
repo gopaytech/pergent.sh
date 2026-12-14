@@ -715,6 +715,37 @@ func TestLaunchExhaustedElsewhere(t *testing.T) {
 	}
 }
 
+// Only a start that says Unavailable is about the worker. The same answer to any
+// other call, and a start that timed out, are about Substrate itself.
+func TestLaunchWorkerDown(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		step string
+		code codes.Code
+		want bool
+	}{
+		"start":            {"ResumeActor", codes.Unavailable, true},
+		"start, timed out": {"ResumeActor", codes.DeadlineExceeded, false},
+		"start, refused":   {"ResumeActor", codes.PermissionDenied, false},
+		"template":         {"CreateActorTemplate", codes.Unavailable, false},
+		"actor":            {"CreateActor", codes.Unavailable, false},
+		"policy":           {"CreateActorEgressPolicy", codes.Unavailable, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), reviewParams()
+			e.fail[c.step] = status.Error(c.code, "connection refused")
+			err := e.Launch(t.Context(), p, runSecrets)
+			if errors.Is(err, kube.ErrWorkerDown) != c.want || status.Code(err) != c.code || errors.Is(err, kube.ErrNoCapacity) {
+				t.Errorf("err = %v; want ErrWorkerDown %v, with the code %s", err, c.want, c.code)
+			}
+			if !e.rows[p.Name].Closed {
+				t.Error("the actor run is open")
+			}
+		})
+	}
+}
+
 // The actor run is the lock: when it can't be taken, nothing else is touched.
 func TestLaunchNotOpened(t *testing.T) {
 	t.Parallel()

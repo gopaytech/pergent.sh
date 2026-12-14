@@ -1074,3 +1074,24 @@ func TestSecuritySourceTooLargeKeepsActor(t *testing.T) {
 		t.Errorf("events = %q; want the log, then the delete", got)
 	}
 }
+
+// A worker that is down holds one scan for 30 s, and starts no pause.
+func TestSecurityWorkerDownRequeues(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	f.launchErr = fmt.Errorf("start actor: %w: %w", kube.ErrWorkerDown, status.Error(codes.Unavailable, "connection refused"))
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityQueued || got.JobName != "" {
+		t.Errorf("scan = %s %q; want it queued again\n%s", got.State, got.Reason, env.Logs())
+	}
+	if _, paused := env.Engine.launchPause(store.RunnerSubstrate); paused {
+		t.Error("one worker paused every launch")
+	}
+	f.launchErr = nil
+	env.SetNow(env.Now().Add(waitDelay))
+	secLaunch(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityRunning || got.Runner != store.RunnerSubstrate {
+		t.Errorf("scan = %s on %q; want it running on Substrate\n%s", got.State, got.Runner, env.Logs())
+	}
+}

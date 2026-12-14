@@ -161,6 +161,10 @@ func (r *Runner) resume(ctx context.Context, run store.ActorRun) (err error) {
 		return nil
 	case codes.ResourceExhausted:
 		return fmt.Errorf("start actor %s: %w: %w", run.Name, kube.ErrNoCapacity, err)
+	case codes.Unavailable:
+		// Substrate says this also when only the worker it picked, or the agent
+		// on that worker's node, is down. It answered the calls before this one.
+		return fmt.Errorf("start actor %s: %w: %w", run.Name, kube.ErrWorkerDown, err)
 	}
 	return fmt.Errorf("start actor %s: %w", run.Name, err)
 }
