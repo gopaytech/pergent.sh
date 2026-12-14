@@ -117,7 +117,7 @@ func TestRemoveGit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, want := hosts(t, a.have), []string{"pergent-sh.pergent.svc", "api.anthropic.com"}; !slices.Equal(got, want) {
+	if got, want := hosts(t, a.have), []string{"pergent-sh.pergent.svc,pergent-sh.pergent.svc.k8s.example.org", "api.anthropic.com"}; !slices.Equal(got, want) {
 		t.Errorf("hosts = %v, want %v", got, want)
 	}
 	if a.updates != 1 {

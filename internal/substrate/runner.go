@@ -69,6 +69,11 @@ type Runner struct {
 	Kube    kubernetes.Interface
 	// Namespace is the Jobs namespace, where the objects of a run are.
 	Namespace string
+	// OwnNamespace is the namespace pergent.sh runs in. No run starts when it is
+	// Namespace too (SameNamespace). Empty when it is not known.
+	OwnNamespace string
+	// ClusterDomain is the DNS domain of the cluster. Empty means cluster.local.
+	ClusterDomain string
 	// CallbackURL is callback_url of the config. The engine builds each URL of
 	// a run from it, and it is the default of the Substrate callback URL.
 	CallbackURL string
@@ -113,9 +118,23 @@ func (r *Runner) settings(ctx context.Context) (store.SubstrateSettings, error) 
 	return set, nil
 }
 
-// launchSettings is settings, refused when a field is empty or not valid: they
-// may have changed since the run was sent here.
+// SameNamespace says why no run may start on Substrate when jobs, the Jobs
+// namespace, is own, the one pergent.sh runs in. It is "" when they differ or own
+// is not known. The check of the Substrate switch and a launch both use it.
+func SameNamespace(own, jobs string) string {
+	if own == "" || own != jobs {
+		return ""
+	}
+	return "jobs.namespace is the namespace pergent.sh runs in. Run Jobs in their own namespace."
+}
+
+// launchSettings is settings, refused when a field is empty or not valid, or when
+// the Jobs namespace is not one for runs: they may have changed since the switch
+// was turned on.
 func (r *Runner) launchSettings(ctx context.Context) (store.SubstrateSettings, error) {
+	if reason := SameNamespace(r.OwnNamespace, r.Namespace); reason != "" {
+		return store.SubstrateSettings{}, errors.New(reason)
+	}
 	set, err := r.settings(ctx)
 	if err != nil {
 		return store.SubstrateSettings{}, err
@@ -212,7 +231,7 @@ func (r *Runner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) e
 		return err
 	}
 	rules, err := EgressRules(EgressInput{
-		CallbackURL: set.CallbackURL, Namespace: r.Namespace, SecretName: kube.SecretName(p.Name),
+		CallbackURL: set.CallbackURL, ClusterDomain: r.ClusterDomain, Namespace: r.Namespace, SecretName: kube.SecretName(p.Name),
 		Provider: p.LLM.Provider, BaseURL: p.LLM.BaseURL,
 		// --no-judge runs no model, and its Secret has no key.
 		HasModelKey: p.Judge == nil || !p.Judge.NoJudge,
@@ -252,7 +271,7 @@ func (r *Runner) LaunchSecurity(ctx context.Context, p kube.SecurityJobParams, l
 		return err
 	}
 	rules, err := EgressRules(EgressInput{
-		CallbackURL: set.CallbackURL, Namespace: r.Namespace, SecretName: kube.SecretName(p.Name),
+		CallbackURL: set.CallbackURL, ClusterDomain: r.ClusterDomain, Namespace: r.Namespace, SecretName: kube.SecretName(p.Name),
 		Provider: p.LLM.Provider, BaseURL: p.LLM.BaseURL, HasModelKey: true,
 	})
 	if err != nil {

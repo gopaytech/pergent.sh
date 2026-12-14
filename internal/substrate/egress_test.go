@@ -11,7 +11,8 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
 
-// flatRule is one rule in a comparable form.
+// flatRule is one rule in a comparable form. Host has every name of the rule,
+// with a comma between 2.
 type flatRule struct {
 	Scheme  string
 	Host    string
@@ -37,13 +38,13 @@ func flatten(t *testing.T, rules []*ateapi.EgressRule) []flatRule {
 		default:
 			t.Fatalf("rule is neither http nor https: %v", r)
 		}
-		if len(hosts) != 1 {
-			t.Fatalf("a rule must match exactly one host, got %v", hosts)
+		if len(hosts) == 0 {
+			t.Fatalf("a rule must name a host: %v", r)
 		}
 		if len(ports.GetNumbers()) != 1 || ports.GetAll() != nil {
 			t.Fatalf("a rule must name exactly one port, got %v", ports)
 		}
-		f.Host, f.Port = hosts[0], ports.GetNumbers()[0]
+		f.Host, f.Port = strings.Join(hosts, ","), ports.GetNumbers()[0]
 		for _, h := range eff.GetReplaceHeaders() {
 			f.Headers = append(f.Headers, flatHeader{h.GetHeader(), h.GetPrefix(), h.GetCredentialUri()})
 		}
@@ -64,15 +65,19 @@ func checkRulesLikeSubstrate(t *testing.T, rules []*ateapi.EgressRule) {
 	}
 	ties := map[string]bool{}
 	for _, f := range flatten(t, rules) {
-		if f.Host != strings.ToLower(f.Host) || strings.HasSuffix(f.Host, ".") || strings.ContainsAny(f.Host, "*:/@") ||
-			len(validation.IsDNS1123Subdomain(f.Host)) != 0 {
-			t.Errorf("host %q is not a valid exact name", f.Host)
-		}
 		k := fmt.Sprintf("%s:%d", f.Host, f.Port)
-		if ties[k] {
-			t.Errorf("two rules tie on %s", k)
+		for _, host := range strings.Split(f.Host, ",") {
+			if host != strings.ToLower(host) || strings.HasSuffix(host, ".") || strings.ContainsAny(host, "*:/@") ||
+				len(validation.IsDNS1123Subdomain(host)) != 0 {
+				t.Errorf("host %q is not a valid exact name", host)
+			}
+			// A name twice in one rule is refused too.
+			tie := fmt.Sprintf("%s:%d", host, f.Port)
+			if ties[tie] {
+				t.Errorf("a name is there twice: %s", tie)
+			}
+			ties[tie] = true
 		}
-		ties[k] = true
 		if len(f.Headers) == 0 || len(f.Headers) > 16 {
 			t.Errorf("rule %s needs 1 to 16 headers", k)
 		}
@@ -149,11 +154,98 @@ func TestEgressHTTPCallback(t *testing.T) {
 		t.Fatalf("callback rule must be http: %v", rules[0])
 	}
 	got := flatten(t, rules)[0]
-	want := flatRule{"http", "pergent-sh.pergent.svc", 8080, []flatHeader{{"Authorization", "Bearer ", uriBase + "result-token"}}}
+	want := flatRule{"http", "pergent-sh.pergent.svc,pergent-sh.pergent.svc.cluster.local", 8080, []flatHeader{{"Authorization", "Bearer ", uriBase + "result-token"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("callback rule = %v, want %v", got, want)
 	}
 	checkRulesLikeSubstrate(t, rules)
+}
+
+// The search path of an actor turns a name that ends in .svc into the full name
+// of the Service, and Substrate resolves only names that a rule lists. So such a
+// rule has both, whatever it is for. Any other name is alone.
+func TestEgressServiceNames(t *testing.T) {
+	t.Parallel()
+	in := baseInput()
+	in.ClusterDomain = "k8s.example.org"
+	in.CallbackURL = "http://pergent-sh.pergent.svc:8080"
+	in.BaseURL = "http://llm.models.svc/v1"
+	in.GitURLs = []string{"https://git.tools.svc/a.git", "https://git.tools.svc/b.git", "https://svc.example.com/c.git",
+		"https://full.tools.svc.k8s.example.org/d.git"}
+	rules, err := EgressRules(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRulesLikeSubstrate(t, rules)
+	var got []string
+	for _, f := range flatten(t, rules) {
+		got = append(got, fmt.Sprintf("%s:%d", f.Host, f.Port))
+	}
+	want := []string{
+		"pergent-sh.pergent.svc,pergent-sh.pergent.svc.k8s.example.org:8080",
+		"llm.models.svc,llm.models.svc.k8s.example.org:80",
+		"git.tools.svc,git.tools.svc.k8s.example.org:443",
+		"svc.example.com:443",
+		"full.tools.svc.k8s.example.org:443",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rules =\n%v\nwant\n%v", got, want)
+	}
+	if after := flatten(t, WithoutGit(rules, nil)); len(after) != 2 || after[0].Host+after[1].Host !=
+		"pergent-sh.pergent.svc,pergent-sh.pergent.svc.k8s.example.orgllm.models.svc,llm.models.svc.k8s.example.org" {
+		t.Errorf("without git = %v; want the callback and the model with both names", after)
+	}
+}
+
+// The short and the full name of a Service are one host.
+func TestEgressServiceSameHost(t *testing.T) {
+	t.Parallel()
+	const short, full = "pergent-sh.pergent.svc", "pergent-sh.pergent.svc.cluster.local"
+	for name, tc := range map[string]struct {
+		callback, model, git string
+		wantErr              bool
+	}{
+		"git on the callback":            {"https://" + short, "", "https://" + full + "/a.git", true},
+		"git on the callback, full":      {"https://" + full, "", "https://" + short + "/a.git", true},
+		"git on it, other scheme":        {"http://" + short + ":443", "", "https://" + full + "/a.git", true},
+		"git on it, other port":          {"http://" + short + ":8080", "", "https://" + full + "/a.git", false},
+		"model on the callback":          {"https://" + short, "https://" + full + "/v1", "", false}, // x-api-key, one rule
+		"model on the callback, full":    {"https://" + full, "https://" + short + "/v1", "", false},
+		"another domain is another host": {"https://" + short, "", "https://" + short + ".example.com/a.git", false},
+	} {
+		in := baseInput()
+		in.CallbackURL, in.BaseURL, in.GitURLs = tc.callback, tc.model, nil
+		if tc.git != "" {
+			in.GitURLs = []string{tc.git}
+		}
+		rules, err := EgressRules(in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: err = %v; want an error: %v", name, err, tc.wantErr)
+		}
+		checkRulesLikeSubstrate(t, rules)
+		if tc.model != "" && (len(rules) != 1 || len(flatten(t, rules)[0].Headers) != 2 || len(rules[0].GetHttps().GetHostnames()) != 2) {
+			t.Errorf("%s: rules = %v; want one, with both names and both headers", name, flatten(t, rules))
+		}
+	}
+}
+
+func TestClusterDomain(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ conf, want string }{
+		"default cluster": {"search pergent.svc.cluster.local svc.cluster.local cluster.local\nnameserver 10.96.0.10\noptions ndots:5\n", "cluster.local"},
+		"own domain":      {"nameserver 10.96.0.10\nsearch pergent.svc.k8s.example.org svc.k8s.example.org k8s.example.org example.net\n", "k8s.example.org"},
+		"tabs, dot, case": {"search\tpergent.svc.K8s.example.org.\tsvc.K8s.example.org.\n", "k8s.example.org"},
+		"last line wins":  {"search svc.old.example\nsearch svc.new.example\n", "new.example"},
+		"comment":         {"# search svc.old.example\n;search svc.old.example\n", "cluster.local"},
+		"no svc entry":    {"search example.com corp.example.com\n", "cluster.local"},
+		"not a name":      {"search svc.bad_name! svc.\n", "cluster.local"},
+		"no search":       {"nameserver 10.96.0.10\n", "cluster.local"},
+		"empty":           {"", "cluster.local"},
+	} {
+		if got := ClusterDomain(tc.conf); got != tc.want {
+			t.Errorf("%s: ClusterDomain = %q; want %q", name, got, tc.want)
+		}
+	}
 }
 
 func TestEgressNoModelKey(t *testing.T) {

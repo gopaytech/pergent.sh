@@ -155,7 +155,8 @@ func newLaunchEnv(t *testing.T, objects ...runtime.Object) *launchEnv {
 			return e, e.fail["connect"]
 		},
 		Kube: ctxKube{e.kube}, Namespace: jobsNamespace, CallbackURL: configBase, Store: e,
-		Now: func() time.Time { return runTime },
+		ClusterDomain: "k8s.example.org",
+		Now:           func() time.Time { return runTime },
 	}
 	return e
 }
@@ -451,7 +452,7 @@ func TestLaunchOrder(t *testing.T) {
 	}
 	checkRulesLikeSubstrate(t, pol.EgressPolicy.Rules)
 	if got, want := headerKeys(t, pol.EgressPolicy.Rules, sec), map[string]string{
-		"pergent-sh.pergent.svc Authorization": "result-token", "api.anthropic.com x-api-key": "llm-api-key",
+		"pergent-sh.pergent.svc,pergent-sh.pergent.svc.k8s.example.org Authorization": "result-token", "api.anthropic.com x-api-key": "llm-api-key",
 		"gitlab.example.com Authorization": "git-basic", "git.example.org Authorization": "git-basic",
 	}; !maps.Equal(got, want) {
 		t.Errorf("rules = %v\nwant %v", got, want)
@@ -544,6 +545,9 @@ func TestLaunchBundle(t *testing.T) {
 			keys := slices.Sorted(maps.Values(headerKeys(t, e.policy.EgressPolicy.Rules, sec)))
 			if !slices.Equal(keys, c.keys) {
 				t.Errorf("injected keys = %v, want %v", keys, c.keys)
+			}
+			if got := flatten(t, e.policy.EgressPolicy.Rules)[0].Host; got != "pergent-sh.pergent.svc,pergent-sh.pergent.svc.k8s.example.org" {
+				t.Errorf("callback rule names %q; want the full name of the Service too", got)
 			}
 			if _, ok := sec.Data[KeyGitBasic]; ok != slices.Contains(c.keys, KeyGitBasic) {
 				t.Errorf("git-basic in the Secret: %v", ok)
@@ -919,7 +923,10 @@ func TestLaunchRefused(t *testing.T) {
 		"scan, not pinned":   {scan(func(_ *launchEnv, p *kube.SecurityJobParams) { p.Image = "ghcr.io/example/pergent-security:v0.16.0" }), "jobs.security_image needs a sha256 digest"},
 		"scan, short commit": {scan(func(_ *launchEnv, p *kube.SecurityJobParams) { p.Commit = "abc" }), "full commit SHA"},
 		"scan, other source": {scan(func(_ *launchEnv, p *kube.SecurityJobParams) { p.SourceURL = "https://a.example/source" }), "source URL"},
-		"scan, no atespace":  {scan(func(e *launchEnv, _ *kube.SecurityJobParams) { e.settings.Atespace = " " }), "The atespace is empty"},
+		"own namespace":      {review(func(e *launchEnv, _ *kube.JobParams) { e.OwnNamespace = jobsNamespace }), SameNamespace(jobsNamespace, jobsNamespace)},
+		"scan, own namespace": {scan(func(e *launchEnv, _ *kube.SecurityJobParams) { e.OwnNamespace = jobsNamespace }),
+			"jobs.namespace is the namespace pergent.sh runs in. Run Jobs in their own namespace."},
+		"scan, no atespace": {scan(func(e *launchEnv, _ *kube.SecurityJobParams) { e.settings.Atespace = " " }), "The atespace is empty"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

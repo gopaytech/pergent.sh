@@ -28,6 +28,9 @@ var (
 const (
 	// podNamespaceFile holds the namespace pergent.sh runs in.
 	podNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+	// resolvConfFile has the DNS search path of the pod, and in it the domain of
+	// the cluster.
+	resolvConfFile = "/etc/resolv.conf"
 	// caReadTimeout is the time the read of the Substrate CA gets. The admin
 	// waits for the answer, so a slow cluster must not hold the page.
 	caReadTimeout = 5 * time.Second
@@ -53,8 +56,11 @@ type substrateChecker struct {
 func newSubstrate(cfg *config.Config, client kubernetes.Interface, dyn dynamic.Interface, st substrate.ActorStore, log *slog.Logger) (*substrate.Runner, substrateChecker) {
 	checker := newSubstrateChecker(cfg, dyn, log)
 	clients := &substrate.Clients{TokenFile: checker.tokenFile, CA: checker.readCA}
+	// With no such file the domain is the default one.
+	resolvConf, _ := os.ReadFile(resolvConfFile)
 	return &substrate.Runner{
 		Clients: clients.For, Kube: client, Namespace: checker.jobsNamespace,
+		OwnNamespace: checker.ownNamespace(), ClusterDomain: substrate.ClusterDomain(string(resolvConf)),
 		CallbackURL: cfg.CallbackURL, Store: st, Log: log,
 	}, checker
 }
@@ -88,13 +94,20 @@ func (c substrateChecker) problems(ctx context.Context, v store.SubstrateSetting
 	if why := c.caProblem(ctx); why != "" {
 		reasons = append(reasons, why)
 	}
-	// The file is absent outside a cluster: then there is nothing to compare.
-	if b, err := os.ReadFile(c.podNamespaceFile); err == nil {
-		if own := strings.TrimSpace(string(b)); own != "" && own == c.jobsNamespace {
-			reasons = append(reasons, "jobs.namespace is the namespace pergent.sh runs in. Run Jobs in their own namespace.")
-		}
+	if why := substrate.SameNamespace(c.ownNamespace(), c.jobsNamespace); why != "" {
+		reasons = append(reasons, why)
 	}
 	return reasons
+}
+
+// ownNamespace is the namespace pergent.sh runs in. The file is absent outside a
+// cluster: then it is "", and there is nothing to compare.
+func (c substrateChecker) ownNamespace() string {
+	b, err := os.ReadFile(c.podNamespaceFile)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // caProblem reads the CA and says why it can't be had, or "" when it can.

@@ -3,6 +3,7 @@ package substrate
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
@@ -25,11 +26,39 @@ var modelHosts = map[string]string{
 	"openai":    "api.openai.com",
 }
 
+// defaultClusterDomain is the DNS domain of a cluster that sets no other.
+const defaultClusterDomain = "cluster.local"
+
+// ClusterDomain is the DNS domain of the cluster, read from the text of a pod's
+// /etc/resolv.conf: the rest of the search entry that starts with "svc.". With
+// no such entry it is cluster.local.
+func ClusterDomain(resolvConf string) string {
+	domain := defaultClusterDomain
+	for _, line := range strings.Split(resolvConf, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || f[0] != "search" {
+			continue
+		}
+		domain = defaultClusterDomain // the last search line counts
+		for _, entry := range f[1:] {
+			name, ok := strings.CutPrefix(strings.TrimSuffix(strings.ToLower(entry), "."), "svc.")
+			if ok && endpointpkg.IsDNSName(name) {
+				domain = name
+				break
+			}
+		}
+	}
+	return domain
+}
+
 // EgressInput is what the egress policy of one run is built from. Empty
 // GitURLs (a security scan) gives no git rule. HasModelKey false (a judge with
 // no model) gives no model rule.
 type EgressInput struct {
 	CallbackURL string
+	// ClusterDomain is the DNS domain of the cluster (ClusterDomain). Empty
+	// means cluster.local.
+	ClusterDomain string
 	// Namespace and SecretName name the run's credential Secret, in the Jobs
 	// namespace.
 	Namespace, SecretName string
@@ -58,20 +87,44 @@ func parseEndpoint(label, raw string) (endpoint, error) {
 
 // ruleSlot is one rule under construction. Substrate takes one rule for a host and
 // a port, whatever the scheme, and one replacement per header name in it, so
-// credentials for the same host and port share a ruleSlot.
+// credentials for the same host and port share a ruleSlot. hosts are the names of
+// ep's host that the rule lists.
 type ruleSlot struct {
 	ep      endpoint
+	hosts   []string
 	roles   []string
 	headers []*ateapi.CredentialHeader
 }
 
 type policyBuilder struct {
-	slots []*ruleSlot
+	domain string // the cluster domain
+	slots  []*ruleSlot
+}
+
+// short is the name that stands for host when 2 hosts are compared: the full
+// name of a Service without the cluster domain, so x.svc and x.svc.<domain> are
+// one host. Any other name stays.
+func (b *policyBuilder) short(host string) string {
+	if name, ok := strings.CutSuffix(host, "."+b.domain); ok && strings.HasSuffix(name, ".svc") {
+		return name
+	}
+	return host
+}
+
+// names are the names that a rule for host lists. Substrate resolves no other
+// name for the actor. A name that ends in .svc has no address itself: the search
+// path of the actor makes it the full name of the Service, so that one is listed
+// too. The request still names the host of its URL.
+func (b *policyBuilder) names(host string) []string {
+	if strings.HasSuffix(host, ".svc") {
+		return []string{host, host + "." + b.domain}
+	}
+	return []string{host}
 }
 
 func (b *policyBuilder) add(role string, ep endpoint, h *ateapi.CredentialHeader) error {
 	for _, s := range b.slots {
-		if s.ep.Host != ep.Host || s.ep.Port != ep.Port {
+		if b.short(s.ep.Host) != b.short(ep.Host) || s.ep.Port != ep.Port {
 			continue
 		}
 		if s.ep.Scheme != ep.Scheme {
@@ -79,6 +132,7 @@ func (b *policyBuilder) add(role string, ep endpoint, h *ateapi.CredentialHeader
 		}
 		for _, have := range s.headers {
 			if have.CredentialUri == h.CredentialUri && strings.EqualFold(have.Header, h.Header) {
+				s.addHosts(b.names(ep.Host))
 				return nil // the same credential for the same host, e.g. 2 repos on one git host
 			}
 			if strings.EqualFold(have.Header, h.Header) {
@@ -87,29 +141,39 @@ func (b *policyBuilder) add(role string, ep endpoint, h *ateapi.CredentialHeader
 		}
 		s.roles = append(s.roles, role)
 		s.headers = append(s.headers, h)
+		s.addHosts(b.names(ep.Host))
 		return nil
 	}
-	b.slots = append(b.slots, &ruleSlot{ep: ep, roles: []string{role}, headers: []*ateapi.CredentialHeader{h}})
+	b.slots = append(b.slots, &ruleSlot{ep: ep, hosts: b.names(ep.Host), roles: []string{role}, headers: []*ateapi.CredentialHeader{h}})
 	return nil
+}
+
+// addHosts adds the names that the rule does not list yet: Substrate refuses one
+// that is there twice.
+func (s *ruleSlot) addHosts(names []string) {
+	for _, n := range names {
+		if !slices.Contains(s.hosts, n) {
+			s.hosts = append(s.hosts, n)
+		}
+	}
 }
 
 func (b *policyBuilder) rules() []*ateapi.EgressRule {
 	out := make([]*ateapi.EgressRule, 0, len(b.slots))
 	for _, s := range b.slots {
-		hosts := []string{s.ep.Host}
 		ports := &ateapi.Ports{Numbers: []int32{s.ep.Port}}
 		effects := &ateapi.HttpRuleEffects{ReplaceHeaders: s.headers}
 		if s.ep.Scheme == "http" {
-			out = append(out, &ateapi.EgressRule{Http: &ateapi.HttpRule{Hostnames: hosts, Ports: ports, Effects: effects}})
+			out = append(out, &ateapi.EgressRule{Http: &ateapi.HttpRule{Hostnames: s.hosts, Ports: ports, Effects: effects}})
 		} else {
-			out = append(out, &ateapi.EgressRule{Https: &ateapi.HttpsRule{Hostnames: hosts, Ports: ports, Effects: effects}})
+			out = append(out, &ateapi.EgressRule{Https: &ateapi.HttpsRule{Hostnames: s.hosts, Ports: ports, Effects: effects}})
 		}
 	}
 	return out
 }
 
 // EgressRules builds the rules of one run's egress policy. Each rule matches
-// one exact host, scheme and port. The actor holds placeholders; the gateway
+// one exact host, scheme and port; a Service of the cluster has 2 names. The actor holds placeholders; the gateway
 // swaps in the real value from the run's Secret for these hosts only.
 //
 // Order: callback, model, then git hosts in the order given. An error means
@@ -124,7 +188,10 @@ func EgressRules(in EgressInput) ([]*ateapi.EgressRule, error) {
 	uri := func(key string) string {
 		return fmt.Sprintf("ate-secret://k8s.io/default/%s/%s/%s", in.Namespace, in.SecretName, key)
 	}
-	var b policyBuilder
+	b := policyBuilder{domain: in.ClusterDomain}
+	if b.domain == "" {
+		b.domain = defaultClusterDomain
+	}
 
 	cb, err := parseEndpoint("callback URL", in.CallbackURL)
 	if err != nil {

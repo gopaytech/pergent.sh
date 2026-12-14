@@ -192,6 +192,9 @@ func TestNewSubstrate(t *testing.T) {
 	if r.Namespace != c.jobsNamespace || r.Namespace != "pergent-jobs" || r.CallbackURL != cfg.CallbackURL || r.Kube == nil || r.Clients == nil {
 		t.Errorf("runner = namespace %q, callback %q; want the config's, as the checker", r.Namespace, r.CallbackURL)
 	}
+	if r.ClusterDomain == "" || r.OwnNamespace != c.ownNamespace() {
+		t.Errorf("cluster domain %q, own namespace %q; want both set at the start", r.ClusterDomain, r.OwnNamespace)
+	}
 	// Both read the CA from the cluster.
 	_, _ = r.Clients(context.Background(), "api.example.com:443")
 	byRunner := len(dyn.Actions())
