@@ -32,11 +32,12 @@ By default every review and security scan runs as a Kubernetes Job. You can run 
    cd substrate
    go run ./cmd/ate-setup deploy ate-system \
      --image-repo ghcr.io/agent-substrate/substrate --image-tag v1.0.1 \
+     --gcp-project-id=PROJECT --snapshot-transfer-gsa-name=NAME \
      --snapshot-location=gs://BUCKET/PREFIX/ \
      --credential-provider='{"name":"k8s.io"}' --sandbox-classes=gvisor
    ```
 
-   Your cluster may need more settings. GKE needs `--snapshot-transfer-gsa-name`, for example. The operator install guide lists them.
+   This form is for GKE. `ate-setup` v1.0.1 asks for the project and the transfer account on every cluster that is not kind. On another cluster, install Substrate in the way your Substrate package describes, and set the 3 things above there. The operator install guide lists the other settings.
 
    To add the provider to a Substrate that is installed already, deploy only the gateway. Use the same image and provider flags, plus the other settings of that install:
 

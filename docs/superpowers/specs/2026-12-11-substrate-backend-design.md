@@ -135,7 +135,7 @@ its only way out, so `security.proxy` applies only to scans that run as Jobs.
 ### 6.1 `internal/substrate` (new): the client
 
 - Stubs generated from `ateapi.proto` at tag v1.0.1, only the RPCs used:
-  `CreateActorTemplate`, `GetActorTemplate`, `CreateActor`, `GetActor`, `ListActors`,
+  `CreateActorTemplate`, `CreateActor`, `GetActor`, `ListActors`,
   `ResumeActor`, `DeleteActor`, `CreateActorEgressPolicy`, `GetActorEgressPolicy`,
   `UpdateActorEgressPolicy`. The proto file is copied with its Apache-2.0
   header and the tag noted. This adds `google.golang.org/grpc`.
