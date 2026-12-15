@@ -449,8 +449,8 @@ func TestRemoveClientDeletesLiveJobs(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
 	var deleted []string
-	e.d.deleteJob = func(_ context.Context, name string) error {
-		deleted = append(deleted, name)
+	e.d.deleteJob = func(_ context.Context, runner, name string) error {
+		deleted = append(deleted, runner+"/"+name)
 		return nil
 	}
 	c := e.signInOperator()
@@ -469,13 +469,13 @@ func TestRemoveClientDeletesLiveJobs(t *testing.T) {
 	}
 	const token = "result-token-example"
 	sum := sha256.Sum256([]byte(token))
-	if err := e.st.MarkDispatched(ctx, id, "pergent-review-live", "base", "", sum[:], time.Now().Add(time.Hour), time.Now()); err != nil {
+	if err := e.st.MarkDispatched(ctx, id, "pergent-review-live", store.RunnerKubernetes, "base", "", sum[:], time.Now().Add(time.Hour), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
 	wantCode(t, e.send(c, "DELETE", apiClientsURL+"/fastgateway", ""), "DELETE", http.StatusNoContent)
 
-	if strings.Join(deleted, ",") != "pergent-review-live" {
+	if strings.Join(deleted, ",") != "kubernetes/pergent-review-live" {
 		t.Errorf("deleted Jobs %v, want the live review's", deleted)
 	}
 	results := &callback.Handler{Results: e.st, Log: slogTo(io.Discard)}
@@ -496,7 +496,7 @@ func TestRemoveJobsIsBestEffort(t *testing.T) {
 	logs := &lockedBuffer{}
 	var deleted []string
 	d, err := New(Options{Config: cfg, SecretKey: testKey(t), Log: slogTo(logs),
-		DeleteJob: func(_ context.Context, name string) error {
+		DeleteJob: func(_ context.Context, _, name string) error {
 			deleted = append(deleted, name)
 			if name == "job-1" {
 				return errors.New("the API server is away")
@@ -510,7 +510,7 @@ func TestRemoveJobsIsBestEffort(t *testing.T) {
 	if len(deleted) != 0 {
 		t.Errorf("deleted %v for no jobs", deleted)
 	}
-	d.removeJobs(context.Background(), "fastgateway", []string{"job-1", "job-2"})
+	d.removeJobs(context.Background(), "fastgateway", []store.RunJob{{Runner: store.RunnerKubernetes, JobName: "job-1"}, {Runner: store.RunnerKubernetes, JobName: "job-2"}})
 	if strings.Join(deleted, ",") != "job-1,job-2" {
 		t.Errorf("deleted %v, want both, the failure first", deleted)
 	}
@@ -520,7 +520,7 @@ func TestRemoveJobsIsBestEffort(t *testing.T) {
 
 	// No DeleteJob: nothing to call, nothing to fail.
 	d.deleteJob = nil
-	d.removeJobs(context.Background(), "fastgateway", []string{"job-3"})
+	d.removeJobs(context.Background(), "fastgateway", []store.RunJob{{Runner: store.RunnerKubernetes, JobName: "job-3"}})
 }
 
 func mustJSON(t *testing.T, v any) string {

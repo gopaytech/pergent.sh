@@ -44,6 +44,11 @@ func (l *Launcher) Launch(ctx context.Context, p JobParams, s Secrets) error {
 	job.Spec.Suspend = ptr(true)
 	created, err := l.Client.BatchV1().Jobs(l.Namespace).Create(ctx, job, metav1.CreateOptions{})
 	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			// Both stay in the chain: ErrAlreadyExists for the engine, and
+			// the Kubernetes error for anyone who reads it.
+			return fmt.Errorf("create job %s: %w: %w", p.Name, ErrAlreadyExists, err)
+		}
 		return fmt.Errorf("create job %s: %w", p.Name, err)
 	}
 

@@ -59,6 +59,8 @@ type jobLog struct {
 	// key is the Job's key in logTried; its diagnostics use diagKey(key).
 	key     string
 	jobName string
+	// runner is the runner that started the Job (store.Runner*).
+	runner string
 	// linked is true when the Job clones linked repositories.
 	linked  bool
 	putLog  func(ctx context.Context, text string) error
@@ -68,7 +70,7 @@ type jobLog struct {
 // runJob is the jobLog of run's Job: run_logs and run_diagnostics.
 func (e *Engine) runJob(run store.Run) jobLog {
 	return jobLog{
-		key: run.ID, jobName: run.JobName, linked: len(run.LinkedRepos) > 0,
+		key: run.ID, jobName: run.JobName, runner: run.Runner, linked: len(run.LinkedRepos) > 0,
 		putLog:  func(ctx context.Context, text string) error { return e.Store.PutRunLog(ctx, run.ID, text) },
 		putDiag: func(ctx context.Context, d store.Diagnostics) error { return e.Store.PutRunDiagnostics(ctx, run.ID, d) },
 	}
@@ -79,7 +81,7 @@ func (e *Engine) runJob(run store.Run) jobLog {
 // linked repositories.
 func (e *Engine) memberJob(m store.ReviewMember, linked bool) jobLog {
 	return jobLog{
-		key: memberLogKey(m.ID), jobName: m.JobName, linked: linked,
+		key: memberLogKey(m.ID), jobName: m.JobName, runner: m.Runner, linked: linked,
 		putLog: func(ctx context.Context, text string) error { return e.Store.PutReviewMemberLog(ctx, m.ID, text) },
 		putDiag: func(ctx context.Context, d store.Diagnostics) error {
 			return e.Store.PutReviewMemberDiagnostics(ctx, m.ID, d)
@@ -93,6 +95,12 @@ func memberLogKey(id string) string { return "member:" + id }
 // captureJobLog is captureLogWithin for any Job j.
 func (e *Engine) captureJobLog(ctx context.Context, j jobLog, obs kube.Observation, log *slog.Logger, timeout time.Duration) {
 	failed := obs.Failure.Reason != "" || obs.Stuck.Reason != ""
+	// The runner first: with none, the one log try is not used up.
+	runner, err := e.agentRunner(j.runner)
+	if err != nil {
+		log.Debug("not keeping the review job's log: its runner can't be used", "runner", j.runner, "error", e.redact(err.Error()))
+		return
+	}
 	takeLog := e.firstLogTry(j.key)
 	takeDiag := (failed || obs.Finished && j.linked) && e.firstLogTry(diagKey(j.key))
 	if !takeLog && !takeDiag {
@@ -101,16 +109,16 @@ func (e *Engine) captureJobLog(ctx context.Context, j jobLog, obs kube.Observati
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	hide, err := e.jobHide(ctx, j.jobName)
+	hide, err := e.jobHide(ctx, runner, j.jobName)
 	if err != nil {
 		log.Info("not keeping the review job's log: its secrets can't be read", "error", e.redact(err.Error()))
 		return
 	}
 	if takeLog {
-		e.capturePergentLog(ctx, j, hide, log)
+		e.capturePergentLog(ctx, runner, j, hide, log)
 	}
 	if takeDiag {
-		e.captureDiagnostics(ctx, j, failed, hide, log)
+		e.captureDiagnostics(ctx, runner, j, failed, hide, log)
 	}
 }
 
@@ -119,8 +127,8 @@ func diagKey(id string) string { return "diag:" + id }
 
 // jobHide is what to hide in text read from a Job: the values of its own
 // Secret and the engine's model keys.
-func (e *Engine) jobHide(ctx context.Context, jobName string) ([]string, error) {
-	secrets, err := e.Launcher.JobSecrets(ctx, jobName)
+func (e *Engine) jobHide(ctx context.Context, runner AgentRunner, jobName string) ([]string, error) {
+	secrets, err := runner.JobSecrets(ctx, jobName)
 	if err != nil {
 		return nil, err
 	}
@@ -132,9 +140,9 @@ func (e *Engine) jobHide(ctx context.Context, jobName string) ([]string, error) 
 }
 
 // capturePergentLog stores the redacted tail of the pergent container's log.
-func (e *Engine) capturePergentLog(ctx context.Context, j jobLog, hide []string, log *slog.Logger) {
+func (e *Engine) capturePergentLog(ctx context.Context, runner AgentRunner, j jobLog, hide []string, log *slog.Logger) {
 	text, err := readRedacted(hide, logKeepBytes, func(n int) (string, error) {
-		return e.Launcher.Logs(ctx, j.jobName, n)
+		return runner.Logs(ctx, j.jobName, n)
 	})
 	if err != nil {
 		log.Info("couldn't read the review job's log", "error", e.redact(err.Error()))
@@ -150,10 +158,10 @@ func (e *Engine) capturePergentLog(ctx context.Context, j jobLog, hide []string,
 // masked, and, for a Job that failed or is stuck, its pod state. A Job that
 // completed keeps them only when a linked repository's clone failed. A part
 // that can't be read is logged and left empty.
-func (e *Engine) captureDiagnostics(ctx context.Context, j jobLog, failed bool, hide []string, log *slog.Logger) {
+func (e *Engine) captureDiagnostics(ctx context.Context, runner AgentRunner, j jobLog, failed bool, hide []string, log *slog.Logger) {
 	var d store.Diagnostics
 	text, err := readRedacted(hide, kube.CloneLogKeepBytes, func(n int) (string, error) {
-		return e.Launcher.CheckoutLog(ctx, j.jobName, n)
+		return runner.CheckoutLog(ctx, j.jobName, n)
 	})
 	if err != nil {
 		log.Info("couldn't read the review job's clone log", "error", e.redact(err.Error()))
@@ -163,10 +171,10 @@ func (e *Engine) captureDiagnostics(ctx context.Context, j jobLog, failed bool, 
 	}
 	if text != "" {
 		d.CloneLog = text
-		d.CloneLogMasked = e.maskClones(ctx, j.jobName, text, log)
+		d.CloneLogMasked = e.maskClones(ctx, runner, j.jobName, text, log)
 	}
 	if failed {
-		state, forbidden, err := e.Launcher.PodState(ctx, j.jobName)
+		state, forbidden, err := runner.PodState(ctx, j.jobName)
 		if err != nil {
 			log.Info("couldn't read the review job's pod state", "error", e.redact(err.Error()))
 		}
@@ -187,13 +195,13 @@ func (e *Engine) captureDiagnostics(ctx context.Context, j jobLog, failed bool, 
 // maskClones is a redacted clone log with the linked repositories of the Job
 // jobName masked (kube.MaskLinked). When the Job can't say which repositories
 // it clones, nothing is safe to show, so it is "".
-func (e *Engine) maskClones(ctx context.Context, jobName, text string, log *slog.Logger) string {
-	clones, err := e.Launcher.LinkedClones(ctx, jobName)
+func (e *Engine) maskClones(ctx context.Context, runner AgentRunner, jobName, text string, log *slog.Logger) string {
+	clones, err := runner.LinkedClones(ctx, jobName)
 	if err != nil {
 		log.Info("not keeping the masked clone log: the review job's linked repositories can't be read", "error", e.redact(err.Error()))
 		return ""
 	}
-	repoURL, err := e.Launcher.CheckoutRepoURL(ctx, jobName)
+	repoURL, err := runner.CheckoutRepoURL(ctx, jobName)
 	if err != nil {
 		log.Info("not keeping the masked clone log: the review job's repository can't be read", "error", e.redact(err.Error()))
 		return ""
@@ -235,13 +243,18 @@ func readRedacted(hide []string, keep int, read func(n int) (string, error)) (st
 // admin-only detail (a scheduler or event message). With the Job's Secret
 // unreadable nothing says what to hide, so the detail is dropped rather than
 // kept raw.
-func (e *Engine) redactDetail(ctx context.Context, jobName, detail string, log *slog.Logger) string {
+func (e *Engine) redactDetail(ctx context.Context, runner, jobName, detail string, log *slog.Logger) string {
 	if detail == "" {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, logTimeout)
 	defer cancel()
-	hide, err := e.jobHide(ctx, jobName)
+	r, err := e.agentRunner(runner)
+	if err != nil {
+		log.Info("not keeping the failure's detail: the review job's runner can't be used", "runner", runner, "error", e.redact(err.Error()))
+		return ""
+	}
+	hide, err := e.jobHide(ctx, r, jobName)
 	if err != nil {
 		log.Info("not keeping the failure's detail: the review job's secrets can't be read", "error", e.redact(err.Error()))
 		return ""
@@ -295,7 +308,12 @@ func (e *Engine) captureReportedLogs(ctx context.Context, now time.Time) error {
 		}
 		log := e.log().With("run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath,
 			"mr", run.MR.IID, "head", run.HeadSHA, "job", run.JobName)
-		obs, err := e.Launcher.Inspect(ctx, run.JobName, now)
+		runner, err := e.agentRunner(run.Runner)
+		if err != nil {
+			log.Debug("couldn't inspect the review job for its log", "runner", run.Runner, "error", e.redact(err.Error()))
+			continue
+		}
+		obs, err := runner.Inspect(ctx, run.JobName, now)
 		if err != nil {
 			log.Info("couldn't inspect the review job for its log", "error", e.redact(err.Error()))
 			continue
@@ -329,7 +347,12 @@ func (e *Engine) captureReportedMemberLogs(ctx context.Context, now time.Time) e
 			continue
 		}
 		log := e.log().With("run", m.RunID, "member", m.ID, "reviewer", m.Reviewer, "job", m.JobName)
-		obs, err := e.Launcher.Inspect(ctx, m.JobName, now)
+		runner, err := e.agentRunner(m.Runner)
+		if err != nil {
+			log.Debug("couldn't inspect the member's job for its log", "runner", m.Runner, "error", e.redact(err.Error()))
+			continue
+		}
+		obs, err := runner.Inspect(ctx, m.JobName, now)
 		if err != nil {
 			log.Info("couldn't inspect the member's job for its log", "error", e.redact(err.Error()))
 			continue

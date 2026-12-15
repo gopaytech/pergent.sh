@@ -326,7 +326,12 @@ func (e *Engine) deleteSecurityJob(ctx context.Context, sc store.SecurityScan, l
 	if sc.JobName == "" || e.Launcher == nil {
 		return
 	}
-	if err := e.Launcher.Delete(ctx, sc.JobName); err != nil {
+	runner, err := e.agentRunner(sc.Runner)
+	if err != nil {
+		log.Info("security scan: couldn't delete the Job", "job", sc.JobName, "error", e.redact(err.Error()))
+		return
+	}
+	if err := runner.Delete(ctx, sc.JobName); err != nil {
 		log.Info("security scan: couldn't delete the Job", "job", sc.JobName, "error", e.redact(err.Error()))
 	}
 }
@@ -335,7 +340,7 @@ func (e *Engine) deleteSecurityJob(ctx context.Context, sc store.SecurityScan, l
 // the scan's hidden run.
 func (e *Engine) securityJob(sc store.SecurityScan) jobLog {
 	return jobLog{
-		key: sc.ID, jobName: sc.JobName,
+		key: sc.ID, jobName: sc.JobName, runner: sc.Runner,
 		putLog: func(ctx context.Context, text string) error { return e.Store.PutRunLog(ctx, sc.RunID, text) },
 		putDiag: func(ctx context.Context, d store.Diagnostics) error {
 			return e.Store.PutRunDiagnostics(ctx, sc.RunID, d)
@@ -508,7 +513,9 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	// scan waits a little longer, for the post a SIGTERM at that deadline
 	// makes.
 	jobDeadline := timeout + securityDeadlineGrace
+	runnerName := store.RunnerKubernetes
 	err = e.Store.StartSecurityJob(ctx, sc.ID, store.SecurityJobStart{
+		Runner:  runnerName,
 		JobName: name, TokenHash: hash, Deadline: e.now().Add(jobDeadline + securityCancelGrace),
 		Entry: runEntry(dec), Provider: dec.Entry.LLM.Provider, Model: dec.Entry.LLM.Model, TokenBudget: sc.TokenBudget,
 		ContinueNote: note,
@@ -546,7 +553,11 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		Resources: e.Config.Jobs.Resources, WorkSize: e.Config.Jobs.WorkSize, Categories: sc.Categories,
 	}
 	lctx, cancel := context.WithTimeout(ctx, securityLaunchTimeout)
-	err = e.Launcher.LaunchSecurity(lctx, p, dec.Entry.Key, token)
+	var runner AgentRunner
+	runner, err = e.agentRunner(runnerName)
+	if err == nil {
+		err = runner.LaunchSecurity(lctx, p, dec.Entry.Key, token)
+	}
 	cancel()
 	if err != nil {
 		log.Error("security scan: starting the Job failed", "job", name, "error", e.redact(err.Error()))
@@ -780,7 +791,16 @@ func (e *Engine) sweepSecurityScan(ctx context.Context, sc store.SecurityScan, n
 		}
 		return
 	}
-	obs, err := e.Launcher.Inspect(ctx, sc.JobName, now)
+	runner, err := e.agentRunner(sc.Runner)
+	if err != nil {
+		log.Info("security scan: couldn't read the Job", "runner", sc.Runner, "error", e.redact(err.Error()))
+		// No Job can be read, so no result comes after the deadline.
+		if late {
+			e.failSecurityScan(ctx, sc, msgSecurityLost)
+		}
+		return
+	}
+	obs, err := runner.Inspect(ctx, sc.JobName, now)
 	if err != nil {
 		log.Info("security scan: couldn't read the Job", "error", e.redact(err.Error()))
 		return
@@ -790,7 +810,7 @@ func (e *Engine) sweepSecurityScan(ctx context.Context, sc store.SecurityScan, n
 	if !obs.Exists && !late && sc.StartedAt != nil && !now.After(sc.StartedAt.Add(securityLaunchTimeout+time.Minute)) {
 		return
 	}
-	reason, err := e.Launcher.SecurityFailure(ctx, sc.JobName)
+	reason, err := runner.SecurityFailure(ctx, sc.JobName)
 	if err != nil {
 		log.Info("security scan: couldn't read the Job", "error", e.redact(err.Error()))
 		return
@@ -835,7 +855,12 @@ func (e *Engine) captureSecurityLogs(ctx context.Context, now time.Time) {
 			continue
 		}
 		log := e.log().With("scan", sc.ID, "job", sc.JobName)
-		obs, err := e.Launcher.Inspect(ctx, sc.JobName, now)
+		runner, err := e.agentRunner(sc.Runner)
+		if err != nil {
+			log.Debug("security scan: couldn't inspect the Job for its log", "runner", sc.Runner, "error", e.redact(err.Error()))
+			continue
+		}
+		obs, err := runner.Inspect(ctx, sc.JobName, now)
 		if err != nil {
 			log.Info("security scan: couldn't inspect the Job for its log", "error", e.redact(err.Error()))
 			continue

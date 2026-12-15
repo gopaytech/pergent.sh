@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-
 	"github.com/gopaytech/pergent.sh/internal/actions"
 	"github.com/gopaytech/pergent.sh/internal/chain"
 	"github.com/gopaytech/pergent.sh/internal/config"
@@ -250,6 +248,7 @@ func (d *dispatcher) dispatchAPI(ctx context.Context) error {
 func (d *dispatcher) launchAPI(ctx context.Context, client store.APIClient, defaults settings.Effective,
 	in *inputs.Inputs, im []byte, llm config.LLM, llmKey string) error {
 	e, run := d.e, d.run
+	d.runner = store.RunnerKubernetes
 	token, tokenHash, err := mintToken()
 	if err != nil {
 		return d.retry(ctx, err)
@@ -284,9 +283,13 @@ func (d *dispatcher) launchAPI(ctx context.Context, client store.APIClient, defa
 		BuiltInRules:   d.builtInRules,
 	}
 	secrets := kube.Secrets{LLMKey: llmKey, ResultToken: token}
-	if err := e.Launcher.Launch(ctx, params, secrets); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			d.deleteJob(ctx, name)
+	runner, err := e.agentRunner(d.runner)
+	if err != nil {
+		return d.retry(ctx, fmt.Errorf("launch job: %w", err))
+	}
+	if err := runner.Launch(ctx, params, secrets); err != nil {
+		if errors.Is(err, kube.ErrAlreadyExists) {
+			d.deleteJob(ctx, d.runner, name)
 		}
 		return d.retry(ctx, fmt.Errorf("launch job: %w", err))
 	}
@@ -294,14 +297,14 @@ func (d *dispatcher) launchAPI(ctx context.Context, client store.APIClient, defa
 	// MarkDispatched matches no row once the run was superseded, or its client
 	// removed (DeleteAPIClient locks the run first): the Job is deleted then,
 	// as for a merge request.
-	err = e.Store.MarkDispatched(ctx, run.ID, name, run.BaseSHA, "", tokenHash, expires, now)
+	err = e.Store.MarkDispatched(ctx, run.ID, name, d.runner, run.BaseSHA, "", tokenHash, expires, now)
 	if errors.Is(err, store.ErrNotRunning) {
 		d.log.Info("review was superseded or its client removed while its job started; deleting the job", "job", name)
-		d.deleteJob(ctx, name)
+		d.deleteJob(ctx, d.runner, name)
 		return nil
 	}
 	if err != nil {
-		d.deleteJob(ctx, name)
+		d.deleteJob(ctx, d.runner, name)
 		return d.retry(ctx, fmt.Errorf("record dispatch: %w", err))
 	}
 	d.log.Info("review job started", "job", name)
@@ -345,9 +348,15 @@ func errText(err error) string {
 }
 
 // deleteFiles removes the Secret of an API review's files of the Job jobName,
-// which only its checkout reads. A failure is logged: the Job's deletion removes it too.
-func (e *Engine) deleteFiles(ctx context.Context, jobName string, log *slog.Logger) {
-	if err := e.Launcher.DeleteFiles(ctx, jobName); err != nil {
+// which only its checkout reads. runner is the one that started the Job. A
+// failure is logged: the Job's deletion removes it too.
+func (e *Engine) deleteFiles(ctx context.Context, runner, jobName string, log *slog.Logger) {
+	r, err := e.agentRunner(runner)
+	if err != nil {
+		log.Warn("couldn't delete the review's files; the job's deletion will", "error", e.redact(err.Error()))
+		return
+	}
+	if err := r.DeleteFiles(ctx, jobName); err != nil {
 		log.Warn("couldn't delete the review's files; the job's deletion will", "error", e.redact(err.Error()))
 	}
 }

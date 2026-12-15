@@ -22,7 +22,7 @@ func reportAttempt(t *testing.T, s *Store, id, token string) {
 	if _, err := s.ClaimQueued(ctx, 10, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkDispatched(ctx, id, "job-"+token, "base", "start", hash(token), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+token, RunnerKubernetes, "base", "start", hash(token), t0.Add(time.Hour), t0); err != nil {
 		t.Fatalf("MarkDispatched: %v", err)
 	}
 	if out, err := s.StoreResult(ctx, id, token, []byte(`{}`), t0.Add(time.Minute)); err != nil || out != ResultStored {

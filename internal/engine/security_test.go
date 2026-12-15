@@ -607,7 +607,7 @@ func TestSecuritySweep(t *testing.T) {
 			t.Fatalf("claim = %v, %v", ok, err)
 		}
 		// Its name is stored, and the launch has not created the Job yet.
-		if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{JobName: kube.SecurityJobName(sc.ID),
+		if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{Runner: store.RunnerKubernetes, JobName: kube.SecurityJobName(sc.ID),
 			TokenHash: hashToken("t"), Deadline: env.Now().Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
@@ -658,6 +658,18 @@ func TestSecuritySweep(t *testing.T) {
 		if text, found, err := env.Store.RunLog(env.ctx, sc.RunID); err != nil || !found || text != "scanning\n" {
 			t.Errorf("log of the timed-out scan = %q, %v, %v; want it stored", text, found, err)
 		}
+	})
+	t.Run("unknown runner", func(t *testing.T) {
+		sc := launched(t)
+		rawExec(t, env, "UPDATE security_scans SET runner = 'substrate' WHERE id = '"+sc.ID+"'")
+		// Before its deadline the scan waits: its Job may still post.
+		env.SetNow(sc.Deadline.Add(-time.Second))
+		secSweep(env)
+		wantEnded(t, sc.ID, store.SecurityRunning, "")
+		// After it no Job can be read, so the scan is lost.
+		env.SetNow(sc.Deadline.Add(time.Second))
+		secSweep(env)
+		wantEnded(t, sc.ID, store.SecurityFailed, "the scan stopped before its Job started; start it again")
 	})
 	t.Run("cancel with no post", func(t *testing.T) {
 		sc := launched(t)
@@ -743,7 +755,7 @@ func TestSecurityRemoveCancels(t *testing.T) {
 		t.Fatalf("claim = %v, %v", ok, err)
 	}
 	name := kube.SecurityJobName(sc.ID)
-	if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{JobName: name, TokenHash: hashToken("t"),
+	if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{Runner: store.RunnerKubernetes, JobName: name, TokenHash: hashToken("t"),
 		Deadline: env.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}

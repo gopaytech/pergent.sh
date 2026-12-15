@@ -186,7 +186,7 @@ func TestBackfillJudgeRun(t *testing.T) {
 		if err := st.SetReviewMemberEntry(ctx, m.ID, e, "prov", "model-"+name); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.MarkReviewMemberDispatched(ctx, m.ID, "job-"+name, tokenHash("tok-"+name), t0.Add(time.Hour), t0); err != nil {
+		if _, err := st.MarkReviewMemberDispatched(ctx, m.ID, "job-"+name, store.RunnerKubernetes, tokenHash("tok-"+name), t0.Add(time.Hour), t0); err != nil {
 			t.Fatal(err)
 		}
 		if out, err := st.StoreReviewMemberResult(ctx, id, m.ID, "tok-"+name, []byte(`{"status":"completed"}`), t0.Add(time.Minute)); err != nil || out != store.ResultStored {
@@ -210,7 +210,7 @@ func TestBackfillJudgeRun(t *testing.T) {
 	if err := st.SetJudge(ctx, id, store.JudgeRow{Reviewers: []int{1, 2}, Provider: "prov", Model: "model-judge", Entry: judge}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.MarkDispatched(ctx, id, "job-j", "base-sha", "start-sha", tokenHash("tok-j"), t0.Add(time.Hour), t0.Add(2*time.Minute)); err != nil {
+	if err := st.MarkDispatched(ctx, id, "job-j", store.RunnerKubernetes, "base-sha", "start-sha", tokenHash("tok-j"), t0.Add(time.Hour), t0.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	body := []byte(`{"skills":[{"name":"security","verdict":"has_blocking_issues","findings":[{"severity":"blocking"}],` +

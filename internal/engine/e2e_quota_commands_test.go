@@ -57,7 +57,7 @@ func seedUsageOf(t *testing.T, env *testEnv, id string, at time.Time, tokens int
 	if _, err := env.Store.ClaimQueued(env.ctx, 100, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Store.MarkDispatched(env.ctx, id, kube.JobName(id), sha('b'), sha('5'), hashToken("seed-token"), at.Add(time.Hour), at); err != nil {
+	if err := env.Store.MarkDispatched(env.ctx, id, kube.JobName(id), store.RunnerKubernetes, sha('b'), sha('5'), hashToken("seed-token"), at.Add(time.Hour), at); err != nil {
 		t.Fatal(err)
 	}
 	body := []byte(`{"schema_version":1,"status":"completed","skills":[]}`)

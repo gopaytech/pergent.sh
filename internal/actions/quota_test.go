@@ -49,7 +49,7 @@ func seedUsageOn(t *testing.T, st *store.Store, iid int64, at time.Time, tokens 
 	}
 	token := "tok-" + id
 	sum := sha256.Sum256([]byte(token))
-	if err := st.MarkDispatched(ctx, id, "job-"+id, "base", "start", sum[:], at.Add(time.Hour), at); err != nil {
+	if err := st.MarkDispatched(ctx, id, "job-"+id, store.RunnerKubernetes, "base", "start", sum[:], at.Add(time.Hour), at); err != nil {
 		t.Fatalf("MarkDispatched: %v", err)
 	}
 	body := []byte(`{"schema_version":1,"status":"completed","skills":[]}`)
@@ -235,7 +235,7 @@ func activeRun(t *testing.T, st *store.Store) string {
 		t.Fatalf("ClaimQueued = %v, %v", got, err)
 	}
 	sum := sha256.Sum256([]byte("tok-" + id))
-	if err := st.MarkDispatched(ctx, id, "job-"+id, "base", "start", sum[:], quotaNow.Add(time.Hour), quotaNow); err != nil {
+	if err := st.MarkDispatched(ctx, id, "job-"+id, store.RunnerKubernetes, "base", "start", sum[:], quotaNow.Add(time.Hour), quotaNow); err != nil {
 		t.Fatalf("MarkDispatched: %v", err)
 	}
 	return id

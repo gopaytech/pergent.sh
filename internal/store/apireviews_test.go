@@ -668,8 +668,8 @@ func TestDeleteAPIClientReturnsLiveJobs(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("DeleteAPIClient = %v, %v, %v", jobs, found, err)
 	}
-	if !slices.Equal(jobs, []string{"pergent-review-abc"}) {
-		t.Errorf("jobs = %v, want [pergent-review-abc]", jobs)
+	if want := []RunJob{{Runner: RunnerKubernetes, JobName: "pergent-review-abc"}}; !slices.Equal(jobs, want) {
+		t.Errorf("jobs = %v, want %v", jobs, want)
 	}
 
 	count := func(q string, id string) int {

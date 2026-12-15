@@ -1270,7 +1270,11 @@ func (e *Engine) cleanUpMembers(ctx context.Context) error {
 func (e *Engine) cleanUpMember(ctx context.Context, m store.ReviewMember, log *slog.Logger) error {
 	if m.JobName != "" {
 		e.captureJobLog(ctx, e.memberJob(m, false), kube.Observation{}, log.With("job", m.JobName), supersededLogTimeout)
-		if err := e.Launcher.Delete(ctx, m.JobName); err != nil {
+		runner, err := e.agentRunner(m.Runner)
+		if err != nil {
+			return err
+		}
+		if err := runner.Delete(ctx, m.JobName); err != nil {
 			return err
 		}
 	}
@@ -1285,7 +1289,11 @@ func (e *Engine) cleanUp(ctx context.Context, run store.Run, log *slog.Logger) e
 	if run.JobName != "" {
 		// Its log goes with the Job: keep it first, best effort and once.
 		e.captureLogWithin(ctx, run, kube.Observation{}, log.With("job", run.JobName), supersededLogTimeout)
-		if err := e.Launcher.Delete(ctx, run.JobName); err != nil {
+		runner, err := e.agentRunner(run.Runner)
+		if err != nil {
+			return err
+		}
+		if err := runner.Delete(ctx, run.JobName); err != nil {
 			return err
 		}
 	}

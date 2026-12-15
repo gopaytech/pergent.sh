@@ -345,16 +345,16 @@ func (d *Dashboard) deleteAPIClient(w http.ResponseWriter, r *http.Request) {
 
 // removeJobs deletes the Jobs of a removed client's live reviews. It is best
 // effort: a Job that is not deleted is logged, and the rest still are.
-func (d *Dashboard) removeJobs(ctx context.Context, client string, jobs []string) {
+func (d *Dashboard) removeJobs(ctx context.Context, client string, jobs []store.RunJob) {
 	if d.deleteJob == nil || len(jobs) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobDeleteTimeout)
 	defer cancel()
 	for _, job := range jobs {
-		if err := d.deleteJob(ctx, job); err != nil {
+		if err := d.deleteJob(ctx, job.Runner, job.JobName); err != nil {
 			d.Log.Error("dashboard: deleting the Job of a removed API client's review failed",
-				"client", client, "job", job, "error", err.Error())
+				"client", client, "runner", job.Runner, "job", job.JobName, "error", err.Error())
 		}
 	}
 }

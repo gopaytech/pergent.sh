@@ -200,7 +200,7 @@ func TestSetIncremental(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok := "tok-incremental"
-	if err := s.MarkDispatched(ctx, id, "job-"+id, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+id, RunnerKubernetes, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetIncremental(ctx, id, &base); err != nil {
@@ -499,7 +499,7 @@ func TestRerunEditsNeedARunBeingDispatched(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok := "tok-rerun"
-	if err := s.MarkDispatched(ctx, id, "job-"+id, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+id, RunnerKubernetes, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, tok, []byte(`{"status":"completed"}`), t0.Add(time.Minute)); err != nil || out != ResultStored {
@@ -617,7 +617,7 @@ func TestSetRunQuiet(t *testing.T) {
 	}
 
 	tok := "tok-quiet"
-	if err := s.MarkDispatched(ctx, id, "job-"+id, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+id, RunnerKubernetes, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, tok, []byte(`{"status":"completed"}`), t0.Add(time.Minute)); err != nil || out != ResultStored {
@@ -695,7 +695,7 @@ func TestSetRunLayout(t *testing.T) {
 	}
 
 	tok := "tok-layout"
-	if err := s.MarkDispatched(ctx, id, "job-"+id, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+id, RunnerKubernetes, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, tok, []byte(`{"status":"completed"}`), t0.Add(time.Minute)); err != nil || out != ResultStored {
@@ -776,7 +776,7 @@ func TestSetRunLinks(t *testing.T) {
 	}
 
 	tok := "tok-links"
-	if err := s.MarkDispatched(ctx, id, "job-"+id, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-"+id, RunnerKubernetes, "base", "start", hash(tok), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, tok, []byte(`{"status":"completed"}`), t0.Add(time.Minute)); err != nil || out != ResultStored {

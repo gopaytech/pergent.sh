@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -1290,5 +1291,27 @@ func TestScanGitHubNoDefaultBranchAsksNothing(t *testing.T) {
 	}
 	if got := attention(t, env); got[ghScanApprovalKey] != wantSingleApproval || len(got) != 1 {
 		t.Errorf("attention = %v; want single_approval kept", got)
+	}
+}
+
+// The readiness scan Jobs stay on the Launcher: dropping a scan deletes its
+// Job through it.
+func TestReadinessDeleteUnchanged(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	serveScanRepo(env, testProjectID, testProjectPath, sha('c'))
+	sc := runScan(t, env)
+	if sc.JobName == "" {
+		t.Fatal("the scan has no Job")
+	}
+	jobs := env.Kube.BatchV1().Jobs(testNamespace)
+	if _, err := jobs.Get(env.ctx, sc.JobName, metav1.GetOptions{}); err != nil {
+		t.Fatalf("the scan's Job is missing before the drop: %v", err)
+	}
+
+	env.Engine.dropScans(env.ctx, testInstance, testProjectPath)
+
+	if _, err := jobs.Get(env.ctx, sc.JobName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the scan's Job after the drop: err = %v; want not found", err)
 	}
 }

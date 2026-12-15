@@ -15,6 +15,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -1661,5 +1662,29 @@ func TestDispatchPinsStatusToHeadPipeline(t *testing.T) {
 	}
 	if st := statuses[0].JSON(t); st["pipeline_id"] != "99" || st["state"] != "running" {
 		t.Errorf("status body = %v, want pipeline_id 99", st)
+	}
+}
+
+// A Job left from an earlier attempt that was never recorded is deleted, and
+// the run is tried again later, as before the runner seam.
+func TestDispatchLeftoverJobStillDeleted(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	head := sha('a')
+	id := env.Enqueue(3, head)
+	env.GitLab.SetMR(openMR(3, head))
+	old := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: kube.JobName(id), Namespace: testNamespace}}
+	if _, err := env.Kube.BatchV1().Jobs(testNamespace).Create(env.ctx, old, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	dispatch(t, env)
+
+	if env.Job(id) != nil {
+		t.Errorf("the leftover job was not deleted")
+	}
+	r := env.Run(id)
+	if r.State != store.Queued || r.Attempts != 1 {
+		t.Errorf("run = state %s attempts %d; want queued with 1 attempt", r.State, r.Attempts)
 	}
 }

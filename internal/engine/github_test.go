@@ -330,7 +330,7 @@ func ghReport(t *testing.T, env *testEnv, n int64, head string, result []byte) s
 	if _, err := env.Store.ClaimQueued(env.ctx, 100, env.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Store.MarkDispatched(env.ctx, id, "job-"+id[:8], sha('b'), sha('5'), hashToken("seed-token"), env.Now().Add(time.Hour), env.Now()); err != nil {
+	if err := env.Store.MarkDispatched(env.ctx, id, "job-"+id[:8], store.RunnerKubernetes, sha('b'), sha('5'), hashToken("seed-token"), env.Now().Add(time.Hour), env.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := env.Store.StoreResult(env.ctx, id, "seed-token", result, env.Now()); err != nil || out != store.ResultStored {

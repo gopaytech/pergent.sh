@@ -671,7 +671,7 @@ func TestOpenSecuritySource(t *testing.T) {
 			t.Fatalf("claim = %v, %v", ok, err)
 		}
 		const token = "gh-scan-token"
-		if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{JobName: "j", TokenHash: hashToken(token),
+		if err := env.Store.StartSecurityJob(env.ctx, sc.ID, store.SecurityJobStart{Runner: store.RunnerKubernetes, JobName: "j", TokenHash: hashToken(token),
 			Deadline: env.Now().Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}

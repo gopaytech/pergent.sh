@@ -51,7 +51,7 @@ func reportJudge(t *testing.T, s *Store, id string, j JudgeRow) {
 	if err := s.SetJudge(ctx, id, j); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkDispatched(ctx, id, "job-j-"+id, "base-sha", "start-sha", hash("j-"+id), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-j-"+id, RunnerKubernetes, "base-sha", "start-sha", hash("j-"+id), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, "j-"+id, []byte(`{}`), t0.Add(2*time.Minute)); err != nil || out != ResultStored {
