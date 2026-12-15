@@ -117,7 +117,7 @@ way out:
 |---|---|---|
 | `PERGENT_RESULT_TOKEN` | pergent.sh `callback_url` host | `Authorization: Bearer <result-token>` |
 | `GIT_TOKEN` (review only) | git host, and each linked repo host | `Authorization: Basic <base64(user:token)>`, stored pre-encoded as key `git-basic` |
-| `OPENCODE_API_KEY` | the model's `base_url` host | provider `anthropic`: `x-api-key: <key>`; every other provider: `Authorization: Bearer <key>` |
+| `OPENCODE_API_KEY` | the model's `base_url` host | provider `anthropic` with no `base_url`: `x-api-key: <key>`; `anthropic` with a `base_url` and every other provider: `Authorization: Bearer <key>` (with a `base_url` pergent always uses the OpenAI-compatible client) |
 
 **The git rule lives only for the checkout**, as the git token lives only in the checkout
 init container today (`docs/concepts/job-isolation.md`). The checkout status call removes it
@@ -135,7 +135,7 @@ its only way out, so `security.proxy` applies only to scans that run as Jobs.
 ### 6.1 `internal/substrate` (new): the client
 
 - Stubs generated from `ateapi.proto` at tag v1.0.1, only the RPCs used:
-  `CreateActorTemplate`, `GetActorTemplate`, `CreateActor`, `GetActor`, `ListActors`,
+  `CreateActorTemplate`, `CreateActor`, `GetActor`, `ListActors`,
   `ResumeActor`, `DeleteActor`, `CreateActorEgressPolicy`, `GetActorEgressPolicy`,
   `UpdateActorEgressPolicy`. The proto file is copied with its Apache-2.0
   header and the tag noted. This adds `google.golang.org/grpc`.
@@ -302,14 +302,22 @@ gateway injects the real token.
   "args": ["agent", "--skills-dir", "/in/skills"],
   "env": {"OPENCODE_PROVIDER": "openai"},
   "files": [{"path": "/in/instructions.md", "mode": 420, "data": "<base64>"}],
-  "downloads": [{"url": "https://pergent.example.com/runs/<id>/graph", "path": "/in/graph.json"}],
+  "downloads": [{"url": "https://pergent.example.com/runs/<id>/graph", "path": "/in/graph.json", "optional": true}],
   "checkout": {"script": "<checkout.sh>", "env": {"BASE_SHA": "..."}, "dir": "/workspace"}
 }
 ```
 
 - `args` is the argv after `pergent`. `checkout` is null for a security scan.
 - `downloads` replaces the init containers that fetch the graph and the reviewer
-  results: `actor-run` GETs each URL with the same bearer header and writes the body.
+  results: `actor-run` GETs each URL with the same bearer header and writes the body. It
+  tries 3 times on a network error, 429 or 5xx. A 404 with the header
+  `Pergent-Result: none` (a reviewer with no result) writes no file and the run goes on,
+  as in the judge Job. With `"optional": true` (the graph only) any failure is logged and
+  skipped. Any other failure ends the run, so a lost reviewer result is never a pass.
+- A scan needs an existing empty `/work/repo`. The Job mounts it; in an actor it comes
+  from the security image, from v0.16.0.
+- An actor runs as root, so the model could change the skill folder. `pergent scan` reads
+  the skill's `report-schema.json` before the model starts and never again.
 - 409 means the job name is not recorded yet: retry every 2 s for up to 60 s. Any other
   non-200 ends the run.
 - `version` other than 1 ends the run.
@@ -349,20 +357,29 @@ change is written to the audit log, as other setting changes are.
 
 | Seen | Observation |
 |---|---|
-| status step `bundle` | `Failure{Step: StepStarting}`, reason from the log tail |
-| status `exit_code != 0` at checkout | `Failure{Step: StepClone}`, reason from the log tail |
+| status step `bundle`, with no `checkout` status | `Failure{Step: StepStarting}`, the log tail in `Detail` |
+| status `exit_code != 0` at checkout | `Failure{Step: StepClone}`, the log tail in `Detail` |
 | status `exit_code` 4, or other non-zero at review | the same mapping `inspect.go` uses for the container exit |
 | status `exit_code 0` and no result | failure "finished without a result", as today |
-| actor `crashed` | failure "the actor crashed: <status message>" (may be an OOM) |
+| actor `crashed` | failure "the actor crashed", with the status message in `Detail` (may be an OOM) |
 | now past `pergent.sh/deadline` | `kube.DeadlineFailure(checkout)`, checkout from the last status |
 | actor not found | `Exists: false`, as for a deleted Job |
 | `RESOURCE_EXHAUSTED` on resume | cleanup, then `postpone` after `waitDelay`: no attempt counted, as a pending Job waits today. There is no time limit and no fall back to a Job: the run shows as queued until a worker is free |
-| git rule removal fails after checkout | delete the actor, failure "couldn't remove the git credential" at `StepClone` |
+| git rule removal fails after checkout (tried again for 15 s) | delete the actor, failure "couldn't remove the git credential" at `StepClone` |
 | any other gRPC error at launch (unavailable, permission denied) | cleanup, then `d.retry`, as a Kubernetes API error at launch is today |
 
 `Logs` and `CheckoutLog` return the stored tail, so logs show after each step, not live.
 `PodState` returns the actor state. `LinkedClones` and `CheckoutRepoURL` read the bundle
-Secret. A gVisor OOM without PSI shows as a deadline failure: a known gap.
+Secret. A gVisor OOM without PSI, or a process that dies with no
+`exit` status, shows as a deadline failure: a known gap.
+
+A log tail is never in `Reason`: the reason is posted on the merge request with no
+redaction. The first status of a step stays, so an agent can't post again to change a
+result or to look as if it just ended. The sweep deletes an actor 5 minutes past its
+deadline whatever its statuses say.
+
+The open `actor_runs` row is the lock of a run name: it is written first and closed last,
+so every object of a run has an open row and a second launch changes nothing.
 
 ## 8. Testing
 
@@ -371,8 +388,9 @@ Secret. A gVisor OOM without PSI shows as a deadline failure: a known gap.
 - Table tests for the failure mapping in §7.
 - Bundle endpoint: no secret value in any response; a finished run is refused; a wrong
   token is refused.
-- Egress policy builder: each Job shape gets exactly the rules of §5; `anthropic` gets
-  `x-api-key` and any other provider `Authorization: Bearer `.
+- Egress policy builder: each Job shape gets exactly the rules of §5; `anthropic` with
+  no `base_url` gets `x-api-key`; `anthropic` with one, and any other provider, gets
+  `Authorization: Bearer `.
 - Backend choice: a table test over repository value, API client value and switch, as in
   §6.8; the switch can't be turned on for each reason in §6.6; a maintainer can change a
   repository's value and a viewer can't.

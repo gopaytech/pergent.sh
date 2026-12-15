@@ -95,6 +95,11 @@ type Options struct {
 	// DeleteJob deletes the Job name of the runner; removing an API client
 	// calls it for each live review the client had. Nil deletes none.
 	DeleteJob func(ctx context.Context, runner, name string) error
+	// SubstrateProblems says why the Substrate switch can't go on for the
+	// settings v (their defaults filled in): one short sentence for each
+	// reason, none when it can. It checks the fields and the cluster, and it
+	// may take seconds. Nil means no cluster to ask: the switch can't go on.
+	SubstrateProblems func(ctx context.Context, v store.SubstrateSettings) []string
 	// SendCallback sends a callback to an API client's URL, signed, and
 	// returns the attempt (engine.SendCallback with the engine's client). Nil
 	// answers Send test callback 503.
@@ -221,6 +226,8 @@ type Dashboard struct {
 	graphs        Graphs
 	deleteJob     func(ctx context.Context, runner, name string) error
 	sendCallback  func(ctx context.Context, url string, body []byte, delivery string, secrets ...string) store.CallbackAttempt
+	// substrateProblems is Options.SubstrateProblems.
+	substrateProblems func(ctx context.Context, v store.SubstrateSettings) []string
 	// loadLLM reads the LLM saved in the dashboard again
 	// (instances.Registry.LoadLLM); a field so a test can make it fail.
 	loadLLM func(ctx context.Context) error
@@ -283,7 +290,7 @@ func New(o Options) (*Dashboard, error) {
 	}
 	d := &Dashboard{Auth: auth, Repos: repos, Store: o.Store, Log: o.Log,
 		cfg: o.Config, registry: o.Instances, connector: o.Connector,
-		sources: o.Sources, catalogs: o.Catalogs, fetcher: o.Fetcher, readiness: o.Readiness, securityScans: o.SecurityScans, graphs: o.Graphs, deleteJob: o.DeleteJob, sendCallback: o.SendCallback,
+		sources: o.Sources, catalogs: o.Catalogs, fetcher: o.Fetcher, readiness: o.Readiness, securityScans: o.SecurityScans, graphs: o.Graphs, deleteJob: o.DeleteJob, sendCallback: o.SendCallback, substrateProblems: o.SubstrateProblems,
 		reconcileSoon: o.ReconcileSoon, wake: o.Wake, loadLLM: o.Instances.LoadLLM, heldSecrets: o.Instances.HeldSecrets, now: o.Now,
 		availableBudget: AvailableBudget, listBudget: listBudget, listLimit: listLimit,
 		idp: idpClient(o.HTTPClient), oidc: &oidcCache{},

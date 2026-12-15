@@ -50,6 +50,9 @@ type APIClient struct {
 	PreviousSecretSealed []byte
 	PreviousSecretUntil  time.Time
 	Limits               APILimits
+	// RunBackend is "kubernetes" or "substrate": where this client's reviews
+	// run. "" is the default, Kubernetes Jobs, and is stored as NULL.
+	RunBackend           string
 	CreatedAt, UpdatedAt time.Time
 }
 
@@ -65,19 +68,23 @@ type APIKey struct {
 
 const apiClientColumns = `id, name, skills, model_id, callback_url, callback_secret_sealed, previous_secret_sealed,
 	previous_secret_until, max_request_bytes, max_files, max_in_flight, requests_per_hour, monthly_token_budget,
-	created_at, updated_at`
+	created_at, updated_at, run_backend`
 
 func scanAPIClient(row pgx.Row) (APIClient, error) {
 	var (
 		c       APIClient
 		modelID *string
+		backend *string
 		until   *time.Time
 	)
 	err := row.Scan(&c.ID, &c.Name, &c.Skills, &modelID, &c.CallbackURL, &c.CallbackSecretSealed, &c.PreviousSecretSealed,
 		&until, &c.Limits.MaxRequestBytes, &c.Limits.MaxFiles, &c.Limits.MaxInFlight, &c.Limits.RequestsPerHour,
-		&c.Limits.MonthlyTokenBudget, &c.CreatedAt, &c.UpdatedAt)
+		&c.Limits.MonthlyTokenBudget, &c.CreatedAt, &c.UpdatedAt, &backend)
 	if modelID != nil {
 		c.ModelID = *modelID
+	}
+	if backend != nil {
+		c.RunBackend = *backend
 	}
 	if until != nil {
 		c.PreviousSecretUntil = *until
@@ -96,12 +103,16 @@ func apiClientParams(c APIClient) []any {
 	if !c.PreviousSecretUntil.IsZero() {
 		until = &c.PreviousSecretUntil
 	}
+	var backend *string
+	if c.RunBackend != "" {
+		backend = &c.RunBackend
+	}
 	skills := c.Skills
 	if skills == nil {
 		skills = []string{}
 	}
 	return []any{skills, modelID, c.CallbackURL, c.CallbackSecretSealed, c.PreviousSecretSealed, until,
-		c.Limits.MaxRequestBytes, c.Limits.MaxFiles, c.Limits.MaxInFlight, c.Limits.RequestsPerHour, c.Limits.MonthlyTokenBudget}
+		c.Limits.MaxRequestBytes, c.Limits.MaxFiles, c.Limits.MaxInFlight, c.Limits.RequestsPerHour, c.Limits.MonthlyTokenBudget, backend}
 }
 
 // withDefaultLimits fills each zero limit with its default.
@@ -142,8 +153,8 @@ func (s *Store) CreateAPIClient(ctx context.Context, c APIClient) (APIClient, er
 	args := append([]any{c.Name}, apiClientParams(c)...)
 	out, err := scanAPIClient(s.pool.QueryRow(ctx, `INSERT INTO api_clients
 		(name, skills, model_id, callback_url, callback_secret_sealed, previous_secret_sealed, previous_secret_until,
-		 max_request_bytes, max_files, max_in_flight, requests_per_hour, monthly_token_budget)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		 max_request_bytes, max_files, max_in_flight, requests_per_hour, monthly_token_budget, run_backend)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING `+apiClientColumns, args...))
 	if violatedConstraint(err) == "api_clients_name_key" {
 		return APIClient{}, ErrAPIClientExists
@@ -212,7 +223,7 @@ func (s *Store) UpdateAPIClient(ctx context.Context, name string, apply func(*AP
 	args := append([]any{id}, apiClientParams(c)...)
 	out, err := scanAPIClient(tx.QueryRow(ctx, `UPDATE api_clients SET skills = $2, model_id = $3, callback_url = $4,
 		callback_secret_sealed = $5, previous_secret_sealed = $6, previous_secret_until = $7, max_request_bytes = $8,
-		max_files = $9, max_in_flight = $10, requests_per_hour = $11, monthly_token_budget = $12, updated_at = clock_timestamp()
+		max_files = $9, max_in_flight = $10, requests_per_hour = $11, monthly_token_budget = $12, run_backend = $13, updated_at = clock_timestamp()
 		WHERE id = $1 RETURNING `+apiClientColumns, args...))
 	if err != nil {
 		return APIClient{}, false, err
@@ -331,17 +342,18 @@ func (s *Store) APIKeyByPrefix(ctx context.Context, prefix string) (APIKey, APIC
 		k       APIKey
 		c       APIClient
 		modelID *string
+		backend *string
 		until   *time.Time
 	)
 	err := s.pool.QueryRow(ctx, `SELECT k.id, k.client_id, k.name, k.prefix, k.key_hash, k.created_at, k.expires_at, k.last_used_at,
 		c.id, c.name, c.skills, c.model_id, c.callback_url, c.callback_secret_sealed, c.previous_secret_sealed,
 		c.previous_secret_until, c.max_request_bytes, c.max_files, c.max_in_flight, c.requests_per_hour,
-		c.monthly_token_budget, c.created_at, c.updated_at
+		c.monthly_token_budget, c.created_at, c.updated_at, c.run_backend
 		FROM api_keys k JOIN api_clients c ON c.id = k.client_id WHERE k.prefix = $1`, prefix).Scan(
 		&k.ID, &k.ClientID, &k.Name, &k.Prefix, &k.Hash, &k.CreatedAt, &k.ExpiresAt, &k.LastUsedAt,
 		&c.ID, &c.Name, &c.Skills, &modelID, &c.CallbackURL, &c.CallbackSecretSealed, &c.PreviousSecretSealed,
 		&until, &c.Limits.MaxRequestBytes, &c.Limits.MaxFiles, &c.Limits.MaxInFlight, &c.Limits.RequestsPerHour,
-		&c.Limits.MonthlyTokenBudget, &c.CreatedAt, &c.UpdatedAt)
+		&c.Limits.MonthlyTokenBudget, &c.CreatedAt, &c.UpdatedAt, &backend)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return APIKey{}, APIClient{}, false, nil
 	}
@@ -350,6 +362,9 @@ func (s *Store) APIKeyByPrefix(ctx context.Context, prefix string) (APIKey, APIC
 	}
 	if modelID != nil {
 		c.ModelID = *modelID
+	}
+	if backend != nil {
+		c.RunBackend = *backend
 	}
 	if until != nil {
 		c.PreviousSecretUntil = *until

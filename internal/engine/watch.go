@@ -48,7 +48,10 @@ const (
 // It also records the checkout time a Job measured, the Job's pod and how far
 // its checkout got, deletes an API review's files once its checkout is done
 // (or its Job is reported), and requeues runs claimed
-// over 5 minutes ago that never got a Job, and members the same. A result that wins the race with a
+// over 5 minutes ago that never got a Job, and members the same. On Substrate it
+// also deletes the actor of each run and member that is over, once its log is
+// kept, and sweeps what is left every 5 minutes; a stuck actor is reported
+// first and then deleted. A result that wins the race with a
 // report is kept. One Job the cluster can't be asked about is logged and
 // skipped; the returned error joins store failures.
 func (e *Engine) WatchOnce(ctx context.Context) error {
@@ -96,6 +99,9 @@ func (e *Engine) WatchOnce(ctx context.Context) error {
 		// The log is a convenience: a failure here is logged, never returned.
 		e.log().Info("couldn't list the runs whose log is to be kept", "error", e.redact(err.Error()))
 	}
+	// After the reports and the logs of this pass: both need the actor.
+	e.freeReviewActors(ctx, now)
+	e.sweepActors(ctx, now)
 	if wake {
 		e.Wake()
 	}
@@ -173,7 +179,7 @@ func (e *Engine) watch(ctx context.Context, run store.Run, now time.Time) (bool,
 		e.captureLog(ctx, run, obs, log)
 		f = obs.Stuck
 		f.Detail = e.redactDetail(ctx, run.Runner, run.JobName, f.Detail, log)
-		if err := runner.Delete(ctx, run.JobName); err != nil {
+		if err := deleteStuck(ctx, runner, run.Runner, run.JobName); err != nil {
 			log.Warn("couldn't delete the stuck review job; will try again", "reason", f.Reason, "error", e.redact(err.Error()))
 			return false, nil
 		}
@@ -328,7 +334,7 @@ func (e *Engine) watchMember(ctx context.Context, m store.ReviewMember, run stor
 		e.captureJobLog(ctx, job, obs, log, logTimeout)
 		f = obs.Stuck
 		f.Detail = e.redactDetail(ctx, m.Runner, m.JobName, f.Detail, log)
-		if err := runner.Delete(ctx, m.JobName); err != nil {
+		if err := deleteStuck(ctx, runner, m.Runner, m.JobName); err != nil {
 			log.Warn("couldn't delete the member's stuck job; will try again", "reason", f.Reason, "error", e.redact(err.Error()))
 			return false, nil
 		}

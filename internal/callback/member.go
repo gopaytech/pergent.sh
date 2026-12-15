@@ -54,7 +54,7 @@ func (h *MemberHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runID, id := r.PathValue("id"), r.PathValue("member")
-	token, ok := bearer(r.Header.Get("Authorization"))
+	token, ok := Bearer(r.Header.Get("Authorization"))
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -71,7 +71,7 @@ func (h *MemberHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	body, ok := readBody(w, r, maxBodyBytes)
+	body, ok := ReadBody(w, r, maxBodyBytes)
 	if !ok {
 		return
 	}

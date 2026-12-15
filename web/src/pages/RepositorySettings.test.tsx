@@ -988,3 +988,93 @@ describe("RepositorySettings: team skills in the picker", () => {
     expect(fake.find("PUT", settingsPath)[0].body).toEqual({ skills: ["team:sec"] });
   });
 });
+
+describe("RepositorySettings: Run on", () => {
+  const payments = "/api/repositories/main/acme/payments";
+  const routes = (detail: RepositoryDetailView, me = ssoAdmin) => ({
+    ...base,
+    "GET /api/me": { body: me },
+    [`GET ${payments}`]: { body: detail },
+    [`PUT ${payments}/settings`]: { body: detail },
+  });
+  const withBackend = (role: "admin" | "maintainer", available: boolean, value: "kubernetes" | "substrate" | null, overridden = false) => {
+    const detail = repoDetail(repoPayments, role);
+    detail.substrateAvailable = available;
+    detail.settings.runBackend = { value, overridden };
+    return detail;
+  };
+  const runOn = () => screen.findByRole("combobox", { name: "Run on" });
+
+  it("lets a maintainer pick Substrate while it is on, and sends only that", async () => {
+    const fake = fakeApi(routes(withBackend("maintainer", true, "kubernetes"), maintainer));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    const select = await runOn();
+    expect(select).toHaveValue("kubernetes");
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Jobs", "Substrate"]);
+    expect(select).toBeEnabled();
+    await userEvent.selectOptions(select, "substrate");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fake.find("PUT", `${payments}/settings`)[0].body).toEqual({ runBackend: "substrate" });
+  });
+
+  it("shows Jobs for an unset value and sends nothing when it is left alone", async () => {
+    const fake = fakeApi(routes(withBackend("admin", true, null)));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    expect(await runOn()).toHaveValue("kubernetes");
+    await userEvent.click(screen.getByRole("switch", { name: "Approve clean reviews" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fake.find("PUT", `${payments}/settings`)[0].body).toEqual({ approve: false });
+  });
+
+  it("sends kubernetes when a repository set to Substrate goes back to Jobs", async () => {
+    const fake = fakeApi(routes(withBackend("admin", true, "substrate", true)));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    await userEvent.selectOptions(await runOn(), "kubernetes");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fake.find("PUT", `${payments}/settings`)[0].body).toEqual({ runBackend: "kubernetes" });
+  });
+
+  it("has no select when Substrate is off and the value is Jobs", async () => {
+    fakeApi(routes(withBackend("admin", false, "kubernetes")));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    await screen.findByRole("switch", { name: "Approve clean reviews" });
+    expect(screen.queryByRole("combobox", { name: "Run on" })).not.toBeInTheDocument();
+  });
+
+  it("disables the select with a hint when the value is Substrate and an admin turned it off", async () => {
+    const fake = fakeApi(routes(withBackend("maintainer", false, "substrate", true), maintainer));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    const select = await runOn();
+    expect(select).toBeDisabled();
+    expect(select).toHaveDisplayValue("Substrate (turned off by an admin)");
+    expect(select).toHaveAccessibleDescription(/until an admin turns Substrate on again/);
+    expect(fake.find("PUT", `${payments}/settings`)).toHaveLength(0);
+  });
+
+  it("sits after both status settings, which belong together", async () => {
+    fakeApi(routes(withBackend("admin", true, "kubernetes")));
+    renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    await runOn();
+    const order = [...document.querySelectorAll(".set .name")].map((n) => (n.textContent ?? "").trim());
+    const at = (t: string) => order.findIndex((n) => n.startsWith(t));
+    expect(at("Run on")).toBeGreaterThan(at("Status when a review can't run"));
+    expect(at("Status when a review can't run")).toBeGreaterThan(at("Status when a review finds blocking issues"));
+    expect(at("Run on")).toBe(at("Status when a review can't run") + 1);
+  });
+
+  it("lets the person go back to Jobs from an unsaved Substrate pick when an admin turns the switch off", async () => {
+    const detail = withBackend("maintainer", true, "kubernetes");
+    const fake = fakeApi(routes(detail, maintainer));
+    const r = renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
+    await userEvent.selectOptions(await runOn(), "substrate");
+    r.client.setQueryData(["repo", "main", "acme/payments"], { ...detail, substrateAvailable: false });
+    await vi.waitFor(() => expect(screen.getByRole("combobox", { name: "Run on" })).toHaveAccessibleDescription(/until an admin turns Substrate on again/));
+    const select = screen.getByRole("combobox", { name: "Run on" });
+    expect(select).toBeEnabled();
+    await userEvent.selectOptions(select, "kubernetes");
+    expect(select).toHaveValue("kubernetes");
+    // Back to what is stored: nothing is left to save.
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+    expect(fake.find("PUT", `${payments}/settings`)).toHaveLength(0);
+  });
+});

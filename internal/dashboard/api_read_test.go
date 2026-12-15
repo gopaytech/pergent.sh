@@ -1008,13 +1008,21 @@ func TestRunKubernetesAdminOnly(t *testing.T) {
 	if _, ok := rawKeys(e, admin, "/api/runs/"+queued)["kubernetes"]; ok {
 		t.Error("a run with no Job has a kubernetes key")
 	}
+	// A run on Substrate whose launch failed has no Job, but why it failed.
+	unstarted := e.addRun(runFix{project: "acme/widgets", number: 6, head: head('d'), outcome: OutcomeFailed,
+		failure: "pergent.sh couldn't start the review on Substrate"})
+	e.setJob(unstarted, "", "", "create actor: insufficient memory at 10.0.0.9")
+	v = getJSON[RunDetailView](e, admin, "/api/runs/"+unstarted)
+	if v.Kubernetes == nil || *v.Kubernetes != (KubernetesView{Namespace: "pergent-jobs", Detail: "create actor: insufficient memory at 10.0.0.9"}) {
+		t.Errorf("admin kubernetes of a failed launch = %+v; want the detail alone", v.Kubernetes)
+	}
 
 	// Below admin (a viewer, a maintainer of the repository, a maintainer of
 	// the whole instance) the JSON has no kubernetes key, and nothing of the
 	// Job or the detail anywhere in the body.
 	below := belowAdmin(e)
 	for who, c := range below {
-		for _, id := range []string{failed, running} {
+		for _, id := range []string{failed, running, unstarted} {
 			rec := e.wantStatus(c, "/api/runs/"+id, http.StatusOK)
 			if _, ok := rawKeys(e, c, "/api/runs/"+id)["kubernetes"]; ok {
 				t.Errorf("%s's run %s has a kubernetes key", who, id)
@@ -1152,7 +1160,7 @@ func TestRepositoryDetail(t *testing.T) {
 		`"learnFromDismissals":{"value":true,"overridden":false},"linkedRepos":{"value":[],"overridden":false},"linkedReposEnabled":{"value":false,"overridden":false},` +
 		`"maxTurns":{"value":40,"overridden":false},"quietReviews":{"value":false,"overridden":false},"repoSkills":{"value":[],"overridden":false},` +
 		`"rerunLimitPerMR":{"value":10,"overridden":false},"rerunLimitPerRepo":{"value":50,"overridden":false},` +
-		`"reviewDrafts":{"value":true,"overridden":false},"ruleSets":{"value":null,"overridden":false},"skills":{"value":["code-review"],"overridden":true},` +
+		`"reviewDrafts":{"value":true,"overridden":false},"ruleSets":{"value":null,"overridden":false},"runBackend":{"value":"kubernetes","overridden":false},"skills":{"value":["code-review"],"overridden":true},` +
 		`"trustedAuthors":{"value":[],"overridden":false},"trustedAuthorsOnly":{"value":"follow_visibility","overridden":false}}`
 	if string(settings) != want {
 		t.Errorf("settings = %s\nwant %s", settings, want)
@@ -2431,4 +2439,24 @@ func TestRepositoriesOwnerTeam(t *testing.T) {
 			t.Errorf("payments ownerTeam = %+v; want devs, not via instance", g)
 		}
 	})
+}
+
+// A repository's page shows where its runs go ("kubernetes" until it sets
+// one) and whether the Substrate switch is on. Needs a database.
+func TestRepositoryViewRunBackend(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.userOnMain(true)
+	const path = "/api/repositories/main/acme/widgets"
+
+	v := getJSON[RepositoryDetailView](e, c, path)
+	if s := v.Settings["runBackend"]; s.Value != "kubernetes" || s.Overridden || v.SubstrateAvailable {
+		t.Errorf("default: runBackend = %+v, substrateAvailable = %v", s, v.SubstrateAvailable)
+	}
+	if _, err := e.st.SaveSubstrateSettings(ctx, store.SubstrateSettings{Enabled: true, Atespace: "team-a"}, e.clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	if v := getJSON[RepositoryDetailView](e, c, path); !v.SubstrateAvailable {
+		t.Error("substrateAvailable = false with the switch on")
+	}
 }

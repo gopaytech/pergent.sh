@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeApi } from "../test/fakeApi";
-import { apiClientFastgateway, apiClientRows, librarySkills, models, operator, viewer } from "../test/fixtures";
+import { apiClientFastgateway, apiClientRows, librarySkills, models, operator, substrateOff, viewer } from "../test/fixtures";
 import { renderApp } from "../test/render";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -42,6 +42,19 @@ describe("API clients", () => {
       "0",
       "0",
     ]);
+  });
+
+  it("has no Run on choice in the new client form, even with Substrate on: a new client runs as a Job", async () => {
+    const fake = fakeApi({
+      ...base,
+      "GET /api/admin/api-clients": { body: { items: [] } },
+      "GET /api/admin/substrate": { body: { ...substrateOff, enabled: true } },
+    });
+    renderApp("/api-clients");
+    await userEvent.click(await screen.findByRole("button", { name: "New client" }));
+    await screen.findByLabelText("Callback URL");
+    expect(screen.queryByLabelText("Run on")).not.toBeInTheDocument();
+    expect(fake.find("GET", "/api/admin/substrate")).toHaveLength(0);
   });
 
   it("says so when there are no clients", async () => {

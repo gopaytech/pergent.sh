@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -39,5 +40,21 @@ func TestLaunchOtherErrorIsNotAlreadyExists(t *testing.T) {
 	})
 	if err := l.Launch(context.Background(), testParams(), Secrets{}); errors.Is(err, ErrAlreadyExists) {
 		t.Errorf("Launch = %v; want no ErrAlreadyExists", err)
+	}
+}
+
+// A refusal keeps its text and its chain, and stays one when it is wrapped. Any
+// other error is none.
+func TestRefused(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("this model has no base URL")
+	err := fmt.Errorf("launch job: %w", Refused(cause))
+	if !IsRefused(err) || !errors.Is(err, cause) || err.Error() != "launch job: this model has no base URL" {
+		t.Errorf("err = %v, refused %v", err, IsRefused(err))
+	}
+	for _, other := range []error{nil, cause, ErrAlreadyExists} {
+		if IsRefused(other) {
+			t.Errorf("%v is a refusal", other)
+		}
 	}
 }

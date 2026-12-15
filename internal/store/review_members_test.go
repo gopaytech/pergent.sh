@@ -1185,7 +1185,7 @@ func TestEnqueueJudgeRetry(t *testing.T) {
 	if _, created, err := s.EnqueueJudgeRetry(ctx, getRun(t, s, id)); err != nil || created {
 		t.Errorf("EnqueueJudgeRetry of a running run = %v, %v; want nothing", created, err)
 	}
-	if err := s.MarkDispatched(ctx, id, "job-p", RunnerKubernetes, "base-sha", "start-sha", hash("tok-p"), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, id, "job-p", RunnerSubstrate, "base-sha", "start-sha", hash("tok-p"), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, id, "tok-p", []byte(`{}`), t0); err != nil || out != ResultStored {
@@ -1578,7 +1578,12 @@ func TestReviewMemberDispatchAndResultRaces(t *testing.T) {
 func TestInheritMultiReviewSplit(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
-	root := multiRun(t, s, mr1, "a1", multiSplit(2, nil))
+	split := multiSplit(2, nil)
+	split.Runner = RunnerSubstrate
+	root := multiRun(t, s, mr1, "a1", split)
+	if got := getRun(t, s, root).Runner; got != RunnerSubstrate {
+		t.Errorf("the split run's runner = %q; want the split's", got)
+	}
 	if _, err := s.pool.Exec(ctx, `UPDATE runs SET quiet_reviews = true, provider = 'openai', rules_hash = 'rh', built_in_rules_note = 'left out',
 		model_source = 'team', model_entry_id = 'e1', model_entry_name = 'Team A', model_team_id = 4,
 		chain_position = 1, chain_length = 2, linked_repos = '[{"target":"acme/api","can_block":true}]'::jsonb,
@@ -1596,7 +1601,7 @@ func TestInheritMultiReviewSplit(t *testing.T) {
 	if err := s.InheritMultiReviewSplit(ctx, root); err == nil {
 		t.Error("InheritMultiReviewSplit of the first run succeeded")
 	}
-	if err := s.MarkDispatched(ctx, root, "job-p", RunnerKubernetes, "base-sha", "start-sha", hash("tok-p"), t0.Add(time.Hour), t0); err != nil {
+	if err := s.MarkDispatched(ctx, root, "job-p", RunnerSubstrate, "base-sha", "start-sha", hash("tok-p"), t0.Add(time.Hour), t0); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.StoreResult(ctx, root, "tok-p", []byte(`{}`), t0); err != nil || out != ResultStored {
@@ -1617,7 +1622,7 @@ func TestInheritMultiReviewSplit(t *testing.T) {
 	}
 	a := getRun(t, s, next)
 	if a.BaseSHA != "base-sha" || a.StartSHA != "start-sha" || !a.Quiet || a.ModelEntryID != "e1" || a.RulesHash == nil || *a.RulesHash != "rh" || a.BuiltInRulesNote != "left out" ||
-		len(a.LinkedRepos) != 1 || a.SkillSources["security"] != "library" || a.Title != "Add login" {
+		len(a.LinkedRepos) != 1 || a.SkillSources["security"] != "library" || a.Title != "Add login" || a.Runner != RunnerSubstrate {
 		t.Errorf("attempt = %+v; want the split run's fields", a)
 	}
 }

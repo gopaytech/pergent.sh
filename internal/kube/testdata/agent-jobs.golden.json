@@ -1,0 +1,2035 @@
+{
+  "api-review": {
+    "metadata": {
+      "name": "pergent-review-7f3a9c120b4d",
+      "namespace": "reviews",
+      "creationTimestamp": null,
+      "labels": {
+        "app.kubernetes.io/managed-by": "pergent-sh",
+        "pergent.sh/api-client": "gateway-ci",
+        "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+        "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+      }
+    },
+    "spec": {
+      "activeDeadlineSeconds": 840,
+      "backoffLimit": 0,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app.kubernetes.io/managed-by": "pergent-sh",
+            "pergent.sh/api-client": "gateway-ci",
+            "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+            "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            },
+            {
+              "name": "inputs",
+              "configMap": {
+                "name": "pergent-review-7f3a9c120b4d-inputs",
+                "items": [
+                  {
+                    "key": "skill-0.md",
+                    "path": "skills/code-review.md"
+                  },
+                  {
+                    "key": "skill-1.md",
+                    "path": "skills/security.md"
+                  },
+                  {
+                    "key": "instructions.md",
+                    "path": "instructions.md"
+                  },
+                  {
+                    "key": "previous.json",
+                    "path": "previous.json"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "files",
+              "secret": {
+                "secretName": "pergent-review-7f3a9c120b4d-files",
+                "items": [
+                  {
+                    "key": "import",
+                    "path": "import"
+                  }
+                ],
+                "defaultMode": 292
+              }
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "checkout",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "sh",
+                "-ec",
+                "set -eu\nrepo=\"${REPO_DIR:-/work/repo}\"; import=\"${IMPORT_FILE:-/files/import}\"\ngit init -q \"$repo\"; cd \"$repo\"\ngit config core.hooksPath /dev/null\ngit fast-import --quiet \u003c \"$import\"\n[ \"$(git rev-parse refs/heads/base)\" = \"$BASE_SHA\" ] || { echo \"the built base commit is not $BASE_SHA\" \u003e\u00262; exit 1; }\n[ \"$(git rev-parse refs/heads/head)\" = \"$HEAD_SHA\" ] || { echo \"the built head commit is not $HEAD_SHA\" \u003e\u00262; exit 1; }\ngit checkout -q --detach \"$HEAD_SHA\"\n"
+              ],
+              "env": [
+                {
+                  "name": "BASE_SHA",
+                  "value": "4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
+                },
+                {
+                  "name": "HEAD_SHA",
+                  "value": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                },
+                {
+                  "name": "files",
+                  "readOnly": true,
+                  "mountPath": "/files"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "pergent",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "pergent"
+              ],
+              "args": [
+                "agent",
+                "--repo-path=/work/repo",
+                "--base=4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b",
+                "--head=9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+                "--skills-dir=/in/skills",
+                "--instructions=/in/instructions.md",
+                "--previous=/in/previous.json",
+                "--scrub-instructions",
+                "--timeout=10m0s",
+                "--concurrency=4",
+                "--max-turns=40",
+                "--max-comment-size=990000",
+                "--result-url=https://pergent.example.com/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/result"
+              ],
+              "env": [
+                {
+                  "name": "OPENCODE_PROVIDER",
+                  "value": "anthropic"
+                },
+                {
+                  "name": "OPENCODE_MODEL",
+                  "value": "claude-sonnet-4"
+                },
+                {
+                  "name": "OPENCODE_API_KEY",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "llm-api-key"
+                    }
+                  }
+                },
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                },
+                {
+                  "name": "inputs",
+                  "readOnly": true,
+                  "mountPath": "/in"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "restartPolicy": "Never",
+          "terminationGracePeriodSeconds": 30,
+          "automountServiceAccountToken": false,
+          "enableServiceLinks": false
+        }
+      },
+      "ttlSecondsAfterFinished": 3600
+    },
+    "status": {}
+  },
+  "judge": {
+    "metadata": {
+      "name": "pergent-review-7f3a9c120b4d",
+      "namespace": "reviews",
+      "creationTimestamp": null,
+      "labels": {
+        "app.kubernetes.io/managed-by": "pergent-sh",
+        "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+        "pergent.sh/instance": "gitlab",
+        "pergent.sh/mr": "42",
+        "pergent.sh/project-id": "123",
+        "pergent.sh/reviewer": "judge",
+        "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+      },
+      "annotations": {
+        "pergent.sh/mr-url": "https://gitlab.example.com/group/sub/repo/-/merge_requests/42",
+        "pergent.sh/project": "group/sub/repo"
+      }
+    },
+    "spec": {
+      "activeDeadlineSeconds": 960,
+      "backoffLimit": 0,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app.kubernetes.io/managed-by": "pergent-sh",
+            "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+            "pergent.sh/instance": "gitlab",
+            "pergent.sh/mr": "42",
+            "pergent.sh/project-id": "123",
+            "pergent.sh/reviewer": "judge",
+            "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+          },
+          "annotations": {
+            "pergent.sh/mr-url": "https://gitlab.example.com/group/sub/repo/-/merge_requests/42",
+            "pergent.sh/project": "group/sub/repo"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {
+                "sizeLimit": "20Gi"
+              }
+            },
+            {
+              "name": "inputs",
+              "configMap": {
+                "name": "pergent-review-7f3a9c120b4d-inputs",
+                "items": [
+                  {
+                    "key": "skill-0.md",
+                    "path": "skills/code-review.md"
+                  },
+                  {
+                    "key": "skill-1.md",
+                    "path": "skills/security.md"
+                  },
+                  {
+                    "key": "instructions.md",
+                    "path": "instructions.md"
+                  },
+                  {
+                    "key": "dismissals.json",
+                    "path": "dismissals.json"
+                  },
+                  {
+                    "key": "mr-dismissals.json",
+                    "path": "mr-dismissals.json"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "panel",
+              "emptyDir": {
+                "sizeLimit": "64Mi"
+              }
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "checkout",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "sh",
+                "-ec",
+                "set -eu\nexport GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=http.extraHeader\nexport GIT_CONFIG_VALUE_0=\"Authorization: Basic $(printf '%s:%s' \"$GIT_USERNAME\" \"$GIT_TOKEN\" | base64 -w0)\"\ngit init -q /work/repo\ncd /work/repo\ngit config core.hooksPath /dev/null\ngit remote add origin \"$REPO_URL\"\ngit remote set-url --push origin pergent-push-disabled:\nif ! git fetch -q --no-tags --depth=1 origin \"$BASE_SHA\" \"$HEAD_SHA\"; then\n  echo \"fetch by SHA failed; falling back to $MR_REF and $TARGET_BRANCH\" \u003e\u00262\n  git fetch -q --no-tags --depth=1 origin \"$MR_REF\"\n  depth=50\n  until git cat-file -e \"$BASE_SHA^{commit}\" 2\u003e/dev/null; do\n    if [ \"$depth\" -gt 3200 ]; then echo \"merge base $BASE_SHA not found within depth 3200\" \u003e\u00262; exit 1; fi\n    git fetch -q --no-tags --depth=\"$depth\" origin \"$TARGET_BRANCH\"\n    depth=$((depth * 2))\n  done\nfi\ngit checkout -q --detach \"$HEAD_SHA\"\nif [ -n \"${LINKED_CLONES:-}\" ]; then\n  # Linked repositories: one \"linked-N \u003chttps url\u003e\" per line, cloned after the\n  # checkout, each into a temporary name and renamed when whole. The token\n  # reaches git only through the environment header set above, never in a URL\n  # or a file. A clone that fails, runs over its time or is over its size is\n  # removed and the Job goes on: pergent reads the missing directory as a\n  # failed clone. Nothing here may stop the script.\n  printf '%s\\n' \"$LINKED_CLONES\" | while read -r dir url; do\n    case \"$dir\" in linked-[1-3]) ;; *) continue ;; esac\n    tmp=\"/work/.$dir.tmp\"\n    rm -rf \"$tmp\" \"/work/$dir\"\n    if (\n      export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n      timeout 120 git clone -q --depth=1 --no-tags --single-branch -c core.symlinks=false -c core.hooksPath=/dev/null -- \"$url\" \"$tmp\" || exit 1\n      size=\"$(du -sk \"$tmp\")\" || exit 1\n      size=\"${size%%[!0-9]*}\"\n      [ -n \"$size\" ] \u0026\u0026 [ \"$size\" -le 2097152 ] || exit 1\n    ) \u003c/dev/null \u0026\u0026 mv \"$tmp\" \"/work/$dir\"; then\n      echo \"cloned $dir\" \u003e\u00262\n    else\n      rm -rf \"$tmp\" \"/work/$dir\"\n      echo \"could not clone $dir\" \u003e\u00262\n    fi\n  done || true\nfi\n"
+              ],
+              "env": [
+                {
+                  "name": "REPO_URL",
+                  "value": "https://gitlab.example.com/acme/widgets.git"
+                },
+                {
+                  "name": "MR_REF",
+                  "value": "refs/merge-requests/42/head"
+                },
+                {
+                  "name": "TARGET_BRANCH",
+                  "value": "main"
+                },
+                {
+                  "name": "BASE_SHA",
+                  "value": "4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
+                },
+                {
+                  "name": "HEAD_SHA",
+                  "value": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"
+                },
+                {
+                  "name": "GIT_USERNAME",
+                  "value": "gitlab+deploy-token-7"
+                },
+                {
+                  "name": "GIT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "git-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            },
+            {
+              "name": "reviewers",
+              "image": "ghcr.io/gopaytech/pergent.sh:v0.5.0",
+              "command": [
+                "/pergent-sh"
+              ],
+              "args": [
+                "get-reviewers",
+                "--base-url=http://pergent-sh:8080/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/reviewers",
+                "--reviewers=1,2,3",
+                "--dir=/panel"
+              ],
+              "env": [
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "limits": {
+                  "memory": "256Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "64Mi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "panel",
+                  "mountPath": "/panel"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "runAsUser": 65532,
+                "runAsGroup": 65532,
+                "runAsNonRoot": true,
+                "readOnlyRootFilesystem": true,
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "pergent",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "pergent"
+              ],
+              "args": [
+                "agent",
+                "--repo-path=/work/repo",
+                "--base=4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b",
+                "--head=9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+                "--skills-dir=/in/skills",
+                "--instructions=/in/instructions.md",
+                "--multi-review",
+                "--reviewer=/panel/reviewer-1.json",
+                "--reviewer=/panel/reviewer-2.json",
+                "--reviewer=/panel/reviewer-3.json",
+                "--mr-dismissals=/in/mr-dismissals.json",
+                "--scrub-instructions",
+                "--timeout=10m0s",
+                "--concurrency=4",
+                "--max-turns=40",
+                "--max-comment-size=990000",
+                "--result-url=https://pergent.example.com/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/result"
+              ],
+              "env": [
+                {
+                  "name": "OPENCODE_PROVIDER",
+                  "value": "anthropic"
+                },
+                {
+                  "name": "OPENCODE_MODEL",
+                  "value": "claude-sonnet-4"
+                },
+                {
+                  "name": "OPENCODE_BASE_URL",
+                  "value": "https://llm.example.com/v1"
+                },
+                {
+                  "name": "PERGENT_DISMISSALS",
+                  "value": "/in/dismissals.json"
+                },
+                {
+                  "name": "PERGENT_CHECK_DELETED",
+                  "value": "true"
+                },
+                {
+                  "name": "OPENCODE_API_KEY",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "llm-api-key"
+                    }
+                  }
+                },
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                },
+                {
+                  "name": "inputs",
+                  "readOnly": true,
+                  "mountPath": "/in"
+                },
+                {
+                  "name": "panel",
+                  "readOnly": true,
+                  "mountPath": "/panel"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "restartPolicy": "Never",
+          "terminationGracePeriodSeconds": 30,
+          "automountServiceAccountToken": false,
+          "enableServiceLinks": false
+        }
+      },
+      "ttlSecondsAfterFinished": 3600
+    },
+    "status": {}
+  },
+  "no-judge": {
+    "metadata": {
+      "name": "pergent-review-7f3a9c120b4d",
+      "namespace": "reviews",
+      "creationTimestamp": null,
+      "labels": {
+        "app.kubernetes.io/managed-by": "pergent-sh",
+        "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+        "pergent.sh/instance": "gitlab",
+        "pergent.sh/mr": "42",
+        "pergent.sh/project-id": "123",
+        "pergent.sh/reviewer": "judge",
+        "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+      },
+      "annotations": {
+        "pergent.sh/mr-url": "https://gitlab.example.com/group/sub/repo/-/merge_requests/42",
+        "pergent.sh/project": "group/sub/repo"
+      }
+    },
+    "spec": {
+      "activeDeadlineSeconds": 960,
+      "backoffLimit": 0,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app.kubernetes.io/managed-by": "pergent-sh",
+            "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+            "pergent.sh/instance": "gitlab",
+            "pergent.sh/mr": "42",
+            "pergent.sh/project-id": "123",
+            "pergent.sh/reviewer": "judge",
+            "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+          },
+          "annotations": {
+            "pergent.sh/mr-url": "https://gitlab.example.com/group/sub/repo/-/merge_requests/42",
+            "pergent.sh/project": "group/sub/repo"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {
+                "sizeLimit": "20Gi"
+              }
+            },
+            {
+              "name": "inputs",
+              "configMap": {
+                "name": "pergent-review-7f3a9c120b4d-inputs",
+                "items": [
+                  {
+                    "key": "skill-0.md",
+                    "path": "skills/code-review.md"
+                  },
+                  {
+                    "key": "skill-1.md",
+                    "path": "skills/security.md"
+                  },
+                  {
+                    "key": "instructions.md",
+                    "path": "instructions.md"
+                  },
+                  {
+                    "key": "dismissals.json",
+                    "path": "dismissals.json"
+                  },
+                  {
+                    "key": "mr-dismissals.json",
+                    "path": "mr-dismissals.json"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "panel",
+              "emptyDir": {
+                "sizeLimit": "64Mi"
+              }
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "checkout",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "sh",
+                "-ec",
+                "set -eu\nexport GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=http.extraHeader\nexport GIT_CONFIG_VALUE_0=\"Authorization: Basic $(printf '%s:%s' \"$GIT_USERNAME\" \"$GIT_TOKEN\" | base64 -w0)\"\ngit init -q /work/repo\ncd /work/repo\ngit config core.hooksPath /dev/null\ngit remote add origin \"$REPO_URL\"\ngit remote set-url --push origin pergent-push-disabled:\nif ! git fetch -q --no-tags --depth=1 origin \"$BASE_SHA\" \"$HEAD_SHA\"; then\n  echo \"fetch by SHA failed; falling back to $MR_REF and $TARGET_BRANCH\" \u003e\u00262\n  git fetch -q --no-tags --depth=1 origin \"$MR_REF\"\n  depth=50\n  until git cat-file -e \"$BASE_SHA^{commit}\" 2\u003e/dev/null; do\n    if [ \"$depth\" -gt 3200 ]; then echo \"merge base $BASE_SHA not found within depth 3200\" \u003e\u00262; exit 1; fi\n    git fetch -q --no-tags --depth=\"$depth\" origin \"$TARGET_BRANCH\"\n    depth=$((depth * 2))\n  done\nfi\ngit checkout -q --detach \"$HEAD_SHA\"\nif [ -n \"${LINKED_CLONES:-}\" ]; then\n  # Linked repositories: one \"linked-N \u003chttps url\u003e\" per line, cloned after the\n  # checkout, each into a temporary name and renamed when whole. The token\n  # reaches git only through the environment header set above, never in a URL\n  # or a file. A clone that fails, runs over its time or is over its size is\n  # removed and the Job goes on: pergent reads the missing directory as a\n  # failed clone. Nothing here may stop the script.\n  printf '%s\\n' \"$LINKED_CLONES\" | while read -r dir url; do\n    case \"$dir\" in linked-[1-3]) ;; *) continue ;; esac\n    tmp=\"/work/.$dir.tmp\"\n    rm -rf \"$tmp\" \"/work/$dir\"\n    if (\n      export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n      timeout 120 git clone -q --depth=1 --no-tags --single-branch -c core.symlinks=false -c core.hooksPath=/dev/null -- \"$url\" \"$tmp\" || exit 1\n      size=\"$(du -sk \"$tmp\")\" || exit 1\n      size=\"${size%%[!0-9]*}\"\n      [ -n \"$size\" ] \u0026\u0026 [ \"$size\" -le 2097152 ] || exit 1\n    ) \u003c/dev/null \u0026\u0026 mv \"$tmp\" \"/work/$dir\"; then\n      echo \"cloned $dir\" \u003e\u00262\n    else\n      rm -rf \"$tmp\" \"/work/$dir\"\n      echo \"could not clone $dir\" \u003e\u00262\n    fi\n  done || true\nfi\n"
+              ],
+              "env": [
+                {
+                  "name": "REPO_URL",
+                  "value": "https://gitlab.example.com/acme/widgets.git"
+                },
+                {
+                  "name": "MR_REF",
+                  "value": "refs/merge-requests/42/head"
+                },
+                {
+                  "name": "TARGET_BRANCH",
+                  "value": "main"
+                },
+                {
+                  "name": "BASE_SHA",
+                  "value": "4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
+                },
+                {
+                  "name": "HEAD_SHA",
+                  "value": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"
+                },
+                {
+                  "name": "GIT_USERNAME",
+                  "value": "gitlab+deploy-token-7"
+                },
+                {
+                  "name": "GIT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "git-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            },
+            {
+              "name": "reviewers",
+              "image": "ghcr.io/gopaytech/pergent.sh:v0.5.0",
+              "command": [
+                "/pergent-sh"
+              ],
+              "args": [
+                "get-reviewers",
+                "--base-url=http://pergent-sh:8080/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/reviewers",
+                "--reviewers=1,2,3",
+                "--dir=/panel"
+              ],
+              "env": [
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "limits": {
+                  "memory": "256Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "64Mi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "panel",
+                  "mountPath": "/panel"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "runAsUser": 65532,
+                "runAsGroup": 65532,
+                "runAsNonRoot": true,
+                "readOnlyRootFilesystem": true,
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "pergent",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "pergent"
+              ],
+              "args": [
+                "agent",
+                "--repo-path=/work/repo",
+                "--base=4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b",
+                "--head=9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+                "--skills-dir=/in/skills",
+                "--instructions=/in/instructions.md",
+                "--multi-review",
+                "--reviewer=/panel/reviewer-1.json",
+                "--reviewer=/panel/reviewer-2.json",
+                "--reviewer=/panel/reviewer-3.json",
+                "--mr-dismissals=/in/mr-dismissals.json",
+                "--no-judge",
+                "--scrub-instructions",
+                "--timeout=10m0s",
+                "--concurrency=4",
+                "--max-turns=40",
+                "--max-comment-size=990000",
+                "--result-url=https://pergent.example.com/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/result"
+              ],
+              "env": [
+                {
+                  "name": "OPENCODE_PROVIDER",
+                  "value": "anthropic"
+                },
+                {
+                  "name": "OPENCODE_MODEL",
+                  "value": "claude-sonnet-4"
+                },
+                {
+                  "name": "OPENCODE_BASE_URL",
+                  "value": "https://llm.example.com/v1"
+                },
+                {
+                  "name": "PERGENT_DISMISSALS",
+                  "value": "/in/dismissals.json"
+                },
+                {
+                  "name": "PERGENT_CHECK_DELETED",
+                  "value": "true"
+                },
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                },
+                {
+                  "name": "inputs",
+                  "readOnly": true,
+                  "mountPath": "/in"
+                },
+                {
+                  "name": "panel",
+                  "readOnly": true,
+                  "mountPath": "/panel"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "restartPolicy": "Never",
+          "terminationGracePeriodSeconds": 30,
+          "automountServiceAccountToken": false,
+          "enableServiceLinks": false
+        }
+      },
+      "ttlSecondsAfterFinished": 3600
+    },
+    "status": {}
+  },
+  "review": {
+    "metadata": {
+      "name": "pergent-review-7f3a9c120b4d",
+      "namespace": "reviews",
+      "creationTimestamp": null,
+      "labels": {
+        "app.kubernetes.io/managed-by": "pergent-sh",
+        "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+        "pergent.sh/instance": "gitlab",
+        "pergent.sh/mr": "42",
+        "pergent.sh/project-id": "123",
+        "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+      },
+      "annotations": {
+        "pergent.sh/mr-url": "https://gitlab.example.com/group/sub/repo/-/merge_requests/42",
+        "pergent.sh/project": "group/sub/repo"
+      }
+    },
+    "spec": {
+      "activeDeadlineSeconds": 840,
+      "backoffLimit": 0,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app.kubernetes.io/managed-by": "pergent-sh",
+            "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+            "pergent.sh/instance": "gitlab",
+            "pergent.sh/mr": "42",
+            "pergent.sh/project-id": "123",
+            "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+          },
+          "annotations": {
+            "pergent.sh/mr-url": "https://gitlab.example.com/group/sub/repo/-/merge_requests/42",
+            "pergent.sh/project": "group/sub/repo"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {
+                "sizeLimit": "22Gi"
+              }
+            },
+            {
+              "name": "inputs",
+              "configMap": {
+                "name": "pergent-review-7f3a9c120b4d-inputs",
+                "items": [
+                  {
+                    "key": "skill-0.md",
+                    "path": "skills/code-review.md"
+                  },
+                  {
+                    "key": "skill-1.md",
+                    "path": "skills/security.md"
+                  },
+                  {
+                    "key": "instructions.md",
+                    "path": "instructions.md"
+                  },
+                  {
+                    "key": "previous.json",
+                    "path": "previous.json"
+                  },
+                  {
+                    "key": "carried.json",
+                    "path": "carried.json"
+                  },
+                  {
+                    "key": "dismissals.json",
+                    "path": "dismissals.json"
+                  },
+                  {
+                    "key": "change-description.md",
+                    "path": "change-description.md"
+                  },
+                  {
+                    "key": "linked-repos.json",
+                    "path": "linked-repos.json"
+                  },
+                  {
+                    "key": "ci-results.md",
+                    "path": "ci-results.md"
+                  },
+                  {
+                    "key": "security-findings.md",
+                    "path": "security-findings.md"
+                  },
+                  {
+                    "key": "rules.json",
+                    "path": "rules.json"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "graph",
+              "emptyDir": {
+                "sizeLimit": "128Mi"
+              }
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "checkout",
+              "image": "ghcr.io/gopaytech/pergent:v0.16.0",
+              "command": [
+                "sh",
+                "-ec",
+                "set -eu\nexport GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=http.extraHeader\nexport GIT_CONFIG_VALUE_0=\"Authorization: Basic $(printf '%s:%s' \"$GIT_USERNAME\" \"$GIT_TOKEN\" | base64 -w0)\"\ngit init -q /work/repo\ncd /work/repo\ngit config core.hooksPath /dev/null\ngit remote add origin \"$REPO_URL\"\ngit remote set-url --push origin pergent-push-disabled:\nif ! git fetch -q --no-tags --depth=1 origin \"$BASE_SHA\" \"$HEAD_SHA\"; then\n  echo \"fetch by SHA failed; falling back to $MR_REF and $TARGET_BRANCH\" \u003e\u00262\n  git fetch -q --no-tags --depth=1 origin \"$MR_REF\"\n  depth=50\n  until git cat-file -e \"$BASE_SHA^{commit}\" 2\u003e/dev/null; do\n    if [ \"$depth\" -gt 3200 ]; then echo \"merge base $BASE_SHA not found within depth 3200\" \u003e\u00262; exit 1; fi\n    git fetch -q --no-tags --depth=\"$depth\" origin \"$TARGET_BRANCH\"\n    depth=$((depth * 2))\n  done\nfi\ngit checkout -q --detach \"$HEAD_SHA\"\nif [ -n \"${LINKED_CLONES:-}\" ]; then\n  # Linked repositories: one \"linked-N \u003chttps url\u003e\" per line, cloned after the\n  # checkout, each into a temporary name and renamed when whole. The token\n  # reaches git only through the environment header set above, never in a URL\n  # or a file. A clone that fails, runs over its time or is over its size is\n  # removed and the Job goes on: pergent reads the missing directory as a\n  # failed clone. Nothing here may stop the script.\n  printf '%s\\n' \"$LINKED_CLONES\" | while read -r dir url; do\n    case \"$dir\" in linked-[1-3]) ;; *) continue ;; esac\n    tmp=\"/work/.$dir.tmp\"\n    rm -rf \"$tmp\" \"/work/$dir\"\n    if (\n      export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n      timeout 120 git clone -q --depth=1 --no-tags --single-branch -c core.symlinks=false -c core.hooksPath=/dev/null -- \"$url\" \"$tmp\" || exit 1\n      size=\"$(du -sk \"$tmp\")\" || exit 1\n      size=\"${size%%[!0-9]*}\"\n      [ -n \"$size\" ] \u0026\u0026 [ \"$size\" -le 2097152 ] || exit 1\n    ) \u003c/dev/null \u0026\u0026 mv \"$tmp\" \"/work/$dir\"; then\n      echo \"cloned $dir\" \u003e\u00262\n    else\n      rm -rf \"$tmp\" \"/work/$dir\"\n      echo \"could not clone $dir\" \u003e\u00262\n    fi\n  done || true\nfi\n"
+              ],
+              "env": [
+                {
+                  "name": "REPO_URL",
+                  "value": "https://gitlab.example.com/acme/widgets.git"
+                },
+                {
+                  "name": "MR_REF",
+                  "value": "refs/merge-requests/42/head"
+                },
+                {
+                  "name": "TARGET_BRANCH",
+                  "value": "main"
+                },
+                {
+                  "name": "BASE_SHA",
+                  "value": "4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
+                },
+                {
+                  "name": "HEAD_SHA",
+                  "value": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"
+                },
+                {
+                  "name": "GIT_USERNAME",
+                  "value": "gitlab+deploy-token-7"
+                },
+                {
+                  "name": "GIT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "git-token"
+                    }
+                  }
+                },
+                {
+                  "name": "LINKED_CLONES",
+                  "value": "linked-1 https://github.com/acme/api.git"
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            },
+            {
+              "name": "graph",
+              "image": "ghcr.io/gopaytech/pergent.sh:v0.4.0",
+              "command": [
+                "/pergent-sh"
+              ],
+              "args": [
+                "get-graph",
+                "--url=http://pergent-sh:8080/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/graph",
+                "--out=/graph/graph.json"
+              ],
+              "env": [
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "limits": {
+                  "memory": "256Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "64Mi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "graph",
+                  "mountPath": "/graph"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "runAsUser": 65532,
+                "runAsGroup": 65532,
+                "runAsNonRoot": true,
+                "readOnlyRootFilesystem": true,
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "pergent",
+              "image": "ghcr.io/gopaytech/pergent:v0.16.0",
+              "command": [
+                "pergent"
+              ],
+              "args": [
+                "agent",
+                "--repo-path=/work/repo",
+                "--base=4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b",
+                "--head=9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+                "--skills-dir=/in/skills",
+                "--instructions=/in/instructions.md",
+                "--previous=/in/previous.json",
+                "--carried=/in/carried.json",
+                "--scrub-instructions",
+                "--timeout=10m0s",
+                "--concurrency=4",
+                "--max-turns=40",
+                "--max-comment-size=990000",
+                "--result-url=https://pergent.example.com/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/result"
+              ],
+              "env": [
+                {
+                  "name": "OPENCODE_PROVIDER",
+                  "value": "anthropic"
+                },
+                {
+                  "name": "OPENCODE_MODEL",
+                  "value": "claude-sonnet-4"
+                },
+                {
+                  "name": "OPENCODE_BASE_URL",
+                  "value": "https://llm.example.com/v1"
+                },
+                {
+                  "name": "PERGENT_CONTEXT_LIMIT",
+                  "value": "200000"
+                },
+                {
+                  "name": "PERGENT_OUTPUT_LIMIT",
+                  "value": "64000"
+                },
+                {
+                  "name": "PERGENT_DISMISSALS",
+                  "value": "/in/dismissals.json"
+                },
+                {
+                  "name": "PERGENT_CHANGE_DESCRIPTION",
+                  "value": "/in/change-description.md"
+                },
+                {
+                  "name": "PERGENT_LINKED_REPOS",
+                  "value": "/in/linked-repos.json"
+                },
+                {
+                  "name": "PERGENT_CI_RESULTS",
+                  "value": "/in/ci-results.md"
+                },
+                {
+                  "name": "PERGENT_SECURITY_FINDINGS",
+                  "value": "/in/security-findings.md"
+                },
+                {
+                  "name": "PERGENT_GRAPH",
+                  "value": "/graph/graph.json"
+                },
+                {
+                  "name": "PERGENT_CHECK_DELETED",
+                  "value": "true"
+                },
+                {
+                  "name": "PERGENT_RULES",
+                  "value": "/in/rules.json"
+                },
+                {
+                  "name": "PERGENT_BUILT_IN_RULES",
+                  "value": "go,sql"
+                },
+                {
+                  "name": "OPENCODE_API_KEY",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "llm-api-key"
+                    }
+                  }
+                },
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                },
+                {
+                  "name": "inputs",
+                  "readOnly": true,
+                  "mountPath": "/in"
+                },
+                {
+                  "name": "graph",
+                  "readOnly": true,
+                  "mountPath": "/graph"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "restartPolicy": "Never",
+          "terminationGracePeriodSeconds": 30,
+          "automountServiceAccountToken": false,
+          "enableServiceLinks": false
+        }
+      },
+      "ttlSecondsAfterFinished": 3600
+    },
+    "status": {}
+  },
+  "review-bare": {
+    "metadata": {
+      "name": "pergent-review-7f3a9c120b4d",
+      "namespace": "reviews",
+      "creationTimestamp": null,
+      "labels": {
+        "app.kubernetes.io/managed-by": "pergent-sh",
+        "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+        "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+      }
+    },
+    "spec": {
+      "activeDeadlineSeconds": 840,
+      "backoffLimit": 0,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app.kubernetes.io/managed-by": "pergent-sh",
+            "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+            "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            },
+            {
+              "name": "inputs",
+              "configMap": {
+                "name": "pergent-review-7f3a9c120b4d-inputs",
+                "items": [
+                  {
+                    "key": "skill-0.md",
+                    "path": "skills/security.md"
+                  }
+                ]
+              }
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "checkout",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "sh",
+                "-ec",
+                "set -eu\nexport GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=http.extraHeader\nexport GIT_CONFIG_VALUE_0=\"Authorization: Basic $(printf '%s:%s' \"$GIT_USERNAME\" \"$GIT_TOKEN\" | base64 -w0)\"\ngit init -q /work/repo\ncd /work/repo\ngit config core.hooksPath /dev/null\ngit remote add origin \"$REPO_URL\"\ngit remote set-url --push origin pergent-push-disabled:\nif ! git fetch -q --no-tags --depth=1 origin \"$BASE_SHA\" \"$HEAD_SHA\"; then\n  echo \"fetch by SHA failed; falling back to $MR_REF and $TARGET_BRANCH\" \u003e\u00262\n  git fetch -q --no-tags --depth=1 origin \"$MR_REF\"\n  depth=50\n  until git cat-file -e \"$BASE_SHA^{commit}\" 2\u003e/dev/null; do\n    if [ \"$depth\" -gt 3200 ]; then echo \"merge base $BASE_SHA not found within depth 3200\" \u003e\u00262; exit 1; fi\n    git fetch -q --no-tags --depth=\"$depth\" origin \"$TARGET_BRANCH\"\n    depth=$((depth * 2))\n  done\nfi\ngit checkout -q --detach \"$HEAD_SHA\"\nif [ -n \"${LINKED_CLONES:-}\" ]; then\n  # Linked repositories: one \"linked-N \u003chttps url\u003e\" per line, cloned after the\n  # checkout, each into a temporary name and renamed when whole. The token\n  # reaches git only through the environment header set above, never in a URL\n  # or a file. A clone that fails, runs over its time or is over its size is\n  # removed and the Job goes on: pergent reads the missing directory as a\n  # failed clone. Nothing here may stop the script.\n  printf '%s\\n' \"$LINKED_CLONES\" | while read -r dir url; do\n    case \"$dir\" in linked-[1-3]) ;; *) continue ;; esac\n    tmp=\"/work/.$dir.tmp\"\n    rm -rf \"$tmp\" \"/work/$dir\"\n    if (\n      export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n      timeout 120 git clone -q --depth=1 --no-tags --single-branch -c core.symlinks=false -c core.hooksPath=/dev/null -- \"$url\" \"$tmp\" || exit 1\n      size=\"$(du -sk \"$tmp\")\" || exit 1\n      size=\"${size%%[!0-9]*}\"\n      [ -n \"$size\" ] \u0026\u0026 [ \"$size\" -le 2097152 ] || exit 1\n    ) \u003c/dev/null \u0026\u0026 mv \"$tmp\" \"/work/$dir\"; then\n      echo \"cloned $dir\" \u003e\u00262\n    else\n      rm -rf \"$tmp\" \"/work/$dir\"\n      echo \"could not clone $dir\" \u003e\u00262\n    fi\n  done || true\nfi\n"
+              ],
+              "env": [
+                {
+                  "name": "REPO_URL",
+                  "value": "https://gitlab.example.com/acme/widgets.git"
+                },
+                {
+                  "name": "MR_REF",
+                  "value": "refs/merge-requests/42/head"
+                },
+                {
+                  "name": "TARGET_BRANCH",
+                  "value": "main"
+                },
+                {
+                  "name": "BASE_SHA",
+                  "value": "4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
+                },
+                {
+                  "name": "HEAD_SHA",
+                  "value": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"
+                },
+                {
+                  "name": "GIT_USERNAME",
+                  "value": "gitlab+deploy-token-7"
+                },
+                {
+                  "name": "GIT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "git-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "pergent",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "pergent"
+              ],
+              "args": [
+                "agent",
+                "--repo-path=/work/repo",
+                "--base=4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b",
+                "--head=9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+                "--skills-dir=/in/skills",
+                "--scrub-instructions",
+                "--timeout=10m0s",
+                "--concurrency=4",
+                "--max-turns=40",
+                "--max-comment-size=990000",
+                "--result-url=https://pergent.example.com/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/result"
+              ],
+              "env": [
+                {
+                  "name": "OPENCODE_PROVIDER",
+                  "value": "anthropic"
+                },
+                {
+                  "name": "OPENCODE_MODEL",
+                  "value": "claude-sonnet-4"
+                },
+                {
+                  "name": "PERGENT_NO_BUILT_IN_RULES",
+                  "value": "true"
+                },
+                {
+                  "name": "OPENCODE_API_KEY",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "llm-api-key"
+                    }
+                  }
+                },
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                },
+                {
+                  "name": "inputs",
+                  "readOnly": true,
+                  "mountPath": "/in"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "restartPolicy": "Never",
+          "terminationGracePeriodSeconds": 30,
+          "automountServiceAccountToken": false,
+          "enableServiceLinks": false
+        }
+      },
+      "ttlSecondsAfterFinished": 3600
+    },
+    "status": {}
+  },
+  "reviewer": {
+    "metadata": {
+      "name": "pergent-review-7f3a9c120b4d",
+      "namespace": "reviews",
+      "creationTimestamp": null,
+      "labels": {
+        "app.kubernetes.io/managed-by": "pergent-sh",
+        "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+        "pergent.sh/instance": "gitlab",
+        "pergent.sh/mr": "42",
+        "pergent.sh/project-id": "123",
+        "pergent.sh/review-member": "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
+        "pergent.sh/reviewer": "2",
+        "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+      },
+      "annotations": {
+        "pergent.sh/mr-url": "https://gitlab.example.com/group/sub/repo/-/merge_requests/42",
+        "pergent.sh/project": "group/sub/repo"
+      }
+    },
+    "spec": {
+      "activeDeadlineSeconds": 840,
+      "backoffLimit": 0,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app.kubernetes.io/managed-by": "pergent-sh",
+            "pergent.sh/head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+            "pergent.sh/instance": "gitlab",
+            "pergent.sh/mr": "42",
+            "pergent.sh/project-id": "123",
+            "pergent.sh/review-member": "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
+            "pergent.sh/reviewer": "2",
+            "pergent.sh/run": "7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b"
+          },
+          "annotations": {
+            "pergent.sh/mr-url": "https://gitlab.example.com/group/sub/repo/-/merge_requests/42",
+            "pergent.sh/project": "group/sub/repo"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {
+                "sizeLimit": "22Gi"
+              }
+            },
+            {
+              "name": "inputs",
+              "configMap": {
+                "name": "pergent-review-7f3a9c120b4d-inputs",
+                "items": [
+                  {
+                    "key": "skill-0.md",
+                    "path": "skills/code-review.md"
+                  },
+                  {
+                    "key": "skill-1.md",
+                    "path": "skills/security.md"
+                  },
+                  {
+                    "key": "instructions.md",
+                    "path": "instructions.md"
+                  },
+                  {
+                    "key": "previous.json",
+                    "path": "previous.json"
+                  },
+                  {
+                    "key": "carried.json",
+                    "path": "carried.json"
+                  },
+                  {
+                    "key": "dismissals.json",
+                    "path": "dismissals.json"
+                  },
+                  {
+                    "key": "change-description.md",
+                    "path": "change-description.md"
+                  },
+                  {
+                    "key": "linked-repos.json",
+                    "path": "linked-repos.json"
+                  },
+                  {
+                    "key": "ci-results.md",
+                    "path": "ci-results.md"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "graph",
+              "emptyDir": {
+                "sizeLimit": "128Mi"
+              }
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "checkout",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "sh",
+                "-ec",
+                "set -eu\nexport GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=http.extraHeader\nexport GIT_CONFIG_VALUE_0=\"Authorization: Basic $(printf '%s:%s' \"$GIT_USERNAME\" \"$GIT_TOKEN\" | base64 -w0)\"\ngit init -q /work/repo\ncd /work/repo\ngit config core.hooksPath /dev/null\ngit remote add origin \"$REPO_URL\"\ngit remote set-url --push origin pergent-push-disabled:\nif ! git fetch -q --no-tags --depth=1 origin \"$BASE_SHA\" \"$HEAD_SHA\"; then\n  echo \"fetch by SHA failed; falling back to $MR_REF and $TARGET_BRANCH\" \u003e\u00262\n  git fetch -q --no-tags --depth=1 origin \"$MR_REF\"\n  depth=50\n  until git cat-file -e \"$BASE_SHA^{commit}\" 2\u003e/dev/null; do\n    if [ \"$depth\" -gt 3200 ]; then echo \"merge base $BASE_SHA not found within depth 3200\" \u003e\u00262; exit 1; fi\n    git fetch -q --no-tags --depth=\"$depth\" origin \"$TARGET_BRANCH\"\n    depth=$((depth * 2))\n  done\nfi\ngit checkout -q --detach \"$HEAD_SHA\"\nif [ -n \"${LINKED_CLONES:-}\" ]; then\n  # Linked repositories: one \"linked-N \u003chttps url\u003e\" per line, cloned after the\n  # checkout, each into a temporary name and renamed when whole. The token\n  # reaches git only through the environment header set above, never in a URL\n  # or a file. A clone that fails, runs over its time or is over its size is\n  # removed and the Job goes on: pergent reads the missing directory as a\n  # failed clone. Nothing here may stop the script.\n  printf '%s\\n' \"$LINKED_CLONES\" | while read -r dir url; do\n    case \"$dir\" in linked-[1-3]) ;; *) continue ;; esac\n    tmp=\"/work/.$dir.tmp\"\n    rm -rf \"$tmp\" \"/work/$dir\"\n    if (\n      export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n      timeout 120 git clone -q --depth=1 --no-tags --single-branch -c core.symlinks=false -c core.hooksPath=/dev/null -- \"$url\" \"$tmp\" || exit 1\n      size=\"$(du -sk \"$tmp\")\" || exit 1\n      size=\"${size%%[!0-9]*}\"\n      [ -n \"$size\" ] \u0026\u0026 [ \"$size\" -le 2097152 ] || exit 1\n    ) \u003c/dev/null \u0026\u0026 mv \"$tmp\" \"/work/$dir\"; then\n      echo \"cloned $dir\" \u003e\u00262\n    else\n      rm -rf \"$tmp\" \"/work/$dir\"\n      echo \"could not clone $dir\" \u003e\u00262\n    fi\n  done || true\nfi\n"
+              ],
+              "env": [
+                {
+                  "name": "REPO_URL",
+                  "value": "https://gitlab.example.com/acme/widgets.git"
+                },
+                {
+                  "name": "MR_REF",
+                  "value": "refs/merge-requests/42/head"
+                },
+                {
+                  "name": "TARGET_BRANCH",
+                  "value": "main"
+                },
+                {
+                  "name": "BASE_SHA",
+                  "value": "4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b"
+                },
+                {
+                  "name": "HEAD_SHA",
+                  "value": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"
+                },
+                {
+                  "name": "GIT_USERNAME",
+                  "value": "gitlab+deploy-token-7"
+                },
+                {
+                  "name": "GIT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "git-token"
+                    }
+                  }
+                },
+                {
+                  "name": "LINKED_CLONES",
+                  "value": "linked-1 https://github.com/acme/api.git"
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            },
+            {
+              "name": "graph",
+              "image": "ghcr.io/gopaytech/pergent.sh:v0.4.0",
+              "command": [
+                "/pergent-sh"
+              ],
+              "args": [
+                "get-graph",
+                "--url=http://pergent-sh:8080/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/graph",
+                "--out=/graph/graph.json"
+              ],
+              "env": [
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "limits": {
+                  "memory": "256Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "64Mi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "graph",
+                  "mountPath": "/graph"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "runAsUser": 65532,
+                "runAsGroup": 65532,
+                "runAsNonRoot": true,
+                "readOnlyRootFilesystem": true,
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "pergent",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.0",
+              "command": [
+                "pergent"
+              ],
+              "args": [
+                "agent",
+                "--repo-path=/work/repo",
+                "--base=4f1c2a9e8b7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b",
+                "--head=9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+                "--skills-dir=/in/skills",
+                "--instructions=/in/instructions.md",
+                "--previous=/in/previous.json",
+                "--carried=/in/carried.json",
+                "--no-skill-verify",
+                "--scrub-instructions",
+                "--timeout=10m0s",
+                "--concurrency=4",
+                "--max-turns=40",
+                "--max-comment-size=990000",
+                "--result-url=https://pergent.example.com/runs/7f3a9c12-0b4d-4e5f-8a6b-1c2d3e4f5a6b/result"
+              ],
+              "env": [
+                {
+                  "name": "OPENCODE_PROVIDER",
+                  "value": "anthropic"
+                },
+                {
+                  "name": "OPENCODE_MODEL",
+                  "value": "claude-sonnet-4"
+                },
+                {
+                  "name": "OPENCODE_BASE_URL",
+                  "value": "https://llm.example.com/v1"
+                },
+                {
+                  "name": "PERGENT_DISMISSALS",
+                  "value": "/in/dismissals.json"
+                },
+                {
+                  "name": "PERGENT_CHANGE_DESCRIPTION",
+                  "value": "/in/change-description.md"
+                },
+                {
+                  "name": "PERGENT_LINKED_REPOS",
+                  "value": "/in/linked-repos.json"
+                },
+                {
+                  "name": "PERGENT_CI_RESULTS",
+                  "value": "/in/ci-results.md"
+                },
+                {
+                  "name": "PERGENT_GRAPH",
+                  "value": "/graph/graph.json"
+                },
+                {
+                  "name": "PERGENT_CHECK_DELETED",
+                  "value": "true"
+                },
+                {
+                  "name": "OPENCODE_API_KEY",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "llm-api-key"
+                    }
+                  }
+                },
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-review-7f3a9c120b4d-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "memory": "1Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                },
+                {
+                  "name": "inputs",
+                  "readOnly": true,
+                  "mountPath": "/in"
+                },
+                {
+                  "name": "graph",
+                  "readOnly": true,
+                  "mountPath": "/graph"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "restartPolicy": "Never",
+          "terminationGracePeriodSeconds": 30,
+          "automountServiceAccountToken": false,
+          "enableServiceLinks": false
+        }
+      },
+      "ttlSecondsAfterFinished": 3600
+    },
+    "status": {}
+  },
+  "security": {
+    "metadata": {
+      "name": "pergent-security-9b1e7c204d3a",
+      "namespace": "reviews",
+      "creationTimestamp": null,
+      "labels": {
+        "app.kubernetes.io/managed-by": "pergent-sh",
+        "pergent.sh/security-scan": "9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c"
+      }
+    },
+    "spec": {
+      "activeDeadlineSeconds": 6000,
+      "backoffLimit": 0,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app.kubernetes.io/managed-by": "pergent-sh",
+            "pergent.sh/security-scan": "9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {
+                "sizeLimit": "4Gi"
+              }
+            },
+            {
+              "name": "repo",
+              "emptyDir": {
+                "sizeLimit": "4Gi"
+              }
+            },
+            {
+              "name": "prior",
+              "secret": {
+                "secretName": "pergent-security-9b1e7c204d3a-secrets",
+                "items": [
+                  {
+                    "key": "prior",
+                    "path": "prior.json"
+                  }
+                ],
+                "defaultMode": 292
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "pergent",
+              "image": "ghcr.io/gopaytech/pergent:v0.16.0",
+              "command": [
+                "pergent"
+              ],
+              "args": [
+                "scan",
+                "--repo-path=/work/repo",
+                "--head=0123456789abcdef0123456789abcdef01234567",
+                "--source-url=http://pergent-sh.pergent-sh.svc:8080/security-scans/9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c/source",
+                "--result-url=http://pergent-sh.pergent-sh.svc:8080/security-scans/9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c/result",
+                "--timeout=1h30m0s",
+                "--prior=/in/prior.json",
+                "--max-turns=120",
+                "--max-subagent-turns=40"
+              ],
+              "env": [
+                {
+                  "name": "OPENCODE_PROVIDER",
+                  "value": "anthropic"
+                },
+                {
+                  "name": "OPENCODE_MODEL",
+                  "value": "claude-sonnet-4"
+                },
+                {
+                  "name": "OPENCODE_BASE_URL",
+                  "value": "https://llm.example.com/v1"
+                },
+                {
+                  "name": "PERGENT_CONTEXT_LIMIT",
+                  "value": "200000"
+                },
+                {
+                  "name": "PERGENT_OUTPUT_LIMIT",
+                  "value": "64000"
+                },
+                {
+                  "name": "PERGENT_SCAN_CATEGORIES",
+                  "value": "injection"
+                },
+                {
+                  "name": "OPENCODE_API_KEY",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-security-9b1e7c204d3a-secrets",
+                      "key": "llm-api-key"
+                    }
+                  }
+                },
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-security-9b1e7c204d3a-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                },
+                {
+                  "name": "PERGENT_SCAN_SOURCE_URL",
+                  "value": "http://pergent-sh.pergent-sh.svc:8080/security-scans/9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c/source"
+                },
+                {
+                  "name": "HOME",
+                  "value": "/work"
+                },
+                {
+                  "name": "TMPDIR",
+                  "value": "/work"
+                },
+                {
+                  "name": "PERGENT_TOKEN_BUDGET",
+                  "value": "2000000"
+                },
+                {
+                  "name": "HTTP_PROXY",
+                  "value": "http://proxy.example.com:3128"
+                },
+                {
+                  "name": "HTTPS_PROXY",
+                  "value": "http://proxy.example.com:3128"
+                },
+                {
+                  "name": "http_proxy",
+                  "value": "http://proxy.example.com:3128"
+                },
+                {
+                  "name": "https_proxy",
+                  "value": "http://proxy.example.com:3128"
+                },
+                {
+                  "name": "NO_PROXY",
+                  "value": "pergent-sh.pergent-sh.svc"
+                },
+                {
+                  "name": "no_proxy",
+                  "value": "pergent-sh.pergent-sh.svc"
+                },
+                {
+                  "name": "PERGENT_SCAN_KEEP_PROXY",
+                  "value": "true"
+                }
+              ],
+              "resources": {
+                "limits": {
+                  "memory": "4Gi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                },
+                {
+                  "name": "repo",
+                  "mountPath": "/work/repo"
+                },
+                {
+                  "name": "prior",
+                  "readOnly": true,
+                  "mountPath": "/in"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "runAsUser": 65532,
+                "runAsGroup": 65532,
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "restartPolicy": "Never",
+          "terminationGracePeriodSeconds": 60,
+          "automountServiceAccountToken": false,
+          "securityContext": {
+            "runAsUser": 65532,
+            "runAsGroup": 65532,
+            "runAsNonRoot": true
+          },
+          "enableServiceLinks": false
+        }
+      },
+      "ttlSecondsAfterFinished": 3600
+    },
+    "status": {}
+  },
+  "security-bare": {
+    "metadata": {
+      "name": "pergent-security-9b1e7c204d3a",
+      "namespace": "reviews",
+      "creationTimestamp": null,
+      "labels": {
+        "app.kubernetes.io/managed-by": "pergent-sh",
+        "pergent.sh/security-scan": "9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c"
+      }
+    },
+    "spec": {
+      "activeDeadlineSeconds": 6000,
+      "backoffLimit": 0,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app.kubernetes.io/managed-by": "pergent-sh",
+            "pergent.sh/security-scan": "9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {
+                "sizeLimit": "4Gi"
+              }
+            },
+            {
+              "name": "repo",
+              "emptyDir": {
+                "sizeLimit": "4Gi"
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "pergent",
+              "image": "ghcr.io/gopaytech/pergent:v0.1.2",
+              "command": [
+                "pergent"
+              ],
+              "args": [
+                "scan",
+                "--repo-path=/work/repo",
+                "--head=0123456789abcdef0123456789abcdef01234567",
+                "--source-url=http://pergent-sh.pergent-sh.svc:8080/security-scans/9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c/source",
+                "--result-url=http://pergent-sh.pergent-sh.svc:8080/security-scans/9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c/result",
+                "--timeout=1h30m0s"
+              ],
+              "env": [
+                {
+                  "name": "OPENCODE_PROVIDER",
+                  "value": "anthropic"
+                },
+                {
+                  "name": "OPENCODE_MODEL",
+                  "value": "claude-sonnet-4"
+                },
+                {
+                  "name": "OPENCODE_API_KEY",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-security-9b1e7c204d3a-secrets",
+                      "key": "llm-api-key"
+                    }
+                  }
+                },
+                {
+                  "name": "PERGENT_RESULT_TOKEN",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "pergent-security-9b1e7c204d3a-secrets",
+                      "key": "result-token"
+                    }
+                  }
+                },
+                {
+                  "name": "PERGENT_SCAN_SOURCE_URL",
+                  "value": "http://pergent-sh.pergent-sh.svc:8080/security-scans/9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c/source"
+                },
+                {
+                  "name": "HOME",
+                  "value": "/work"
+                },
+                {
+                  "name": "TMPDIR",
+                  "value": "/work"
+                }
+              ],
+              "resources": {},
+              "volumeMounts": [
+                {
+                  "name": "work",
+                  "mountPath": "/work"
+                },
+                {
+                  "name": "repo",
+                  "mountPath": "/work/repo"
+                }
+              ],
+              "securityContext": {
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "runAsUser": 65532,
+                "runAsGroup": 65532,
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false
+              }
+            }
+          ],
+          "restartPolicy": "Never",
+          "terminationGracePeriodSeconds": 60,
+          "automountServiceAccountToken": false,
+          "securityContext": {
+            "runAsUser": 65532,
+            "runAsGroup": 65532,
+            "runAsNonRoot": true
+          },
+          "enableServiceLinks": false
+        }
+      },
+      "ttlSecondsAfterFinished": 3600
+    },
+    "status": {}
+  }
+}

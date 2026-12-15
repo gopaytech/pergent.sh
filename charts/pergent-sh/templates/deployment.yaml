@@ -126,10 +126,24 @@ spec:
             - name: graphs
               mountPath: /var/lib/pergent-sh/graphs
             {{- end }}
+            # The token pergent.sh sends to the Agent Substrate API, when an
+            # admin turns Substrate on. Always mounted, so turning Substrate
+            # on needs no deploy.
+            - name: substrate-token
+              mountPath: /var/run/secrets/substrate
+              readOnly: true
       volumes:
         - name: config
           configMap:
             name: {{ include "pergent-sh.fullname" . }}
+        # Only the Substrate API accepts this audience, so the token does
+        # nothing where Substrate is not installed. It rotates by itself.
+        - name: substrate-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: api.ate-system.svc
+                  path: token
         {{- if .Values.graphs.enabled }}
         - name: graphs
           persistentVolumeClaim:

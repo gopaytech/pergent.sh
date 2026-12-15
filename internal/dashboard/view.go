@@ -342,8 +342,8 @@ type AttemptView struct {
 }
 
 // KubernetesView is the cluster side of a run, for an admin to look it up
-// with kubectl. Pod is "" until a pod was seen; Detail is more text about
-// the failure ("" when there is none).
+// with kubectl. Job is "" for a run whose launch failed. Pod is "" until a pod
+// was seen; Detail is more text about the failure ("" when there is none).
 type KubernetesView struct {
 	Namespace string `json:"namespace"`
 	Job       string `json:"job"`
@@ -507,6 +507,10 @@ type RepositoryDetailView struct {
 	Repo      RepositoryView         `json:"repo"`
 	Settings  map[string]SettingView `json:"settings"`
 	Attention []AttentionView        `json:"attention"`
+	// SubstrateAvailable is whether the admin's Substrate switch is on. The
+	// runBackend setting can be set to "substrate" only then (and the page
+	// shows "Substrate (turned off by an admin)" for one that has it).
+	SubstrateAvailable bool `json:"substrateAvailable"`
 	// Role is the session's role on the repository: "admin", "maintainer"
 	// or "viewer".
 	Role string `json:"role"`
@@ -1005,6 +1009,32 @@ type SecurityScansSwitchView struct {
 	Enabled bool `json:"enabled"`
 }
 
+// SubstrateView is GET and PUT /api/admin/substrate (admins only): the Substrate
+// card of Global settings. The fields are as stored: an empty address or
+// callbackUrl means the default, which is shown next to them. JobsNamespace
+// is read-only, the namespace the Jobs and actors run in. Problems are the
+// reasons the switch can't go on with these values now (none when it can);
+// a GET shows them also while the switch is on, so an admin sees what broke
+// later. WorkerLabels is never null.
+type SubstrateView struct {
+	Enabled            bool              `json:"enabled"`
+	Address            string            `json:"address"`
+	Atespace           string            `json:"atespace"`
+	CallbackURL        string            `json:"callbackUrl"`
+	WorkerLabels       map[string]string `json:"workerLabels"`
+	DefaultAddress     string            `json:"defaultAddress"`
+	DefaultCallbackURL string            `json:"defaultCallbackUrl"`
+	JobsNamespace      string            `json:"jobsNamespace"`
+	Problems           []string          `json:"problems"`
+}
+
+// SubstrateProblemsView is the 400 of a Substrate save that has problems:
+// every one of them, so an admin fixes them in one go.
+type SubstrateProblemsView struct {
+	Error    string   `json:"error"`
+	Problems []string `json:"problems"`
+}
+
 // CommentFooterView is the text at the bottom of every review comment.
 type CommentFooterView struct {
 	// Note is what an admin set; "" means Default is used.
@@ -1156,7 +1186,10 @@ type LLMView struct {
 //     the repository, a target the review App can't read or in another
 //     installation, and 502 when GitHub can't tell, with nothing saved), failureStatus and
 //     blockingStatus ("failed" or "neutral"; only an admin changes them, else
-//     403, and a maintainer's reset leaves them), skills (a non-empty list of library skill names, or
+//     403, and a maintainer's reset leaves them), runBackend ("kubernetes",
+//     "substrate" or null for Jobs; a maintainer changes it; "substrate" is 409
+//     while an admin has the Substrate switch off, unless the repository
+//     has it already; a reset clears it), skills (a non-empty list of library skill names, or
 //     null for the default list; a name the library lacks is 400 `skill
 //     "x" is not in the skill library`, and so is a list whose texts come to
 //     more than 900 KiB), repoSkills (the names of detected repository
@@ -2029,11 +2062,17 @@ type APIClientInput struct {
 
 // APIClientEdit is the body of PUT /api/admin/api-clients/{name}: all of
 // the input but the name, and Limits is required.
+//
+// RunBackend is "kubernetes", "substrate" or null. The edit replaces the
+// client, as it does for every field: null or a missing value sets Jobs
+// ("kubernetes"). "substrate" is 409 while the Substrate switch is off,
+// unless the client has it already.
 type APIClientEdit struct {
 	Skills      []string       `json:"skills"`
 	ModelID     string         `json:"modelId"`
 	CallbackURL string         `json:"callbackUrl"`
 	Limits      *APILimitsView `json:"limits"`
+	RunBackend  *string        `json:"runBackend"`
 }
 
 // APIKeyInput is the body of POST /api/admin/api-clients/{name}/keys.
@@ -2071,12 +2110,16 @@ type APIKeyView struct {
 
 // APIClientView is one client. PreviousSecretUntil is there while the
 // callback secret before the last rotation still signs; ModelID is "" for the
-// default model. Keys are newest first.
+// default model. RunBackend is "kubernetes" or "substrate". SubstrateAvailable
+// is whether the admin's Substrate switch is on, as on a repository: RunBackend
+// can be set to "substrate" only then. Keys are newest first.
 type APIClientView struct {
 	Name                string        `json:"name"`
 	Skills              []string      `json:"skills"`
 	ModelID             string        `json:"modelId"`
 	CallbackURL         string        `json:"callbackUrl"`
+	RunBackend          string        `json:"runBackend"`
+	SubstrateAvailable  bool          `json:"substrateAvailable"`
 	PreviousSecretUntil *time.Time    `json:"previousSecretUntil,omitempty"`
 	Limits              APILimitsView `json:"limits"`
 	Keys                []APIKeyView  `json:"keys"`

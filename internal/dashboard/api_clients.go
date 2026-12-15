@@ -35,7 +35,7 @@ const (
 	jobDeleteTimeout = 30 * time.Second
 
 	msgBadAPIClient     = `the body must be {"name": ..., "skills": [...], "modelId": ..., "callbackUrl": ..., "limits": {...}}`
-	msgBadAPIClientEdit = `the body must be {"skills": [...], "modelId": ..., "callbackUrl": ..., "limits": {...}}: the name never changes`
+	msgBadAPIClientEdit = `the body must be {"skills": [...], "modelId": ..., "callbackUrl": ..., "limits": {...}, "runBackend": ...}: the name never changes`
 	msgBadAPIKey        = `the body must be {"name": ..., "expiresAt": ...}`
 	msgAPIName          = "the name may hold only a-z, 0-9 and -"
 	msgAPINameLen       = "the name must be 1 to 63 characters"
@@ -69,12 +69,14 @@ type apiClientFields struct {
 	modelID     string
 	callbackURL string
 	limits      store.APILimits
+	// runBackend is "kubernetes", "substrate" or "" (none: Jobs).
+	runBackend string
 }
 
 // checkAPIClientFields checks the settings of a create or an update. msg is
 // the 400's message, "" when they are fine. A nil limits is the defaults
 // unless required.
-func (d *Dashboard) checkAPIClientFields(skills []string, modelID, callbackURL string, limits *APILimitsView, required bool) (f apiClientFields, msg string) {
+func (d *Dashboard) checkAPIClientFields(skills []string, modelID, callbackURL string, limits *APILimitsView, runBackend *string, required bool) (f apiClientFields, msg string) {
 	seen := map[string]bool{}
 	for _, s := range skills {
 		if !inputs.ValidName(s) {
@@ -94,6 +96,12 @@ func (d *Dashboard) checkAPIClientFields(skills []string, modelID, callbackURL s
 	}
 	if !checkCallbackURL(callbackURL) {
 		return f, msgAPICallback
+	}
+	if runBackend != nil {
+		if *runBackend != runBackendKubernetes && *runBackend != runBackendSubstrate {
+			return f, msgBadRunBackend
+		}
+		f.runBackend = *runBackend
 	}
 	switch {
 	case limits != nil:
@@ -152,10 +160,10 @@ func apiKeyView(k store.APIKey) APIKeyView {
 }
 
 // apiClientView is a client with its keys. The previous secret counts as
-// there only while it still signs.
-func (d *Dashboard) apiClientView(c store.APIClient, keys []store.APIKey) APIClientView {
+// there only while it still signs. substrateOn is the Substrate switch.
+func (d *Dashboard) apiClientView(c store.APIClient, keys []store.APIKey, substrateOn bool) APIClientView {
 	v := APIClientView{Name: c.Name, Skills: c.Skills, ModelID: c.ModelID, CallbackURL: c.CallbackURL,
-		Limits: apiLimitsView(c.Limits), Keys: make([]APIKeyView, 0, len(keys)), CreatedAt: c.CreatedAt}
+		RunBackend: runBackendOf(c.RunBackend), SubstrateAvailable: substrateOn, Limits: apiLimitsView(c.Limits), Keys: make([]APIKeyView, 0, len(keys)), CreatedAt: c.CreatedAt}
 	if v.Skills == nil {
 		v.Skills = []string{}
 	}
@@ -245,12 +253,18 @@ func (d *Dashboard) createAPIClient(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msgAPIName)
 		return
 	}
-	f, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, false)
+	f, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, nil, false)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	ctx, se := r.Context(), session(r)
+	// Read the switch before the client is stored: the callback secret is shown
+	// once, so a failed read after the store would lose it.
+	on, ok := d.substrateOn(w, r)
+	if !ok {
+		return
+	}
 	secret, err := reviewapi.NewCallbackSecret()
 	if err != nil {
 		d.failed(w, r, "making a callback secret", err)
@@ -269,7 +283,18 @@ func (d *Dashboard) createAPIClient(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Log.Info("dashboard: API client added", "client", c.Name, "by", se.Username)
 	d.audit(ctx, se, "api_client_created", "", "", c.Name)
-	writeJSON(w, http.StatusCreated, APIClientCreatedView{Client: d.apiClientView(c, nil), CallbackSecret: secret})
+	writeJSON(w, http.StatusCreated, APIClientCreatedView{Client: d.apiClientView(c, nil, on), CallbackSecret: secret})
+}
+
+// substrateOn is the Substrate switch, read the way a repository's page reads
+// it. When the read fails it has written the 500 and returns false.
+func (d *Dashboard) substrateOn(w http.ResponseWriter, r *http.Request) (on, ok bool) {
+	sub, err := d.Store.SubstrateSettings(r.Context())
+	if err != nil {
+		d.failed(w, r, "reading the Substrate switch", err)
+		return false, false
+	}
+	return sub.Enabled, true
 }
 
 // --- GET /api/admin/api-clients/{name} ---
@@ -284,7 +309,11 @@ func (d *Dashboard) getAPIClient(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "listing the API keys", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, d.apiClientView(c, keys))
+	on, ok := d.substrateOn(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, d.apiClientView(c, keys, on))
 }
 
 // --- PUT /api/admin/api-clients/{name} ---
@@ -295,14 +324,43 @@ func (d *Dashboard) updateAPIClient(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msgBadAPIClientEdit)
 		return
 	}
-	f, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, true)
+	f, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, in.RunBackend, true)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	ctx, se := r.Context(), session(r)
+	// Substrate can be set only while the switch is on. A client that has it
+	// already keeps it, so saving its other fields works while it is off.
+	if f.runBackend == runBackendSubstrate {
+		sub, err := d.Store.SubstrateSettings(ctx)
+		if err != nil {
+			d.failed(w, r, "reading the Substrate switch", err)
+			return
+		}
+		cur, found, err := d.Store.APIClientByName(ctx, r.PathValue("name"))
+		if err != nil {
+			d.failed(w, r, "reading an API client", err)
+			return
+		}
+		if !found {
+			notFound(w)
+			return
+		}
+		var now *string
+		if cur.RunBackend != "" {
+			now = &cur.RunBackend
+		}
+		if substrateRefused(sub.Enabled, now, &f.runBackend) {
+			writeError(w, http.StatusConflict, msgSubstrateOff)
+			return
+		}
+	}
+	var was string // the backend before the edit, read under the row lock
 	c, found, err := d.Store.UpdateAPIClient(ctx, r.PathValue("name"), func(c *store.APIClient) {
+		was = c.RunBackend
 		c.Skills, c.ModelID, c.CallbackURL, c.Limits = f.skills, f.modelID, f.callbackURL, f.limits
+		c.RunBackend = f.runBackend
 	})
 	if err != nil {
 		d.Log.Error("dashboard: changing an API client failed", "client", r.PathValue("name"), "error", err.Error())
@@ -319,8 +377,16 @@ func (d *Dashboard) updateAPIClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Log.Info("dashboard: API client updated", "client", c.Name, "by", se.Username)
-	d.audit(ctx, se, "api_client_updated", "", "", c.Name)
-	writeJSON(w, http.StatusOK, d.apiClientView(c, keys))
+	detail := c.Name
+	if runBackendOf(was) != runBackendOf(c.RunBackend) {
+		detail += ": runBackend=" + runBackendOf(c.RunBackend)
+	}
+	d.audit(ctx, se, "api_client_updated", "", "", detail)
+	on, ok := d.substrateOn(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, d.apiClientView(c, keys, on))
 }
 
 // --- DELETE /api/admin/api-clients/{name} ---
