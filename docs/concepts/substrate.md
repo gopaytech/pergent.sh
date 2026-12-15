@@ -136,7 +136,7 @@ By default every review and security scan runs as a Kubernetes Job. You can run 
 
    **An in-cluster host must be written as `name.namespace.svc` or with its full name.** `name` or `name.namespace` alone doesn't resolve in an actor.
 8. **Use one pergent.sh for each atespace.** pergent.sh deletes every `pergent-` actor in its atespace that has no open run of its own. A second pergent.sh in the same atespace would lose its actors.
-9. **Set the images.** Every install must set both images, v0.16.0 or later with a digest, before it turns Substrate on. The form is `repo:vX.Y.Z@sha256:<64 hex>`. v0.16.0 is the first pergent release with `actor-run`. Set `config.jobs.image` and `config.jobs.security_image` in the Helm values. Read a digest with `docker buildx imagetools inspect <image>:<tag>` or `crane digest <image>:<tag>`. Substrate pulls the images itself. The image pull Secret of the Jobs namespace does not apply, so the registry must let the workers pull.
+9. **Check the images.** The default images work. If you set your own, both must be v0.16.0 or later with a digest before you turn Substrate on. The form is `repo:vX.Y.Z@sha256:<64 hex>`. v0.16.0 is the first pergent release with `actor-run`. Set `config.jobs.image` and `config.jobs.security_image` in the Helm values. Read a digest with `docker buildx imagetools inspect <image>:<tag>` or `crane digest <image>:<tag>`. Substrate pulls the images itself. The image pull Secret of the Jobs namespace does not apply, so the registry must let the workers pull.
 10. **Fill in the card** (below), then set **Run on** for each repository and API client.
 
 ## The card

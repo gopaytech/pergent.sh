@@ -38,3 +38,18 @@ func TestSubstrateImage(t *testing.T) {
 		t.Errorf("reason does not name the key: %q", got)
 	}
 }
+
+// An install that sets no image can turn Substrate on.
+func TestDefaultImagesRunOnSubstrate(t *testing.T) {
+	for key, image := range map[string]string{
+		"jobs.image":          defaultImage,
+		"jobs.security_image": defaultSecurityImage,
+	} {
+		if got := SubstrateImage(key, image); got != "" {
+			t.Errorf("default %s refused: %s", key, got)
+		}
+	}
+	if a, b := ImageTag(defaultImage), ImageTag(defaultSecurityImage); a != b {
+		t.Errorf("default tags differ: %q and %q", a, b)
+	}
+}

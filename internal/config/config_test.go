@@ -44,7 +44,7 @@ func TestLoadValid(t *testing.T) {
 	if cfg.CallbackURL != cfg.PublicURL {
 		t.Errorf("CallbackURL = %q, want PublicURL %q", cfg.CallbackURL, cfg.PublicURL)
 	}
-	if cfg.Jobs.Image != "ghcr.io/gopaytech/pergent:v0.15.0" {
+	if cfg.Jobs.Image != "ghcr.io/gopaytech/pergent:v0.16.0@sha256:2662873121ba46838d399e11e6a517353e0d56ae2ed71498dbc1ad631a91bb0e" {
 		t.Errorf("Jobs.Image = %q", cfg.Jobs.Image)
 	}
 	if cfg.Jobs.MaxRunning != 5 {
@@ -2183,9 +2183,8 @@ func TestSecurityConfigValidate(t *testing.T) {
 
 func TestSecurityImageTagMatchesReviewImage(t *testing.T) {
 	t.Parallel()
-	tag := func(image string) string { return image[strings.LastIndex(image, ":")+1:] }
-	if tag(defaultSecurityImage) != tag(defaultImage) {
-		t.Errorf("security image tag %q != review image tag %q", tag(defaultSecurityImage), tag(defaultImage))
+	if ImageTag(defaultSecurityImage) != ImageTag(defaultImage) {
+		t.Errorf("security image tag %q != review image tag %q", ImageTag(defaultSecurityImage), ImageTag(defaultImage))
 	}
 	if !strings.HasPrefix(defaultSecurityImage, "ghcr.io/gopaytech/pergent-security:") {
 		t.Errorf("defaultSecurityImage = %q", defaultSecurityImage)
