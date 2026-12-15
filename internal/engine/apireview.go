@@ -248,7 +248,10 @@ func (d *dispatcher) dispatchAPI(ctx context.Context) error {
 func (d *dispatcher) launchAPI(ctx context.Context, client store.APIClient, defaults settings.Effective,
 	in *inputs.Inputs, im []byte, llm config.LLM, llmKey string) error {
 	e, run := d.e, d.run
-	d.runner = store.RunnerKubernetes
+	var err error
+	if d.runner, err = e.launchRunner(ctx, client.RunBackend); err != nil {
+		return d.retry(ctx, err)
+	}
 	token, tokenHash, err := mintToken()
 	if err != nil {
 		return d.retry(ctx, err)
@@ -283,15 +286,8 @@ func (d *dispatcher) launchAPI(ctx context.Context, client store.APIClient, defa
 		BuiltInRules:   d.builtInRules,
 	}
 	secrets := kube.Secrets{LLMKey: llmKey, ResultToken: token}
-	runner, err := e.agentRunner(d.runner)
-	if err != nil {
-		return d.retry(ctx, fmt.Errorf("launch job: %w", err))
-	}
-	if err := runner.Launch(ctx, params, secrets); err != nil {
-		if errors.Is(err, kube.ErrAlreadyExists) {
-			d.deleteJob(ctx, d.runner, name)
-		}
-		return d.retry(ctx, fmt.Errorf("launch job: %w", err))
+	if err := d.launchJob(ctx, params, secrets); err != nil {
+		return d.afterFailedLaunch(ctx, name, err)
 	}
 
 	// MarkDispatched matches no row once the run was superseded, or its client

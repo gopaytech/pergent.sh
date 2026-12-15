@@ -26,6 +26,108 @@ const base = {
   [`GET ${url}`]: { body: apiClientFastgateway },
 };
 
+describe("API client: Run on", () => {
+  const openSettings = async () => {
+    const r = renderApp("/api-clients/fastgateway");
+    await userEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+    return r;
+  };
+  const saved = (fake: ReturnType<typeof fakeApi>) => fake.find("PUT", url)[0].body as { runBackend?: unknown };
+  const clientWith = (runBackend: string, substrateAvailable: boolean) => ({ ...apiClientFastgateway, runBackend, substrateAvailable });
+  const routesFor = (client: object) => ({ ...base, [`GET ${url}`]: { body: client }, [`PUT ${url}`]: { body: client } });
+
+  it("offers Jobs and Substrate while the switch is on, and sends the pick", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
+    await openSettings();
+    const run = await screen.findByLabelText("Run on");
+    expect(run).toHaveValue("kubernetes");
+    expect(within(run).getAllByRole("option").map((o) => o.textContent)).toEqual(["Jobs", "Substrate"]);
+    await userEvent.selectOptions(run, "substrate");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(saved(fake).runBackend).toBe("substrate");
+  });
+
+  it("never reads the Substrate card: the client view has the switch", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
+    await openSettings();
+    await screen.findByLabelText("Run on");
+    expect(fake.find("GET", "/api/admin/substrate")).toHaveLength(0);
+  });
+
+  it("hides the select while the switch is off, and still sends Jobs", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", false)));
+    await openSettings();
+    await screen.findByLabelText("Callback URL");
+    expect(screen.queryByLabelText("Run on")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(saved(fake).runBackend).toBe("kubernetes");
+  });
+
+  it("keeps Substrate in the body when the switch is off and the client has it, and ties the hint to the select", async () => {
+    const fake = fakeApi(routesFor(clientWith("substrate", false)));
+    await openSettings();
+    const run = await screen.findByLabelText("Run on");
+    expect(run).toBeDisabled();
+    expect(run).toHaveDisplayValue("Substrate (turned off by an admin)");
+    expect(run).toHaveAccessibleDescription(/until an admin turns Substrate on again/);
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(saved(fake).runBackend).toBe("substrate");
+  });
+
+  it("sends what the client has now, not what it had when the form opened, when the person picked nothing", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
+    const r = await openSettings();
+    await screen.findByLabelText("Run on");
+    // Another admin moved the client to Substrate while this form was open.
+    r.client.setQueryData(["api-client", "fastgateway"], clientWith("substrate", true));
+    await vi.waitFor(() => expect(screen.getByLabelText("Run on")).toHaveValue("substrate"));
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(saved(fake).runBackend).toBe("substrate");
+  });
+
+  it("keeps working from the person's pick after the stored backend really changes under the form", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
+    const r = await openSettings();
+    await userEvent.selectOptions(await screen.findByLabelText("Run on"), "substrate");
+    r.client.setQueryData(["api-client", "fastgateway"], clientWith("substrate", true));
+    await userEvent.selectOptions(screen.getByLabelText("Run on"), "kubernetes");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(saved(fake).runBackend).toBe("kubernetes");
+  });
+
+  it("forgets the pick once it is saved, so a later save does not move the client back", async () => {
+    const fake = fakeApi({
+      ...base,
+      [`GET ${url}`]: { body: clientWith("substrate", true) },
+      [`PUT ${url}`]: (call) => ({ body: { ...clientWith("substrate", true), runBackend: (call.body as { runBackend: string }).runBackend } }),
+    });
+    const r = await openSettings();
+    await userEvent.selectOptions(await screen.findByLabelText("Run on"), "kubernetes");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Settings saved.")).toBeInTheDocument();
+    // Another admin sets Substrate again; this person saves something else.
+    r.client.setQueryData(["api-client", "fastgateway"], clientWith("substrate", true));
+    await vi.waitFor(() => expect(screen.getByLabelText("Run on")).toHaveValue("substrate"));
+    await userEvent.type(screen.getByLabelText("Callback URL"), "x");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await vi.waitFor(() => expect(fake.find("PUT", url)).toHaveLength(2));
+    expect((fake.find("PUT", url)[1].body as { runBackend: string }).runBackend).toBe("substrate");
+  });
+
+  it("lets the person go back to Jobs from an unsaved Substrate pick when an admin turns the switch off", async () => {
+    const fake = fakeApi(routesFor(clientWith("kubernetes", true)));
+    const r = await openSettings();
+    await userEvent.selectOptions(await screen.findByLabelText("Run on"), "substrate");
+    r.client.setQueryData(["api-client", "fastgateway"], clientWith("kubernetes", false));
+    const run = await screen.findByLabelText("Run on");
+    await vi.waitFor(() => expect(run).toBeEnabled());
+    expect(run).toHaveValue("substrate");
+    await userEvent.selectOptions(run, "kubernetes");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(saved(fake).runBackend).toBe("kubernetes");
+  });
+});
+
 describe("API client: settings", () => {
   const testBox = () => screen.findByRole("region", { name: "Test callback" });
   const openSettings = async () => {
@@ -69,6 +171,7 @@ describe("API client: settings", () => {
       modelId: "m-opus",
       callbackUrl: "https://example.com/cb",
       limits: { maxRequestBytes: 524288, maxFiles: 300, maxInFlight: 5, requestsPerHour: 600, monthlyTokenBudget: 10_000_000 },
+      runBackend: "kubernetes",
     });
     expect(put.headers.get("X-CSRF-Token")).toBe("csrf-123");
     expect(await screen.findByText("Settings saved.")).toBeInTheDocument();

@@ -730,7 +730,8 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 	}
 	// The cluster's names and its words about a failure are for admins: a
 	// viewer's JSON has no kubernetes key at all.
-	if run.JobName != "" && se.Role(run.MR.Instance, run.ProjectPath) >= RoleAdmin {
+	// A launch that failed leaves no Job, but may have words about why.
+	if (run.JobName != "" || run.FailureDetail != "") && se.Role(run.MR.Instance, run.ProjectPath) >= RoleAdmin {
 		view.Kubernetes = &KubernetesView{Namespace: d.cfg.Jobs.Namespace, Job: run.JobName, Pod: run.PodName,
 			Detail: run.FailureDetail}
 	}
@@ -1373,7 +1374,11 @@ func (d *Dashboard) detailView(ctx context.Context, se Session, repo settings.Ef
 	if err != nil {
 		return RepositoryDetailView{}, err
 	}
-	return RepositoryDetailView{Repo: views[0], Settings: settingsView, Attention: items, Role: role.String(), Waiting: wv,
+	sub, err := d.Store.SubstrateSettings(ctx)
+	if err != nil {
+		return RepositoryDetailView{}, err
+	}
+	return RepositoryDetailView{Repo: views[0], Settings: settingsView, SubstrateAvailable: sub.Enabled, Attention: items, Role: role.String(), Waiting: wv,
 		InstanceTrustedAuthorsOnly: repo.InstanceTrustedAuthorsOnly, Model: model, MultiReview: multi,
 		Quota: d.quotaView(ctx, se, repo), Graph: gv, BuiltInRulesOff: builtInRulesOff(d.cfg.Jobs.Image),
 		OwnerTeam: views[0].OwnerTeam, Actions: actions, CoveringTeams: covering,
@@ -1522,6 +1527,7 @@ func settingViews(repo settings.Effective) map[string]SettingView {
 		"linkedRepos":                      {linksView(repo.LinkedRepos), len(repo.LinkedRepos) > 0},
 		"failureStatus":                    {string(repo.FailureStatus), ov[settings.KeyFailureStatus]},
 		"blockingStatus":                   {string(repo.BlockingStatus), ov[settings.KeyBlockingStatus]},
+		"runBackend":                       {runBackendOf(repo.RunBackend), ov[settings.KeyRunBackend]},
 		"skills":                           {repo.Skills, ov[settings.KeySkills]},
 		"repoSkills":                       {nonNil(repo.RepoSkills), ov[settings.KeyRepoSkills]},
 		"jobTimeoutSeconds":                {int64(repo.JobTimeout / time.Second), ov[settings.KeyJobTimeout]},
@@ -1535,6 +1541,15 @@ func settingViews(repo settings.Effective) map[string]SettingView {
 		"ruleSets":                         {repo.RuleSets, ov[settings.KeyRuleSets]},
 		"builtInRules":                     {nonNil(repo.BuiltInRules), ov[settings.KeyBuiltInRules]},
 	}
+}
+
+// runBackendOf is a repository's backend as the API shows it: "kubernetes"
+// when it sets none.
+func runBackendOf(b string) string {
+	if b == "" {
+		return runBackendKubernetes
+	}
+	return b
 }
 
 // nonNilAuthors is as, or an empty list for none.

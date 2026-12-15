@@ -186,6 +186,14 @@ jobs:
             exit 1
           fi
           echo "$nopol" | grep -q 'name: PERGENT_SH_SECURITY_EGRESS$'
+          # The Substrate token is always mounted, with its own audience, read-only.
+          # No value of the chart names it.
+          sub=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --show-only templates/deployment.yaml)
+          echo "$sub" | grep -q 'audience: api.ate-system.svc$'
+          echo "$sub" | grep -q 'path: token$'
+          echo "$sub" | grep -q 'mountPath: /var/run/secrets/substrate$'
+          echo "$sub" | grep -A2 'mountPath: /var/run/secrets/substrate$' | grep -q 'readOnly: true$'
 
   # Publishes the newest main build as ghcr.io/gopaytech/pergent.sh:main and
   # :sha-<short sha>. Not on pull requests. `latest` stays the release tag

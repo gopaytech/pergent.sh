@@ -48,6 +48,7 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -305,8 +306,15 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("kubernetes client: %w", err)
 	}
+	dyn, err := dynamic.NewForConfig(restCfg)
+	if err != nil {
+		return fmt.Errorf("kubernetes dynamic client: %w", err)
+	}
 
 	launcher := &kube.Launcher{Client: clientset, Namespace: cfg.Jobs.Namespace}
+	// Always there, also with the switch off or the dashboard off: a run that
+	// started on Substrate is watched and ended there.
+	substrateRunner, substrateChecks := newSubstrate(cfg, clientset, dyn, st, log)
 	eng := &engine.Engine{
 		Store:          st,
 		Config:         cfg,
@@ -314,6 +322,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		Platforms:      conn.platforms,
 		WebhookSecrets: conn.gitlabHooks,
 		Launcher:       launcher,
+		Substrate:      substrateRunner,
 		Box:            box,
 		Log:            log,
 		// An instance removed in the dashboard is taken out of use once the
@@ -371,7 +380,11 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		Wake: eng.Wake, Fetcher: fetcher, Readiness: eng, Graphs: eng,
 		// Start scan and Cancel on the Security tab.
 		SecurityScans: eng,
-		// Removing an API client ends its live reviews: their Jobs go.
+		// The Substrate switch in Global settings asks this what stops it.
+		// Nothing is checked at startup.
+		SubstrateProblems: substrateChecks.problems,
+		// Removing an API client ends its live reviews: their Jobs go, or their
+		// actors.
 		DeleteJob: eng.DeleteAgentJob,
 		// Send test callback goes the way a real callback does: the engine's
 		// sender and client, which never follows a redirect.
@@ -405,6 +418,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		Store: st, Reviewers: st, Bots: commandBots(conn.platforms), Wake: eng.Wake, CI: eng, Dashboard: dashboardHandler(dash), Pages: dashboardPages(dash),
 		SkillFetches: fetchResults, ReadinessScans: scanResults, Graphs: graphs, ReviewAPI: api, Log: log,
 		SecurityScans: secResults, SecuritySources: secSources, SecuritySourceLimit: cfg.Security.MaxSourceBytes,
+		Actors: substrateRunner,
 	})
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

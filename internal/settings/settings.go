@@ -43,6 +43,7 @@ const (
 	KeyMaxTurns       = "max_turns"
 	KeyJobMemory      = "job_memory"
 	KeyModel          = "model"
+	KeyRunBackend     = "run_backend"
 
 	KeyRerunLimitPerMR   = "rerun_limit_per_mr"
 	KeyRerunLimitPerRepo = "rerun_limit_per_repo"
@@ -114,6 +115,12 @@ type Effective struct {
 	// BlockingStatus is the status of a review with blocking issues:
 	// neutral never sets a failed status (see config.BlockingStatus).
 	BlockingStatus config.BlockingStatus
+	// RunBackend is where the repository's runs go: "substrate" or
+	// "kubernetes" (also "" for a repository with no setting). Only the
+	// dashboard sets it. A repository from the config file, and a file in
+	// the repository, cannot. It counts only while the Substrate switch is
+	// on; dispatch checks that.
+	RunBackend string
 	// Skills are the library skills reviewed; nil means the default list.
 	Skills []string
 	// RepoSkills are the detected repository skills turned on; nil is none.
@@ -349,7 +356,7 @@ func (r *Resolver) defaultsFor(source Source, platform, instance, project string
 		InstanceMonthlyTokenQuota:  r.instanceQuota(instance),
 		Overridden: map[string]bool{
 			KeyTrustedAuthorsOnly: false, KeyTrustedAuthors: false, KeyMonthlyTokenQuota: false,
-			KeyApprove: false, KeyReviewDrafts: false, KeyInlineFindings: false, KeyFailureStatus: false, KeyBlockingStatus: false,
+			KeyApprove: false, KeyReviewDrafts: false, KeyInlineFindings: false, KeyFailureStatus: false, KeyBlockingStatus: false, KeyRunBackend: false,
 			KeySkills: false, KeyRepoSkills: false, KeyJobTimeout: false, KeyMaxTurns: false, KeyJobMemory: false, KeyModel: false,
 			KeyRerunLimitPerMR: false, KeyRerunLimitPerRepo: false, KeyCommandsAuthorAndMaintainersOnly: false, KeyIncrementalReviews: false, KeyLearnFromDismissals: false, KeyQuietReviews: false, KeyCheckDeleted: false, KeyCIJobs: false, KeyCommentLayout: false, KeyLinkedReposEnabled: false,
 			KeyRuleSets: false, KeyBuiltInRules: false,
@@ -671,6 +678,9 @@ func (r *Resolver) fromDashboard(row store.DashboardRepo, stored store.RepoDefau
 		if bs, ok := blockingStatus(*row.BlockingStatus); ok {
 			eff.BlockingStatus, eff.Overridden[KeyBlockingStatus] = bs, true
 		}
+	}
+	if row.RunBackend != nil && (*row.RunBackend == "substrate" || *row.RunBackend == "kubernetes") {
+		eff.RunBackend, eff.Overridden[KeyRunBackend] = *row.RunBackend, true
 	}
 	if len(row.Skills) > 0 {
 		eff.Skills, eff.Overridden[KeySkills] = slices.Clone(row.Skills), true

@@ -155,6 +155,8 @@ function SettingsForm({ client }: { client: APIClientView }) {
     onMutate: () => setNote(""),
     onSuccess: (view) => {
       cache.setQueryData(clientKey(client.name), view);
+      // The pick is saved: from now on the form follows the client again.
+      setFields((f) => ({ ...f, runBackend: undefined }));
       setNote("Settings saved.");
     },
   });
@@ -164,6 +166,9 @@ function SettingsForm({ client }: { client: APIClientView }) {
       skills: inLibraryOrder(fields.skills, library.data?.map((s) => s.name) ?? []),
       modelId: fields.modelId,
       callbackUrl: fields.callbackUrl.trim(),
+      // Always sent, shown or not: the edit replaces the client, so a body
+      // without it would move the client to Jobs.
+      runBackend: fields.runBackend ?? client.runBackend,
       limits: {
         maxRequestBytes: Number(limits.maxRequestBytes),
         maxFiles: Number(limits.maxFiles),
@@ -176,7 +181,7 @@ function SettingsForm({ client }: { client: APIClientView }) {
   return (
     <form aria-label="Settings" onSubmit={submit}>
       <Card className={formCard}>
-        <ClientFields value={fields} onChange={setFields} />
+        <ClientFields value={fields} onChange={setFields} backend={{ stored: client.runBackend, available: client.substrateAvailable }} />
         <h3 className="text-muted-foreground m-0 text-[13px] font-semibold">Limits</h3>
         {limitFields.map(([key, label, hint]) => (
           <div className="grid gap-2" key={key}>

@@ -33,11 +33,8 @@ type Launcher struct {
 // deleted and the original error returned.
 func (l *Launcher) Launch(ctx context.Context, p JobParams, s Secrets) error {
 	p.Namespace = l.Namespace
-	if err := checkLinkedClones(p.LinkedClones); err != nil {
+	if err := CheckReview(p); err != nil {
 		return err
-	}
-	if len(p.Import) > FilesSecretMaxBytes {
-		return fmt.Errorf("the files of job %s are %d bytes; a Secret holds at most %d", p.Name, len(p.Import), FilesSecretMaxBytes)
 	}
 
 	job := BuildJob(p)
@@ -58,6 +55,19 @@ func (l *Launcher) Launch(ctx context.Context, p JobParams, s Secrets) error {
 		defer cancel()
 		_ = l.Delete(cctx, p.Name)
 		return err
+	}
+	return nil
+}
+
+// CheckReview refuses a linked repository that checkLinkedClones refuses and a
+// stream over FilesSecretMaxBytes. Every backend asks it before it creates
+// anything.
+func CheckReview(p JobParams) error {
+	if err := checkLinkedClones(p.LinkedClones); err != nil {
+		return err
+	}
+	if len(p.Import) > FilesSecretMaxBytes {
+		return fmt.Errorf("the files of job %s are %d bytes; a Secret holds at most %d", p.Name, len(p.Import), FilesSecretMaxBytes)
 	}
 	return nil
 }
@@ -233,10 +243,16 @@ func (l *Launcher) JobSecrets(ctx context.Context, jobName string) (Secrets, err
 	if err != nil {
 		return Secrets{}, fmt.Errorf("get the secret of job %s: %w", jobName, err)
 	}
+	return SecretCredentials(sec), nil
+}
+
+// SecretCredentials are the credentials in the Secret of a run (BuildSecret,
+// BuildSecuritySecret).
+func SecretCredentials(sec *corev1.Secret) Secrets {
 	return Secrets{
 		GitToken:    string(sec.Data[keyGitToken]),
 		LLMKey:      string(sec.Data[keyLLMKey]),
 		LegacyKeyB:  string(sec.Data[keyLegacyKeyB]), // legacy, see keyLegacyKeyB
 		ResultToken: string(sec.Data[keyResultToken]),
-	}, nil
+	}
 }

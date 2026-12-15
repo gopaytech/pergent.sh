@@ -74,6 +74,34 @@ func DeadlineFailure(checkout int) Failure {
 	return Failure{Step: StepUnknown, Reason: "the review job hit its deadline (DeadlineExceeded)", Deadline: true}
 }
 
+// ExitFailure is the failure of a pergent that exited with code, or none for 0:
+// the caller knows if a result came. tail is the end of its log. It goes in
+// Detail, so it is redacted and only admins read it; a Job has none here.
+func ExitFailure(code int, tail string) Failure {
+	switch code {
+	case 0:
+		return Failure{}
+	case 4:
+		return Failure{Step: StepDelivery, Reason: "the review job couldn't deliver its result (exit code 4)", Detail: tail}
+	}
+	return Failure{Step: StepReview, Reason: fmt.Sprintf("the review job failed (exit code %d)", code), Detail: tail}
+}
+
+// CheckoutFailure is the failure of a checkout that exited with code, which is
+// not 0. tail is as for ExitFailure.
+func CheckoutFailure(code int, tail string) Failure {
+	return Failure{Step: StepClone, Reason: fmt.Sprintf("the clone failed (checkout exited with code %d)", code), Detail: tail}
+}
+
+// MemoryFailure is the failure of a run that ran out of memory in its clone
+// (StepClone) or after it. The engine looks for OOMKilled in the reason.
+func MemoryFailure(step string) Failure {
+	if step == StepClone {
+		return Failure{Step: StepClone, Reason: "the clone ran out of memory (OOMKilled)"}
+	}
+	return Failure{Step: StepReview, Reason: "the review job ran out of memory (OOMKilled)"}
+}
+
 var stuckReasons = map[string]bool{
 	"ErrImagePull":               true,
 	"ImagePullBackOff":           true,
@@ -227,13 +255,13 @@ func (l *Launcher) inspect(ctx context.Context, name string, now time.Time) (Obs
 			// The deadline killed the checkout: not a failed clone.
 			obs.Failure = DeadlineFailure(1)
 		case cloneOOM:
-			obs.Failure = Failure{Step: StepClone, Reason: "the clone ran out of memory (OOMKilled)"}
+			obs.Failure = MemoryFailure(StepClone)
 		case initExit != nil:
-			obs.Failure = Failure{Step: StepClone, Reason: fmt.Sprintf("the clone failed (checkout exited with code %d)", *initExit)}
+			obs.Failure = CheckoutFailure(int(*initExit), "")
 		case oom:
-			obs.Failure = Failure{Step: StepReview, Reason: "the review job ran out of memory (OOMKilled)"}
+			obs.Failure = MemoryFailure(StepReview)
 		case exit4:
-			obs.Failure = Failure{Step: StepDelivery, Reason: "the review job couldn't deliver its result (exit code 4)"}
+			obs.Failure = ExitFailure(4, "")
 		case failed.Reason == "DeadlineExceeded":
 			obs.Failure = DeadlineFailure(obs.Checkout)
 		default:

@@ -65,6 +65,9 @@ const (
 	reasonNoDiff       = "GitLab hasn't computed this merge request's diff yet"
 	reasonNoMergeBase  = "GitHub hasn't computed this pull request's merge base yet"
 	reasonCouldntStart = "pergent.sh couldn't start the review: "
+	// reasonCouldntStartSubstrate is the whole reason of a launch that failed on
+	// Substrate (launchFailure).
+	reasonCouldntStartSubstrate = "pergent.sh couldn't start the review on Substrate"
 	// reasonModelUnusable reaches the comment: it names neither the model nor
 	// the provider.
 	reasonModelUnusable = "the model chosen for this repository can't be used: an admin can change it on the repository's Settings tab"
@@ -226,7 +229,7 @@ type dispatcher struct {
 	scope   string
 	attempt int
 	// runner is the runner that starts and later deletes this dispatch's Job
-	// (store.Runner*). launch and launchAPI set it before they start the Job.
+	// (store.Runner*). dispatch and launchAPI set it before they start the Job.
 	runner string
 	// api is true for an API review (dispatchAPI sets it). Its failure
 	// reasons reach the caller, so a retry that gives up says only that the
@@ -824,6 +827,9 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 		if !d.memberInputsMatch(in, last, links) {
 			return d.fail(ctx, reasonInputsChanged)
 		}
+		// Where the run went at its split, whatever is set now: a judge and its
+		// reviewers are one review.
+		d.runner = resolveRunner(run.Runner, true)
 		return d.launch(ctx, plat, repo, project, mr, in, links, gitToken, gitUser)
 	}
 	// The run keeps the value it was dispatched with: the prompt, the threads
@@ -854,6 +860,9 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	// review page name it.
 	if err := e.Store.SetRunEntry(ctx, run.ID, runEntry(d.entry)); err != nil {
 		return d.retry(ctx, fmt.Errorf("record the review's model entry: %w", err))
+	}
+	if d.runner, err = e.launchRunner(ctx, repo.RunBackend); err != nil {
+		return d.retry(ctx, err)
 	}
 	// A repository with reviewers 2 to 5 gets a multi review: the run waits
 	// for its members, whose Jobs start apart. With no extra reviewer this
@@ -888,7 +897,6 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 func (d *dispatcher) launch(ctx context.Context, plat Platform, repo settings.Effective, project store.Project,
 	mr forge.Change, in *inputs.Inputs, links linkPlan, gitToken []byte, gitUser string) error {
 	e, run := d.e, d.run
-	d.runner = store.RunnerKubernetes
 	llm, llmKey := d.entry.Entry.LLM, d.entry.Entry.Key
 	token, tokenHash, err := mintToken()
 	if err != nil {
@@ -1011,17 +1019,8 @@ func (d *dispatcher) launch(ctx context.Context, plat Platform, repo settings.Ef
 			return d.retry(ctx, fmt.Errorf("record the member's model entry: %w", err))
 		}
 	}
-	runner, err := e.agentRunner(d.runner)
-	if err != nil {
-		return d.retry(ctx, fmt.Errorf("launch job: %w", err))
-	}
-	if err := runner.Launch(ctx, params, secrets); err != nil {
-		if errors.Is(err, kube.ErrAlreadyExists) {
-			// A Job left over from an earlier attempt of this run that never
-			// got recorded: remove it so the next attempt can start afresh.
-			d.deleteJob(ctx, d.runner, name)
-		}
-		return d.retry(ctx, fmt.Errorf("launch job: %w", err))
+	if err := d.launchJob(ctx, params, secrets); err != nil {
+		return d.afterFailedLaunch(ctx, name, err)
 	}
 
 	first := true
@@ -1456,14 +1455,19 @@ func (d *dispatcher) supersedeDraft(ctx context.Context) error {
 // fail reports the run with reason; the publisher posts it. In stageMember it
 // reports the member only: the run goes on waiting for its members.
 func (d *dispatcher) fail(ctx context.Context, reason string) error {
+	return d.failWith(ctx, store.Failure{Reason: reason})
+}
+
+// failWith is fail with the failure f, its reason and detail redacted.
+func (d *dispatcher) failWith(ctx context.Context, f store.Failure) error {
 	if d.isMember() {
-		return d.failMember(ctx, store.Failure{Reason: reason})
+		return d.failMember(ctx, f)
 	}
-	reason = d.redact(reason)
+	f.Reason, f.Detail = d.redact(f.Reason), d.redact(f.Detail)
 	sctx, cancel := settleCtx(ctx)
 	defer cancel()
-	d.log.Warn("review can't start; reporting the run as failed", "reason", reason)
-	if _, err := d.e.Store.ReportFailure(sctx, d.run.ID, store.Failure{Reason: reason}, d.e.now()); err != nil {
+	d.log.Warn("review can't start; reporting the run as failed", "reason", f.Reason)
+	if _, err := d.e.Store.ReportFailure(sctx, d.run.ID, f, d.e.now()); err != nil {
 		return fmt.Errorf("report failure: %w", err)
 	}
 	return nil
@@ -1474,6 +1478,20 @@ func (d *dispatcher) fail(ctx context.Context, reason string) error {
 // dispatch context was cancelled (shutdown), the error is ours, not GitLab's
 // or Kubernetes': the run is postponed to now and no attempt is counted.
 func (d *dispatcher) retry(ctx context.Context, cause error) error {
+	return d.retryAs(ctx, cause, startFailure(d.api, cause))
+}
+
+// startFailure is what a run ends with after its last attempt to start failed
+// with cause. An API review's reason reaches its caller, so it has no cause.
+func startFailure(api bool, cause error) store.Failure {
+	if api {
+		return store.Failure{Reason: reasonAPICouldntStart}
+	}
+	return store.Failure{Reason: reasonCouldntStart + cause.Error()}
+}
+
+// retryAs is retry that reports f after the last attempt.
+func (d *dispatcher) retryAs(ctx context.Context, cause error, f store.Failure) error {
 	text := d.redact(cause.Error())
 	if ctx.Err() != nil {
 		d.log.Info("dispatch interrupted; the run goes back to the queue", "error", text)
@@ -1486,10 +1504,7 @@ func (d *dispatcher) retry(ctx context.Context, cause error) error {
 	attempt := attempts + 1
 	if attempt >= maxDispatchAttempts {
 		d.log.Error("couldn't start the review; giving up", "attempt", attempt, "error", text)
-		if d.api {
-			return d.fail(ctx, reasonAPICouldntStart)
-		}
-		return d.fail(ctx, reasonCouldntStart+text)
+		return d.failWith(ctx, f)
 	}
 	notBefore := d.e.now().Add(dispatchBackoff << attempts)
 	d.log.Warn("couldn't start the review; will retry", "attempt", attempt, "retry_at", notBefore, "error", text)

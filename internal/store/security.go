@@ -236,11 +236,15 @@ func (s *Store) tryQueueSecurityScan(ctx context.Context, q SecurityScanRequest,
 
 // ClaimSecurityScan moves the oldest queued scan (by queued_at) to running,
 // stamping started_at with now and deadline, and returns it; ok is false when
-// none is queued or limit scans already run. The count and the claim are one
+// none is queued or limit scans already run. The scans with an id in skip stay
+// queued, and those behind them are claimed. The count and the claim are one
 // transaction under a lock, so claimers at once never run more than limit.
-func (s *Store) ClaimSecurityScan(ctx context.Context, limit int, now, deadline time.Time) (SecurityScan, bool, error) {
+func (s *Store) ClaimSecurityScan(ctx context.Context, limit int, now, deadline time.Time, skip ...string) (SecurityScan, bool, error) {
 	if limit <= 0 {
 		return SecurityScan{}, false, nil
+	}
+	if skip == nil {
+		skip = []string{} // an empty array, not NULL: `<> ALL(NULL)` is never true
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -259,9 +263,9 @@ func (s *Store) ClaimSecurityScan(ctx context.Context, limit int, now, deadline 
 		return SecurityScan{}, false, nil
 	}
 	sc, err := scanSecurity(tx.QueryRow(ctx, `UPDATE security_scans SET state = 'running', started_at = $1, deadline = $2
-		WHERE id = (SELECT id FROM security_scans WHERE state = 'queued' ORDER BY queued_at, id LIMIT 1
-			FOR UPDATE SKIP LOCKED)
-		RETURNING `+securityColumns, now, deadline))
+		WHERE id = (SELECT id FROM security_scans WHERE state = 'queued' AND id::text <> ALL($3::text[])
+			ORDER BY queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING `+securityColumns, now, deadline, skip))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SecurityScan{}, false, nil
 	}
@@ -317,6 +321,46 @@ func (s *Store) StartSecurityJob(ctx context.Context, id string, j SecurityJobSt
 	}
 	if tag.RowsAffected() != 1 {
 		return errors.New("store: the security scan's run is gone")
+	}
+	return tx.Commit(ctx)
+}
+
+// UnclaimSecurityScan puts a claimed scan back in the queue, as if it was
+// never claimed: it is queued again with its place (queued_at), and what
+// ClaimSecurityScan and StartSecurityJob set is cleared (start time,
+// deadline, Job name, token hash, entry, provider, model, token budget,
+// note and runner, and the entry on the scan's hidden run). A scan has no
+// attempt count, so none is used up. It changes a scan that is still running
+// only, and only when nobody asked to cancel it: a finished, a queued, an
+// unknown and a cancel-requested scan are left as they are, and that is not an
+// error (the sweep ends a cancel-requested scan). A malformed id is
+// ErrSecurityScanNotFound.
+func (s *Store) UnclaimSecurityScan(ctx context.Context, id string) error {
+	if !fetchID.MatchString(id) {
+		return ErrSecurityScanNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	var runID string
+	err = tx.QueryRow(ctx, `UPDATE security_scans SET state = 'queued', started_at = NULL, deadline = NULL,
+			job_name = '', token_hash = NULL, provider = '', model = '', entry_name = '', token_budget = NULL,
+			continue_note = '', runner = 'kubernetes'
+		WHERE id = $1::uuid AND state = 'running' AND cancel_requested_at IS NULL
+		RETURNING run_id::text`, id).Scan(&runID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE runs SET provider = NULL, model = NULL, model_source = NULL, model_entry_id = NULL,
+			model_entry_name = NULL, model_team_id = NULL, chain_position = NULL, chain_length = NULL, fallback_class = ''
+		WHERE id = $1::uuid AND kind = 'scan'`, runID); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

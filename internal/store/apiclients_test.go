@@ -275,3 +275,54 @@ func TestDeleteAPIClientCascadesKeys(t *testing.T) {
 		t.Errorf("second delete: found=%v err=%v", found, err)
 	}
 }
+
+func TestAPIClientRunBackend(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	byName := func(t *testing.T, name string) APIClient {
+		t.Helper()
+		c, found, err := s.APIClientByName(ctx, name)
+		if err != nil || !found {
+			t.Fatalf("APIClientByName(%s) = %v, %v", name, found, err)
+		}
+		return c
+	}
+	c := newAPIClient(t, s, "plain")
+	if c.RunBackend != "" || byName(t, "plain").RunBackend != "" {
+		t.Errorf("RunBackend of a new client = %q, %q; want empty", c.RunBackend, byName(t, "plain").RunBackend)
+	}
+	var stored *string
+	if err := s.pool.QueryRow(ctx, `SELECT run_backend FROM api_clients WHERE name = 'plain'`).Scan(&stored); err != nil || stored != nil {
+		t.Errorf("stored run_backend = %v, %v; want NULL", stored, err)
+	}
+
+	made, err := s.CreateAPIClient(ctx, APIClient{Name: "sub", CallbackSecretSealed: []byte("x"), RunBackend: "substrate"})
+	if err != nil || made.RunBackend != "substrate" || byName(t, "sub").RunBackend != "substrate" {
+		t.Fatalf("create with substrate = %+v, %v", made, err)
+	}
+	k := newAPIKey(t, s, made.ID, "k1", "5ab5ab05")
+	if _, bc, found, err := s.APIKeyByPrefix(ctx, k.Prefix); err != nil || !found || bc.RunBackend != "substrate" {
+		t.Errorf("APIKeyByPrefix client = %+v, %v, %v; want RunBackend substrate", bc, found, err)
+	}
+	got, found, err := s.UpdateAPIClient(ctx, "sub", func(c *APIClient) { c.ModelID = "m1" })
+	if err != nil || !found || got.RunBackend != "substrate" {
+		t.Errorf("another update = %+v, %v, %v; want substrate kept", got, found, err)
+	}
+	got, _, err = s.UpdateAPIClient(ctx, "sub", func(c *APIClient) { c.RunBackend = "kubernetes" })
+	if err != nil || got.RunBackend != "kubernetes" || byName(t, "sub").RunBackend != "kubernetes" {
+		t.Errorf("update to kubernetes = %+v, %v", got, err)
+	}
+	got, _, err = s.UpdateAPIClient(ctx, "sub", func(c *APIClient) { c.RunBackend = "" })
+	if err != nil || got.RunBackend != "" {
+		t.Errorf("update to empty = %+v, %v", got, err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT run_backend FROM api_clients WHERE name = 'sub'`).Scan(&stored); err != nil || stored != nil {
+		t.Errorf("stored run_backend after empty = %v, %v; want NULL", stored, err)
+	}
+	if _, _, err := s.UpdateAPIClient(ctx, "sub", func(c *APIClient) { c.RunBackend = "lambda" }); err == nil {
+		t.Error("update to lambda = nil, want an error")
+	}
+	if _, err := s.CreateAPIClient(ctx, APIClient{Name: "bad", CallbackSecretSealed: []byte("x"), RunBackend: "lambda"}); err == nil {
+		t.Error("create with lambda = nil, want an error")
+	}
+}

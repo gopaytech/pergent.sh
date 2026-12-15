@@ -59,6 +59,7 @@ pergent.sh runs [pergent](https://github.com/gopaytech/pergent) code reviews on 
 - 🛡️ **[Trusted authors](docs/concepts/trusted-authors.md):** a change from an author without write access, and not on the allowlist, waits until someone starts its review.
 - 💰 **[Monthly token quota](docs/concepts/token-quota.md):** a ceiling on the tokens an instance or a repository spends.
 - 🔒 **[Job isolation](docs/concepts/job-isolation.md):** a Job gets only a read-only clone token, and no service account token.
+- 🧱 **[Agent Substrate](docs/concepts/substrate.md):** optional; run reviews and scans as sandboxed actors that hold only placeholders for the model key, git token and result token.
 
 **Insight and operations**
 

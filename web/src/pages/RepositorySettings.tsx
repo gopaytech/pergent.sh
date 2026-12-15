@@ -26,6 +26,7 @@ import {
   type LinkableView,
   type Link as RepoLink,
   type RepoSettings,
+  type RunBackend,
   type OwnerTeamView,
   type RepoTeamsView,
   type TeamSkillOption,
@@ -44,6 +45,7 @@ import { isTeamSkill, teamSkillPrefix, teamSkillsWarning } from "../skillScope";
 import { parseQuota, quotaProblem, quotaText } from "../quota";
 import RuleSetPicker from "../RuleSetPicker";
 import SaveBar from "../SaveBar";
+import { runOnState } from "../runBackend";
 import SourceBadge from "../SourceBadge";
 import { blockingHelp, blockingLabel, failureHelp, failureLabel, notUsedNote } from "../statusSettings";
 import { ErrorBox, Loading, Switch, bytesText } from "../ui";
@@ -164,6 +166,7 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
         canSetQuota={view.role === "admin"}
         // And the two status settings.
         canSetStatus={view.role === "admin"}
+        substrateAvailable={view.substrateAvailable}
         instanceTrust={view.instanceTrustedAuthorsOnly}
         platform={repo.platform}
         ciNames={ciNames.isSuccess ? ciNames.data.names : null}
@@ -449,6 +452,8 @@ type Draft = {
   commentLayout: string[] | null;
   failureStatus: string;
   blockingStatus: string;
+  // Where a run goes: "kubernetes" is a Job. An unset value reads as that.
+  runBackend: RunBackend;
   // mode "default" is a null skills setting: the default list.
   skillsMode: "default" | "choose";
   skills: string[];
@@ -518,6 +523,7 @@ function Form({
   canSetTrust,
   canSetQuota,
   canSetStatus,
+  substrateAvailable,
   instanceTrust,
   platform,
   ciNames,
@@ -551,6 +557,8 @@ function Form({
   canSetTrust: boolean;
   canSetQuota: boolean;
   canSetStatus: boolean;
+  // substrateAvailable is whether an admin turned Substrate on.
+  substrateAvailable: boolean;
   // instanceTrust is the instance's mode, which "Instance default" follows.
   instanceTrust: TrustMode;
   platform: string;
@@ -589,6 +597,7 @@ function Form({
     commentLayout: settings.commentLayout.overridden ? settings.commentLayout.value : null,
     failureStatus: settings.failureStatus.value,
     blockingStatus: settings.blockingStatus.value,
+    runBackend: settings.runBackend.value ?? "kubernetes",
     skillsMode: settings.skills.value === null ? "default" : "choose",
     skills: skillsNow,
     repoSkills: settings.repoSkills.value,
@@ -638,6 +647,7 @@ function Form({
   const goneTeam = gone.filter(isTeamSkill);
   const skillNames = [...library, ...teamNames, ...gone];
   const disabled = locked || busy;
+  const runOn = runOnState(initial.runBackend, d.runBackend, substrateAvailable);
   // What the review would take of library text, the default list or the choice.
   const used = d.skillsMode === "default" ? defaultSkills : d.skills;
   // Who may remove team: entries: an admin or a maintainer of the owner team,
@@ -711,6 +721,9 @@ function Form({
       if (d.failureStatus !== initial.failureStatus) body.failureStatus = d.failureStatus;
       if (d.blockingStatus !== initial.blockingStatus) body.blockingStatus = d.blockingStatus;
     }
+    // A maintainer may change this, so it is not behind canSetStatus. Only the
+    // changed key is sent.
+    if (d.runBackend !== initial.runBackend) body.runBackend = d.runBackend;
     if (d.skillsMode === "default" && !holdsTeamSkills) {
       // Back to the default list: null resets the setting.
       if (initial.skillsMode === "choose") body.skills = null;
@@ -831,6 +844,31 @@ function Form({
           {d.blockingStatus === "neutral" && <div className="text-muted-foreground text-xs">{notUsedNote}</div>}
           {!locked && !canSetStatus && <div className="text-muted-foreground text-xs">Only an admin changes this.</div>}
         </Setting>
+        {runOn.show && (
+          <Setting
+            name="Run on"
+            overridden={settings.runBackend.overridden}
+            help="Jobs run in Kubernetes. Substrate runs on Agent Substrate. A review that is running now does not move."
+          >
+            <NativeSelect
+              aria-label="Run on"
+              aria-describedby={substrateAvailable ? undefined : "run-on-off"}
+              value={d.runBackend}
+              disabled={disabled || runOn.disabled}
+              onChange={(e) => set("runBackend", e.target.value as RunBackend)}
+            >
+              <option value="kubernetes">Jobs</option>
+              <option value="substrate" disabled={runOn.substrateDisabled}>
+                {runOn.substrateLabel}
+              </option>
+            </NativeSelect>
+            {!substrateAvailable && (
+              <div className="text-muted-foreground text-xs" id="run-on-off">
+                Runs of this repository are Jobs until an admin turns Substrate on again.
+              </div>
+            )}
+          </Setting>
+        )}
         <Setting
           name="Review drafts"
           overridden={settings.reviewDrafts.overridden}

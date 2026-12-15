@@ -37,6 +37,9 @@ type DashboardRepo struct {
 	// finds blocking issues; neutral never sets a failed status (nil: the
 	// default, failed).
 	BlockingStatus *string
+	// RunBackend is "kubernetes" or "substrate": where this repository's
+	// reviews and scans run (nil: the default, Kubernetes Jobs).
+	RunBackend *string
 	// Skills names library skills (nil: the default list). RepoSkills names
 	// the detected repository skills (from .claude/skills and the like)
 	// turned on; nil is none.
@@ -196,7 +199,7 @@ const dashboardRepoColumns = `instance, project, approve, review_drafts, failure
 	job_timeout_seconds, max_turns, job_memory, rerun_limit_per_mr, rerun_limit_per_repo, created_by, created_at, updated_at,
 	inline_findings, commands_author_and_maintainers_only, incremental_reviews, learn_from_dismissals, quiet_reviews, comment_layout,
 	linked_repos_enabled, linked_repos, trusted_authors_only, trusted_authors, model_id, monthly_token_quota, check_deleted, ci_jobs, enabled, graph_context,
-	chain_mode, rule_sets, built_in_rule_names, blocking_status`
+	chain_mode, rule_sets, built_in_rule_names, blocking_status, run_backend`
 
 func scanDashboardRepo(row pgx.Row) (DashboardRepo, error) {
 	var r DashboardRepo
@@ -205,7 +208,7 @@ func scanDashboardRepo(row pgx.Row) (DashboardRepo, error) {
 		&r.JobTimeoutSeconds, &r.MaxTurns, &r.JobMemory, &r.RerunLimitPerMR, &r.RerunLimitPerRepo, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt,
 		&r.InlineFindings, &r.CommandsAuthorAndMaintainersOnly, &r.IncrementalReviews, &r.LearnFromDismissals, &r.QuietReviews, &r.CommentLayout,
 		&r.LinkedReposEnabled, &links, &r.TrustedAuthorsOnly, &trusted, &r.ModelID, &r.MonthlyTokenQuota, &r.CheckDeleted, &ci, &r.Enabled, &r.GraphContext,
-		&r.ChainMode, &r.RuleSets, &r.BuiltInRules, &r.BlockingStatus)
+		&r.ChainMode, &r.RuleSets, &r.BuiltInRules, &r.BlockingStatus, &r.RunBackend)
 	if len(r.Skills) == 0 {
 		r.Skills = nil
 	}
@@ -345,9 +348,9 @@ func (s *Store) UpsertDashboardRepo(ctx context.Context, r DashboardRepo) error 
 			failure_status, skills, repo_skills, job_timeout_seconds, max_turns, job_memory, rerun_limit_per_mr, rerun_limit_per_repo, created_by,
 			inline_findings, commands_author_and_maintainers_only, incremental_reviews, learn_from_dismissals, quiet_reviews, comment_layout,
 			linked_repos_enabled, linked_repos, trusted_authors_only, trusted_authors, model_id, monthly_token_quota, check_deleted, ci_jobs,
-			rule_sets, built_in_rule_names, blocking_status)
+			rule_sets, built_in_rule_names, blocking_status, run_backend)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24, $25, $26, $27::jsonb,
-			$28, $29, $30)
+			$28, $29, $30, $31)
 		ON CONFLICT (instance, lower(project)) DO UPDATE SET
 			project = EXCLUDED.project, approve = EXCLUDED.approve, review_drafts = EXCLUDED.review_drafts,
 			failure_status = EXCLUDED.failure_status, skills = EXCLUDED.skills, repo_skills = EXCLUDED.repo_skills,
@@ -365,12 +368,12 @@ func (s *Store) UpsertDashboardRepo(ctx context.Context, r DashboardRepo) error 
 			model_id = EXCLUDED.model_id, monthly_token_quota = EXCLUDED.monthly_token_quota,
 			check_deleted = EXCLUDED.check_deleted, ci_jobs = EXCLUDED.ci_jobs,
 			rule_sets = EXCLUDED.rule_sets, built_in_rule_names = EXCLUDED.built_in_rule_names,
-			blocking_status = EXCLUDED.blocking_status, updated_at = now()`,
+			blocking_status = EXCLUDED.blocking_status, run_backend = EXCLUDED.run_backend, updated_at = now()`,
 		r.Instance, r.Project, r.Approve, r.ReviewDrafts, r.FailureStatus, skills, repoSkills,
 		r.JobTimeoutSeconds, r.MaxTurns, r.JobMemory, r.RerunLimitPerMR, r.RerunLimitPerRepo, r.CreatedBy, r.InlineFindings,
 		r.CommandsAuthorAndMaintainersOnly, r.IncrementalReviews, r.LearnFromDismissals, r.QuietReviews, nilIfEmpty(r.CommentLayout),
 		r.LinkedReposEnabled, links, r.TrustedAuthorsOnly, trusted, r.ModelID, r.MonthlyTokenQuota, r.CheckDeleted, ci,
-		nilIfEmpty(r.RuleSets), nilIfEmpty(r.BuiltInRules), r.BlockingStatus); err != nil {
+		nilIfEmpty(r.RuleSets), nilIfEmpty(r.BuiltInRules), r.BlockingStatus, r.RunBackend); err != nil {
 		return err
 	}
 	if existed && !samePtr(oldModel, r.ModelID) || !existed && r.ModelID != nil {
@@ -444,15 +447,15 @@ func insertDashboardRepoTx(ctx context.Context, tx pgx.Tx, r DashboardRepo) (cre
 			failure_status, skills, repo_skills, job_timeout_seconds, max_turns, job_memory, rerun_limit_per_mr, rerun_limit_per_repo, created_by,
 			inline_findings, commands_author_and_maintainers_only, incremental_reviews, learn_from_dismissals, quiet_reviews, comment_layout,
 			linked_repos_enabled, linked_repos, trusted_authors_only, trusted_authors, model_id, monthly_token_quota, check_deleted, ci_jobs,
-			rule_sets, built_in_rule_names, blocking_status)
+			rule_sets, built_in_rule_names, blocking_status, run_backend)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24, $25, $26, $27::jsonb,
-			$28, $29, $30)
+			$28, $29, $30, $31)
 		ON CONFLICT (instance, lower(project)) DO NOTHING`,
 		r.Instance, r.Project, r.Approve, r.ReviewDrafts, r.FailureStatus, skills, nilIfEmpty(r.RepoSkills),
 		r.JobTimeoutSeconds, r.MaxTurns, r.JobMemory, r.RerunLimitPerMR, r.RerunLimitPerRepo, r.CreatedBy, r.InlineFindings,
 		r.CommandsAuthorAndMaintainersOnly, r.IncrementalReviews, r.LearnFromDismissals, r.QuietReviews, nilIfEmpty(r.CommentLayout),
 		r.LinkedReposEnabled, links, r.TrustedAuthorsOnly, trusted, r.ModelID, r.MonthlyTokenQuota, r.CheckDeleted, ci,
-		nilIfEmpty(r.RuleSets), nilIfEmpty(r.BuiltInRules), r.BlockingStatus)
+		nilIfEmpty(r.RuleSets), nilIfEmpty(r.BuiltInRules), r.BlockingStatus, r.RunBackend)
 	if err != nil {
 		return false, err
 	}
@@ -690,13 +693,13 @@ func (s *Store) UpdateDashboardRepoChecked(ctx context.Context, instance, projec
 			commands_author_and_maintainers_only = $14, incremental_reviews = $15, learn_from_dismissals = $16, quiet_reviews = $17, comment_layout = $18,
 			linked_repos_enabled = $19, linked_repos = $20::jsonb, trusted_authors_only = $21, trusted_authors = $22::jsonb, model_id = $23,
 			monthly_token_quota = $24, check_deleted = $25, ci_jobs = $26::jsonb, rule_sets = $27, built_in_rule_names = $28,
-			blocking_status = $29, updated_at = now()
+			blocking_status = $29, run_backend = $30, updated_at = now()
 		WHERE instance = $1 AND lower(project) = lower($2)`,
 		instance, project, r.Approve, r.ReviewDrafts, r.FailureStatus, skills, nilIfEmpty(r.RepoSkills), r.JobTimeoutSeconds,
 		r.MaxTurns, r.JobMemory, r.RerunLimitPerMR, r.RerunLimitPerRepo, r.InlineFindings, r.CommandsAuthorAndMaintainersOnly,
 		r.IncrementalReviews, r.LearnFromDismissals, r.QuietReviews, nilIfEmpty(r.CommentLayout), r.LinkedReposEnabled, links,
 		r.TrustedAuthorsOnly, trusted, r.ModelID, r.MonthlyTokenQuota, r.CheckDeleted, ci, nilIfEmpty(r.RuleSets), nilIfEmpty(r.BuiltInRules),
-		r.BlockingStatus); err != nil {
+		r.BlockingStatus, r.RunBackend); err != nil {
 		return false, err
 	}
 	if !samePtr(oldModel, r.ModelID) {

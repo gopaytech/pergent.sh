@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -659,7 +662,7 @@ func TestSecuritySweep(t *testing.T) {
 			t.Errorf("log of the timed-out scan = %q, %v, %v; want it stored", text, found, err)
 		}
 	})
-	t.Run("unknown runner", func(t *testing.T) {
+	t.Run("Substrate not configured", func(t *testing.T) {
 		sc := launched(t)
 		rawExec(t, env, "UPDATE security_scans SET runner = 'substrate' WHERE id = '"+sc.ID+"'")
 		// Before its deadline the scan waits: its Job may still post.
@@ -843,5 +846,268 @@ func TestSecurityAdminStartLaunchesPastQuota(t *testing.T) {
 	secLaunch(env)
 	if got := secScan(t, env, sc.ID); got.State != store.SecurityRunning || secJob(t, env, sc.ID) == nil {
 		t.Fatalf("scan = %s %q; want running with a Job\n%s", got.State, got.Reason, env.Logs())
+	}
+}
+
+// secSubstrate is newSecurityEnv with acme/widgets set to Substrate.
+func secSubstrate(t *testing.T) (*testEnv, *fakeRunner) {
+	t.Helper()
+	env := newSecurityEnv(t)
+	return env, substrateOn(t, env)
+}
+
+// A scan of a repository set to Substrate runs there, also in an engine with no
+// cluster. Its log is kept once its actor is done, and then the actor goes.
+func TestSecurityOnSubstrate(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	env.Engine.Launcher = nil
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	got := secScan(t, env, sc.ID)
+	name := kube.SecurityJobName(sc.ID)
+	if got.State != store.SecurityRunning || got.Runner != store.RunnerSubstrate || got.JobName != name || len(f.Events("launch "+name)) != 1 {
+		t.Fatalf("scan = %+v, launches %q; want it on Substrate\n%s", got, f.Events("launch"), env.Logs())
+	}
+	secFinish(t, env, got, store.SecurityResult{Status: store.SecurityComplete})
+	secSweep(env)
+	if got := f.Events("delete"); len(got) != 0 {
+		t.Fatalf("deletes = %q; want none before the actor is done", got)
+	}
+	f.set(name, kube.Observation{Exists: true, Finished: true, FinishedAt: env.Now()})
+	secSweep(env)
+	if got := f.Events("delete"); !slices.Equal(got, []string{"delete " + name}) {
+		t.Errorf("deletes = %q; want the actor's\n%s", got, env.Logs())
+	}
+	if text, found, err := env.Store.RunLog(env.ctx, got.RunID); err != nil || !found || !strings.Contains(text, "log of "+name) {
+		t.Errorf("log = %q, %v, %v; want it kept", text, found, err)
+	}
+	secSweep(env)
+	if n := len(f.Events("delete")); n != 1 {
+		t.Errorf("%d deletes after one more sweep; want 1", n)
+	}
+}
+
+// With no free worker a scan waits in the queue for 30 s, and the scan behind it
+// runs meanwhile.
+func TestSecurityNoCapacityRequeues(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: "acme/gadgets", CreatedBy: "alice"})
+	f.launchErr = fmt.Errorf("start actor: %w", kube.ErrNoCapacity)
+	first := secQueue(t, env, testProjectPath, testProjectID, 0)
+	behind := secQueue(t, env, "acme/gadgets", 9, time.Second)
+	secLaunch(env)
+	if got := secScan(t, env, first.ID); got.State != store.SecurityQueued || got.JobName != "" || got.StartedAt != nil {
+		t.Errorf("scan = %+v; want it queued again\n%s", got, env.Logs())
+	}
+	got := secScan(t, env, behind.ID)
+	if got.State != store.SecurityRunning || got.Runner != store.RunnerKubernetes || secJob(t, env, behind.ID) == nil {
+		t.Fatalf("the scan behind it = %s on %q; want it running as a Job\n%s", got.State, got.Runner, env.Logs())
+	}
+	secFinish(t, env, got, store.SecurityResult{Status: store.SecurityComplete})
+
+	f.launchErr = nil
+	env.SetNow(env.Now().Add(waitDelay - time.Second))
+	secLaunch(env)
+	if n := len(f.Events("launch")); n != 1 {
+		t.Errorf("%d launches before the wait is over; want 1", n)
+	}
+	env.SetNow(env.Now().Add(time.Second))
+	secLaunch(env)
+	if got := secScan(t, env, first.ID); got.State != store.SecurityRunning || got.Runner != store.RunnerSubstrate {
+		t.Errorf("scan = %s on %q; want it running on Substrate\n%s", got.State, got.Runner, env.Logs())
+	}
+}
+
+// What an earlier launch of a scan left behind is deleted, and the scan waits in
+// the queue.
+func TestSecurityLeftoverActorRequeues(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	f.launchErr = fmt.Errorf("record actor: %w", kube.ErrAlreadyExists)
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	name := kube.SecurityJobName(sc.ID)
+	if got := f.Events(""); !slices.Equal(got, []string{"launch " + name, "delete " + name}) {
+		t.Errorf("events = %q; want one launch, then the delete", got)
+	}
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityQueued {
+		t.Errorf("scan = %s %q; want it queued again", got.State, got.Reason)
+	}
+}
+
+// A cancel during a launch on Substrate ends the scan as cancelled, whatever the
+// launch says. The cancel is what stopped it.
+func TestSecurityCancelDuringActorLaunch(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	for _, launchErr := range []error{errors.New("start actor: canceled"), kube.ErrNoCapacity} {
+		sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+		f.launchErr = launchErr
+		f.during = func(string) {
+			if _, ok, err := env.Store.RequestSecurityCancel(env.ctx, sc.ID, env.Now()); err != nil || !ok {
+				t.Errorf("cancel = %v, %v", ok, err)
+			}
+		}
+		secLaunch(env)
+		if got := secScan(t, env, sc.ID); got.State != store.SecurityPartial || got.Reason != "cancelled" {
+			t.Errorf("%v: scan = %s %q; want partial, cancelled", launchErr, got.State, got.Reason)
+		}
+	}
+}
+
+// When Substrate does not answer, one launch finds out. That scan and the next
+// one on Substrate wait in the queue, and a scan on Kubernetes runs meanwhile.
+func TestSecuritySubstrateDown(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	backend := store.RunnerSubstrate
+	dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: "acme/gadgets", CreatedBy: "alice", RunBackend: &backend})
+	dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: "acme/tools", CreatedBy: "alice"})
+	f.launchErr = fmt.Errorf("create actor: %w", status.Error(codes.DeadlineExceeded, "no answer"))
+	first := secQueue(t, env, testProjectPath, testProjectID, 0)
+	second := secQueue(t, env, "acme/gadgets", 9, time.Second)
+	job := secQueue(t, env, "acme/tools", 10, 2*time.Second)
+	secLaunch(env)
+	if n := len(f.Events("launch")); n != 1 {
+		t.Errorf("%d launches; want 1\n%s", n, env.Logs())
+	}
+	for _, sc := range []store.SecurityScan{first, second} {
+		if got := secScan(t, env, sc.ID); got.State != store.SecurityQueued || got.JobName != "" {
+			t.Errorf("scan of %s = %s %q; want it queued again", sc.Project, got.State, got.Reason)
+		}
+	}
+	got := secScan(t, env, job.ID)
+	if got.State != store.SecurityRunning || secJob(t, env, job.ID) == nil {
+		t.Fatalf("the scan on Kubernetes = %s %q; want it running\n%s", got.State, got.Reason, env.Logs())
+	}
+	secFinish(t, env, got, store.SecurityResult{Status: store.SecurityComplete})
+
+	f.launchErr = nil
+	env.SetNow(env.Now().Add(launchPauseTime - time.Second))
+	secLaunch(env)
+	if n := len(f.Events("launch")); n != 1 {
+		t.Errorf("%d launches before the pause is over; want 1", n)
+	}
+	env.SetNow(env.Now().Add(time.Second))
+	secLaunch(env)
+	if got := secScan(t, env, first.ID); got.State != store.SecurityRunning || got.Runner != store.RunnerSubstrate {
+		t.Errorf("scan = %s on %q; want it running on Substrate\n%s", got.State, got.Runner, env.Logs())
+	}
+}
+
+// A cancelled scan on Substrate ends once its actor is deleted: nothing is left
+// to post a result. A delete that fails is tried again by the sweep.
+func TestSecurityCancelEndsActorScan(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	cancel := func(id string) store.SecurityScan {
+		t.Helper()
+		sc, err := env.Engine.CancelSecurityScan(env.ctx, testInstance, testProjectPath, id)
+		if err != nil {
+			t.Fatalf("CancelSecurityScan: %v", err)
+		}
+		return sc
+	}
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	if got := cancel(sc.ID); got.State != store.SecurityPartial || got.Reason != "cancelled" {
+		t.Errorf("scan = %s %q; want partial, cancelled\n%s", got.State, got.Reason, env.Logs())
+	}
+
+	sc = secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	f.deleteErr = map[string]error{kube.SecurityJobName(sc.ID): errors.New("unavailable")}
+	if got := cancel(sc.ID); got.State != store.SecurityRunning || got.CancelRequestedAt == nil {
+		t.Errorf("scan = %s %q; want it running until its actor is gone", got.State, got.Reason)
+	}
+	secSweep(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityRunning {
+		t.Errorf("scan = %s %q after a second failed delete; want it running", got.State, got.Reason)
+	}
+	f.deleteErr = nil
+	secSweep(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityPartial || got.Reason != "cancelled" {
+		t.Errorf("scan = %s %q; want partial, cancelled", got.State, got.Reason)
+	}
+}
+
+// A cancel that came before the launch made the actor ends the scan, and the
+// actor that the launch then makes is deleted.
+func TestSecurityCancelBeforeActor(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	name := kube.SecurityJobName(sc.ID)
+	f.during = func(string) {
+		if _, err := env.Engine.CancelSecurityScan(env.ctx, testInstance, testProjectPath, sc.ID); err != nil {
+			t.Errorf("CancelSecurityScan: %v", err)
+		}
+	}
+	secLaunch(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityPartial || got.Reason != "cancelled" {
+		t.Errorf("scan = %s %q; want partial, cancelled\n%s", got.State, got.Reason, env.Logs())
+	}
+	if a, found, err := env.Store.ActorRun(env.ctx, name); err != nil || !found || !a.Closed {
+		t.Errorf("actor run = %+v, %v, %v; want it closed\n%s", a, found, err, env.Logs())
+	}
+}
+
+// The actor of a scan with too much source stays until it exits, so its log is
+// kept.
+func TestSecuritySourceTooLargeKeepsActor(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	name := kube.SecurityJobName(sc.ID)
+	if err := env.Engine.SecuritySourceTooLarge(env.ctx, sc.ID, f.tokens[name]); err != nil {
+		t.Fatal(err)
+	}
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityFailed || len(f.Events("delete"))+len(f.Events("log")) != 0 {
+		t.Fatalf("scan = %s, events %q; want it failed and its actor left", got.State, f.Events(""))
+	}
+	f.set(name, kube.Observation{Exists: true, Finished: true, FinishedAt: env.Now()})
+	secSweep(env)
+	if got := append(f.Events("log"), f.Events("delete")...); !slices.Equal(got, []string{"log " + name, "delete " + name}) {
+		t.Errorf("events = %q; want the log, then the delete", got)
+	}
+}
+
+// A worker that is down holds one scan for 30 s, and starts no pause.
+func TestSecurityWorkerDownRequeues(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	f.launchErr = fmt.Errorf("start actor: %w: %w", kube.ErrWorkerDown, status.Error(codes.Unavailable, "connection refused"))
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityQueued || got.JobName != "" {
+		t.Errorf("scan = %s %q; want it queued again\n%s", got.State, got.Reason, env.Logs())
+	}
+	if _, paused := env.Engine.launchPause(store.RunnerSubstrate); paused {
+		t.Error("one worker paused every launch")
+	}
+	f.launchErr = nil
+	env.SetNow(env.Now().Add(waitDelay))
+	secLaunch(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityRunning || got.Runner != store.RunnerSubstrate {
+		t.Errorf("scan = %s on %q; want it running on Substrate\n%s", got.State, got.Runner, env.Logs())
+	}
+}
+
+// A scan whose launch fails shows a fixed reason. The log of pergent.sh has the
+// text of Substrate.
+func TestSecurityLaunchFailsOnSubstrate(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	f.launchErr = fmt.Errorf("create actor: %w", status.Error(codes.PermissionDenied, "atespace reviews at 10.0.0.9"))
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityFailed || got.Reason != msgSecurityStart {
+		t.Errorf("scan = %s %q; want it failed with the fixed reason", got.State, got.Reason)
+	}
+	if !strings.Contains(env.Logs(), "10.0.0.9") {
+		t.Errorf("log = %s; want the text", env.Logs())
 	}
 }

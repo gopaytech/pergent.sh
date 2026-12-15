@@ -272,6 +272,15 @@ describe("ReviewDetail", () => {
     expect(block.querySelector("pre")).toBeNull();
   });
 
+  it("shows only the detail of a launch that failed before there was a Job", async () => {
+    renderAndWait({ ...runDetail, kubernetes: { namespace: "pergent-jobs", job: "", pod: "", detail: "create actor: PermissionDenied" } });
+    const block = await screen.findByRole("group", { name: "Kubernetes" });
+    expect(within(block).getByText("create actor: PermissionDenied").tagName).toBe("PRE");
+    expect(fact(block, "Job")).toHaveTextContent("none");
+    expect(within(block).queryByRole("button", { name: /^Copy / })).not.toBeInTheDocument();
+    expect(block).not.toHaveTextContent("The Job is deleted");
+  });
+
   it("shows no Kubernetes block when the run has none", async () => {
     renderAndWait();
     await screen.findByRole("region", { name: "This run" });

@@ -21,6 +21,7 @@ import {
   ruleSets,
   securitySettings,
   ssoAdmin,
+  substrateOff,
   teamLimitsPayments,
   teamModelsPayments,
   teamPagePayments,
@@ -42,6 +43,7 @@ const pages = [
       "GET /api/admin/defaults": { body: defaults },
       "GET /api/admin/comment-footer": { body: commentFooter },
       "GET /api/admin/security-scans": { body: { enabled: true } },
+      "GET /api/admin/substrate": { body: substrateOff },
       "GET /api/skills": { body: librarySkills },
       "GET /api/rule-sets": { body: ruleSets },
       "GET /api/admin/models": { body: models },
@@ -111,6 +113,7 @@ const order = [
   "Model list",
   "Review models",
   "Security scan",
+  "Substrate",
   "Teams",
   "Remove repository",
 ];

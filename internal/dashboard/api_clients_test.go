@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -403,7 +404,7 @@ func TestAPIClientInputRules(t *testing.T) {
 		if err := decodeStrict(httptest.NewRequest("POST", "/", strings.NewReader(mustJSON(t, body))), &in); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if _, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, false); msg != "" {
+		if _, msg := d.checkAPIClientFields(in.Skills, in.ModelID, in.CallbackURL, in.Limits, nil, false); msg != "" {
 			t.Errorf("%s: refused: %s", name, msg)
 		}
 	}
@@ -533,3 +534,136 @@ func mustJSON(t *testing.T, v any) string {
 }
 
 func slogTo(w io.Writer) *slog.Logger { return slog.New(slog.NewTextHandler(w, nil)) }
+
+// A bad runBackend on an edit is 400 before anything is read. No database
+// here.
+func TestAPIClientRunBackendInput(t *testing.T) {
+	cfg := &config.Config{
+		Dashboard: config.Dashboard{URL: dashboardURL},
+		LLM:       config.LLM{Provider: "anthropic", Model: "claude-sonnet-4"},
+	}
+	d, err := New(Options{Config: cfg, Instances: instances.New(cfg, nil, nil), SecretKey: testKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []any{"docker", "", true, 3} {
+		body := map[string]any{"limits": goodLimits(nil), "runBackend": v}
+		rec := callAdminHandler(t, d.updateAPIClient, body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("runBackend %v: PUT = %d %s, want 400", v, rec.Code, rec.Body)
+		}
+	}
+	for _, v := range []string{"docker", ""} {
+		if _, msg := d.checkAPIClientFields(nil, "", "", nil, &v, false); msg != msgBadRunBackend {
+			t.Errorf("runBackend %q: msg = %q", v, msg)
+		}
+	}
+	for _, v := range []*string{nil, ptr("kubernetes"), ptr("substrate")} {
+		if f, msg := d.checkAPIClientFields(nil, "", "", nil, v, false); msg != "" || (v == nil) != (f.runBackend == "") {
+			t.Errorf("runBackend %v: %+v, %q", v, f, msg)
+		}
+	}
+}
+
+// The client view carries the Substrate switch as substrateAvailable, whatever
+// the client's own backend is. No database here.
+func TestAPIClientViewSubstrateAvailable(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		Dashboard: config.Dashboard{URL: dashboardURL},
+		LLM:       config.LLM{Provider: "anthropic", Model: "claude-sonnet-4"},
+	}
+	d, err := New(Options{Config: cfg, Instances: instances.New(cfg, nil, nil), SecretKey: testKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		backend string
+		on      bool
+	}{{"", false}, {"", true}, {"substrate", false}, {"substrate", true}} {
+		v := d.apiClientView(store.APIClient{Name: "x", RunBackend: c.backend}, nil, c.on)
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["substrateAvailable"] != c.on {
+			t.Errorf("backend %q, switch %v: substrateAvailable = %v", c.backend, c.on, got["substrateAvailable"])
+		}
+		if got["runBackend"] != runBackendOf(c.backend) {
+			t.Errorf("backend %q: runBackend = %v", c.backend, got["runBackend"])
+		}
+	}
+}
+
+// An API client's backend round trips through the edit and the view; null or
+// a missing value is Jobs; "substrate" is 409 while the switch is off unless
+// the client has it already. Needs a database.
+func TestAPIClientRunBackend(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.signInOperator()
+	created := e.addAPIClient(c, goodClient(nil))
+	if created.Client.RunBackend != "kubernetes" || created.Client.SubstrateAvailable {
+		t.Errorf("new client runBackend = %q, substrateAvailable = %v, want kubernetes and false", created.Client.RunBackend, created.Client.SubstrateAvailable)
+	}
+	edit := func(v any) map[string]any {
+		m := map[string]any{"skills": []string{"security"}, "limits": goodLimits(nil)}
+		if v != "omit" {
+			m["runBackend"] = v
+		}
+		return m
+	}
+	url := apiClientsURL + "/fastgateway"
+	setSwitch := func(on bool) {
+		t.Helper()
+		if _, err := e.st.SaveSubstrateSettings(ctx, store.SubstrateSettings{Enabled: on, Atespace: "team-a"}, e.clock.now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec := e.sendJSON(c, "PUT", url, edit("substrate"))
+	wantCode(t, rec, "substrate, switch off", http.StatusConflict)
+	if got := errorOf(t, rec); got != msgSubstrateOff {
+		t.Errorf("409 text = %q", got)
+	}
+	wantCode(t, e.sendJSON(c, "PUT", url, edit("docker")), "docker", http.StatusBadRequest)
+	if got := decode[APIClientView](t, e.sendJSON(c, "PUT", url, edit("kubernetes")), "kubernetes", http.StatusOK); got.RunBackend != "kubernetes" || got.SubstrateAvailable {
+		t.Errorf("runBackend = %q, substrateAvailable = %v, want kubernetes and false", got.RunBackend, got.SubstrateAvailable)
+	}
+
+	setSwitch(true)
+	if got := decode[APIClientView](t, e.sendJSON(c, "PUT", url, edit("substrate")), "substrate", http.StatusOK); got.RunBackend != "substrate" || !got.SubstrateAvailable {
+		t.Errorf("runBackend = %q, substrateAvailable = %v, want substrate and true", got.RunBackend, got.SubstrateAvailable)
+	}
+	if got := decode[APIClientView](t, e.get(c, url), "GET", http.StatusOK); got.RunBackend != "substrate" || !got.SubstrateAvailable {
+		t.Errorf("GET runBackend = %q, substrateAvailable = %v", got.RunBackend, got.SubstrateAvailable)
+	}
+	if row, _, _ := e.st.APIClientByName(ctx, "fastgateway"); row.RunBackend != "substrate" {
+		t.Errorf("stored = %q", row.RunBackend)
+	}
+
+	if got := auditDetails(e, "api_client_updated"); !slices.Equal(got, []string{"fastgateway", "fastgateway: runBackend=substrate"}) {
+		t.Errorf("api_client_updated = %v", got)
+	}
+
+	// The switch off: the client keeps it and can be edited with it sent back.
+	setSwitch(false)
+	wantCode(t, e.sendJSON(c, "PUT", url, edit("substrate")), "same value, switch off", http.StatusOK)
+	// Null and a missing value set Jobs, as every missing field is replaced.
+	for _, v := range []any{nil, "omit"} {
+		setSwitch(true)
+		wantCode(t, e.sendJSON(c, "PUT", url, edit("substrate")), "set", http.StatusOK)
+		if got := decode[APIClientView](t, e.sendJSON(c, "PUT", url, edit(v)), "reset", http.StatusOK); got.RunBackend != "kubernetes" {
+			t.Errorf("runBackend after %v = %q, want kubernetes", v, got.RunBackend)
+		}
+		if row, _, _ := e.st.APIClientByName(ctx, "fastgateway"); row.RunBackend != "" {
+			t.Errorf("stored after %v = %q, want none (NULL)", v, row.RunBackend)
+		}
+	}
+	setSwitch(false)
+	wantCode(t, e.sendJSON(c, "PUT", url, edit("substrate")), "substrate after null, switch off", http.StatusConflict)
+}

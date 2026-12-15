@@ -71,7 +71,7 @@ type RunGraphHandler struct {
 
 func (h *RunGraphHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	token, ok := bearer(r.Header.Get("Authorization"))
+	token, ok := Bearer(r.Header.Get("Authorization"))
 	if !ok {
 		http.NotFound(w, r)
 		return

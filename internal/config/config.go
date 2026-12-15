@@ -773,6 +773,12 @@ func defaultResources() corev1.ResourceRequirements {
 	}
 }
 
+// DefaultJobLimits is the default CPU and memory limit of a Job. A backend
+// that needs a hard limit uses it where the configured resources set none.
+func DefaultJobLimits() corev1.ResourceList {
+	return defaultResources().Limits
+}
+
 // Load reads path, applies defaults and validates. Unknown keys are errors.
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
