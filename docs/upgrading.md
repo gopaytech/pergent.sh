@@ -1,8 +1,8 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.36.0
 
-- **Agent Substrate is an optional run backend. There is no new Helm value and no new config key.** An admin sets it up on the **Substrate** card of Global settings, then sets **Run on** for each repository and API client. Every run is still a Job until then. See [Run on Agent Substrate](concepts/substrate.md).
+- **Agent Substrate is an optional run backend. There is no new Helm value and no new config key.** An admin sets it up on the **Substrate** card of Global settings, then sets **Run on** for each repository and API client. Every run is still a Job until then. It has not run on a real Substrate install yet, so try it on one repository first. See [Run on Agent Substrate](concepts/substrate.md).
 - **Two migrations, 0062 and 0063, only add.** 0062 adds a `runner` column to the `runs`, `review_members` and `security_scans` tables (every row gets `kubernetes`). 0063 adds 2 tables (`actor_runs` and `actor_status`), columns for the Substrate card and for **Run on**, and 3 indexes. The previous release does not read them, so rolling back to 0.35.0 still works.
 - **The chart always mounts a token for Substrate.** The Deployment has a projected `serviceAccountToken` with the audience `api.ate-system.svc`, at `/var/run/secrets/substrate/token`, read-only. It needs nothing from Substrate: the kubelet asks the Kubernetes API for a token with any audience, and the API does not check that a service of that name exists. So the pod starts on a cluster with no Substrate too. Only the Substrate API accepts that audience, so the token does nothing elsewhere. The pod restarts once, because the Deployment changed.
 - **The default Job images are pergent v0.16.0, with a digest** (was v0.15.0, with no digest). v0.16.0 is the first pergent release that runs on Substrate. Jobs use the new defaults too.
