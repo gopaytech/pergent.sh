@@ -860,6 +860,62 @@ func TestElectorLogsAnOutageOnce(t *testing.T) {
 	}
 }
 
+// Each lost lease has one line in the log that says how it was lost, whoever finds
+// it first. A normal stop has none.
+func TestElectorLogsALostLeaseOnce(t *testing.T) {
+	t.Parallel()
+	const (
+		gone = `level=WARN msg="the lease is lost: it ran out in Postgres, or another pod took it" generation=1`
+		late = `level=WARN msg="the lease is lost: no renew came through in time" generation=1`
+	)
+	for name, tc := range map[string]struct {
+		// lose runs in the first term, in lead.
+		lose func(f *fakeStore, ctx context.Context)
+		down bool // no renew works
+		want string
+	}{
+		"a renew finds it":       {func(f *fakeStore, _ context.Context) { f.steal() }, false, gone},
+		"the store finds it":     {func(_ *fakeStore, ctx context.Context) { From(ctx).End() }, false, gone},
+		"the deadline passed":    {func(_ *fakeStore, ctx context.Context) { shorten(From(ctx)) }, true, late},
+		"pergent.sh stops":       {nil, false, ""},
+		"lead returns by itself": {func(*fakeStore, context.Context) {}, false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFakeStore(t)
+			e, logs := newElector(f)
+			if tc.down {
+				f.onRenew = func(context.Context) error { return errDown }
+			}
+			stop := start(t, f, e, context.Background(), func(ctx context.Context) {
+				if From(ctx).Generation() == 1 && tc.lose != nil {
+					tc.lose(f, ctx)
+					if tc.want == "" {
+						return
+					}
+				}
+				<-ctx.Done()
+			})
+			if tc.lose == nil {
+				f.wait("renew 1", 1)
+			} else {
+				f.wait("left 1", 1)
+			}
+			stop()
+			total := 0
+			if tc.want != "" {
+				total = 1
+				if n := logs.count(tc.want); n != 1 {
+					t.Errorf("the log has %q %d times, want 1", tc.want, n)
+				}
+			}
+			if n := logs.count("the lease is lost"); n != total {
+				t.Errorf("%d lines about a lost lease, want %d", n, total)
+			}
+		})
+	}
+}
+
 // What the log says about a wait for the lease, and how often.
 const (
 	waitBegins  = `level=INFO msg="the lease is not free; waiting for it"`

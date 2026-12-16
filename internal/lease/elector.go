@@ -117,8 +117,13 @@ func (e *Elector) serve(ctx context.Context, term *Term, sentAt time.Time, lead 
 func (e *Elector) runTerm(ctx context.Context, term *Term, sentAt time.Time, lead func(ctx context.Context)) (lost bool) {
 	leadCtx, cancel := context.WithCancel(With(ctx, term))
 	defer cancel()
-	stop := term.afterEnd(cancel)
-	defer stop()
+	// The store ends the term too, when its check finds that the lease is gone, and
+	// so does the timer. This hook sees each of them. It logs before it cancels, so
+	// the line comes before the one that this pod stopped.
+	stop := term.afterEnd(func() {
+		e.noteLost(term)
+		cancel()
+	})
 
 	e.Log.Info("this pod leads", "generation", term.Generation())
 	defer e.Log.Info("this pod stopped leading", "generation", term.Generation())
@@ -127,6 +132,8 @@ func (e *Elector) runTerm(ctx context.Context, term *Term, sentAt time.Time, lea
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
+		// After this the term is ended on purpose (serve), and that is no loss.
+		defer stop()
 		lead(leadCtx)
 	}()
 
@@ -177,7 +184,6 @@ func (e *Elector) renew(ctx context.Context, term *Term, sentAt time.Time, retur
 		case err != nil:
 			wait = cmp.Or(e.tryEvery, leaseTryEvery)
 		case !ok:
-			e.Log.Warn("the lease is lost: it ran out in Postgres, or another pod took it", "generation", term.Generation())
 			term.End()
 			return true
 		default:
@@ -211,6 +217,15 @@ func (e *Elector) note(err error) {
 		e.Log.Info("the lease works again")
 	}
 	e.failing = err != nil
+}
+
+// noteLost logs that term ended while lead still ran.
+func (e *Elector) noteLost(term *Term) {
+	why := "it ran out in Postgres, or another pod took it"
+	if term.deadlinePassed() {
+		why = "no renew came through in time"
+	}
+	e.Log.Warn("the lease is lost: "+why, "generation", term.Generation())
 }
 
 // noteRefused logs that this pod waits for the lease: once when the wait begins,

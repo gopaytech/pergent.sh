@@ -127,6 +127,13 @@ func (t *Term) fire() {
 	runAll(hooks)
 }
 
+// deadlinePassed says whether the time of the term is over. A term can end before.
+func (t *Term) deadlinePassed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.expiredLocked()
+}
+
 func (t *Term) expiredLocked() bool {
 	now := time.Now()
 	return !now.Before(t.deadline) || !now.Round(0).Before(t.wall)
