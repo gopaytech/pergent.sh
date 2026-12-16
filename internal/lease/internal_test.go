@@ -43,6 +43,28 @@ func TestRenewedOnAPassedDeadlineStopsRequests(t *testing.T) {
 	}
 }
 
+// A renew moves the deadline. The timer of the old one can go off in the same
+// moment, and must not end the term. The timer of the new one must.
+func TestRenewedTermSurvivesTheOldTimer(t *testing.T) {
+	term := NewTerm("a", 1, time.Now().Add(-time.Minute), time.Hour)
+	term.Renewed(time.Now())
+	term.fire() // what the old timer does
+	if err := term.Err(); err != nil {
+		t.Fatalf("a renewed term ended: %v", err)
+	}
+	select {
+	case <-term.Done():
+		t.Fatal("the old timer ended a renewed term")
+	default:
+	}
+
+	term.mu.Lock()
+	term.life = time.Millisecond
+	term.mu.Unlock()
+	term.Renewed(time.Now())
+	receive(t, term.Done(), "the timer did not move with the deadline")
+}
+
 type fakeBase struct {
 	ctx  context.Context
 	body string

@@ -9,13 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The ttl is passed as a number of seconds and turned into an interval by
-// Postgres, so the time of the lease never comes from the clock of this pod.
-
 // AcquireLease takes the engine lease for holder when nobody holds one that
 // has not expired, and returns its new generation. When another pod holds
 // the lease it returns 0, false and no error; only a database failure is an
 // error. A missing row also gives 0, false: it is never a won lease.
+//
+// Postgres adds the ttl to its own now(), here and in RenewLease, so the expiry
+// never comes from the clock of this pod.
 func (s *Store) AcquireLease(ctx context.Context, holder string, ttl time.Duration) (generation int64, ok bool, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

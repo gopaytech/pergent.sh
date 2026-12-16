@@ -266,9 +266,11 @@ func TestRenewDoesNotWaitForAFencedTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // only to end it
-	second, cancel := context.WithTimeout(ctx, time.Second)
+	// Less than fenceIdle (10 s): after that Postgres ends the open transaction, and
+	// a renew that waits for it would go on.
+	soon, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if ok, err := s.RenewLease(second, "a", 1, time.Minute); !ok || err != nil {
+	if ok, err := s.RenewLease(soon, "a", 1, time.Minute); !ok || err != nil {
 		t.Fatalf("Renew = %v, %v; want true", ok, err)
 	}
 }
@@ -321,7 +323,9 @@ func TestAnIdleFencedTransactionIsEnded(t *testing.T) {
 	_, _ = tx.Exec(c, `UPDATE projects SET path = 'new' WHERE project_id = 1`)
 	expireLease(t, a, "a", 1)
 
-	soon, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// Less than the 10 s of the usual fenceIdle, so only the short one above can
+	// end the transaction in this time.
+	soon, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if gen, ok, err := b.AcquireLease(soon, "b", time.Minute); gen != 2 || !ok || err != nil {
 		t.Fatalf("Acquire = %d, %v, %v; want 2, true, nil", gen, ok, err)

@@ -31,13 +31,15 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
-// These tests put the lease, the store and the engine together: two engines on
-// one database, one GitLab and one cluster, and a handover in the middle of a
-// step. No context is cancelled, so only the term stops the old leader.
+// These tests put the lease, the store and the engine together, and end a term in
+// the middle of a step. Where two engines share one database, one GitLab and one
+// cluster, no context is cancelled, so only the term stops the old leader. The
+// test of an outage has one engine and the real elector, which cancels the
+// context too.
 
 const (
-	// podTerm is the life of a term in these tests, and of its lease. It never
-	// ends by itself.
+	// podTerm is the life of a term that a pod wins, and of its lease. It never
+	// ends by itself. The real elector has its own times.
 	podTerm = time.Hour
 	// failoverPatience is how long a test waits for something that must happen.
 	failoverPatience = time.Minute
@@ -124,8 +126,9 @@ var handovers = map[string]func(env *testEnv, a, b *pod) error{
 }
 
 // podKube is the client of one pod on the shared fake cluster. The fake has no
-// transport, so the check of lease.Transport is made here, on every call that
-// changes something in a launch or a cleanup.
+// transport, so the check of lease.Transport is made here, on each call that
+// changes a Job and on the create of a Secret and a ConfigMap. The other calls of
+// those two are not checked.
 type podKube struct {
 	kubernetes.Interface
 	pod string
@@ -782,8 +785,9 @@ func (o *leaseOutage) ReleaseLease(ctx context.Context, holder string, generatio
 // No renew comes through while GitLab makes the comment, so the term runs out
 // before its ID is stored. The same process leads again, with the same engine,
 // and finds the comment. The real elector runs here with its real times, so this
-// takes over 10 seconds. It may lose a term on a slow machine: the test holds
-// with any number of terms.
+// takes over 10 seconds. It may lose more terms on a slow machine. One that ends
+// after the final status was set and before that is stored sets it again, so the
+// test takes that status more than once.
 func TestADatabaseOutageDoesNotPublishTwice(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -841,7 +845,11 @@ func TestADatabaseOutageDoesNotPublishTwice(t *testing.T) {
 	}
 	notes.wantOne(t)
 	wantNoteID(t, env, 1, createdNote)
-	wantStatuses(t, env, head, gitlab.StatusRunning, gitlab.StatusSuccess)
+	states := statusesOf(t, env, head)
+	if len(states) < 2 || !strings.HasPrefix(states[0], "running: ") ||
+		slices.ContainsFunc(states[1:], func(s string) bool { return !strings.HasPrefix(s, "success: ") }) {
+		t.Errorf("commit statuses = %q, want running and then only success", states)
+	}
 	created := 0
 	for _, act := range env.Kube.Actions() {
 		if act.Matches("create", "jobs") {

@@ -89,11 +89,12 @@ func poolConfig(url, schema string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
-// leaseConnectTimeout is the longest a connect of the lease may take, for each
-// address of the database. The 3 s limit of a lease statement ends only the wait
-// of the elector: pgx goes on with a connect that hangs, for 2 minutes when
-// nothing else is set. Two such connects would fill the pool, and this pod could
-// not lead until one of them ends.
+// leaseConnectTimeout is the longest one try to connect for the lease may take.
+// Each address of the database has a try of its own. When a host name has several
+// addresses and sslmode is prefer, each has two: with TLS and without. The 3 s
+// limit of a lease statement ends only the wait of the elector: pgx goes on with a
+// connect that hangs, for 2 minutes when nothing else is set. Two such connects
+// would fill the pool, and this pod could not lead until one of them ends.
 const leaseConnectTimeout = 5 * time.Second
 
 // leaseConfig is poolConfig for OpenForLease. The elector runs one statement at

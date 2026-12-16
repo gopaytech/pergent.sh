@@ -116,8 +116,9 @@ func (l *Launcher) startWithSecret(ctx context.Context, job *batchv1.Job, secret
 	return l.unsuspend(ctx, job)
 }
 
-// errNoUID is why a Job is not touched. The API server gives every object a UID,
-// and takes an empty one in a request as no check at all.
+// errNoUID is why a Job is not touched. The API server gives every object a UID. It
+// takes an empty one in a patch as no check at all. To a delete with an empty one it
+// always answers Conflict, which would read as "another Job has the name now".
 var errNoUID = errors.New("it has no UID, so it can't be told from another Job of that name")
 
 // unsuspend starts job, as the create returned it. The patch names its UID: a pod

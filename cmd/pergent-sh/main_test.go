@@ -106,7 +106,7 @@ func TestServeUntilDoneAnswersWhileLoopsBlock(t *testing.T) {
 		if err != nil {
 			t.Errorf("serveUntilDone = %v, want nil", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLong):
 		t.Fatal("serveUntilDone didn't return after cancel")
 	}
 	select {

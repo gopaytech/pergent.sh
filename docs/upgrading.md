@@ -4,9 +4,11 @@
 
 - **The engine runs under a lease in Postgres.** The engine is the part that starts Jobs, posts reviews and answers commands. The pod takes the lease when it starts, renews it while it runs, and releases it when it stops. There is nothing to set up: no new Helm value and no new config key. Keep one replica, as before.
 - **One migration, `0064`, only adds.** It adds the table `engine_lease` with one row. The previous release does not read it, so rolling back to 0.36.0 works.
-- **After a crash, the engine of the new pod waits up to 15 seconds for the old lease to run out.** The dashboard and the webhooks do not wait: a review that is asked for in that time is queued. After a normal stop the lease is free, so the engine starts at once.
+- **After a crash, the engine of the new pod waits up to about 17 seconds for the old lease to run out.** The dashboard and the webhooks do not wait: a review that is asked for in that time is queued. After a normal stop the lease is free, so the engine starts at once.
 - **The pod gets 60 seconds to stop** (`terminationGracePeriodSeconds`, it was the Kubernetes default of 30), so the engine can finish the step it is in and release the lease. Most stops take a few seconds.
-- **The pod opens one more database connection,** for the lease only. It can be two for a short time, when the first one stops answering. They come on top of `pool_max_conns` in `DATABASE_URL`.
+- **The pod opens one more database connection,** for the lease only. It can be two for up to 30 minutes, after the first one stopped answering. They come on top of `pool_max_conns` in `DATABASE_URL`.
+- **When Postgres does not answer for about 10 seconds, the engine stops.** It starts again by itself when Postgres is back. The pod does not restart. Reviews that run in the cluster go on, and the engine publishes them when it runs again. A review that ends while Postgres is down can fail, as before, because its Job tries to send the result for a short time only.
+- **The engine checks its lease with each database statement.** So a pod with nothing to do makes several small transactions per second. On a normal Postgres you should not notice this.
 
 ## Upgrading to 0.36.0
 

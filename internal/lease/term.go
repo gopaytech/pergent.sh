@@ -194,8 +194,10 @@ func From(ctx context.Context) *Term {
 	return t
 }
 
-// Without hides the term. Use it for work that must go on after the term has
-// ended, such as a write that tells the next leader what happened.
+// Without hides the term. Use it only for a request that must go on after the
+// term has ended, such as the revoke of a token that nobody else knows. A write to
+// the store does not belong under it: with no term the store does not check the
+// lease, so it would write next to another leader.
 func Without(ctx context.Context) context.Context {
 	return With(ctx, nil)
 }

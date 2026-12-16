@@ -130,7 +130,7 @@ func createObject[T metav1.Object](ctx context.Context, c objectClient[T], what 
 	got, err := c.Create(ctx, o, metav1.CreateOptions{})
 	switch {
 	case apierrors.IsAlreadyExists(err), err == nil && got.GetUID() == "":
-		made.unknown = true // an empty UID in a delete checks nothing
+		made.unknown = true // a delete with an empty UID gets a Conflict every time
 	case err == nil:
 		made.objects = append(made.objects, createdObject{what, name, got.GetUID(), look, c.Delete})
 	case !refusedCreate(err):
@@ -140,8 +140,9 @@ func createObject[T metav1.Object](ctx context.Context, c objectClient[T], what 
 }
 
 // refusedCreate says whether err, the error of a create in Kubernetes, is a clear
-// no: the API server made nothing, and nothing has the name. After a timeout, a
-// lost connection or an internal error the object may be there.
+// no: this request made nothing. A leftover can still have the name, because some
+// of these answers come before the API server looks for one. After a timeout, a
+// lost connection or an internal error the object of this request may be there.
 func refusedCreate(err error) bool {
 	switch apierrors.ReasonForError(err) {
 	case metav1.StatusReasonBadRequest, metav1.StatusReasonUnauthorized, metav1.StatusReasonForbidden, metav1.StatusReasonNotFound,

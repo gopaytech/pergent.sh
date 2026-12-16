@@ -15,8 +15,8 @@ import (
 
 // The limits of a transaction that locks the lease row: a fenced one, and the
 // one of AcquireLease. fenceIdle is for a pod that freezes or loses its
-// network in the middle of it. Postgres ends the transaction of a leader
-// before its lease runs out, so it never delays a takeover.
+// network in the middle of it. Postgres ends the transaction about that long
+// after its last statement, so it delays a takeover by a few seconds at most.
 // They are variables only so that a test can shorten them.
 var (
 	fenceIdle = 10 * time.Second

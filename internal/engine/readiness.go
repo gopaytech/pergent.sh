@@ -957,9 +957,9 @@ func (e *Engine) RecheckAllReadiness() {
 }
 
 // recheckConfigRepos asks for a recheck of every config-file repository: the
-// config's skills change only with a restart, so RunScans calls it once at
-// startup. A failure to list them is logged; the items then follow the next
-// scan.
+// config's skills change only with a restart, so RunScans calls it once, when it
+// starts: once per term. A failure to list them is logged; the items then follow
+// the next scan.
 func (e *Engine) recheckConfigRepos(ctx context.Context) {
 	repos, err := e.settings().List(ctx)
 	if err != nil {

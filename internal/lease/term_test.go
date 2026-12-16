@@ -79,24 +79,6 @@ func TestEndTwiceIsSafe(t *testing.T) {
 	}
 }
 
-// A renew moves the deadline: the timer of the old deadline must not end it.
-func TestRenewedTermSurvivesTheOldTimer(t *testing.T) {
-	term := lease.NewTerm("a", 1, time.Now(), 60*time.Millisecond)
-	for range 5 {
-		time.Sleep(30 * time.Millisecond)
-		term.Renewed(time.Now())
-	}
-	if err := term.Err(); err != nil {
-		t.Fatalf("a renewed term ended: %v", err)
-	}
-	select {
-	case <-term.Done():
-		t.Fatal("the old timer ended a renewed term")
-	default:
-	}
-	term.End()
-}
-
 func TestTermRaces(t *testing.T) {
 	term := lease.NewTerm("a", 1, time.Now(), 5*time.Millisecond)
 	var wg sync.WaitGroup
