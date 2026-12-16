@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -88,12 +89,24 @@ func poolConfig(url, schema string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
+// leaseConnectTimeout is the longest a connect of the lease may take, for each
+// address of the database. The 3 s limit of a lease statement ends only the wait
+// of the elector: pgx goes on with a connect that hangs, for 2 minutes when
+// nothing else is set. That connect would hold the only connection of the pool,
+// and this pod could not lead until it ends.
+const leaseConnectTimeout = 5 * time.Second
+
+// leaseConfig is poolConfig for OpenForLease. A shorter connect_timeout in url
+// is kept.
 func leaseConfig(url string) (*pgxpool.Config, error) {
 	cfg, err := poolConfig(url, "")
 	if err != nil {
 		return nil, err
 	}
 	cfg.MaxConns = 1
+	if t := cfg.ConnConfig.ConnectTimeout; t <= 0 || t > leaseConnectTimeout {
+		cfg.ConnConfig.ConnectTimeout = leaseConnectTimeout
+	}
 	return cfg, nil
 }
 

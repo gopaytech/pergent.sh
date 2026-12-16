@@ -2314,3 +2314,46 @@ func TestLeaseConfigHasOneConnection(t *testing.T) {
 		t.Errorf("OpenForLease with a wrong pool_max_conns = %v, want the error Open gives", err)
 	}
 }
+
+// A connect of the lease ends after 5 s at the latest, also when the URL asks
+// for more time or for no limit. A shorter time in the URL is kept. The normal
+// pool keeps the time of the URL.
+func TestLeaseConfigLimitsTheConnect(t *testing.T) {
+	t.Setenv("PGCONNECT_TIMEOUT", "") // pgx reads it when the URL has no connect_timeout
+	for form, url := range map[string]string{
+		"url":      "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=20%s",
+		"keywords": "host=db.example.com port=5433 user=pergent password=pw dbname=pergent sslmode=disable pool_max_conns=20%s",
+	} {
+		for _, tc := range []struct {
+			name, value  string
+			normal, want time.Duration
+		}{
+			{"none set", "", 0, 5 * time.Second},
+			{"no limit", "0", 0, 5 * time.Second},
+			{"longer", "30", 30 * time.Second, 5 * time.Second},
+			{"shorter", "2", 2 * time.Second, 2 * time.Second},
+		} {
+			t.Run(form+"/"+tc.name, func(t *testing.T) {
+				setting := ""
+				if tc.value != "" {
+					setting = map[string]string{"url": "&", "keywords": " "}[form] + "connect_timeout=" + tc.value
+				}
+				full := strings.Replace(url, "%s", setting, 1)
+				got, err := leaseConfig(full)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.ConnConfig.ConnectTimeout != tc.want {
+					t.Errorf("the lease connects within %s, want %s", got.ConnConfig.ConnectTimeout, tc.want)
+				}
+				normal, err := poolConfig(full, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if normal.ConnConfig.ConnectTimeout != tc.normal {
+					t.Errorf("the normal pool connects within %s, want %s", normal.ConnConfig.ConnectTimeout, tc.normal)
+				}
+			})
+		}
+	}
+}
