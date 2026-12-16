@@ -305,14 +305,13 @@ func TestATakeoverWaitsForAFencedTransaction(t *testing.T) {
 // It changes a package variable, so it is not parallel: go test runs the
 // parallel tests only after the others have ended.
 func TestAnIdleFencedTransactionIsEnded(t *testing.T) {
-	was := fenceIdle
-	fenceIdle = 200 * time.Millisecond
-	defer func() { fenceIdle = was }()
-
 	a, b := twoStores(t)
 	seedFence(t, a)
 	c, _ := underTerm("a", 1)
+	was := fenceIdle
+	fenceIdle = 200 * time.Millisecond
 	tx, err := a.pool.Begin(c)
+	fenceIdle = was // the Acquire below uses it too, and must not be ended
 	if err != nil {
 		t.Fatal(err)
 	}

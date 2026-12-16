@@ -23,18 +23,12 @@ func (s *Store) AcquireLease(ctx context.Context, holder string, ttl time.Durati
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
-	// The row is locked with SELECT ... FOR UPDATE before it is changed. An
-	// UPDATE alone takes a weaker lock, which does not wait for the leader's
-	// FOR KEY SHARE lock on this row, so a new leader could start while the
-	// old one still writes. FOR UPDATE waits for those transactions to end.
-	// The expiry is checked in the same statement, after the lock is taken.
-	var one int
-	err = tx.QueryRow(ctx, `SELECT 1 FROM engine_lease WHERE id = 1 AND expires_at <= now() FOR UPDATE`).Scan(&one)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
-	}
+	free, err := lockFreeLease(ctx, tx)
 	if err != nil {
 		return 0, false, fmt.Errorf("store: acquire lease: %w", err)
+	}
+	if !free {
+		return 0, false, nil
 	}
 	err = tx.QueryRow(ctx, `UPDATE engine_lease
 		SET holder = $1, generation = generation + 1, acquired_at = now(),
@@ -47,6 +41,31 @@ func (s *Store) AcquireLease(ctx context.Context, holder string, ttl time.Durati
 		return 0, false, fmt.Errorf("store: acquire lease: %w", err)
 	}
 	return generation, true, nil
+}
+
+// lockFreeLease locks the lease row until tx ends, and returns false when the
+// lease has not expired.
+func lockFreeLease(ctx context.Context, tx pgx.Tx) (bool, error) {
+	// A pod can freeze or lose its network while it holds the row lock, and
+	// then no other pod could lead until Postgres notices the dead connection.
+	// With these limits Postgres ends the transaction itself. They are set
+	// before the lock is taken, so there is no moment with the lock and no
+	// limit, and they end with the transaction.
+	if _, err := tx.Exec(ctx, `SELECT set_config('idle_in_transaction_session_timeout', $1, true), set_config('lock_timeout', $2, true)`,
+		milliseconds(fenceIdle), milliseconds(fenceLock)); err != nil {
+		return false, err
+	}
+	// The row is locked with SELECT ... FOR UPDATE before it is changed. An
+	// UPDATE alone takes a weaker lock, which does not wait for the leader's
+	// FOR KEY SHARE lock on this row, so a new leader could start while the
+	// old one still writes. FOR UPDATE waits for those transactions to end.
+	// The expiry is checked in the same statement, after the lock is taken.
+	var one int
+	err := tx.QueryRow(ctx, `SELECT 1 FROM engine_lease WHERE id = 1 AND expires_at <= now() FOR UPDATE`).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // RenewLease extends the lease of holder and generation by ttl from now. It

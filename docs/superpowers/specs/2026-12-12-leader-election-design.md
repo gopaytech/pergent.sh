@@ -83,6 +83,7 @@ INSERT INTO engine_lease (id) VALUES (1);
 
 - Only the Postgres clock decides when the lease expires.
 - The lease lasts 15 s. The leader stops when 10 s have passed since it **sent** its last successful acquire or renew. It counts from the send, because the answer can come late. It checks the monotonic clock and the wall clock, because a suspended machine can stop the first one.
+- The acquire first sets the same idle and lock timeouts as a fenced transaction (section "Fencing"), so a pod that freezes while it holds the row lock blocks nobody for long.
 - Each lease statement gets 3 s. A renew that fails is tried again until the 10 s are over.
 - A renew that changes 0 rows means the lease is lost, at once. The pod may acquire a new generation later, like any other pod.
 - `holder` is the pod name plus a random id made at process start.

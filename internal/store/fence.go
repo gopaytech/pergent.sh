@@ -13,9 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// The limits of a fenced transaction. fenceIdle is for a leader that freezes
-// or loses its network in the middle of a transaction: Postgres ends the
-// transaction before the lease runs out, so it never delays a takeover.
+// The limits of a transaction that locks the lease row: a fenced one, and the
+// one of AcquireLease. fenceIdle is for a pod that freezes or loses its
+// network in the middle of it. Postgres ends the transaction of a leader
+// before its lease runs out, so it never delays a takeover.
 // They are variables only so that a test can shorten them.
 var (
 	fenceIdle = 10 * time.Second

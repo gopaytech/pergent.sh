@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -94,6 +95,34 @@ func TestReleaseByAnOldHolderChangesNothing(t *testing.T) {
 	}
 	if ok, err := s.RenewLease(ctx, "b", 2, time.Minute); !ok || err != nil {
 		t.Fatalf("Renew by b after a's release = %v, %v; want true", ok, err)
+	}
+}
+
+// A pod that stops between the lock and the commit of AcquireLease. The test
+// changes a package variable, so it is not parallel.
+func TestAnAcquireThatFreezesBlocksNobody(t *testing.T) {
+	a, b := twoStores(t)
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // only to end it
+	was := fenceIdle
+	fenceIdle = time.Second
+	free, err := lockFreeLease(ctx, tx)
+	fenceIdle = was // the Acquire below uses it too, and must not be ended
+	if !free || err != nil {
+		t.Fatalf("lockFreeLease = %v, %v; want true, nil", free, err)
+	}
+
+	// Less than the real fenceIdle, so only the short limit can free the row.
+	soon, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if gen, ok, err := b.AcquireLease(soon, "b", time.Minute); gen != 1 || !ok || err != nil {
+		t.Fatalf("b Acquire = %d, %v, %v; want 1, true, nil", gen, ok, err)
+	}
+	if err := tx.Commit(ctx); err == nil {
+		t.Fatal("the commit of the frozen acquire worked")
 	}
 }
 
