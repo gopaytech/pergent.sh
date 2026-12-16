@@ -155,6 +155,9 @@ type Run struct {
 	// Runner is what launched the run's Job (RunnerKubernetes before it has
 	// one).
 	Runner string
+	// Claimed is true from the first claim on. Only then can a launch have left
+	// a Job that JobName does not name.
+	Claimed bool
 	// Quiet is whether the run was started quiet, recorded when it started
 	// (SetRunQuiet). False for a run from before the column, or one that
 	// never started: the column is NULL there.
@@ -308,7 +311,7 @@ const runColumns = `id::text, instance, project_id, mr_iid, project_path, head_s
 	linked_repos, provider, failure_step, failure_detail, pod_name, checkout_seen, quota_checked, kind, api_client_id,
 	ci_checked, ci_deadline, ci_jobs, attempt_of::text, COALESCE(chain_position, 0), COALESCE(chain_length, 0),
 	COALESCE(model_source, ''), model_team_id, COALESCE(model_entry_id, ''), COALESCE(model_entry_name, ''),
-	COALESCE(status_ref, 0), fallback_class, rules_hash, COALESCE(built_in_rules_note, ''), runner`
+	COALESCE(status_ref, 0), fallback_class, rules_hash, COALESCE(built_in_rules_note, ''), runner, claimed_at IS NOT NULL`
 
 func scanRun(row pgx.Row) (Run, error) {
 	var (
@@ -327,7 +330,7 @@ func scanRun(row pgx.Row) (Run, error) {
 		&versions, &r.SkipReason, &r.MaxTurns, &r.Incremental, &hashes, &quiet, &r.CommentLayout, &links, &r.Provider,
 		&r.FailureStep, &r.FailureDetail, &r.PodName, &r.CheckoutSeen, &r.QuotaChecked, &r.Kind, &r.APIClientID,
 		&r.CIChecked, &r.CIDeadline, &ciJobs, &r.AttemptOf, &r.ChainPosition, &r.ChainLength,
-		&r.ModelSource, &r.ModelTeamID, &r.ModelEntryID, &r.ModelEntryName, &r.StatusRef, &r.FallbackClass, &r.RulesHash, &r.BuiltInRulesNote, &r.Runner)
+		&r.ModelSource, &r.ModelTeamID, &r.ModelEntryID, &r.ModelEntryName, &r.StatusRef, &r.FallbackClass, &r.RulesHash, &r.BuiltInRulesNote, &r.Runner, &r.Claimed)
 	if err != nil {
 		return Run{}, err
 	}

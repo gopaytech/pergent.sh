@@ -85,12 +85,15 @@ type ReviewMember struct {
 	// Runner is what launched the member's Job (RunnerKubernetes before it
 	// has one).
 	Runner string
+	// Claimed is true from the first claim on. Only then can a launch have left
+	// a Job that JobName does not name.
+	Claimed bool
 }
 
 const reviewMemberColumns = `id::text, run_id::text, reviewer, attempt_of::text, state, chain, job_name, token_expires_at,
 	result, failure_reason, failure_step, failure_detail, pod_name, checkout_seen, provider, model,
 	model_source, model_entry_id, model_entry_name, COALESCE(model_team_id, 0), chain_position, chain_length,
-	fallback_class, attempts, created_at, dispatched_at, reported_at, not_before, runner`
+	fallback_class, attempts, created_at, dispatched_at, reported_at, not_before, runner, claimed_at IS NOT NULL`
 
 func scanReviewMember(row pgx.Row) (ReviewMember, error) {
 	var (
@@ -102,7 +105,7 @@ func scanReviewMember(row pgx.Row) (ReviewMember, error) {
 	err := row.Scan(&m.ID, &m.RunID, &m.Reviewer, &m.AttemptOf, &state, &chain, &m.JobName, &tokenExp,
 		&m.Result, &m.FailureReason, &m.FailureStep, &m.FailureDetail, &m.PodName, &m.CheckoutSeen, &m.Provider, &m.Model,
 		&m.Entry.Source, &m.Entry.ID, &m.Entry.Name, &m.Entry.TeamID, &m.Entry.Position, &m.Entry.Length,
-		&m.Entry.FallbackClass, &m.Attempts, &m.CreatedAt, &dispatched, &rep, &notBefore, &m.Runner)
+		&m.Entry.FallbackClass, &m.Attempts, &m.CreatedAt, &dispatched, &rep, &notBefore, &m.Runner, &m.Claimed)
 	if err != nil {
 		return ReviewMember{}, err
 	}
