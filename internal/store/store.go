@@ -26,7 +26,7 @@ const migrationLockKey = 0x70657267 // "perg"
 
 // Store is the handle on the database. It is safe for concurrent use.
 type Store struct {
-	pool   *pgxpool.Pool
+	pool   *fencedPool
 	schema string // set only by OpenInSchema
 }
 
@@ -72,7 +72,7 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("store: ping: %w", err)
 	}
-	return &Store{pool: pool, schema: schema}, nil
+	return &Store{pool: &fencedPool{pool}, schema: schema}, nil
 }
 
 // Close releases the connection pool.
