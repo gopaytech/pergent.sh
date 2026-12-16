@@ -518,9 +518,10 @@ func (ev ciEvent) key() ciKey {
 	return ciKey{ev.instance, strings.ToLower(ev.project), ev.head, ev.iid}
 }
 
-// ciCh is the CI event channel, created on first use.
+// ciCh is the CI event channel, created on first use. The place over ciEventQueue
+// is for the event that the loop puts back (queueCIAgain).
 func (e *Engine) ciCh() chan ciEvent {
-	e.ciOnce.Do(func() { e.ciEvents = make(chan ciEvent, ciEventQueue) })
+	e.ciOnce.Do(func() { e.ciEvents = make(chan ciEvent, ciEventQueue+1) })
 	return e.ciEvents
 }
 
@@ -530,36 +531,43 @@ func (e *Engine) ciCh() chan ciEvent {
 // one that finds the queue full is dropped and logged. An event for a head
 // that is already queued is merged into it.
 func (e *Engine) CIChanged(instance, project, head string) {
-	e.queueCI(ciEvent{instance: instance, project: project, head: head})
+	e.queueCI(ciEvent{instance: instance, project: project, head: head}, ciEventQueue)
 }
 
 // CIChangedMR is CIChanged for a merged-results pipeline, which has the merge
 // commit's sha: it names merge request iid instead.
 func (e *Engine) CIChangedMR(instance, project string, iid int64) {
-	e.queueCI(ciEvent{instance: instance, project: project, iid: iid})
+	e.queueCI(ciEvent{instance: instance, project: project, iid: iid}, ciEventQueue)
 }
 
-func (e *Engine) queueCI(ev ciEvent) {
+// queueCIAgain puts ev, which the loop took, back for the next term. A full queue
+// has room for it: the loop has one event in hand at a time.
+func (e *Engine) queueCIAgain(ev ciEvent) { e.queueCI(ev, ciEventQueue+1) }
+
+// queueCI queues ev unless room events are queued already. Every event in the
+// channel has its key in ciPending, so the send always finds a free place and
+// never blocks.
+func (e *Engine) queueCI(ev ciEvent, room int) {
 	k := ev.key()
 	e.ciMu.Lock()
 	if e.ciPending[k] {
 		e.ciMu.Unlock()
 		return
 	}
-	if e.ciPending == nil {
-		e.ciPending = map[ciKey]bool{}
+	full := len(e.ciPending) >= room
+	if !full {
+		if e.ciPending == nil {
+			e.ciPending = map[ciKey]bool{}
+		}
+		e.ciPending[k] = true
 	}
-	e.ciPending[k] = true
 	e.ciMu.Unlock()
-	select {
-	case e.ciCh() <- ev:
-	default:
-		e.ciMu.Lock()
-		delete(e.ciPending, k)
-		e.ciMu.Unlock()
+	if full {
 		e.log().Warn("CI event dropped: the queue is full; a waiting run is released by the sweep, a published review may stay as it is",
 			"instance", ev.instance, "project", ev.project)
+		return
 	}
+	e.ciCh() <- ev
 }
 
 // takeCIEvent forgets ev's key, before the check: an event that arrives while
@@ -572,10 +580,16 @@ func (e *Engine) takeCIEvent(ev ciEvent) {
 
 // checkCIEvent checks again the runs of ev's head (store.CIRunsForHead) or
 // merge request (CIRunsForMR), with the sweep's budget, so a burst of events
-// can't hold the loop.
+// can't hold the loop. When the term ends before the check does, the event is
+// queued again: the sweep does not look at a review whose jobs had all passed.
 func (e *Engine) checkCIEvent(ctx context.Context, ev ciEvent) {
 	e.takeCIEvent(ev)
-	if ctx.Err() != nil {
+	defer func() {
+		if termOver(ctx) {
+			e.queueCIAgain(ev)
+		}
+	}()
+	if termOver(ctx) {
 		return
 	}
 	var runs []store.Run

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -286,16 +287,11 @@ func TestForgetLastTermKeepsWhatHTTPAskedFor(t *testing.T) {
 // [no database]
 func TestRecheckOutlivesTheTerm(t *testing.T) {
 	t.Parallel()
-	for name, cut := range map[string]func(*lease.Term, context.CancelFunc){
-		"shutdown":       func(_ *lease.Term, cancel context.CancelFunc) { cancel() },
-		"the lease went": func(term *lease.Term, _ context.CancelFunc) { term.End() },
-	} {
+	for name, cut := range endings {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := &Engine{Scans: true}
-			term := lease.NewTerm("test-pod", 1, time.Now(), time.Hour)
-			ctx, cancel := context.WithCancel(lease.With(context.Background(), term))
-			defer cancel()
+			ctx, term, cancel := testTerm(t)
 			e.RecheckReadiness(testInstance, testProjectPath)
 			e.RecheckReadiness(testInstance, "")
 			e.RecheckAllReadiness()
@@ -307,6 +303,218 @@ func TestRecheckOutlivesTheTerm(t *testing.T) {
 				t.Errorf("left of the request: %v, %v, %v; want all of it", e.rechecks, e.recheckDefaults, e.recheckAll)
 			}
 		})
+	}
+}
+
+// endings are the two ways a term ends for a loop: pergent.sh stops, or the
+// lease is lost and the context is not cancelled yet.
+var endings = map[string]func(*lease.Term, context.CancelFunc){
+	"shutdown":       func(_ *lease.Term, cancel context.CancelFunc) { cancel() },
+	"the lease went": func(term *lease.Term, _ context.CancelFunc) { term.End() },
+}
+
+// testTerm is a context with a term, with no database.
+func testTerm(t *testing.T) (context.Context, *lease.Term, context.CancelFunc) {
+	t.Helper()
+	term := lease.NewTerm("test-pod", 1, time.Now(), time.Hour)
+	ctx, cancel := context.WithCancel(lease.With(context.Background(), term))
+	t.Cleanup(cancel)
+	return ctx, term, cancel
+}
+
+// wantCIEvent fails unless ev is the next event of the loop, once.
+func wantCIEvent(t *testing.T, e *Engine, ev ciEvent) {
+	t.Helper()
+	if len(e.ciCh()) != 1 || len(e.ciPending) != 1 {
+		t.Fatalf("CI events = %d queued, %d pending; want 1 and 1", len(e.ciCh()), len(e.ciPending))
+	}
+	if got := <-e.ciCh(); got != ev {
+		t.Errorf("event = %+v, want %+v", got, ev)
+	}
+}
+
+// A CI event that the loop took just as the term ended is there for the next
+// one: no sweep looks at a review whose jobs had all passed. [no database]
+func TestCIEventOutlivesTheTerm(t *testing.T) {
+	t.Parallel()
+	for name, end := range endings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, _ := ciEngine()
+			e.Store = &store.Store{} // answers only that the term ended
+			ctx, term, cancel := testTerm(t)
+			e.CIChanged(testInstance, testProjectPath, sha('a'))
+			ev := <-e.ciCh()
+			end(term, cancel)
+
+			e.checkCIEvent(ctx, ev)
+
+			wantCIEvent(t, e, ev)
+		})
+	}
+}
+
+// endsWhenUsed is a context whose term ends when somebody asks for it the
+// second time: the first is the check before the work, the second the store.
+type endsWhenUsed struct {
+	context.Context
+	term  *lease.Term
+	asked int
+}
+
+func (c *endsWhenUsed) Value(key any) any {
+	v := c.Context.Value(key)
+	if v == any(c.term) {
+		if c.asked++; c.asked == 2 {
+			c.term.End()
+		}
+	}
+	return v
+}
+
+// The same for a check that the end of the term cuts off in the middle.
+// [no database]
+func TestCIEventCutInTheMiddle(t *testing.T) {
+	t.Parallel()
+	e, logs := ciEngine()
+	e.Store = &store.Store{} // answers only that the term ended
+	ctx, term, _ := testTerm(t)
+	e.CIChangedMR(testInstance, testProjectPath, 3)
+	ev := <-e.ciCh()
+
+	e.checkCIEvent(&endsWhenUsed{Context: ctx, term: term}, ev)
+
+	if !strings.Contains(logs.String(), "couldn't list the runs of the head") {
+		t.Fatalf("the check did not begin, so the test proves nothing:\n%s", logs)
+	}
+	wantCIEvent(t, e, ev)
+}
+
+// The webhooks can fill the queue while the loop checks an event. There is
+// still room for that one. [no database]
+func TestCIEventOutlivesTheTermWithAFullQueue(t *testing.T) {
+	t.Parallel()
+	e, logs := ciEngine()
+	ctx, _, cancel := testTerm(t)
+	e.CIChanged(testInstance, testProjectPath, "taken")
+	ev := <-e.ciCh()
+	e.takeCIEvent(ev)
+	for i := range ciEventQueue + 10 {
+		e.CIChanged(testInstance, testProjectPath, fmt.Sprintf("head%d", i))
+	}
+	if n := strings.Count(logs.String(), "CI event dropped"); n != 10 {
+		t.Fatalf("%d events dropped, want the 10 that had no room", n)
+	}
+	cancel()
+
+	e.checkCIEvent(ctx, ev)
+
+	if n := strings.Count(logs.String(), "CI event dropped"); n != 10 {
+		t.Error("the event that was taken is dropped")
+	}
+	// The ending loop may take more of them: none is lost, and it never blocks.
+	for range 2 * ciEventQueue {
+		e.checkCIEvent(ctx, <-e.ciCh())
+	}
+	heads := map[string]bool{}
+	for range len(e.ciCh()) {
+		got := <-e.ciCh()
+		e.takeCIEvent(got)
+		heads[got.head] = true
+	}
+	if len(heads) != ciEventQueue+1 || !heads["taken"] || len(e.ciPending) != 0 {
+		t.Errorf("%d events left, the taken one %v, %d pending; want %d with it, and 0", len(heads), heads["taken"],
+			len(e.ciPending), ciEventQueue+1)
+	}
+}
+
+// A repository that the dashboard switched on or off stays asked for when the
+// term ends before its reconcile, or during it, and the next term is woken for
+// it. [no database]
+func TestReconcileSoonOutlivesTheTerm(t *testing.T) {
+	t.Parallel()
+	for name, end := range endings {
+		for _, when := range []string{"before", "during"} {
+			if name == "shutdown" && when == "during" {
+				continue // the store answers without a database only after a lost lease
+			}
+			t.Run(name+" "+when, func(t *testing.T) {
+				t.Parallel()
+				e, _ := ciEngine()
+				e.Store = &store.Store{} // answers only that the term ended
+				ctx, term, cancel := testTerm(t)
+				reconciled := false
+				e.Now = func() time.Time { // the reconcile asks for the time first
+					if when == "during" && !reconciled {
+						e.ReconcileSoon(testInstance, "acme/gadgets") // asked for meanwhile
+						end(term, cancel)
+					}
+					reconciled = true
+					return ciNow
+				}
+				e.ReconcileSoon(testInstance, testProjectPath)
+				<-e.reconcileCh()
+				want := 1
+				if when == "before" {
+					end(term, cancel)
+				} else {
+					want = 2
+				}
+
+				e.reconcileAsked(ctx)
+
+				if reconciled != (when == "during") {
+					t.Fatalf("reconciled = %v, so the test proves nothing", reconciled)
+				}
+				if len(e.soonKeys) != want || e.soonKeys[keyOf(testInstance, testProjectPath)] == (RepoKey{}) {
+					t.Errorf("asked for now: %v; want %d, acme/widgets among them", e.soonKeys, want)
+				}
+				e.wakeLeftReconcile()
+				if len(e.reconcileCh()) != 1 {
+					t.Error("the next term is not woken")
+				}
+			})
+		}
+	}
+	e := &Engine{}
+	e.wakeLeftReconcile()
+	if len(e.reconcileCh()) != 0 {
+		t.Error("woken with nothing asked for")
+	}
+}
+
+// A repository was switched off before it ever had a project row, and the term
+// ended before its reconcile. The next Run drops its scan, which the full
+// reconcile does not.
+func TestRunDoesTheReconcileOfTheLastTerm(t *testing.T) {
+	t.Parallel()
+	env := newScanEnv(t)
+	serveProject(env, testProjectID, testProjectPath)
+	// Only RunScans would start it, so it stays queued until it is dropped.
+	sc := queueScan(t, env, testInstance, "acme/gadgets", "alice")
+	env.Engine.ReconcileSoon(testInstance, "acme/gadgets")
+	<-env.Engine.reconcileCh() // the last term took the wake-up
+	gone := func() bool {
+		return !slices.ContainsFunc(allScans(t, env), func(s store.ReadinessScan) bool { return s.ID == sc.ID })
+	}
+	if err := env.Engine.Reconcile(env.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if gone() {
+		t.Fatal("the full reconcile dropped the scan, so the test proves nothing")
+	}
+
+	ctx, cancel := context.WithCancel(env.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		env.Engine.Run(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	for deadline := time.Now().Add(30 * time.Second); !gone(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the scan is still there:\n%s", env.Logs())
+		}
 	}
 }
 

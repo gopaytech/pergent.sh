@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
 // One process can lead, stop and lead again, with the same Engine. Another pod
@@ -49,7 +51,8 @@ func (e *Engine) StartTerm(ctx context.Context) {
 }
 
 // EndTerm ends what the loops of a term left running. Call it after all of them
-// returned and while the lease is still held. A start on Substrate goes on
+// returned, also when the lease was lost. At a clean shutdown it comes before the
+// lease is released. A start on Substrate goes on
 // after its launch returned, and it must not go on next to another leader.
 func (e *Engine) EndTerm() {
 	if r, ok := e.Substrate.(startStopper); ok {
@@ -57,12 +60,17 @@ func (e *Engine) EndTerm() {
 	}
 }
 
+// termOver says whether the work on ctx is cut off: pergent.sh stops, or the
+// lease is lost. The context of the loops ends a moment after a lost lease.
+func termOver(ctx context.Context) bool { return ctx.Err() != nil || lease.Check(ctx) != nil }
+
 // forgetLastTerm empties what the engine remembers about the work of a term:
 // what it did, tried, logged or puts off.
 //
 // What HTTP fills stays, because it is work that someone asked for a moment
 // ago: the wake-ups, the CI events with ciPending, soonKeys, the rechecks and
-// graphWant. securitySources stays too: it counts downloads that run now.
+// graphWant. securitySources stays too: it holds the downloads that run now and
+// how many each scan started, which is limited (securitySourceTries).
 func (e *Engine) forgetLastTerm() {
 	e.uncheckedMu.Lock()
 	e.unchecked = nil

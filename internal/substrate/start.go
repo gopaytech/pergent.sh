@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/gopaytech/pergent.sh/internal/kube"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
@@ -187,8 +188,12 @@ func (r *Runner) resume(ctx context.Context, run store.ActorRun) (err error) {
 // runs: the answer was lost or came too late, or Substrate still works on the
 // actor, such as for a pergent.sh that stopped a moment ago. Internal is what
 // Substrate makes of any plain error, also of one after the process started. An
-// error with no gRPC status is clear: no request was sent.
+// error with no gRPC status is clear: no request was sent. The end of the term has
+// none either, but it says nothing about the actor: the next leader looks at it.
 func unclearStart(err error) bool {
+	if errors.Is(err, lease.ErrNotLeader) {
+		return true
+	}
 	s, ok := status.FromError(err)
 	if !ok {
 		return false

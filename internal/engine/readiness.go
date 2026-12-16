@@ -15,7 +15,6 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/kube"
-	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/readiness"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/skillfetch"
@@ -992,13 +991,12 @@ func (e *Engine) runRechecks(ctx context.Context) {
 	keys, defaults, all := e.rechecks, e.recheckDefaults, e.recheckAll
 	e.rechecks, e.recheckDefaults, e.recheckAll = nil, nil, false
 	e.recheckMu.Unlock()
-	over := func() bool { return ctx.Err() != nil || lease.Check(ctx) != nil }
 	defer func() {
-		if over() {
+		if termOver(ctx) {
 			e.keepRechecks(keys, defaults, all)
 		}
 	}()
-	if over() {
+	if termOver(ctx) {
 		return
 	}
 	if keys == nil {
@@ -1016,7 +1014,7 @@ func (e *Engine) runRechecks(ctx context.Context) {
 		}
 	}
 	for _, k := range keys {
-		if over() {
+		if termOver(ctx) {
 			return
 		}
 		e.recheck(ctx, k.Instance, k.Project)

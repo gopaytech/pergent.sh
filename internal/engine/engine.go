@@ -241,9 +241,58 @@ func (e *Engine) ReconcileSoon(instance, project string) {
 	}
 	e.soonKeys[keyOf(instance, project)] = RepoKey{Instance: instance, Project: project}
 	e.soonMu.Unlock()
+	e.wakeReconcile()
+}
+
+// wakeReconcile asks the loop to look at soonKeys. It never blocks.
+func (e *Engine) wakeReconcile() {
 	select {
 	case e.reconcileCh() <- struct{}{}:
 	default:
+	}
+}
+
+// wakeLeftReconcile wakes the loop when soonKeys holds repositories that the
+// last term did not come to. Their own wake-up is used up, and a full Reconcile
+// does not do all of it: it knows nothing of a repository that was switched off
+// before it had a project row.
+func (e *Engine) wakeLeftReconcile() {
+	e.soonMu.Lock()
+	left := len(e.soonKeys) > 0
+	e.soonMu.Unlock()
+	if left {
+		e.wakeReconcile()
+	}
+}
+
+// reconcileAsked reconciles the repositories ReconcileSoon asked for. When the
+// term ends before it is done, they are kept for the next one.
+func (e *Engine) reconcileAsked(ctx context.Context) {
+	if termOver(ctx) {
+		return
+	}
+	keys := e.takeSoonKeys()
+	if len(keys) == 0 {
+		return
+	}
+	if err := e.ReconcileRepos(ctx, keys); err != nil && ctx.Err() == nil {
+		e.log().Error("reconcile failed", "error", e.redact(err.Error()))
+	}
+	if termOver(ctx) {
+		e.keepSoonKeys(keys)
+	}
+}
+
+// keepSoonKeys puts back what takeSoonKeys took. It sends no wake-up: the loop
+// is ending, and the next one looks first (wakeLeftReconcile).
+func (e *Engine) keepSoonKeys(keys []RepoKey) {
+	e.soonMu.Lock()
+	defer e.soonMu.Unlock()
+	if e.soonKeys == nil {
+		e.soonKeys = map[repoKey]RepoKey{}
+	}
+	for _, k := range keys {
+		e.soonKeys[keyOf(k.Instance, k.Project)] = k
 	}
 }
 
@@ -380,15 +429,7 @@ func (e *Engine) Run(ctx context.Context) {
 			soonTimer.Stop()
 		}
 	}()
-	reconcileNow := func() {
-		keys := e.takeSoonKeys()
-		if len(keys) == 0 {
-			return
-		}
-		if err := e.ReconcileRepos(ctx, keys); err != nil && ctx.Err() == nil {
-			log.Error("reconcile failed", "error", e.redact(err.Error()))
-		}
-	}
+	e.wakeLeftReconcile()
 
 	e.pass(ctx)
 	// A rollout is when webhooks are missed, and the hourly tick is an hour
@@ -432,11 +473,11 @@ func (e *Engine) Run(ctx context.Context) {
 				continue
 			}
 			lastSoon = time.Now()
-			reconcileNow()
+			e.reconcileAsked(ctx)
 		case <-soon:
 			soonTimer, soon = nil, nil
 			lastSoon = time.Now()
-			reconcileNow()
+			e.reconcileAsked(ctx)
 		}
 	}
 }

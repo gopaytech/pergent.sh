@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/gopaytech/pergent.sh/internal/kube"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
@@ -95,8 +96,14 @@ func TestLaunchSlowStart(t *testing.T) {
 func TestLaunchUnclearStart(t *testing.T) {
 	t.Parallel()
 	const late = 14*time.Minute + time.Second // just past the deadline
+	// The end of the term has no gRPC status when it stops a call before it is
+	// sent.
+	answers := map[string]error{"the term ended": lease.ErrNotLeader}
 	for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.Aborted, codes.Unknown, codes.Canceled, codes.Internal} {
-		t.Run(code.String(), func(t *testing.T) {
+		answers[code.String()] = status.Error(code, "connection lost")
+	}
+	for name, unclear := range answers {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e, p := newLaunchEnv(t), reviewParams()
 			var logs bytes.Buffer
@@ -105,16 +112,16 @@ func TestLaunchUnclearStart(t *testing.T) {
 			if err := e.Launch(t.Context(), p, runSecrets); err != nil {
 				t.Fatal(err)
 			}
-			answer(status.Error(code, "connection lost"))
+			answer(unclear)
 			e.work.Wait()
 			if len(e.statuses) != 0 || e.busy(p.Name) {
 				t.Errorf("statuses = %+v, in flight = %v; want neither", e.statuses, e.busy(p.Name))
 			}
-			if !strings.Contains(logs.String(), "connection lost") {
+			if !strings.Contains(logs.String(), "it is not clear whether an actor started") || !strings.Contains(logs.String(), status.Convert(unclear).Message()) {
 				t.Errorf("log = %q", logs.String())
 			}
 
-			e.resume = func(context.Context) error { return status.Error(code, "connection lost") }
+			e.resume = func(context.Context) error { return unclear }
 			for state, again := range map[ateapi.ActorState]int{stateRunning: 0, stateResuming: 1, stateSuspended: 1} {
 				e.log, e.actors = nil, []*ateapi.Actor{actorIn(p.Name, state, 1)}
 				obs, err := e.Inspect(t.Context(), p.Name, runTime)
@@ -417,8 +424,8 @@ func TestStopStartsDuringOtherStarts(t *testing.T) {
 	}
 	waitFor(t, done, "end of the other starts")
 	e.StopStarts()
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.Runner.mu.Lock()
+	defer e.Runner.mu.Unlock()
 	if len(e.starts) != 0 || len(e.running) != 0 {
 		t.Errorf("left: %d starts, %d goroutines", len(e.starts), len(e.running))
 	}
