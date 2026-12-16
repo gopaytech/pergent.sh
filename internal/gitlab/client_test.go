@@ -7,12 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
 const testToken = "glpat-super-secret-token"
@@ -1666,5 +1669,162 @@ func TestGetProjectDiscussionsMustBeResolved(t *testing.T) {
 			}
 			expect(t, (*reqs)[0], "GET", "/api/v4/projects/7", "")
 		})
+	}
+}
+
+// underTerm is a context with a live term.
+func underTerm() (context.Context, *lease.Term) {
+	term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+	return lease.With(context.Background(), term), term
+}
+
+// wantNotLeader checks that err says the term ended, and nothing of the request.
+func wantNotLeader(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("err = %v; want ErrNotLeader", err)
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) || strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), "http") {
+		t.Fatalf("the error shows the request: %v", err)
+	}
+}
+
+func TestAnEndedTermSendsNothing(t *testing.T) {
+	c, reqs := serve(t, jsonReply(map[string]any{"id": 5}))
+	slept := 0
+	c.sleep = func(context.Context, time.Duration) error { slept++; return nil }
+	ctx, term := underTerm()
+	term.End()
+	for name, send := range map[string]func() error{
+		"read":    func() error { _, err := c.CurrentUser(ctx); return err },
+		"write":   func() error { _, err := c.CreateNote(ctx, 7, 3, "hi"); return err },
+		"stream":  func() error { _, err := c.JobTrace(ctx, 7, 9); return err },
+		"archive": func() error { _, err := c.Archive(ctx, 7, "abc"); return err },
+		// Cleanup that outlives its caller keeps the term.
+		"uncancelled": func() error { return c.DeleteHook(context.WithoutCancel(ctx), 7, 31) },
+	} {
+		t.Run(name, func(t *testing.T) { wantNotLeader(t, send()) })
+	}
+	if len(*reqs) != 0 || slept != 0 {
+		t.Fatalf("requests = %d, retry waits = %d; want none", len(*reqs), slept)
+	}
+	// The same client still works for a caller with no term.
+	if _, err := c.CurrentUser(context.Background()); err != nil || len(*reqs) != 1 {
+		t.Fatalf("with no term: err = %v, requests = %d", err, len(*reqs))
+	}
+}
+
+// The term ends in the wait before a retry: the retry is not sent.
+func TestAnEndedTermIsNotRetried(t *testing.T) {
+	ctx, term := underTerm()
+	c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+	slept := 0
+	c.sleep = func(context.Context, time.Duration) error { slept++; term.End(); return nil }
+	_, err := c.CurrentUser(ctx)
+	wantNotLeader(t, err)
+	if len(*reqs) != 1 || slept != 1 {
+		t.Fatalf("requests = %d, retry waits = %d; want 1 of each", len(*reqs), slept)
+	}
+}
+
+// The term can end during a wait of up to 30 s, and the wait must end with it.
+func TestAnEndedTermStopsTheRetryWait(t *testing.T) {
+	ctx, term := underTerm()
+	time.AfterFunc(10*time.Millisecond, term.End)
+	if err := sleepCtx(ctx, time.Hour); !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("err = %v; want ErrNotLeader", err)
+	}
+}
+
+// The term ends while the body of an answer is read.
+func TestAnEndedTermStopsTheRead(t *testing.T) {
+	for _, status := range []int{200, 500} {
+		ctx, term := underTerm()
+		release := make(chan struct{})
+		c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"id":`)
+			w.(http.Flusher).Flush()
+			time.AfterFunc(20*time.Millisecond, term.End)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		})
+		t.Cleanup(func() { close(release) }) // before the server closes, which waits for the handler
+		_, err := c.CurrentUser(ctx)
+		wantNotLeader(t, err)
+		if len(*reqs) != 1 {
+			t.Fatalf("status %d: requests = %d, want 1", status, len(*reqs))
+		}
+	}
+}
+
+func TestAnEndedTermStopsTheReadOfAStreamError(t *testing.T) {
+	ctx, term := underTerm()
+	release := make(chan struct{})
+	c, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "no")
+		w.(http.Flusher).Flush()
+		time.AfterFunc(20*time.Millisecond, term.End)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	t.Cleanup(func() { close(release) })
+	_, err := c.JobTrace(ctx, 7, 9)
+	wantNotLeader(t, err)
+}
+
+// GitLab may have made the token before it failed to answer, and a second
+// request would make another one that nobody knows.
+func TestCreateDeployTokenSentOnce(t *testing.T) {
+	c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 502) })
+	_, err := c.CreateDeployToken(context.Background(), 7, "pergent", time.Now())
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != 502 || len(*reqs) != 1 {
+		t.Fatalf("err = %v, requests = %d; want the 502 after 1 request", err, len(*reqs))
+	}
+}
+
+// endOnClose ends the term when the body of an answer is closed.
+type endOnClose struct {
+	base http.RoundTripper
+	term *lease.Term
+}
+
+func (e endOnClose) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := e.base.RoundTrip(r)
+	if err == nil {
+		res.Body = closeBody{res.Body, e.term}
+	}
+	return res, err
+}
+
+type closeBody struct {
+	io.ReadCloser
+	term *lease.Term
+}
+
+func (b closeBody) Close() error {
+	b.term.End()
+	return b.ReadCloser.Close()
+}
+
+// The term ends right after a 503 was read: there is no wait for a retry that
+// would be refused.
+func TestAnEndedTermWaitsForNoRetry(t *testing.T) {
+	ctx, term := underTerm()
+	c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+	c.hc.Transport = endOnClose{c.hc.Transport, term}
+	slept := 0
+	c.sleep = func(context.Context, time.Duration) error { slept++; return nil }
+	_, err := c.CurrentUser(ctx)
+	wantNotLeader(t, err)
+	if len(*reqs) != 1 || slept != 0 {
+		t.Fatalf("requests = %d, retry waits = %d; want 1 and none", len(*reqs), slept)
 	}
 }

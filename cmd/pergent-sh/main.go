@@ -60,6 +60,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/forge/githubforge"
 	"github.com/gopaytech/pergent.sh/internal/instances"
 	"github.com/gopaytech/pergent.sh/internal/kube"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/reviewapi"
 	"github.com/gopaytech/pergent.sh/internal/secretbox"
 	"github.com/gopaytech/pergent.sh/internal/server"
@@ -302,13 +303,9 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	clientset, err := kubernetes.NewForConfig(restCfg)
+	clientset, dyn, err := kubeClients(restCfg)
 	if err != nil {
-		return fmt.Errorf("kubernetes client: %w", err)
-	}
-	dyn, err := dynamic.NewForConfig(restCfg)
-	if err != nil {
-		return fmt.Errorf("kubernetes dynamic client: %w", err)
+		return err
 	}
 
 	launcher := &kube.Launcher{Client: clientset, Namespace: cfg.Jobs.Namespace}
@@ -708,6 +705,21 @@ func kubeConfig() (*rest.Config, error) {
 		return cfg, nil
 	}
 	return nil, fmt.Errorf("kubernetes config: %w", err)
+}
+
+// kubeClients makes the two Kubernetes clients of the server. Both send nothing
+// for a pod whose term as the leader has ended.
+func kubeClients(cfg *rest.Config) (*kubernetes.Clientset, *dynamic.DynamicClient, error) {
+	cfg.Wrap(lease.Transport)
+	clientset, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("kubernetes client: %w", err)
+	}
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("kubernetes dynamic client: %w", err)
+	}
+	return clientset, dyn, nil
 }
 
 // readLLMKey returns the key of the llm: block, or "" when the file has none

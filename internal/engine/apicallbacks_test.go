@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/reviewapi"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -703,5 +706,52 @@ func TestCallbackBackoff(t *testing.T) {
 		if got := callbackBackoff(tc.attempts); got != tc.want {
 			t.Errorf("callbackBackoff(%d) = %v, want %v", tc.attempts, got, tc.want)
 		}
+	}
+}
+
+// A pod that is not the leader any more sends no callback, and the text it
+// gives shows nothing of the URL.
+func TestAnEndedTermSendsNothing(t *testing.T) {
+	rc := newReceiver(t, nil)
+	term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+	term.End()
+	a := SendCallback(lease.With(t.Context(), term), rc.srv.Client(), rc.srv.URL+"/hook?token=t0k", []byte("{}"), "d", "pgs_s3cret")
+	if a.Error != lease.ErrNotLeader.Error() || a.StatusCode != 0 {
+		t.Errorf("attempt = %+v; want only the error of the ended term", a)
+	}
+	if n := len(rc.requests()); n != 0 {
+		t.Errorf("%d requests left after the term", n)
+	}
+}
+
+// The term ends while a callback is under way: that is no attempt, so the next
+// leader sends it again under the same delivery ID, and nothing says it failed.
+func TestAnEndedTermCountsNoCallbackAttempt(t *testing.T) {
+	t.Parallel()
+	var (
+		ctx  context.Context
+		term *lease.Term
+	)
+	rc := newReceiver(t, func(_ int, w http.ResponseWriter, _ *http.Request) {
+		term.End()
+		w.WriteHeader(http.StatusOK)
+	})
+	a := newCallbackE2E(t, rc.srv.URL)
+	env := a.env
+	ctx, term = env.lead(t)
+	id := a.supersede(t)
+	catchUp(env)
+
+	if err := env.Engine.DeliverCallbacksOnce(ctx); !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("DeliverCallbacksOnce = %v; want ErrNotLeader", err)
+	}
+	if n := len(rc.requests()); n != 1 {
+		t.Fatalf("receiver got %d requests, want 1", n)
+	}
+	if state, attempts := callbackOf(t, env, id); state != "pending" || len(attempts) != 0 {
+		t.Errorf("callback = %s, %+v; want pending, no attempt", state, attempts)
+	}
+	if logs := env.Logs(); strings.Contains(logs, "callback failed") || strings.Contains(logs, "giving up on a callback") {
+		t.Errorf("the log says the callback failed:\n%s", logs)
 	}
 }

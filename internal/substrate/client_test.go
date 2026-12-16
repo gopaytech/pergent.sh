@@ -36,6 +36,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
 
@@ -800,5 +801,46 @@ func TestIsTLSVerifyError(t *testing.T) {
 		if got := isTLSVerifyError(tt.err); got != tt.want {
 			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestAnEndedTermSendsNothing(t *testing.T) {
+	e := newTestEnv(t)
+	term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+	ctx, cancel := context.WithTimeout(lease.With(context.Background(), term), time.Minute)
+	defer cancel()
+	// The client is taken while the term lives, so that the connection itself
+	// has to refuse the call.
+	api, err := e.clients.For(ctx, testAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.GetActor(ctx, &ateapi.GetActorRequest{}); err != nil {
+		t.Fatalf("a live term must send: %v", err)
+	}
+	term.End()
+	if _, err := api.GetActor(ctx, &ateapi.GetActorRequest{}); !errors.Is(err, lease.ErrNotLeader) {
+		t.Errorf("GetActor = %v; want ErrNotLeader", err)
+	}
+	if n := len(e.server.seen()); n != 1 {
+		t.Errorf("Substrate got %d calls; want only the one before the end", n)
+	}
+	// The connection is shared: a caller with no term still uses it.
+	if err := call(t, e.clients); err != nil {
+		t.Errorf("with no term: %v", err)
+	}
+}
+
+// Opening a connection reads the CA from the cluster, which is a request too.
+func TestAnEndedTermOpensNoConnection(t *testing.T) {
+	e := newTestEnv(t)
+	term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+	term.End()
+	if _, err := e.clients.For(lease.With(context.Background(), term), testAddress); !errors.Is(err, lease.ErrNotLeader) {
+		t.Errorf("For = %v; want ErrNotLeader", err)
+	}
+	settle(e.clients, testAddress)
+	if n := e.caReads.Load(); n != 0 {
+		t.Errorf("the CA was read %d times", n)
 	}
 }

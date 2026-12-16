@@ -10,6 +10,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/github"
 	"github.com/gopaytech/pergent.sh/internal/gitlab"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -287,7 +288,7 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 			"instance", instance, "project", repo.Project, "deploy_token_id", p.DeployTokenID)
 	}
 	old := p.DeployTokenID
-	dt, err := gl.CreateDeployToken(ctx, gp.ID, deployTokenName, now.Add(deployTokenLife))
+	dt, err := createDeployToken(ctx, gl, gp.ID, now)
 	if err != nil {
 		return 0, fmt.Errorf("create deploy token: %w", err)
 	}
@@ -301,8 +302,10 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 		p.DeployTokenExpiresAt = now.Add(deployTokenLife)
 	}
 	if err := e.Store.UpsertProject(ctx, p); err != nil {
-		// The new token is unknown to the store: revoke it, keep the old.
-		sctx, cancel := settleCtx(ctx)
+		// The new token is unknown to the store: revoke it, keep the old. Also
+		// after the term, which is why the store refuses it then: no other pod
+		// knows this token, and it would live until it expires.
+		sctx, cancel := settleCtx(lease.Without(ctx))
 		defer cancel()
 		if derr := gl.DeleteDeployToken(sctx, gp.ID, dt.ID); derr != nil {
 			e.log().Warn("couldn't revoke the deploy token that wasn't stored", "instance", instance,
@@ -318,6 +321,20 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 		}
 	}
 	return gp.ID, nil
+}
+
+// createDeployToken makes a new deploy token of GitLab project id. Once it has
+// started, the create is not stopped by the end of the term or by a shutdown:
+// GitLab may have made the token already, and if the answer is cut off, nobody
+// knows the ID to revoke. The client's own timeout bounds it.
+func createDeployToken(ctx context.Context, gl *gitlab.Client, id int64, now time.Time) (gitlab.DeployToken, error) {
+	if err := lease.Check(ctx); err != nil {
+		return gitlab.DeployToken{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return gitlab.DeployToken{}, err
+	}
+	return gl.CreateDeployToken(context.WithoutCancel(lease.Without(ctx)), id, deployTokenName, now.Add(deployTokenLife))
 }
 
 // removeProject deletes a project's webhook and deploy token from GitLab,

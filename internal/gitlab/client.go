@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
 const (
@@ -90,11 +92,17 @@ func sameHostRedirects(next func(*http.Request, []*http.Request) error) func(*ht
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
+	var ended <-chan struct{} // nil with no term, so it never comes
+	if term := lease.From(ctx); term != nil {
+		ended = term.Done()
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-ended:
+		return lease.ErrNotLeader
 	case <-t.C:
 		return nil
 	}
@@ -157,7 +165,14 @@ func (c *Client) doTry(ctx context.Context, method, path string, query url.Value
 		if err == nil {
 			return resp, nil
 		}
-		if !retry || ctx.Err() != nil || attempt >= maxRetries || !retryable(err) {
+		if !retry || attempt >= maxRetries || !retryable(err) {
+			return nil, err
+		}
+		// Not waited for: the retry would be refused.
+		if lerr := lease.Check(ctx); lerr != nil {
+			return nil, lerr
+		}
+		if ctx.Err() != nil {
 			return nil, err
 		}
 		wait := delay
@@ -169,6 +184,9 @@ func (c *Client) doTry(ctx context.Context, method, path string, query url.Value
 		}
 		delay *= 2
 		if serr := c.sleep(ctx, wait); serr != nil {
+			if lerr := lease.Check(ctx); lerr != nil {
+				return nil, lerr
+			}
 			return nil, err
 		}
 	}
@@ -207,10 +225,14 @@ func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := c.hc.Do(req)
+	res, err := lease.Do(c.hc, req)
 	if errors.Is(err, errCrossHostRedirect) {
 		// Not a connection failure: retrying would only be refused again.
 		return nil, 0, errCrossHostRedirect
+	}
+	if errors.Is(err, lease.ErrNotLeader) {
+		// The same. Bare, because err also quotes the URL.
+		return nil, 0, lease.ErrNotLeader
 	}
 	if err != nil {
 		var ue *url.Error
@@ -222,6 +244,9 @@ func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+	if errors.Is(err, lease.ErrNotLeader) {
+		return nil, 0, lease.ErrNotLeader
+	}
 	if err != nil {
 		return nil, 0, &connError{msg: fmt.Sprintf("gitlab: reading response: %s", c.mask(err.Error()))}
 	}
@@ -278,9 +303,12 @@ func (c *Client) open(ctx context.Context, path string, query url.Values, archiv
 		untimed.Timeout = 0
 		hc = &untimed
 	}
-	res, err := hc.Do(req)
+	res, err := lease.Do(hc, req)
 	if errors.Is(err, errCrossHostRedirect) {
 		return nil, errCrossHostRedirect
+	}
+	if errors.Is(err, lease.ErrNotLeader) {
+		return nil, lease.ErrNotLeader // bare: err also quotes the URL
 	}
 	if err != nil {
 		var ue *url.Error
@@ -294,7 +322,10 @@ func (c *Client) open(ctx context.Context, path string, query url.Values, archiv
 		return res.Body, nil
 	}
 	defer res.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(res.Body, storedBody))
+	data, err := io.ReadAll(io.LimitReader(res.Body, storedBody))
+	if errors.Is(err, lease.ErrNotLeader) {
+		return nil, lease.ErrNotLeader
+	}
 	return nil, &APIError{Status: res.StatusCode, Body: c.mask(string(data))}
 }
 
@@ -960,9 +991,11 @@ func (c *Client) DeleteHook(ctx context.Context, projectID, hookID int64) error 
 	return err
 }
 
-// CreateDeployToken creates a read_repository deploy token that expires at expires.
+// CreateDeployToken creates a read_repository deploy token that expires at
+// expires. It is sent once: GitLab may have made the token before it failed to
+// answer, and a retry would make a second one.
 func (c *Client) CreateDeployToken(ctx context.Context, projectID int64, name string, expires time.Time) (DeployToken, error) {
-	resp, err := c.do(ctx, http.MethodPost, projPath(projectID)+"/deploy_tokens", nil, map[string]any{
+	resp, err := c.doOnce(ctx, http.MethodPost, projPath(projectID)+"/deploy_tokens", nil, map[string]any{
 		"name":       name,
 		"scopes":     []string{"read_repository"},
 		"expires_at": expires.UTC().Format(time.RFC3339),

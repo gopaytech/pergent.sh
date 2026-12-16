@@ -96,6 +96,19 @@ func (b *guardedBody) Close() error {
 	return err
 }
 
+// Do sends req with hc, guarded by Transport when the request carries a term.
+// With no term hc is used as it is: http.Client handles its timeout in another
+// way when its transport is not a plain *http.Transport, and the error of a
+// timeout would then change.
+func Do(hc *http.Client, req *http.Request) (*http.Response, error) {
+	if From(req.Context()) == nil {
+		return hc.Do(req)
+	}
+	guarded := *hc
+	guarded.Transport = Transport(hc.Transport)
+	return guarded.Do(req)
+}
+
 // UnaryInterceptor is the same guard for a gRPC call: nothing is sent once the
 // term has ended, and a call under way is cancelled when it ends.
 func UnaryInterceptor(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {

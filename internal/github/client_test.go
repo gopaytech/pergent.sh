@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/forge"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
 const testToken = "github_pat_super-secret-token"
@@ -1444,5 +1446,159 @@ func TestThreadResolutionRequired(t *testing.T) {
 	}
 	if _, err := c.ThreadResolutionRequired(ctx, "acme", "widgets", ""); err == nil {
 		t.Error("an empty branch was accepted")
+	}
+}
+
+// underTerm is a context with a live term.
+func underTerm() (context.Context, *lease.Term) {
+	term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+	return lease.With(context.Background(), term), term
+}
+
+// wantNotLeader checks that err says the term ended, and nothing of the request.
+func wantNotLeader(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("err = %v; want ErrNotLeader", err)
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) || strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), "http") {
+		t.Fatalf("the error shows the request: %v", err)
+	}
+}
+
+func TestAnEndedTermSendsNothing(t *testing.T) {
+	c, rec := serve(t, jsonReply(map[string]any{"id": 5}))
+	slept := 0
+	c.sleep = func(context.Context, time.Duration) error { slept++; return nil }
+	a, appRec, _ := testApp(t, jsonReply(map[string]any{"id": 5}))
+	a.sleep = c.sleep
+	tctx, term := underTerm()
+	term.End()
+	for name, send := range map[string]func() error{
+		"read":    func() error { _, err := c.CurrentUser(tctx); return err },
+		"write":   func() error { _, err := c.CreateIssueComment(tctx, "acme", "widgets", 3, "hi"); return err },
+		"graphql": func() error { _, err := c.ReviewThreads(tctx, "acme", "widgets", 3); return err },
+		"stream":  func() error { _, err := c.JobLogs(tctx, "acme", "widgets", 9); return err },
+		"archive": func() error { _, err := c.Tarball(tctx, "acme", "widgets", "abc"); return err },
+		// Cleanup that outlives its caller keeps the term.
+		"uncancelled":        func() error { _, err := c.CurrentUser(context.WithoutCancel(tctx)); return err },
+		"app":                func() error { _, err := a.Slug(tctx); return err },
+		"installation token": func() error { _, err := a.Client(9).Repo(tctx, "acme", "widgets"); return err },
+		"clone token":        func() error { _, _, err := a.CloneToken(tctx, 9, 1); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := send()
+			wantNotLeader(t, err)
+			// It says nothing about the installation, so nobody may forget it.
+			if errors.Is(err, ErrInstallation) {
+				t.Errorf("err = %v; want it not to be about the installation", err)
+			}
+		})
+	}
+	if n := len(rec.all()) + len(appRec.all()); n != 0 || slept != 0 {
+		t.Fatalf("requests = %d, retry waits = %d; want none", n, slept)
+	}
+	// The same client still works for a caller with no term.
+	if _, err := c.CurrentUser(ctx); err != nil || len(rec.all()) != 1 {
+		t.Fatalf("with no term: err = %v, requests = %d", err, len(rec.all()))
+	}
+}
+
+// The term ends in the wait before a retry: the retry is not sent.
+func TestAnEndedTermIsNotRetried(t *testing.T) {
+	tctx, term := underTerm()
+	c, rec := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+	slept := 0
+	c.sleep = func(context.Context, time.Duration) error { slept++; term.End(); return nil }
+	_, err := c.CurrentUser(tctx)
+	wantNotLeader(t, err)
+	if len(rec.all()) != 1 || slept != 1 {
+		t.Fatalf("requests = %d, retry waits = %d; want 1 of each", len(rec.all()), slept)
+	}
+}
+
+// The term can end during a wait of up to 30 s, and the wait must end with it.
+func TestAnEndedTermStopsTheRetryWait(t *testing.T) {
+	tctx, term := underTerm()
+	time.AfterFunc(10*time.Millisecond, term.End)
+	if err := sleepCtx(tctx, time.Hour); !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("err = %v; want ErrNotLeader", err)
+	}
+}
+
+// The term ends while the body of an answer is read.
+func TestAnEndedTermStopsTheRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		read   func(ctx context.Context, c *Client) error
+	}{
+		"answer":       {200, func(ctx context.Context, c *Client) error { _, err := c.CurrentUser(ctx); return err }},
+		"error":        {500, func(ctx context.Context, c *Client) error { _, err := c.CurrentUser(ctx); return err }},
+		"stream error": {403, func(ctx context.Context, c *Client) error { _, err := c.JobLogs(ctx, "acme", "widgets", 9); return err }},
+		"artifact": {200, func(ctx context.Context, c *Client) error {
+			_, err := c.RunArtifactFile(ctx, "acme", "widgets", 77, "report", "x.json")
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tctx, term := underTerm()
+			release := make(chan struct{})
+			c, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/runs/77/artifacts") {
+					jsonReply(map[string]any{"artifacts": []map[string]any{{"id": 4, "name": "report"}}})(w, r)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"id":`)
+				w.(http.Flusher).Flush()
+				time.AfterFunc(20*time.Millisecond, term.End)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			})
+			t.Cleanup(func() { close(release) }) // before the server closes, which waits for the handler
+			wantNotLeader(t, tc.read(tctx, c))
+		})
+	}
+}
+
+// endOnClose ends the term when the body of an answer is closed.
+type endOnClose struct {
+	base http.RoundTripper
+	term *lease.Term
+}
+
+func (e endOnClose) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := e.base.RoundTrip(r)
+	if err == nil {
+		res.Body = closeBody{res.Body, e.term}
+	}
+	return res, err
+}
+
+type closeBody struct {
+	io.ReadCloser
+	term *lease.Term
+}
+
+func (b closeBody) Close() error {
+	b.term.End()
+	return b.ReadCloser.Close()
+}
+
+// The term ends right after a 503 was read: there is no wait for a retry that
+// would be refused.
+func TestAnEndedTermWaitsForNoRetry(t *testing.T) {
+	tctx, term := underTerm()
+	c, rec := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+	c.hc.Transport = endOnClose{c.hc.Transport, term}
+	slept := 0
+	c.sleep = func(context.Context, time.Duration) error { slept++; return nil }
+	_, err := c.CurrentUser(tctx)
+	wantNotLeader(t, err)
+	if len(rec.all()) != 1 || slept != 0 {
+		t.Fatalf("requests = %d, retry waits = %d; want 1 and none", len(rec.all()), slept)
 	}
 }

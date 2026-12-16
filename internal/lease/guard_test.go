@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -183,5 +184,60 @@ func TestInterceptorWithNoTermIsUntouched(t *testing.T) {
 	}
 	if err := lease.UnaryInterceptor(context.Background(), "/x/Y", nil, nil, nil, invoker); err != nil || !called {
 		t.Fatalf("err %v, called %v", err, called)
+	}
+}
+
+func TestDoSendsNothingAfterTheTerm(t *testing.T) {
+	var count atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { count.Add(1) }))
+	defer srv.Close()
+
+	term := lease.NewTerm("a", 1, time.Now(), time.Minute)
+	hc := &http.Client{}
+	req, err := http.NewRequestWithContext(lease.With(context.Background(), term), http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := lease.Do(hc, req)
+	if err != nil {
+		t.Fatalf("a live term must send: %v", err)
+	}
+	_ = resp.Body.Close()
+	if hc.Transport != nil {
+		t.Fatal("Do changed the client of its caller")
+	}
+	term.End()
+	if _, err := lease.Do(hc, req); !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("err: %v", err)
+	}
+	if count.Load() != 1 {
+		t.Fatalf("%d requests; want only the one before the end", count.Load())
+	}
+}
+
+// http.Client knows a plain *http.Transport and gives other timeout errors for
+// any other round tripper, so with no term the client must be used as it is.
+func TestDoWithNoTermUsesTheClientAsItIs(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	hc := &http.Client{Timeout: 50 * time.Millisecond}
+	// The error of a wrapped transport depends on a race, so once proves little.
+	for range 20 {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = lease.Do(hc, req)
+		if err == nil || !strings.Contains(err.Error(), "(Client.Timeout exceeded while awaiting headers)") || strings.Contains(err.Error(), "request canceled") {
+			t.Fatalf("err = %v; want the timeout error of a plain client", err)
+		}
 	}
 }

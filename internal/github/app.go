@@ -11,10 +11,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
 const (
@@ -338,6 +341,10 @@ func (e *InstallationError) Error() string { return e.msg }
 func (e *InstallationError) Is(target error) bool { return target == ErrInstallation }
 
 func installationError(prefix string, err error) error {
+	if errors.Is(err, lease.ErrNotLeader) {
+		// This pod stopped asking: it says nothing about the installation.
+		return fmt.Errorf("%s: %w", prefix, lease.ErrNotLeader)
+	}
 	ie := &InstallationError{msg: prefix + ": " + err.Error()}
 	var ae *APIError
 	if errors.As(err, &ae) {

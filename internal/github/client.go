@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/forge"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
 const (
@@ -124,11 +125,17 @@ func sameHostRedirects(next func(*http.Request, []*http.Request) error) func(*ht
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
+	var ended <-chan struct{} // nil with no term, so it never comes
+	if term := lease.From(ctx); term != nil {
+		ended = term.Done()
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-ended:
+		return lease.ErrNotLeader
 	case <-t.C:
 		return nil
 	}
@@ -243,7 +250,14 @@ func (c *Client) try(ctx context.Context, method, rawURL string, payload []byte,
 		if err == nil {
 			return resp, nil
 		}
-		if !again || ctx.Err() != nil || attempt >= maxRetries || !r.ok {
+		if !again || attempt >= maxRetries || !r.ok {
+			return nil, err
+		}
+		// Not waited for: the retry would be refused.
+		if lerr := lease.Check(ctx); lerr != nil {
+			return nil, lerr
+		}
+		if ctx.Err() != nil {
 			return nil, err
 		}
 		wait := delay
@@ -252,6 +266,9 @@ func (c *Client) try(ctx context.Context, method, rawURL string, payload []byte,
 		}
 		delay *= 2
 		if serr := c.sleep(ctx, wait); serr != nil {
+			if lerr := lease.Check(ctx); lerr != nil {
+				return nil, lerr
+			}
 			return nil, err
 		}
 	}
@@ -287,10 +304,14 @@ func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := c.hc.Do(req)
+	res, err := lease.Do(c.hc, req)
 	if errors.Is(err, errCrossHostRedirect) {
 		// Not a connection failure: retrying would only be refused again.
 		return nil, retry{}, errCrossHostRedirect
+	}
+	if errors.Is(err, lease.ErrNotLeader) {
+		// The same. Bare, because err also quotes the URL.
+		return nil, retry{}, lease.ErrNotLeader
 	}
 	if err != nil {
 		var ue *url.Error
@@ -303,6 +324,9 @@ func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte
 	defer res.Body.Close()
 	c.noteExpiry(res.Header)
 	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+	if errors.Is(err, lease.ErrNotLeader) {
+		return nil, retry{}, lease.ErrNotLeader
+	}
 	if err != nil {
 		return nil, retry{ok: true}, &connError{msg: fmt.Sprintf("github: reading response: %s", mask(tok, err.Error()))}
 	}
