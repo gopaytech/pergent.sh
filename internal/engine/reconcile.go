@@ -288,7 +288,7 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 			"instance", instance, "project", repo.Project, "deploy_token_id", p.DeployTokenID)
 	}
 	old := p.DeployTokenID
-	dt, err := createDeployToken(ctx, gl, gp.ID, now)
+	dt, err := gl.CreateDeployToken(ctx, gp.ID, deployTokenName, now.Add(deployTokenLife))
 	if err != nil {
 		return 0, fmt.Errorf("create deploy token: %w", err)
 	}
@@ -321,20 +321,6 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 		}
 	}
 	return gp.ID, nil
-}
-
-// createDeployToken makes a new deploy token of GitLab project id. Once it has
-// started, the create is not stopped by the end of the term or by a shutdown:
-// GitLab may have made the token already, and if the answer is cut off, nobody
-// knows the ID to revoke. The client's own timeout bounds it.
-func createDeployToken(ctx context.Context, gl *gitlab.Client, id int64, now time.Time) (gitlab.DeployToken, error) {
-	if err := lease.Check(ctx); err != nil {
-		return gitlab.DeployToken{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return gitlab.DeployToken{}, err
-	}
-	return gl.CreateDeployToken(context.WithoutCancel(lease.Without(ctx)), id, deployTokenName, now.Add(deployTokenLife))
 }
 
 // removeProject deletes a project's webhook and deploy token from GitLab,

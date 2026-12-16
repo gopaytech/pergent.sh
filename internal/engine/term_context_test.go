@@ -148,46 +148,6 @@ func TestNoDirectHTTPRequestInTheEngine(t *testing.T) {
 	}
 }
 
-// The create of a deploy token goes on when the term ends or the pod stops
-// while GitLab answers: cut off, the token would live with an ID nobody knows.
-func TestTheCreateOfADeployTokenFinishes(t *testing.T) {
-	for _, how := range []string{"term", "shutdown"} {
-		t.Run(how, func(t *testing.T) {
-			gl := newFakeGitLab(t)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			stop := cancel
-			if how == "term" {
-				term := lease.NewTerm("a", 1, time.Now(), time.Hour)
-				ctx = lease.With(ctx, term)
-				stop = func() { term.End(); cancel() }
-			}
-			gl.Handle(http.MethodPost, "/projects/7/deploy_tokens", func(w http.ResponseWriter, _ *http.Request) {
-				stop()
-				w.WriteHeader(http.StatusCreated)
-				_, _ = w.Write([]byte(`{"id":42,"username":"u","token":"` + newDeployToken + `"}`))
-			})
-			dt, err := createDeployToken(ctx, gl.Client("t"), 7, time.Now())
-			if err != nil || dt.ID != 42 || dt.Token != newDeployToken {
-				t.Fatalf("createDeployToken = %+v, %v; want the token GitLab made", dt, err)
-			}
-
-			// Once it is over, no create starts.
-			_, err = createDeployToken(ctx, gl.Client("t"), 7, time.Now())
-			want := context.Canceled
-			if how == "term" {
-				want = lease.ErrNotLeader
-			}
-			if !errors.Is(err, want) {
-				t.Errorf("createDeployToken after the end = %v; want %v", err, want)
-			}
-			if n := len(gl.Requests(http.MethodPost, "")); n != 1 {
-				t.Errorf("%d creates were sent, want 1", n)
-			}
-		})
-	}
-}
-
 // A token that GitLab made and the store refused is revoked, also when the pod
 // may do nothing else any more.
 func TestAnUnstoredDeployTokenIsRevokedAfterTheTerm(t *testing.T) {

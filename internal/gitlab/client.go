@@ -133,17 +133,19 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 // doMax is do with a reply limit: a reply of more than limit bytes is
 // ErrTooLarge, and no more than limit+1 bytes of it are read.
 func (c *Client) doMax(ctx context.Context, method, path string, query url.Values, body any, limit int) (*response, error) {
-	return c.doTry(ctx, method, path, query, body, limit, true)
+	return c.doTry(ctx, method, path, query, body, limit, true, false)
 }
 
 // doOnce is do for a request that must not be sent twice (a POST that
 // creates something): a 429, a 5xx or a connection error is returned, not
 // retried, since the first attempt may have been applied.
 func (c *Client) doOnce(ctx context.Context, method, path string, query url.Values, body any) (*response, error) {
-	return c.doTry(ctx, method, path, query, body, maxResponse, false)
+	return c.doTry(ctx, method, path, query, body, maxResponse, false, false)
 }
 
-func (c *Client) doTry(ctx context.Context, method, path string, query url.Values, body any, limit int, retry bool) (*response, error) {
+// doTry is doMax with retrying optional. With finish, the end of ctx or of the
+// term stops no try that is under way, only the waits and the next tries.
+func (c *Client) doTry(ctx context.Context, method, path string, query url.Values, body any, limit int, retry, finish bool) (*response, error) {
 	var payload []byte
 	if body != nil {
 		var err error
@@ -159,9 +161,23 @@ func (c *Client) doTry(ctx context.Context, method, path string, query url.Value
 		u.RawQuery = query.Encode()
 	}
 
+	tryCtx := ctx
+	if finish {
+		// Only the client's timeout bounds a try then.
+		tryCtx = context.WithoutCancel(lease.Without(ctx))
+	}
 	delay := time.Second
 	for attempt := 0; ; attempt++ {
-		resp, retryAfter, err := c.once(ctx, method, u.String(), payload, limit)
+		if finish {
+			// tryCtx can't refuse a try that must not start any more.
+			if err := lease.Check(ctx); err != nil {
+				return nil, err
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		resp, retryAfter, err := c.once(tryCtx, method, u.String(), payload, limit)
 		if err == nil {
 			return resp, nil
 		}
@@ -992,14 +1008,15 @@ func (c *Client) DeleteHook(ctx context.Context, projectID, hookID int64) error 
 }
 
 // CreateDeployToken creates a read_repository deploy token that expires at
-// expires. It is sent once: GitLab may have made the token before it failed to
-// answer, and a retry would make a second one.
+// expires. A try under way finishes also when ctx or the term ends: GitLab may
+// have made the token already, and if the answer is cut off, nobody knows the
+// ID to revoke. So it can return a token although ctx has ended.
 func (c *Client) CreateDeployToken(ctx context.Context, projectID int64, name string, expires time.Time) (DeployToken, error) {
-	resp, err := c.doOnce(ctx, http.MethodPost, projPath(projectID)+"/deploy_tokens", nil, map[string]any{
+	resp, err := c.doTry(ctx, http.MethodPost, projPath(projectID)+"/deploy_tokens", nil, map[string]any{
 		"name":       name,
 		"scopes":     []string{"read_repository"},
 		"expires_at": expires.UTC().Format(time.RFC3339),
-	})
+	}, maxResponse, true, true)
 	if err != nil {
 		return DeployToken{}, err
 	}

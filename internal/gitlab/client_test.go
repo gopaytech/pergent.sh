@@ -1779,14 +1779,125 @@ func TestAnEndedTermStopsTheReadOfAStreamError(t *testing.T) {
 	wantNotLeader(t, err)
 }
 
-// GitLab may have made the token before it failed to answer, and a second
-// request would make another one that nobody knows.
-func TestCreateDeployTokenSentOnce(t *testing.T) {
-	c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 502) })
-	_, err := c.CreateDeployToken(context.Background(), 7, "pergent", time.Now())
-	var ae *APIError
-	if !errors.As(err, &ae) || ae.Status != 502 || len(*reqs) != 1 {
-		t.Fatalf("err = %v, requests = %d; want the 502 after 1 request", err, len(*reqs))
+func TestCreateDeployTokenRetries(t *testing.T) {
+	n := 0
+	var slept []time.Duration
+	c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if n++; n == 1 {
+			w.Header().Set("Retry-After", "7")
+			http.Error(w, "slow down", 429)
+			return
+		}
+		w.WriteHeader(201)
+		_, _ = io.WriteString(w, `{"id":42,"token":"gldt-abc"}`)
+	})
+	c.sleep = func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil }
+	dt, err := c.CreateDeployToken(context.Background(), 7, "pergent", time.Now())
+	if err != nil || dt.ID != 42 || dt.Token != "gldt-abc" {
+		t.Fatalf("token = %+v, %v", dt, err)
+	}
+	if len(*reqs) != 2 || !reflect.DeepEqual(slept, []time.Duration{7 * time.Second}) {
+		t.Fatalf("requests = %d, slept = %v; want 2 and one wait of 7s", len(*reqs), slept)
+	}
+}
+
+// stops are the two ways a create is told to stop: the caller's context is
+// cancelled (a shutdown), or the term ends. want is the error of a create that
+// starts after it.
+var stops = map[string]struct {
+	start func() (ctx context.Context, stop func())
+	want  error
+}{
+	"cancelled": {func() (context.Context, func()) {
+		ctx, cancel := context.WithCancel(context.Background())
+		return ctx, cancel
+	}, context.Canceled},
+	"term ended": {func() (context.Context, func()) {
+		ctx, term := underTerm()
+		return ctx, term.End
+	}, lease.ErrNotLeader},
+}
+
+// A try under way finishes, so that the ID of the token GitLab made is known.
+// No other try starts.
+func TestCreateDeployTokenFinishesItsTry(t *testing.T) {
+	for name, tc := range stops {
+		t.Run(name, func(t *testing.T) {
+			ctx, stop := tc.start()
+			defer stop()
+			c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				stop()
+				w.WriteHeader(201)
+				_, _ = io.WriteString(w, `{"id":42,"token":"gldt-abc"}`)
+			})
+			dt, err := c.CreateDeployToken(ctx, 7, "pergent", time.Now())
+			if err != nil || dt.ID != 42 || dt.Token != "gldt-abc" {
+				t.Fatalf("token = %+v, %v; want the one GitLab made", dt, err)
+			}
+			if _, err := c.CreateDeployToken(ctx, 7, "pergent", time.Now()); !errors.Is(err, tc.want) {
+				t.Errorf("a create after the stop = %v; want %v", err, tc.want)
+			}
+			if len(*reqs) != 1 {
+				t.Errorf("requests = %d, want 1", len(*reqs))
+			}
+		})
+	}
+}
+
+// A stop while GitLab answers 429, or in the wait after it, is the end: there is
+// no second request.
+func TestCreateDeployTokenStopsBetweenTries(t *testing.T) {
+	for name, tc := range stops {
+		for _, when := range []string{"in the answer", "in the wait"} {
+			t.Run(name+" "+when, func(t *testing.T) {
+				ctx, stop := tc.start()
+				defer stop()
+				c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) {
+					if when == "in the answer" {
+						stop()
+					}
+					http.Error(w, "slow down", 429)
+				})
+				waits := 0
+				c.sleep = func(ctx context.Context, d time.Duration) error {
+					waits++
+					time.AfterFunc(10*time.Millisecond, stop)
+					return sleepCtx(ctx, time.Hour) // the stop must end it
+				}
+				_, err := c.CreateDeployToken(ctx, 7, "pergent", time.Now())
+				if err == nil {
+					t.Fatal("no error")
+				}
+				if tc.want == lease.ErrNotLeader {
+					wantNotLeader(t, err)
+				}
+				wantWaits := 0
+				if when == "in the wait" {
+					wantWaits = 1
+				}
+				if len(*reqs) != 1 || waits != wantWaits {
+					t.Errorf("requests = %d, waits = %d; want 1 and %d", len(*reqs), waits, wantWaits)
+				}
+			})
+		}
+	}
+}
+
+// The wait is over at the moment of the stop: the next try is still not sent.
+func TestCreateDeployTokenChecksBeforeEachTry(t *testing.T) {
+	for name, tc := range stops {
+		t.Run(name, func(t *testing.T) {
+			ctx, stop := tc.start()
+			defer stop()
+			c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "slow down", 429) })
+			c.sleep = func(context.Context, time.Duration) error { stop(); return nil }
+			if _, err := c.CreateDeployToken(ctx, 7, "pergent", time.Now()); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v; want %v", err, tc.want)
+			}
+			if len(*reqs) != 1 {
+				t.Errorf("requests = %d, want 1", len(*reqs))
+			}
+		})
 	}
 }
 
