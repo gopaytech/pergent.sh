@@ -60,17 +60,20 @@ func (t *Term) Generation() int64 { return t.generation }
 // Renewed moves the deadline to sentAt+life. It does nothing on an ended term.
 func (t *Term) Renewed(sentAt time.Time) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.ended {
+		t.mu.Unlock()
 		return
 	}
 	// A deadline that already passed is the end, even if the timer has not
 	// fired yet. A late renew must not bring the term back.
 	if t.expiredLocked() {
-		t.endLocked()
+		hooks := t.endLocked()
+		t.mu.Unlock()
+		runAll(hooks)
 		return
 	}
 	t.setDeadlineLocked(sentAt)
+	t.mu.Unlock()
 }
 
 // End ends the term for good. It is safe to call twice.

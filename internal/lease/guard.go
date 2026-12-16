@@ -43,23 +43,23 @@ func (g guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
-	ctx, cancel := context.WithCancelCause(req.Context())
-	stop := term.afterEnd(func() { cancel(ErrNotLeader) })
+	// A plain cancel, so the error of the base keeps its own cause
+	// (context.Canceled) and wrap can add ErrNotLeader next to it.
+	ctx, cancel := context.WithCancel(req.Context())
+	stop := term.afterEnd(cancel)
 	resp, err := g.base.RoundTrip(req.WithContext(ctx))
 	if err != nil {
 		stop()
-		cancel(nil)
+		cancel()
 		return nil, wrap(term, err)
 	}
 	// The context must live as long as the body: the body is read after
 	// RoundTrip returns, and the term must be able to stop that read.
-	body := &guardedBody{ReadCloser: resp.Body, term: term, stop: stop, cancel: func() { cancel(nil) }}
-	if w, ok := resp.Body.(io.Writer); ok {
-		// A protocol upgrade gives a body that is also written to.
-		resp.Body = &guardedWriteBody{guardedBody: body, w: w}
-	} else {
-		resp.Body = body
-	}
+	// The body is not an io.Writer, even after a protocol upgrade (101). Once
+	// the context is cancelled the upgraded connection stays open, and a write
+	// would send bytes after the term ended. A caller that needs an upgrade
+	// fails loudly here, which is the safe side.
+	resp.Body = &guardedBody{ReadCloser: resp.Body, term: term, stop: stop, cancel: cancel}
 	return resp, nil
 }
 
@@ -96,16 +96,6 @@ func (b *guardedBody) Close() error {
 	return err
 }
 
-type guardedWriteBody struct {
-	*guardedBody
-	w io.Writer
-}
-
-func (b *guardedWriteBody) Write(p []byte) (int, error) {
-	n, err := b.w.Write(p)
-	return n, wrap(b.term, err)
-}
-
 // UnaryInterceptor is the same guard for a gRPC call: nothing is sent once the
 // term has ended, and a call under way is cancelled when it ends.
 func UnaryInterceptor(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
@@ -116,9 +106,9 @@ func UnaryInterceptor(ctx context.Context, method string, req, reply any, cc *gr
 	if err := term.Err(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	stop := term.afterEnd(func() { cancel(ErrNotLeader) })
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := term.afterEnd(cancel)
 	defer stop()
 	return wrap(term, invoker(ctx, method, req, reply, cc, opts...))
 }

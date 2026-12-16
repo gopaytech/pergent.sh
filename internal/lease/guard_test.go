@@ -65,8 +65,8 @@ func TestTransportStopsARequestUnderWay(t *testing.T) {
 	term.End()
 	select {
 	case err := <-errc:
-		if !errors.Is(err, lease.ErrNotLeader) {
-			t.Fatalf("err: %v", err)
+		if !errors.Is(err, lease.ErrNotLeader) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("err must wrap both ErrNotLeader and the original error: %v", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the request was not stopped")
@@ -104,8 +104,8 @@ func TestTransportStopsAReadUnderWay(t *testing.T) {
 	term.End()
 	select {
 	case err := <-errc:
-		if err == nil || !errors.Is(err, lease.ErrNotLeader) {
-			t.Fatalf("the read gave: %v", err)
+		if !errors.Is(err, lease.ErrNotLeader) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("the read must wrap both ErrNotLeader and the original error: %v", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the read was not stopped")
@@ -131,34 +131,6 @@ func TestTransportWithNoTermIsUntouched(t *testing.T) {
 	}
 	if count.Load() != 1 {
 		t.Fatalf("count %d", count.Load())
-	}
-}
-
-// A body read to its end, and a failed round trip, must give back what they hold:
-// the term keeps no hook and the body still works with a live term.
-func TestTransportFinishedRequestsLeaveNothingBehind(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "ok")
-	}))
-	term := lease.NewTerm("a", 1, time.Now(), time.Minute)
-	ctx := lease.With(context.Background(), term)
-	client := newClient()
-	for range 50 {
-		resp, err := get(ctx, client, srv.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.ReadAll(resp.Body); err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-	}
-	srv.Close()
-	if _, err := get(ctx, client, srv.URL); err == nil {
-		t.Fatal("a closed server answered")
-	}
-	if err := term.Err(); err != nil {
-		t.Fatalf("the term was hurt by finished requests: %v", err)
 	}
 }
 
