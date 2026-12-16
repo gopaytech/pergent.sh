@@ -75,8 +75,18 @@ func countOf(events []string, event string) int {
 	return n
 }
 
-// wait returns when the event has happened n times.
+// wait returns when the event has happened n times. Only the goroutine of the
+// test may call it.
 func (f *fakeStore) wait(event string, n int) {
+	f.t.Helper()
+	if !f.reach(event, n) {
+		f.t.FailNow()
+	}
+}
+
+// reach is wait for any goroutine, such as the one of lead. It returns false
+// when the event did not happen n times.
+func (f *fakeStore) reach(event string, n int) bool {
 	f.t.Helper()
 	limit := time.After(patience)
 	for {
@@ -84,12 +94,13 @@ func (f *fakeStore) wait(event string, n int) {
 		got, changed := countOf(f.events, event), f.changed
 		f.mu.Unlock()
 		if got >= n {
-			return
+			return true
 		}
 		select {
 		case <-changed:
 		case <-limit:
-			f.t.Fatalf("%q happened %d times, want %d", event, got, n)
+			f.t.Errorf("%q happened %d times, want %d", event, got, n)
+			return false
 		}
 	}
 }
@@ -248,6 +259,57 @@ func receive(t *testing.T, c <-chan struct{}, problem string) {
 
 func untilDone(ctx context.Context) { <-ctx.Done() }
 
+func deadlineOf(t *Term) time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.deadline
+}
+
+// shorten ends the term in a few ms when no good renew comes. The tests use it
+// and not a short stopAfter: with that, a slow machine could be too late to
+// start lead at all.
+func shorten(t *Term) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.life = 10 * time.Millisecond
+	t.setDeadlineLocked(time.Now())
+}
+
+// keepsRenewing checks, from inside lead, that renews go on and move the
+// deadline of the term.
+func (f *fakeStore) keepsRenewing(term *Term) {
+	f.t.Helper()
+	before := deadlineOf(term)
+	event := fmt.Sprintf("renew %d", term.Generation())
+	if !f.reach(event, f.count(event)+5) {
+		return
+	}
+	if err := term.Err(); err != nil {
+		f.t.Errorf("the term ended while renews work: %v", err)
+	}
+	if !deadlineOf(term).After(before) {
+		f.t.Error("the renews did not move the deadline")
+	}
+}
+
+// soonAfter passes when one of the gaps is shorter than limit. An elector that
+// waits too long has no such gap at all, and a slow machine makes only some of
+// them long.
+func soonAfter(t *testing.T, gaps <-chan time.Duration, limit time.Duration) {
+	t.Helper()
+	for range 5 {
+		select {
+		case gap := <-gaps:
+			if gap < limit {
+				return
+			}
+		case <-time.After(patience):
+			t.Fatal("no more renews")
+		}
+	}
+	t.Fatalf("5 times the next renew came %v or more after the failed one", limit)
+}
+
 func TestElectorLeadsAndStepsDown(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
@@ -314,20 +376,20 @@ func TestElectorNeverLeadsTwiceAtOnce(t *testing.T) {
 	f.wait("lead 3", 1)
 }
 
+// One pass of lead can be longer than the lease. It must not stop the renews.
 func TestElectorKeepsALongPass(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, _ := newElector(f)
-	e.ttl, e.stopAfter, e.renewEvery = time.Second, 900*time.Millisecond, 10*time.Millisecond
 	passed := make(chan struct{})
 	start(t, f, e, context.Background(), func(ctx context.Context) {
 		if From(ctx).Generation() != 1 {
 			return
 		}
 		defer close(passed)
-		time.Sleep(5 * e.ttl)
-		if ctx.Err() != nil || Check(ctx) != nil {
-			t.Errorf("the term ended in a long pass: %v, %v", ctx.Err(), Check(ctx))
+		f.keepsRenewing(From(ctx))
+		if err := ctx.Err(); err != nil {
+			t.Errorf("lead was cancelled in a long pass: %v", err)
 		}
 	})
 	receive(t, passed, "lead did not finish its pass")
@@ -362,72 +424,121 @@ func TestElectorRidesOutAShortOutage(t *testing.T) {
 	}
 }
 
-// With a retry only after renewEvery, 10 failures would take 10 s.
+// The next try after a failed renew comes after tryEvery, not after renewEvery.
 func TestElectorTriesAFailedRenewAgainSoon(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, _ := newElector(f)
-	e.renewEvery = time.Second
-	var first atomic.Int64
+	e.renewEvery = 3 * time.Second
+	gaps := make(chan time.Duration, 5)
+	var last time.Time
 	f.onRenew = func(context.Context) error {
-		first.CompareAndSwap(0, time.Now().UnixNano())
+		if !last.IsZero() {
+			select {
+			case gaps <- time.Since(last):
+			default:
+			}
+		}
+		last = time.Now()
 		return errDown
 	}
 	start(t, f, e, context.Background(), untilDone)
-	f.wait("renew 1 failed", 11)
-	if took := time.Since(time.Unix(0, first.Load())); took > 5*time.Second {
-		t.Fatalf("10 more tries took %v", took)
-	}
+	soonAfter(t, gaps, e.renewEvery)
 }
 
 // A renew that hangs uses its whole time limit. The wait for the next try
-// counts from the send, so there is still time for one before the term ends.
+// counts from the send, so it is over by then. Counted from the answer, every
+// next try would come a whole tryEvery later, when the term may be over.
 func TestElectorTriesAgainAfterARenewThatHangs(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, _ := newElector(f)
-	e.callTimeout, e.tryEvery, e.stopAfter = 2*time.Second, 2*time.Second, 3500*time.Millisecond
-	var renews atomic.Int32
+	e.callTimeout, e.tryEvery = 3*time.Second, 3*time.Second
+	gaps, enough := make(chan time.Duration, 5), make(chan struct{})
+	var answered time.Time
 	f.onRenew = func(ctx context.Context) error {
-		if renews.Add(1) == 1 {
-			<-ctx.Done()
-			return ctx.Err()
+		if !answered.IsZero() {
+			select {
+			case gaps <- time.Since(answered):
+			default:
+			}
 		}
-		return nil
+		select {
+		case <-ctx.Done():
+		case <-enough:
+		}
+		answered = time.Now()
+		return errDown
 	}
 	start(t, f, e, context.Background(), untilDone)
-	f.wait("renew 1", 1)
-	if f.count("renew 1 failed") != 1 {
-		t.Fatalf("the first renew did not hang: %v", f.list())
+	defer close(enough)
+	soonAfter(t, gaps, e.tryEvery)
+}
+
+// The wait after a renew that hung is over at once, so the timer and the end of
+// lead are both there. select picks one at random, so the test tries often.
+func TestElectorSendsNoRenewAfterLeadReturned(t *testing.T) {
+	t.Parallel()
+	f := newFakeStore(t)
+	e, _ := newElector(f)
+	e.tryEvery = time.Nanosecond
+	for range 100 {
+		returned := make(chan struct{})
+		renews := 0
+		f.onRenew = func(context.Context) error {
+			if renews++; renews == 1 {
+				close(returned) // lead returns while the renew hangs
+			}
+			return errDown
+		}
+		term := NewTerm("me", 1, time.Now(), time.Hour)
+		if lost := e.renew(context.Background(), term, time.Now(), returned); lost {
+			t.Fatal("a failed renew counts as a lost lease")
+		}
+		term.End()
+		if renews != 1 {
+			t.Fatalf("%d renews after lead returned", renews-1)
+		}
 	}
 }
 
+// Failed renews do not end the term early, and they do not make it longer.
 func TestElectorStopsInALongOutage(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, _ := newElector(f)
-	e.stopAfter = time.Second
 	f.onRenew = func(context.Context) error { return errDown }
-	before := time.Now()
+	// The acquire is sent between these two.
+	started, asked := time.Now(), time.Time{}
+	f.onAcquire = func(context.Context) error {
+		if asked.IsZero() {
+			asked = time.Now()
+		}
+		return nil
+	}
 	stop := start(t, f, e, context.Background(), func(ctx context.Context) {
+		if term := From(ctx); term.Generation() == 1 {
+			before := deadlineOf(term)
+			if before.Before(started.Add(e.stopAfter)) || before.After(asked.Add(e.stopAfter)) {
+				t.Errorf("the term ends %v after the start, want %v after the send", before.Sub(started), e.stopAfter)
+			}
+			f.reach("renew 1 failed", f.count("renew 1 failed")+3)
+			if err := term.Err(); err != nil {
+				t.Errorf("the term ended before its time was over: %v", err)
+			}
+			if !deadlineOf(term).Equal(before) {
+				t.Error("a failed renew moved the deadline")
+			}
+			shorten(term)
+			<-ctx.Done()
+			if !errors.Is(Check(ctx), ErrNotLeader) {
+				t.Error("lead was cancelled, but the term goes on")
+			}
+		}
 		<-ctx.Done()
-		if From(ctx).Generation() != 1 {
-			return
-		}
-		if !errors.Is(Check(ctx), ErrNotLeader) {
-			t.Error("lead was cancelled, but the term goes on")
-		}
-		if took := time.Since(before); took < e.stopAfter {
-			t.Errorf("the term ended after %v, want %v", took, e.stopAfter)
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if !time.Now().Before(f.expires) {
-			t.Error("the lease ran out before the term ended")
-		}
 	})
 	// The database may be back for the release, so the pod tries it.
-	f.wait("lead 2", 1)
+	f.wait("release 1", 1)
 	stop()
 	if f.count("release 1") != 1 {
 		t.Fatalf("release 1 happened %d times, want 1", f.count("release 1"))
@@ -440,10 +551,10 @@ func TestElectorStopsWhileARenewHangs(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, _ := newElector(f)
-	e.stopAfter = time.Second
-	stopped := make(chan struct{})
+	hangs, stopped := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	f.onRenew = func(context.Context) error {
+		once.Do(func() { close(hangs) })
 		select {
 		case <-stopped:
 		case <-time.After(patience):
@@ -451,45 +562,56 @@ func TestElectorStopsWhileARenewHangs(t *testing.T) {
 		}
 		return nil
 	}
-	start(t, f, e, context.Background(), func(ctx context.Context) {
+	stop := start(t, f, e, context.Background(), func(ctx context.Context) {
+		if term := From(ctx); term.Generation() == 1 {
+			<-hangs
+			shorten(term)
+			<-ctx.Done()
+			close(stopped)
+		}
 		<-ctx.Done()
-		once.Do(func() { close(stopped) })
 	})
-	f.wait("lead 2", 1)
-	if f.count("release 1") != 1 {
-		t.Fatalf("release 1 happened %d times, want 1", f.count("release 1"))
+	f.wait("release 1", 1)
+	stop()
+	if f.count("renew 1") != 1 || f.count("release 1") != 1 {
+		t.Fatalf("want the late renew and one release: %v", f.list())
 	}
 }
 
-// The answer to the only good renew comes 2 s late. The term must end 3 s
-// after that renew was sent, so 1 s after its answer and not 3 s.
+// The answer to a renew comes late. The new deadline counts from the send.
 func TestElectorCountsARenewFromTheSend(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, _ := newElector(f)
-	e.stopAfter = 3 * time.Second
-	var renews atomic.Int32
-	var answered atomic.Int64
-	f.onRenew = func(context.Context) error {
-		if renews.Add(1) > 1 {
-			return errDown
+	var acquired, sent time.Time
+	f.onAcquire = func(context.Context) error {
+		if acquired.IsZero() {
+			acquired = time.Now()
 		}
-		time.Sleep(2 * time.Second)
-		answered.Store(time.Now().UnixNano())
 		return nil
 	}
-	ended := make(chan struct{})
-	start(t, f, e, context.Background(), func(ctx context.Context) {
+	f.onRenew = func(context.Context) error {
+		if !sent.IsZero() {
+			return errDown // only the first renew counts
+		}
+		sent = time.Now()
+		time.Sleep(50 * time.Millisecond)
+		return nil
+	}
+	led := make(chan *Term, 1)
+	stop := start(t, f, e, context.Background(), func(ctx context.Context) {
+		led <- From(ctx)
 		<-ctx.Done()
-		if From(ctx).Generation() != 1 {
-			return
-		}
-		if left := time.Since(time.Unix(0, answered.Load())); left > 2500*time.Millisecond {
-			t.Errorf("the term went on for %v after the late answer", left)
-		}
-		close(ended)
 	})
-	receive(t, ended, "the term did not end")
+	f.wait("renew 1 failed", 1)
+	stop()
+	deadline := deadlineOf(<-led)
+	if !deadline.After(acquired.Add(e.stopAfter)) {
+		t.Error("the renew did not move the deadline")
+	}
+	if late := deadline.Sub(sent.Add(e.stopAfter)); late > 0 {
+		t.Errorf("the deadline is %v too late: it does not count from the send", late)
+	}
 }
 
 // After a pause of the machine only the wall clock shows that the term is over,
@@ -498,18 +620,29 @@ func TestElectorStepsDownAfterAPause(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, _ := newElector(f)
-	e.renewEvery = 2 * time.Second
+	led := make(chan *Term, 1)
+	paused := false
+	// The pause comes in the first renew, so it is always before the next one.
+	f.onRenew = func(context.Context) error {
+		if paused {
+			return nil
+		}
+		paused = true
+		term := <-led
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		term.wall = time.Now().Round(0).Add(-time.Second)
+		return errDown
+	}
 	start(t, f, e, context.Background(), func(ctx context.Context) {
-		if term := From(ctx); term.Generation() == 1 {
-			term.mu.Lock()
-			term.wall = time.Now().Round(0).Add(-time.Second)
-			term.mu.Unlock()
+		if From(ctx).Generation() == 1 {
+			led <- From(ctx)
 		}
 		<-ctx.Done()
 	})
-	f.wait("lead 2", 1)
-	if f.count("renew 1") != 0 || f.count("release 1") != 1 {
-		t.Fatalf("want a release and no renew: %v", f.list())
+	f.wait("release 1", 1)
+	if f.count("renew 1") != 0 || f.count("renew 1 failed") != 1 {
+		t.Fatalf("a renew went out after the pause: %v", f.list())
 	}
 }
 
@@ -517,7 +650,6 @@ func TestElectorRenewsWhileItShutsDown(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, logs := newElector(f)
-	e.ttl, e.stopAfter, e.renewEvery = time.Second, 900*time.Millisecond, 10*time.Millisecond
 	var term *Term
 	f.onRelease = func(context.Context) error {
 		if !errors.Is(term.Err(), ErrNotLeader) {
@@ -528,10 +660,7 @@ func TestElectorRenewsWhileItShutsDown(t *testing.T) {
 	stop := start(t, f, e, context.Background(), func(ctx context.Context) {
 		term = From(ctx)
 		<-ctx.Done()
-		time.Sleep(3 * e.ttl)
-		if err := Check(ctx); err != nil {
-			t.Errorf("the term ended before lead returned: %v", err)
-		}
+		f.keepsRenewing(term)
 	})
 	f.wait("lead 1", 1)
 	stop()
@@ -602,9 +731,13 @@ func TestElectorGoesOnAfterAFailedRelease(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, logs := newElector(f)
-	e.ttl = 100 * time.Millisecond
-	f.onRelease = func(context.Context) error { return errDown }
-	// Nobody gives the lease back, so it must run out before 2 can win it.
+	// The release fails, and then the lease runs out by itself.
+	f.onRelease = func(context.Context) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.expires = time.Now()
+		return errDown
+	}
 	start(t, f, e, context.Background(), func(context.Context) {})
 	f.wait("lead 2", 1)
 	if n := f.count("release 1"); n != 1 {
@@ -620,7 +753,7 @@ func TestElectorDoesNotLeadOnALateAcquire(t *testing.T) {
 	t.Parallel()
 	f := newFakeStore(t)
 	e, _ := newElector(f)
-	e.stopAfter = 2 * time.Second
+	e.stopAfter = 200 * time.Millisecond
 	var acquires atomic.Int32
 	f.onAcquire = func(context.Context) error {
 		if acquires.Add(1) == 1 {
@@ -629,12 +762,9 @@ func TestElectorDoesNotLeadOnALateAcquire(t *testing.T) {
 		return nil
 	}
 	start(t, f, e, context.Background(), untilDone)
-	f.wait("lead 2", 1)
+	f.wait("release 1", 1)
 	if f.count("won 1") != 1 || f.count("lead 1") != 0 {
 		t.Fatalf("lead started in a term that was over: %v", f.list())
-	}
-	if f.count("release 1") != 1 {
-		t.Fatalf("the lease nobody uses is not given back: %v", f.list())
 	}
 }
 

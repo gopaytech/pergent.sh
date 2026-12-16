@@ -19,7 +19,7 @@ const (
 	// leaseRenewEvery is the time from one good renew to the next.
 	leaseRenewEvery = 5 * time.Second
 	// leaseTryEvery is the time between two tries to take the lease, and from
-	// a failed renew to the next try.
+	// the send of a failed renew to the next try.
 	leaseTryEvery = 2 * time.Second
 	// leaseCallTimeout is the limit of one lease statement.
 	leaseCallTimeout = 3 * time.Second
@@ -140,6 +140,14 @@ func (e *Elector) renew(ctx context.Context, term *Term, sentAt time.Time, retur
 			timer.Stop()
 			return false
 		case <-timer.C:
+		}
+		// After a renew that hung, the wait is over at once, and select picks
+		// at random when lead has returned too. One more renew could hang again
+		// and delay the release.
+		select {
+		case <-returned:
+			return false
+		default:
 		}
 		// After a pause of the machine the deadline can be over with Done still
 		// open. A renew could then succeed for a term that is dead.
