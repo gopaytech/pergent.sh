@@ -239,7 +239,7 @@ The comments that say "one replica" in `deployment.yaml`, `graphs-pvc.yaml` and 
 
 ## Upgrade and rollback
 
-- **The first upgrade to this release must keep one replica.** The pod from the release before has no lease, so a rolling update with several replicas would run its engine next to the new leader. Upgrade with `replicaCount: 1` (Recreate), then raise `replicaCount` in a second `helm upgrade`. `docs/upgrading.md` says this in bold.
+- **The upgrade from a release with no lease must keep one replica.** The pod from the release before has no lease, so a rolling update with several replicas would run its engine next to the new leader. Upgrade with `replicaCount: 1` (Recreate), then raise `replicaCount` in a second `helm upgrade`. `docs/upgrading.md` says this in bold.
 - **A new rule for later changes.** From this release on, two releases can run at the same time during a rolling update. Every later change must be safe when the old and the new release run and write at the same time. Safe reads of a migrated database are no longer enough. CONTRIBUTING.md and the project CLAUDE.md say so. The JWT providers design relied on Recreate ("two releases never save at the same time"). That reason no longer holds for releases after this one.
 - **Rollback.** `helm rollback` to an earlier chart renders `replicas: 1` and `Recreate`. Every new pod stops before the old one starts, so the old engine never runs next to a leader. The old release ignores the new table and columns.
 - There are no new config keys, so a rollback never refuses the config.
@@ -302,9 +302,12 @@ Full runs happen in CI only.
 2. **Pods that agree:** signals and config sync, and cancelling a scan on Substrate.
 3. **Ready to scale:** the limits in Postgres, the graph lock, `/readyz`, the metrics, the chart values and the docs. `replicaCount > 1` is possible only after this step.
 
-Each step has its own plan. All 3 ship in one release.
+Each step has its own plan. They ship in two releases:
 
-The missed-push sweep is a separate change with its own design. It queues a review for an open change whose push no webhook reported. It runs on the leader like the other sweeps, and neither change waits for the other.
+- **First release:** step 1, at one replica. The missed-push sweep and longer retries for a Job that sends its result ship with it. Each of those two has its own design. The retries are in the pergent CLI, so they also need a pergent release and a new default Job image.
+- **Second release:** steps 2 and 3. Before it ships, run 2 replicas on a test cluster, kill the leader at bad moments (a launch, a publish, a running scan), and check that no review is lost or posted twice.
+
+The missed-push sweep is a separate change with its own design. It queues a review for an open change whose push no webhook reported. It runs on the leader like the other sweeps.
 
 ## Left to the builder
 
@@ -317,6 +320,12 @@ The missed-push sweep is a separate change with its own design. It queues a revi
 - pergent.sh gets HA support, next to the missed-push sweep.
 - Several replicas serve HTTP and one leader runs the engine.
 - The lease is in Postgres only, with a generation number and fenced writes.
+- HA for Postgres is not part of this work. The docs say that real HA needs an HA Postgres.
+- Two releases: the safe engine first, then more replicas.
+- The chart keeps 1 replica as its default. The docs recommend 2 for HA.
+- A failover test on a real cluster is required before the second release.
+- A metric and a log line show which pod leads. There is no dashboard page for it.
+- A dashboard change may take up to 60 s to reach every pod when a message is lost.
 
 ## Calls made in this design (for the owner to check)
 
@@ -327,5 +336,5 @@ The missed-push sweep is a separate change with its own design. It queues a revi
 - Postgres-derived metrics come only from the leader.
 - Lease timings are constants, not config keys.
 - The chart picks `Recreate` for 1 replica and `RollingUpdate` for more.
-- The first upgrade must stay at one replica, enforced by docs only.
+- The upgrade from a release with no lease must stay at one replica, enforced by docs only.
 - After a failover, a readiness scan, security scan or graph build that was starting may fail, the same as after a restart today.
