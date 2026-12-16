@@ -78,7 +78,7 @@ INSERT INTO engine_lease (id) VALUES (1);
 | Step | SQL (shape) | When |
 | --- | --- | --- |
 | Acquire | In one transaction: `SELECT 1 FROM engine_lease WHERE id=1 AND expires_at <= now() FOR UPDATE`, then `UPDATE ... SET holder=$1, generation=generation+1, acquired_at=now(), expires_at=now()+$ttl RETURNING generation` | Every 2 s on a pod that is not the leader |
-| Renew | `UPDATE engine_lease SET expires_at=now()+$ttl WHERE id=1 AND holder=$1 AND generation=$2 AND expires_at > now()` | Every 5 s on the leader |
+| Renew | `UPDATE engine_lease SET expires_at=GREATEST(expires_at, now()+$ttl) WHERE id=1 AND holder=$1 AND generation=$2 AND expires_at > now()` | Every 5 s on the leader |
 | Release | `UPDATE engine_lease SET expires_at=now() WHERE id=1 AND holder=$1 AND generation=$2` | On a clean shutdown, after every leader loop returned |
 
 - Only the Postgres clock decides when the lease expires.
@@ -86,6 +86,7 @@ INSERT INTO engine_lease (id) VALUES (1);
 - The acquire first sets the same idle and lock timeouts as a fenced transaction (section "Fencing"), so a pod that freezes while it holds the row lock blocks nobody for long.
 - Each lease statement gets 3 s. A renew that fails is tried again until the 10 s are over.
 - A renew that changes 0 rows means the lease is lost, at once. The pod may acquire a new generation later, like any other pod.
+- A renew never shortens the lease. One that stalled in Postgres can write after a newer one, and its `now()` is the start of its own transaction.
 - `holder` is the pod name plus a random id made at process start.
 - The lease statements have a small database pool of their own in each pod. A busy engine can use every connection of the normal pool, and a renew must not wait for it. Normally one connection is open. There is room for a second one, so one dead connection does not cost the lease.
 - The timings are constants. A config key would break rollback, and nobody has asked to tune them.

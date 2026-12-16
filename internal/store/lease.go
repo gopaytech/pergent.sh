@@ -73,9 +73,13 @@ func lockFreeLease(ctx context.Context, tx pgx.Tx) (bool, error) {
 // expired: the caller must stop leading then. A lease that expired is not
 // renewed even when nobody else took it, because another pod may have
 // started to lead in the gap.
+//
+// A renew never shortens the lease. One that stalled in Postgres can write after
+// a newer one, and its now() is the start of its own transaction, so the lease
+// could run out while its leader still counts on the newer renew.
 func (s *Store) RenewLease(ctx context.Context, holder string, generation int64, ttl time.Duration) (ok bool, err error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE engine_lease
-		SET expires_at = now() + $3::float8 * interval '1 second'
+		SET expires_at = GREATEST(expires_at, now() + $3::float8 * interval '1 second')
 		WHERE id = 1 AND holder = $1 AND generation = $2 AND expires_at > now()`,
 		holder, generation, ttl.Seconds())
 	if err != nil {

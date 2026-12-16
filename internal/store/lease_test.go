@@ -64,6 +64,39 @@ func TestLeaseRenew(t *testing.T) {
 	}
 }
 
+// A renew that stalled in Postgres writes after a newer one, with an older
+// now(). The short ttl gives it the earlier expiry that it would have.
+func TestALateRenewDoesNotShortenTheLease(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	expiry := func() (at time.Time) {
+		t.Helper()
+		if err := s.pool.QueryRow(ctx, `SELECT expires_at FROM engine_lease WHERE id = 1`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	gen, ok, err := s.AcquireLease(ctx, "a", time.Minute)
+	if gen != 1 || !ok || err != nil {
+		t.Fatalf("Acquire = %d, %v, %v", gen, ok, err)
+	}
+	acquired := expiry()
+	if ok, err := s.RenewLease(ctx, "a", gen, time.Hour); !ok || err != nil {
+		t.Fatalf("Renew = %v, %v; want true", ok, err)
+	}
+	renewed := expiry()
+	if !renewed.After(acquired) {
+		t.Fatalf("a renew moved the expiry from %s to %s; want it later", acquired, renewed)
+	}
+	// Still true: the lease is theirs, so the term goes on.
+	if ok, err := s.RenewLease(ctx, "a", gen, time.Minute); !ok || err != nil {
+		t.Fatalf("late Renew = %v, %v; want true", ok, err)
+	}
+	if got := expiry(); !got.Equal(renewed) {
+		t.Errorf("a late renew moved the expiry from %s to %s; want no change", renewed, got)
+	}
+}
+
 func TestAnExpiredLeaseIsNotRenewed(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
