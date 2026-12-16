@@ -2,6 +2,7 @@ package lease
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +14,7 @@ import (
 // wrap says that the call failed because the term ended, and keeps the
 // original error too, so that errors.Is finds both.
 func wrap(t *Term, err error) error {
-	if err == nil || t.Err() == nil {
+	if err == nil || t.Err() == nil || errors.Is(err, ErrNotLeader) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrNotLeader, err)
@@ -101,12 +102,36 @@ func (b *guardedBody) Close() error {
 // way when its transport is not a plain *http.Transport, and the error of a
 // timeout would then change.
 func Do(hc *http.Client, req *http.Request) (*http.Response, error) {
-	if From(req.Context()) == nil {
+	term := From(req.Context())
+	if term == nil {
 		return hc.Do(req)
 	}
 	guarded := *hc
 	guarded.Transport = Transport(hc.Transport)
-	return guarded.Do(req)
+	resp, err := guarded.Do(req)
+	if err != nil {
+		// Once its timeout has passed, http.Client makes a new error out of
+		// the text of the old one, and the ErrNotLeader of the transport is
+		// lost. A pod that was frozen finds both over, so it is added again
+		// here, and to the body below.
+		return resp, wrap(term, err)
+	}
+	resp.Body = &namedBody{ReadCloser: resp.Body, term: term}
+	return resp, nil
+}
+
+// namedBody adds ErrNotLeader to a read that failed after the end of the term.
+type namedBody struct {
+	io.ReadCloser
+	term *Term
+}
+
+func (b *namedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != io.EOF {
+		err = wrap(b.term, err)
+	}
+	return n, err
 }
 
 // UnaryInterceptor is the same guard for a gRPC call: nothing is sent once the

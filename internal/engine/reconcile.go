@@ -302,9 +302,9 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 		p.DeployTokenExpiresAt = now.Add(deployTokenLife)
 	}
 	if err := e.Store.UpsertProject(ctx, p); err != nil {
-		// The new token is unknown to the store: revoke it, keep the old. Also
-		// after the term, which is why the store refuses it then: no other pod
-		// knows this token, and it would live until it expires.
+		// The new token is unknown to the store: revoke it, keep the old. The
+		// revoke also runs after the term has ended. The store refuses the token
+		// then, and no other pod knows it.
 		sctx, cancel := settleCtx(lease.Without(ctx))
 		defer cancel()
 		if derr := gl.DeleteDeployToken(sctx, gp.ID, dt.ID); derr != nil {

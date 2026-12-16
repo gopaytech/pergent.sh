@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1462,7 +1463,7 @@ func wantNotLeader(t *testing.T, err error) {
 		t.Fatalf("err = %v; want ErrNotLeader", err)
 	}
 	var ue *url.Error
-	if errors.As(err, &ue) || strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), "http") {
+	if errors.As(err, &ue) || strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), "://") {
 		t.Fatalf("the error shows the request: %v", err)
 	}
 }
@@ -1600,5 +1601,65 @@ func TestAnEndedTermWaitsForNoRetry(t *testing.T) {
 	wantNotLeader(t, err)
 	if len(rec.all()) != 1 || slept != 0 {
 		t.Fatalf("requests = %d, retry waits = %d; want 1 and none", len(rec.all()), slept)
+	}
+}
+
+// lateEnd ends the term when a request fails, or the read of its body does, and
+// not before the timeout of the http.Client has passed: the client closes
+// Cancel right after it noted that.
+type lateEnd struct {
+	base http.RoundTripper
+	end  func()
+}
+
+func (l lateEnd) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := l.base.RoundTrip(r)
+	if err != nil {
+		<-r.Cancel
+		l.end()
+		return nil, err
+	}
+	res.Body = lateEndBody{res.Body, r.Cancel, l.end}
+	return res, nil
+}
+
+type lateEndBody struct {
+	io.ReadCloser
+	timedOut <-chan struct{}
+	end      func()
+}
+
+func (b lateEndBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		<-b.timedOut
+		b.end()
+	}
+	return n, err
+}
+
+// The last try of a token mint fails when the client's timeout and the term are
+// both over. That says nothing about the installation.
+func TestAnEndedTermIsNoInstallationErrorAfterTheClientTimeout(t *testing.T) {
+	var tries atomic.Int32
+	release := make(chan struct{})
+	a, _, _ := testApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if tries.Add(1) <= maxRetries {
+			http.Error(w, "down", 503)
+			return
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	t.Cleanup(func() { close(release) })
+	tctx, term := underTerm()
+	a.hc.Timeout = 200 * time.Millisecond
+	a.hc.Transport = lateEnd{a.hc.Transport, term.End}
+	_, _, err := a.CloneToken(tctx, 9, 1)
+	wantNotLeader(t, err)
+	if errors.Is(err, ErrInstallation) {
+		t.Errorf("err = %v; want it not to be about the installation", err)
 	}
 }

@@ -1685,7 +1685,7 @@ func wantNotLeader(t *testing.T, err error) {
 		t.Fatalf("err = %v; want ErrNotLeader", err)
 	}
 	var ue *url.Error
-	if errors.As(err, &ue) || strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), "http") {
+	if errors.As(err, &ue) || strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), "://") {
 		t.Fatalf("the error shows the request: %v", err)
 	}
 }
@@ -1937,5 +1937,80 @@ func TestAnEndedTermWaitsForNoRetry(t *testing.T) {
 	wantNotLeader(t, err)
 	if len(*reqs) != 1 || slept != 0 {
 		t.Fatalf("requests = %d, retry waits = %d; want 1 and none", len(*reqs), slept)
+	}
+}
+
+// lateEnd ends the term when a request fails, or the read of its body does, and
+// not before the timeout of the http.Client has passed: the client closes
+// Cancel right after it noted that.
+type lateEnd struct {
+	base http.RoundTripper
+	end  func()
+}
+
+func (l lateEnd) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := l.base.RoundTrip(r)
+	if err != nil {
+		<-r.Cancel
+		l.end()
+		return nil, err
+	}
+	res.Body = lateEndBody{res.Body, r.Cancel, l.end}
+	return res, nil
+}
+
+type lateEndBody struct {
+	io.ReadCloser
+	timedOut <-chan struct{}
+	end      func()
+}
+
+func (b lateEndBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		<-b.timedOut
+		b.end()
+	}
+	return n, err
+}
+
+// The client's timeout and the term are both over when a stream fails, as after
+// a long freeze of the pod: the error must still name the term.
+func TestAnEndedTermIsNamedAfterTheClientTimeout(t *testing.T) {
+	for _, inBody := range []bool{false, true} {
+		t.Run(map[bool]string{false: "headers", true: "body"}[inBody], func(t *testing.T) {
+			release := make(chan struct{})
+			c, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				if inBody {
+					_, _ = io.WriteString(w, "start")
+					w.(http.Flusher).Flush()
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			})
+			t.Cleanup(func() { close(release) })
+			base := c.hc.Transport
+			// On a slow machine the timeout can pass before the headers come.
+			// Then the body was never read, and a longer timeout is tried.
+			for c.hc.Timeout = 100 * time.Millisecond; ; c.hc.Timeout *= 2 {
+				ctx, term := underTerm()
+				c.hc.Transport = lateEnd{base, term.End}
+				rc, err := c.JobTrace(ctx, 7, 9)
+				if inBody {
+					if err != nil {
+						if c.hc.Timeout > 30*time.Second {
+							t.Fatalf("no headers: %v", err)
+						}
+						continue
+					}
+					_, err = io.ReadAll(rc)
+					_ = rc.Close()
+				}
+				wantNotLeader(t, err)
+				return
+			}
+		})
 	}
 }

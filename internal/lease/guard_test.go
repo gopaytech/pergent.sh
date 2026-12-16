@@ -241,3 +241,129 @@ func TestDoWithNoTermUsesTheClientAsItIs(t *testing.T) {
 		}
 	}
 }
+
+// lateEnd ends the term when a request fails, or the read of its body does, and
+// not before the timeout of the http.Client has passed: the client closes
+// Cancel right after it noted that.
+type lateEnd struct {
+	base http.RoundTripper
+	end  func()
+}
+
+func (l lateEnd) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := l.base.RoundTrip(r)
+	if err != nil {
+		<-r.Cancel
+		l.end()
+		return nil, err
+	}
+	res.Body = lateEndBody{res.Body, r.Cancel, l.end}
+	return res, nil
+}
+
+type lateEndBody struct {
+	io.ReadCloser
+	timedOut <-chan struct{}
+	end      func()
+}
+
+func (b lateEndBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		<-b.timedOut
+		b.end()
+	}
+	return n, err
+}
+
+// hangingServer never finishes its answer. For /body it sends the headers and
+// the start of the body first.
+func hangingServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/body" {
+			_, _ = io.WriteString(w, "start")
+			w.(http.Flusher).Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	return srv
+}
+
+// doUnderTerm sends one request under a new term, which ends only after the
+// client's timeout has passed.
+func doUnderTerm(t *testing.T, url string, timeout time.Duration) (*http.Response, error) {
+	t.Helper()
+	term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+	hc := &http.Client{Timeout: timeout, Transport: lateEnd{&http.Transport{}, term.End}}
+	req, err := http.NewRequestWithContext(lease.With(context.Background(), term), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lease.Do(hc, req)
+}
+
+// A pod that was frozen wakes up with both the client's timeout and its term
+// over. http.Client then makes a new error out of the text of the old one.
+func TestDoNamesTheTermAfterTheClientTimeout(t *testing.T) {
+	_, err := doUnderTerm(t, hangingServer(t).URL, 50*time.Millisecond)
+	if !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("err = %v; want ErrNotLeader", err)
+	}
+	if !strings.Contains(err.Error(), "Client.Timeout") {
+		t.Fatalf("err = %v; the client did not time out, so the test proves nothing", err)
+	}
+}
+
+func TestDoNamesTheTermAfterTheClientTimeoutInTheBody(t *testing.T) {
+	srv := hangingServer(t)
+	// On a slow machine the timeout can pass before the headers come. Then the
+	// body was never read, and a longer timeout is tried.
+	for timeout := 100 * time.Millisecond; ; timeout *= 2 {
+		resp, err := doUnderTerm(t, srv.URL+"/body", timeout)
+		if err != nil {
+			if timeout > 30*time.Second {
+				t.Fatalf("no headers: %v", err)
+			}
+			continue
+		}
+		b, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if !errors.Is(err, lease.ErrNotLeader) || string(b) != "start" {
+			t.Fatalf("read %q, %v; want the start and ErrNotLeader", b, err)
+		}
+		if !strings.Contains(err.Error(), "Client.Timeout") {
+			t.Fatalf("err = %v; the client did not time out, so the test proves nothing", err)
+		}
+		return
+	}
+}
+
+// The end of a body is the plain io.EOF, as callers compare it with ==.
+func TestDoKeepsTheEndOfTheBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "x") }))
+	defer srv.Close()
+	term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+	req, err := http.NewRequestWithContext(lease.With(context.Background(), term), http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := lease.Do(&http.Client{}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if b, err := io.ReadAll(resp.Body); err != nil || string(b) != "x" {
+		t.Fatalf("read %q, %v", b, err)
+	}
+	term.End()
+	if _, err := resp.Body.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("err = %v; want io.EOF itself, also after the term", err)
+	}
+}
