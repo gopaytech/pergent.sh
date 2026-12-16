@@ -17,9 +17,11 @@ const (
 	// on its way before the run is reported as failed.
 	watchGrace = 60 * time.Second
 	// unlaunchedAfter is how old a claim without a Job must be before the
-	// watcher puts the run back in the queue. The dispatcher runs in the
-	// same goroutine as the watcher, so no claim it holds is ever seen; the
-	// margin covers clock skew with the database.
+	// watcher puts the run back in the queue. StartTerm does that first, with
+	// no wait; this is for what it couldn't put back. The dispatcher runs in
+	// the same goroutine as the watcher, so no claim it holds is ever seen. A
+	// claim can be of the leader before, so the margin covers the difference
+	// between the clocks of two pods.
 	unlaunchedAfter = 5 * time.Minute
 
 	reasonDisappeared    = "the review job disappeared before sending a result"

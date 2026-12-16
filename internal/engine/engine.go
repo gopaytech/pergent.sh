@@ -389,8 +389,8 @@ var (
 // whose CI deadline passed while pergent.sh was down is released by the first
 // pass. Run does not put back the runs that an earlier stop stranded between
 // claim and dispatch: call StartTerm before it.
-// Run is started next to the HTTP server, never before it, so a slow GitLab
-// at startup delays only the loops.
+// Only the pod that holds the lease calls Run, once per term and next to the
+// HTTP server, so a slow GitLab or a wait for the lease delays only the loops.
 func (e *Engine) Run(ctx context.Context) {
 	log := e.log()
 	// Before the reconcile, which queues a switch-on scan for a repository

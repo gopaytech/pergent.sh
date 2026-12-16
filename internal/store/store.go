@@ -35,6 +35,18 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	return open(ctx, url, "")
 }
 
+// OpenForLease is Open with a single connection, whatever pool_max_conns in url
+// says. The elector gets this store for the lease statements only: the engine
+// and the HTTP server can use every connection of the normal pool, and a renew
+// that waits for one could lose the lease. It runs no migrations.
+func OpenForLease(ctx context.Context, url string) (*Store, error) {
+	cfg, err := leaseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	return connect(ctx, cfg, "")
+}
+
 var schemaName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 // OpenInSchema is like Open but binds every connection to the given schema,
@@ -57,6 +69,15 @@ func OpenInSchema(ctx context.Context, url, schema string) (*Store, error) {
 }
 
 func open(ctx context.Context, url, schema string) (*Store, error) {
+	cfg, err := poolConfig(url, schema)
+	if err != nil {
+		return nil, err
+	}
+	return connect(ctx, cfg, schema)
+}
+
+// poolConfig reads url, a connection string with any pool_* setting in it.
+func poolConfig(url, schema string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("store: parse database url: %w", err)
@@ -64,6 +85,19 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 	if schema != "" {
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema
 	}
+	return cfg, nil
+}
+
+func leaseConfig(url string) (*pgxpool.Config, error) {
+	cfg, err := poolConfig(url, "")
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = 1
+	return cfg, nil
+}
+
+func connect(ctx context.Context, cfg *pgxpool.Config, schema string) (*Store, error) {
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("store: connect: %w", err)

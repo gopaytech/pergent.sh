@@ -1,5 +1,13 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+- **The engine runs under a lease in Postgres.** The engine is the part that starts Jobs, posts reviews and answers commands. The pod takes the lease when it starts, renews it while it runs, and releases it when it stops. There is nothing to set up: no new Helm value and no new config key. Keep one replica, as before.
+- **One migration, `0064`, only adds.** It adds the table `engine_lease` with one row. The previous release does not read it, so rolling back to 0.36.0 works.
+- **After a crash, the engine of the new pod waits up to 15 seconds for the old lease to run out.** The dashboard and the webhooks do not wait: a review that is asked for in that time is queued. After a normal stop the lease is free, so the engine starts at once.
+- **The pod gets 60 seconds to stop** (`terminationGracePeriodSeconds`, it was the Kubernetes default of 30), so the engine can finish the step it is in and release the lease. Most stops take a few seconds.
+- **The pod opens one more database connection,** for the lease only. It comes on top of `pool_max_conns` in `DATABASE_URL`.
+
 ## Upgrading to 0.36.0
 
 - **Agent Substrate is an optional run backend. There is no new Helm value and no new config key.** An admin sets it up on the **Substrate** card of Global settings, then sets **Run on** for each repository and API client. Every run is still a Job until then. It has not run on a real Substrate install yet, so try it on one repository first. See [Run on Agent Substrate](concepts/substrate.md).

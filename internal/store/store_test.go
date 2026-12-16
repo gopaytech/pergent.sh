@@ -2275,3 +2275,42 @@ func TestRunnerCheck(t *testing.T) {
 		t.Error("security_scans runner = docker accepted; want the CHECK constraint to refuse it")
 	}
 }
+
+// The lease has one connection of its own whatever the URL says, and is else
+// opened as the normal pool is. A URL that Open refuses is refused too.
+func TestLeaseConfigHasOneConnection(t *testing.T) {
+	for name, url := range map[string]string{
+		"no pool setting":   "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable",
+		"pool_max_conns":    "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=20&pool_min_conns=5&pool_max_conn_lifetime=7m",
+		"postgresql scheme": "postgresql://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=20&application_name=reviews",
+		"keywords":          "host=db.example.com port=5433 user=pergent password=pw dbname=pergent sslmode=disable pool_max_conns=20",
+	} {
+		t.Run(name, func(t *testing.T) {
+			normal, err := poolConfig(url, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := leaseConfig(url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.MaxConns != 1 {
+				t.Errorf("MaxConns = %d, want 1", got.MaxConns)
+			}
+			if normal.MaxConns < 2 {
+				t.Errorf("MaxConns of the normal pool = %d; the lease must not change it", normal.MaxConns)
+			}
+			g, n := got.ConnConfig, normal.ConnConfig
+			if g.Host != "db.example.com" || g.Port != 5433 || g.User != "pergent" || g.Password != "pw" || g.Database != "pergent" {
+				t.Errorf("the lease connects to %s:%d as %s, database %s", g.Host, g.Port, g.User, g.Database)
+			}
+			if !reflect.DeepEqual(g.RuntimeParams, n.RuntimeParams) || got.MaxConnLifetime != normal.MaxConnLifetime {
+				t.Errorf("the lease has the settings %v and %s, want those of the normal pool: %v and %s",
+					g.RuntimeParams, got.MaxConnLifetime, n.RuntimeParams, normal.MaxConnLifetime)
+			}
+		})
+	}
+	if _, err := OpenForLease(ctx, "postgres://db.example.com/pergent?pool_max_conns=0"); err == nil || !strings.Contains(err.Error(), "parse database url") {
+		t.Errorf("OpenForLease with a wrong pool_max_conns = %v, want the error Open gives", err)
+	}
+}

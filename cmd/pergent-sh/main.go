@@ -262,6 +262,11 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
+	leaseStore, err := store.OpenForLease(ctx, dbURL)
+	if err != nil {
+		return err
+	}
+	defer leaseStore.Close()
 	// Dismissals made before their finding's details were stored get them
 	// from the stored results. Not a migration: a result of an odd shape
 	// must not keep the server from starting, and neither may a slow one: it
@@ -430,12 +435,15 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	}
 	log.Info("pergent-sh serving", "listen", cfg.Listen, "repositories", len(cfg.Repositories),
 		"dashboard", cfg.DashboardEnabled())
+	// leaderLoops run only on the pod that holds the lease.
 	// Engine.Run reconciles first, in its own goroutine, so a slow GitLab
 	// at startup never keeps the routes down.
-	loops := []func(context.Context){eng.Run}
+	leaderLoops := []func(context.Context){eng.Run}
 	// The API reviews' callbacks have a loop of their own, so a slow
 	// callback URL never holds up a review.
-	loops = append(loops, eng.RunCallbacks)
+	leaderLoops = append(leaderLoops, eng.RunCallbacks)
+	// loops run on every pod. Two pods that delete the same old rows do no harm.
+	var loops []func(context.Context)
 	// The audit log is kept 90 days, whether the dashboard is on or not
 	// (the reset-password command records there too).
 	pruneOld := pruneAudit(st.PruneAudit, time.Now, log)
@@ -446,7 +454,9 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	loops = append(loops, func(ctx context.Context) { every(ctx, commandPruneEvery, pruneHooks) })
 	// Results stored before usage was recorded are read here, after the
 	// server listens: parsing each (up to 10 MB) must never hold up startup.
-	loops = append(loops, func(ctx context.Context) {
+	// It runs again in each term, which is harmless: each step takes only the
+	// rows that are still left, and marks them in the same transaction.
+	leaderLoops = append(leaderLoops, func(ctx context.Context) {
 		// A review panel a main build left in flight is queued again as a
 		// single review first, so the fill below never reads its members.
 		eng.RecoverLegacyPanels(ctx)
@@ -458,15 +468,15 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		}
 	})
 	if eng.Scans {
-		loops = append(loops, eng.RunScans)
+		leaderLoops = append(leaderLoops, eng.RunScans)
 		// The security scans have a loop of their own. It runs whenever the
 		// dashboard is on, so scans queued or running still end after Start
 		// scan is turned off.
-		loops = append(loops, eng.RunSecurityScans)
+		leaderLoops = append(leaderLoops, eng.RunSecurityScans)
 	}
 	if eng.GraphsOn() {
 		log.Info("code graphs on", "dir", eng.GraphDir, "image", eng.GraphImage)
-		loops = append(loops, eng.RunGraphs)
+		leaderLoops = append(leaderLoops, eng.RunGraphs)
 	}
 	if metricsLn != nil {
 		log.Info("serving metrics", "listen", cfg.MetricsListen)
@@ -479,7 +489,11 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		sweep := sweepFetches(fetcher.Sweep, log)
 		loops = append(loops, func(ctx context.Context) { every(ctx, fetchSweepEvery, sweep) })
 	}
-	return serveUntilDone(ctx, ln, handler, together(loops...), log)
+	// Also with one replica: the engine writes only under a lease.
+	elector := &lease.Elector{Store: leaseStore, Holder: holderName(), Log: log}
+	lead := leadWith(eng, leaderLoops...)
+	elect := func(ctx context.Context) { elector.Run(ctx, lead) }
+	return serveUntilDone(ctx, ln, handler, elect, together(loops...), log)
 }
 
 // newDashboard builds the dashboard when dashboard.url is set, and returns
@@ -612,11 +626,15 @@ func together(loops ...func(context.Context)) func(context.Context) {
 	}
 }
 
-// serveUntilDone serves handler on ln and runs loops next to it until ctx is
-// done or the server fails. Then the server shuts down (20 s for requests in
-// flight) and only after that are the loops stopped and waited for, so a
-// result received during shutdown is still woken for.
-func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, loops func(context.Context), log *slog.Logger) error {
+// serveUntilDone serves handler on ln and runs elect and loops next to it until
+// ctx is done or the server fails. Then elect, the election with the engine in
+// it, is stopped at once, while the server shuts down (20 s for requests in
+// flight): the sooner the lease is released, the sooner the next pod leads. A
+// result received during the shutdown is stored, and the next leader publishes
+// it. The loops, which need no lease, are stopped after the requests. It
+// returns when elect and the loops have returned, so the lease is released
+// before the process exits.
+func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, elect, loops func(context.Context), log *slog.Logger) error {
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -627,6 +645,13 @@ func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
+	electCtx, stopElection := context.WithCancel(ctx)
+	defer stopElection()
+	electionDone := make(chan struct{})
+	go func() {
+		defer close(electionDone)
+		elect(electCtx)
+	}()
 	loopCtx, stopLoops := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopLoops()
 	loopsDone := make(chan struct{})
@@ -642,6 +667,7 @@ func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, 
 	case err := <-served:
 		serveErr = fmt.Errorf("http server: %w", err)
 	}
+	stopElection()
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
@@ -649,6 +675,7 @@ func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, 
 	}
 	stopLoops()
 	<-loopsDone
+	<-electionDone
 	return serveErr
 }
 
