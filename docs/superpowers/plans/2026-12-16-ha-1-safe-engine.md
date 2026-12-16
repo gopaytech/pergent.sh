@@ -336,10 +336,11 @@ Expected: FAIL, the requests arrive.
 
 - [ ] **Step 3: Wrap the clients**
 
-- GitLab, GitHub and the callbacks: `own.Transport = lease.Transport(own.Transport)` on the copy each function makes already. The GitLab client turns a transport failure into a `connError`, which keeps only a text. Return `lease.ErrNotLeader` wrapped as itself before that happens, so `errors.Is` finds it and `retryable` is false. Do the same where the GitHub client hides its transport error.
+- GitLab, GitHub and the callbacks: a new `func Do(hc *http.Client, req *http.Request) (*http.Response, error)` in `internal/lease/guard.go`. With no term in the request's context it is `hc.Do(req)`, untouched. With one, it sends through a copy of `hc` whose transport is `lease.Transport(hc.Transport)`. Wrapping the transport always would change the timeout errors, because `http.Client` treats a plain `*http.Transport` in its own way. Every request of the three clients goes through it, and the source test below also refuses a direct `.Do(` on an `http.Client` in those packages. The GitLab client turns a transport failure into a `connError`, which keeps only a text. Return `lease.ErrNotLeader` wrapped as itself before that happens, so `errors.Is` finds it and `retryable` is false. Do the same where the GitHub client hides its transport error.
 - Substrate: add `lease.UnaryInterceptor` to `grpc.WithChainUnaryInterceptor`, first.
 - Kubernetes: `restCfg.Wrap(lease.Transport)` in `serve`, before the clientset and the dynamic client are made.
-- Reconcile: `settleCtx(lease.Without(ctx))` for the revoke of the token that was not stored, and only there. A comment says why.
+- Reconcile: `lease.Check(ctx)`, then the create of the deploy token under `context.WithoutCancel(lease.Without(ctx))` (the client's own timeout bounds it), then `settleCtx(lease.Without(ctx))` for the revoke of the token that was not stored. Only these two. A comment says why: a create that is cut off leaves a live token whose ID nobody knows.
+- `installationError` in `internal/github/app.go` lets `ErrNotLeader` through. The retry waits of both clients end when the term ends. `Clients.For` refuses an ended term. `sendCallback` returns `ErrNotLeader` and records no attempt.
 
 - [ ] **Step 4: Run the tests, then commit**
 
