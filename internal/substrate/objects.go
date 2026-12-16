@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/gopaytech/pergent.sh/internal/kube"
 )
@@ -85,26 +87,93 @@ func (o runObjects) finish(spec kube.ActorSpec, deadline time.Time) error {
 	return nil
 }
 
-// createObjects creates the objects of the run name, whose actor run is open. A
-// credential Secret that is there already is a leftover: the error then wraps
-// kube.ErrAlreadyExists.
-func (r *Runner) createObjects(ctx context.Context, name string, o runObjects) error {
-	_, err := r.Kube.CoreV1().Secrets(r.Namespace).Create(ctx, o.secret, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create the secret of actor %s: %w: %w", name, kube.ErrAlreadyExists, err)
+// created is what one launch made under the name of its run, each with its UID.
+// The cleanup of a failed launch may be sent late, after a freeze. By then the next
+// leader may have put its own things under the same name, so the cleanup deletes
+// nothing that is not in here.
+type created struct {
+	objects []createdObject
+	actor   string // the UID of the actor, "" when there is none that is known
+	// unknown is set when something may have the name that the cleanup can't
+	// delete: a leftover, what a create with no clear answer made, or something
+	// that came with no UID. The actor run then stays open. By it the engine's
+	// Delete and the sweep find that, and they delete by name.
+	unknown bool
+}
+
+type createdObject struct {
+	what, name string
+	uid        types.UID
+	delete     func(ctx context.Context, name string, o metav1.DeleteOptions) error
+}
+
+// note adds o, which a create returned with err.
+func (c *created) note(what string, o metav1.Object, err error, del func(context.Context, string, metav1.DeleteOptions) error) {
+	switch {
+	case err != nil:
+		c.unknown = c.unknown || !refusedCreate(err)
+	case o.GetUID() == "":
+		c.unknown = true // an empty UID in a delete checks nothing
+	default:
+		c.objects = append(c.objects, createdObject{what, o.GetName(), o.GetUID(), del})
 	}
-	if err != nil {
-		return fmt.Errorf("create the secret of actor %s: %w", name, err)
+}
+
+// refusedCreate says whether err, the error of a create in Kubernetes, is a clear
+// no: the API server made nothing, and nothing has the name. After a timeout, a
+// lost connection or an internal error the object may be there.
+func refusedCreate(err error) bool {
+	switch apierrors.ReasonForError(err) {
+	case metav1.StatusReasonBadRequest, metav1.StatusReasonUnauthorized, metav1.StatusReasonForbidden, metav1.StatusReasonNotFound,
+		metav1.StatusReasonConflict, metav1.StatusReasonInvalid, metav1.StatusReasonRequestEntityTooLarge, metav1.StatusReasonTooManyRequests:
+		return true
 	}
-	if _, err := r.Kube.CoreV1().ConfigMaps(r.Namespace).Create(ctx, o.inputs, metav1.CreateOptions{}); err != nil {
-		return fmt.Errorf("create the inputs of actor %s: %w", name, err)
+	return false
+}
+
+// createObjects creates the objects of the run name, whose actor run is open, and
+// notes them in made. One that is there already is a leftover: the error then
+// wraps kube.ErrAlreadyExists.
+func (r *Runner) createObjects(ctx context.Context, name string, o runObjects, made *created) error {
+	failed := func(what string, err error) error {
+		if apierrors.IsAlreadyExists(err) {
+			err = fmt.Errorf("%w: %w", kube.ErrAlreadyExists, err)
+		}
+		return fmt.Errorf("create the %s of actor %s: %w", what, name, err)
+	}
+	secrets, configMaps := r.Kube.CoreV1().Secrets(r.Namespace), r.Kube.CoreV1().ConfigMaps(r.Namespace)
+	secret, err := secrets.Create(ctx, o.secret, metav1.CreateOptions{})
+	if made.note("secret", secret, err, secrets.Delete); err != nil {
+		return failed("secret", err)
+	}
+	inputs, err := configMaps.Create(ctx, o.inputs, metav1.CreateOptions{})
+	if made.note("inputs", inputs, err, configMaps.Delete); err != nil {
+		return failed("inputs", err)
 	}
 	if o.files != nil {
-		if _, err := r.Kube.CoreV1().Secrets(r.Namespace).Create(ctx, o.files, metav1.CreateOptions{}); err != nil {
-			return fmt.Errorf("create the files of actor %s: %w", name, err)
+		files, err := secrets.Create(ctx, o.files, metav1.CreateOptions{})
+		if made.note("files", files, err, secrets.Delete); err != nil {
+			return failed("files", err)
 		}
 	}
 	return nil
+}
+
+// deleteCreatedObjects deletes the objects in made, the credential Secret last.
+// It tries each one and returns the first error. One that is gone is not an
+// error, and neither is another one that has the name now: made.unknown is set.
+func (r *Runner) deleteCreatedObjects(ctx context.Context, name string, made *created) error {
+	var first error
+	for _, o := range slices.Backward(made.objects) {
+		err := o.delete(ctx, o.name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &o.uid}})
+		switch {
+		case apierrors.IsConflict(err):
+			made.unknown = true
+		case err != nil && !apierrors.IsNotFound(err) && first == nil:
+			first = fmt.Errorf("delete the %s of actor %s: %w", o.what, name, err)
+		}
+	}
+	return first
 }
 
 // deleteObjects deletes every object of the run name. It tries each one and

@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -30,7 +31,7 @@ type Launcher struct {
 // pod never starts without its inputs. A stream over FilesSecretMaxBytes is
 // refused before anything is created. If anything
 // fails after the Job exists, the Job (and with it the Secret and ConfigMap) is
-// deleted and the original error returned.
+// deleted (deleteCreated) and the original error returned.
 func (l *Launcher) Launch(ctx context.Context, p JobParams, s Secrets) error {
 	p.Namespace = l.Namespace
 	if err := CheckReview(p); err != nil {
@@ -53,7 +54,7 @@ func (l *Launcher) Launch(ctx context.Context, p JobParams, s Secrets) error {
 		// The caller's context may be what failed; clean up regardless.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		_ = l.Delete(cctx, p.Name)
+		_ = l.deleteCreated(cctx, created)
 		return err
 	}
 	return nil
@@ -84,18 +85,14 @@ func (l *Launcher) attachAndStart(ctx context.Context, p JobParams, s Secrets, j
 			return fmt.Errorf("create files for job %s: %w", p.Name, err)
 		}
 	}
-	patch := []byte(`{"spec":{"suspend":false}}`)
-	if _, err := l.Client.BatchV1().Jobs(l.Namespace).Patch(ctx, p.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
-		return fmt.Errorf("unsuspend job %s: %w", p.Name, err)
-	}
-	return nil
+	return l.unsuspend(ctx, job)
 }
 
 // launchWithSecret is how a fetch or scan Job starts: the Job is created
 // suspended, then its one Secret (secret gets the created Job, to own it),
 // then the Job is unsuspended, so the pod never starts without its Secret. If
 // anything fails after the Job exists, the Job (and with it the Secret) is
-// deleted and the original error returned.
+// deleted (deleteCreated) and the original error returned.
 func (l *Launcher) launchWithSecret(ctx context.Context, job *batchv1.Job, secret func(owner *batchv1.Job) *corev1.Secret) error {
 	job.Spec.Suspend = ptr(true)
 	created, err := l.Client.BatchV1().Jobs(l.Namespace).Create(ctx, job, metav1.CreateOptions{})
@@ -106,7 +103,7 @@ func (l *Launcher) launchWithSecret(ctx context.Context, job *batchv1.Job, secre
 		// The caller's context may be what failed; clean up regardless.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		_ = l.Delete(cctx, job.Name)
+		_ = l.deleteCreated(cctx, created)
 		return err
 	}
 	return nil
@@ -116,9 +113,42 @@ func (l *Launcher) startWithSecret(ctx context.Context, job *batchv1.Job, secret
 	if _, err := l.Client.CoreV1().Secrets(l.Namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil {
 		return fmt.Errorf("create secret for job %s: %w", job.Name, err)
 	}
-	patch := []byte(`{"spec":{"suspend":false}}`)
+	return l.unsuspend(ctx, job)
+}
+
+// errNoUID is why a Job is not touched. The API server gives every object a UID,
+// and takes an empty one in a request as no check at all.
+var errNoUID = errors.New("it has no UID, so it can't be told from another Job of that name")
+
+// unsuspend starts job, as the create returned it. The patch names its UID: a pod
+// that froze since the create may send it late, when the next leader has a Job of
+// its own under that name. The API server then refuses to change the UID.
+func (l *Launcher) unsuspend(ctx context.Context, job *batchv1.Job) error {
+	if job.UID == "" {
+		return fmt.Errorf("unsuspend job %s: %w", job.Name, errNoUID)
+	}
+	patch := fmt.Appendf(nil, `{"metadata":{"uid":%q},"spec":{"suspend":false}}`, job.UID)
 	if _, err := l.Client.BatchV1().Jobs(l.Namespace).Patch(ctx, job.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
 		return fmt.Errorf("unsuspend job %s: %w", job.Name, err)
+	}
+	return nil
+}
+
+// deleteCreated is Delete for the cleanup of a failed launch: it deletes job, as
+// the create returned it, and no other Job of that name. It may be sent late, as
+// the patch of unsuspend. A Job that is gone, or whose name another one has now,
+// is not an error. A Job with no UID stays, suspended: the next launch finds it
+// as a leftover.
+func (l *Launcher) deleteCreated(ctx context.Context, job *batchv1.Job) error {
+	if job.UID == "" {
+		return fmt.Errorf("delete job %s: %w", job.Name, errNoUID)
+	}
+	policy := metav1.DeletePropagationBackground
+	err := l.Client.BatchV1().Jobs(l.Namespace).Delete(ctx, job.Name, metav1.DeleteOptions{
+		PropagationPolicy: &policy, Preconditions: &metav1.Preconditions{UID: &job.UID},
+	})
+	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("delete job %s: %w", job.Name, err)
 	}
 	return nil
 }
