@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -41,6 +42,58 @@ func TestLeaseIsTakenOnce(t *testing.T) {
 	if gen, ok, err := b.AcquireLease(ctx, "b", time.Minute); gen != 2 || !ok || err != nil {
 		t.Fatalf("b Acquire after release = %d, %v, %v; want 2, true, nil", gen, ok, err)
 	}
+}
+
+// The small pool of the lease does the three statements on the same row as the
+// pool of the engine, with the settings of its URL.
+func TestOpenForLease(t *testing.T) {
+	t.Parallel()
+	url := storetest.PoolURL(storetest.URL(t, OpenInSchema))
+	s, err := OpenInSchema(ctx, url, storetest.Schema)
+	if err != nil {
+		t.Fatalf("OpenInSchema: %v", err)
+	}
+	t.Cleanup(s.Close)
+	// OpenForLease takes no schema. The tables are in no other one, so without
+	// this setting the statements would fail.
+	sep := " "
+	if strings.Contains(url, "://") {
+		sep = "&" // PoolURL has put a "?" in it
+	}
+	l, err := OpenForLease(ctx, url+sep+"search_path="+storetest.Schema)
+	if err != nil {
+		t.Fatalf("OpenForLease: %v", err)
+	}
+	t.Cleanup(l.Close)
+	wantLease := func(after string, live, long bool) {
+		t.Helper()
+		var (
+			holder         string
+			generation     int64
+			isLive, isLong bool
+		)
+		if err := s.pool.QueryRow(ctx, `SELECT holder, generation, expires_at > now(), expires_at > now() + interval '30 minutes'
+			FROM engine_lease WHERE id = 1`).Scan(&holder, &generation, &isLive, &isLong); err != nil {
+			t.Fatal(err)
+		}
+		if holder != "a" || generation != 1 || isLive != live || isLong != long {
+			t.Errorf("after the %s: holder %q, generation %d, live %v, for over 30 minutes %v; want a, 1, %v, %v",
+				after, holder, generation, isLive, isLong, live, long)
+		}
+	}
+
+	if gen, ok, err := l.AcquireLease(ctx, "a", 10*time.Minute); gen != 1 || !ok || err != nil {
+		t.Fatalf("Acquire = %d, %v, %v; want 1, true, nil", gen, ok, err)
+	}
+	wantLease("acquire", true, false)
+	if ok, err := l.RenewLease(ctx, "a", 1, time.Hour); !ok || err != nil {
+		t.Fatalf("Renew = %v, %v; want true", ok, err)
+	}
+	wantLease("renew", true, true)
+	if err := l.ReleaseLease(ctx, "a", 1); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	wantLease("release", false, false)
 }
 
 func TestLeaseRenew(t *testing.T) {
