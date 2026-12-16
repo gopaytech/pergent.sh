@@ -269,8 +269,8 @@ func (e *Engine) wakeLeftReconcile() {
 	}
 }
 
-// reconcileAsked reconciles the repositories ReconcileSoon asked for. When the
-// term ends before it is done, they are kept for the next one.
+// reconcileAsked reconciles the repositories ReconcileSoon asked for. What it
+// does not come to is asked for again (ReconcileRepos).
 func (e *Engine) reconcileAsked(ctx context.Context) {
 	if termOver(ctx) {
 		return
@@ -282,13 +282,12 @@ func (e *Engine) reconcileAsked(ctx context.Context) {
 	if err := e.ReconcileRepos(ctx, keys); err != nil && ctx.Err() == nil {
 		e.log().Error("reconcile failed", "error", e.redact(err.Error()))
 	}
-	if termOver(ctx) {
-		e.keepSoonKeys(keys)
-	}
 }
 
-// keepSoonKeys puts back what takeSoonKeys took. It sends no wake-up: the loop
-// is ending, and the next one looks first (wakeLeftReconcile).
+// keepSoonKeys puts back what takeSoonKeys took, and wakes the loop for it. The
+// loop starts no such reconcile within reconcileSoonGap of the last one, so it
+// does not try all the time while the database is down. When the term is over, the
+// next one does it (wakeLeftReconcile).
 func (e *Engine) keepSoonKeys(keys []RepoKey) {
 	e.soonMu.Lock()
 	defer e.soonMu.Unlock()
@@ -298,6 +297,7 @@ func (e *Engine) keepSoonKeys(keys []RepoKey) {
 	for _, k := range keys {
 		e.soonKeys[keyOf(k.Instance, k.Project)] = k
 	}
+	e.wakeReconcile()
 }
 
 // takeSoonKeys returns the repositories ReconcileSoon asked for since the
@@ -392,9 +392,10 @@ var (
 // them), then Reconcile, SweepApprovals and the CI sweep run once, so a run
 // whose CI deadline passed while pergent.sh was down is released by the first
 // pass. A new term in a process that finished a full Reconcile less than an hour
-// ago goes to the first pass without Reconcile, SweepApprovals, the pruning and
-// the sweep of the fates: the reviews must not wait for them after each lost
-// lease. The next Reconcile then comes when that hour is over.
+// ago goes to the first pass without Reconcile, the pruning and the sweep of the
+// fates: the reviews must not wait for them after each lost lease. It does
+// SweepApprovals right after that pass. The next Reconcile then comes when that
+// hour is over.
 // Run does not put back the runs that an earlier stop stranded between
 // claim and dispatch: call StartTerm before it.
 // Only the pod that holds the lease calls Run, once per term and next to the
@@ -453,6 +454,12 @@ func (e *Engine) Run(ctx context.Context) {
 		// A rollout is when webhooks are missed, and the hourly tick is an hour
 		// off. After the first pass, which it would only delay.
 		e.sweepFates(ctx)
+	} else {
+		// With a term that ends every few minutes, the ticker of the sweep never
+		// comes. A push whose webhook was lost in such an outage would keep an
+		// approval of the old commit for hours. After the pass, so that the
+		// reviews do not wait for it.
+		e.sweepApprovals(ctx)
 	}
 	for {
 		select {

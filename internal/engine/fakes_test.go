@@ -522,11 +522,7 @@ func (e *testEnv) Publish(iid int64, head string, result []byte) string {
 }
 
 // Logs returns what the engine has logged so far.
-func (e *testEnv) Logs() string {
-	e.logs.mu.Lock()
-	defer e.logs.mu.Unlock()
-	return e.logs.buf.String()
-}
+func (e *testEnv) Logs() string { return e.logs.String() }
 
 // lockedWriter is a log buffer safe for concurrent writes.
 type lockedWriter struct {
@@ -538,6 +534,12 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.buf.Write(p)
+}
+
+func (l *lockedWriter) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 // decodeToken checks a result token is 32 random bytes in base64url without

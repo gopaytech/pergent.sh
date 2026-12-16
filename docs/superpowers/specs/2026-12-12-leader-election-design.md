@@ -163,7 +163,7 @@ Step 2 needs no time limit and no generation column. The new term has claimed no
 
 - The 5-minute safety net in `WatchOnce` stays as it is.
 - `RecoverLegacyPanels` and then the usage backfills run at the start of a term, in that order, as today.
-- The first term of a process reconciles every repository before its first pass, as a start does today. That can take minutes. A later term of the same process skips it when the last full reconcile finished less than an hour ago, so a lost lease does not hold up the reviews. It skips the approval sweep, the pruning of the review logs and the fate sweep too. The next full reconcile comes when that hour is over. The time of the last one is in the memory of the process, which is right only while one replica runs.
+- The first term of a process reconciles every repository before its first pass, as a start does today. That can take minutes. A later term of the same process skips it when the last full reconcile finished less than an hour ago, so a lost lease does not hold up the reviews. It skips the pruning of the review logs and the fate sweep too. It does the approval sweep right after its first pass: when terms end every few minutes, the 5-minute timer of the sweep never comes, and an approval of an old commit could stay. The next full reconcile comes when that hour is over. The time of the last one is in the memory of the process, which is right only while one replica runs.
 - A comment command the old leader had claimed is taken again after 5 minutes (`commandLease`), as after a restart today.
 - A readiness scan, security scan or graph build that was recorded but not launched fails after its launch deadline, as after a restart today. The owner can run it again.
 

@@ -69,14 +69,20 @@ type RepoKey struct{ Instance, Project string }
 // ReconcileRepos is Reconcile for the repositories keys names alone: each
 // one switched on is set up, and the stored project of each one no longer
 // switched on is removed, as Reconcile does. No other repository's platform
-// is asked anything. The dashboard's switches use it (ReconcileSoon).
+// is asked anything. The dashboard's switches use it (ReconcileSoon). When it
+// stopped early, because the term ended or the database did not answer, all of
+// keys are asked for again: nobody else knows them, and the next full Reconcile
+// can be an hour away.
 func (e *Engine) ReconcileRepos(ctx context.Context, keys []RepoKey) error {
 	only := make(map[repoKey]bool, len(keys))
 	for _, k := range keys {
 		only[keyOf(k.Instance, k.Project)] = true
 	}
-	_, err := e.reconcile(ctx, only)
+	whole, err := e.reconcile(ctx, only)
 	e.finishRemovals(ctx)
+	if !whole || termOver(ctx) {
+		e.keepSoonKeys(keys)
+	}
 	return err
 }
 
