@@ -107,7 +107,7 @@ FROM engine_lease WHERE id = 1 AND holder = $1 AND generation = $2 AND expires_a
 
 - No row means the lease is lost. The call returns `ErrNotLeader`, nothing is written, and the term ends.
 - `FOR KEY SHARE` blocks a takeover (`FOR UPDATE`) until the write commits. It does not block a renew, which changes no key column. `FOR SHARE` would block the renew too, and a busy leader could then lose its lease.
-- The idle timeout is for a leader that freezes or loses its network in the middle of a transaction. Postgres ends that transaction before the lease runs out, so it never delays a takeover.
+- The idle timeout is for a leader that freezes or loses its network in the middle of a transaction. Postgres ends that transaction about 10 s after its last statement, so it delays a takeover by a few seconds at most.
 - A read-only transaction is not checked. It cannot write.
 - This covers all of the about 180 store methods the engine calls, and every one added later.
 
@@ -128,7 +128,9 @@ A process can freeze between the check and the moment the request leaves, for lo
 | Comment | An old text could replace a newer one, or a second comment could appear |
 | Status or approval | Could approve a commit that a re-run blocked after the takeover. The process must freeze at that exact point, for as long as that whole re-run takes |
 
-The last row is the only way to a false pass. It exists today with one replica, when a node freezes and Kubernetes replaces the pod. This design makes it much smaller and does not remove it.
+One more case delays a takeover and breaks nothing else. A leader can freeze or lose its network while Postgres is still sending it a large result. Postgres does not count that as idle, so the row lock stays until the connection is given up. No pod leads until then. This is rare and accepted.
+
+The last row of the table is the only way to a false pass. It exists today with one replica, when a node freezes and Kubernetes replaces the pod. This design makes it much smaller and does not remove it.
 
 ## Jobs and actors
 
