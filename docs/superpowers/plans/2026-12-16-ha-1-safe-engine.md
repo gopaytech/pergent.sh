@@ -54,8 +54,8 @@
 **Interfaces:**
 - Produces:
   - `var ErrNotLeader = errors.New("this pod is not the leader any more")`
-  - `func NewTerm(generation int64, sentAt time.Time, life time.Duration) *Term`
-  - `func (t *Term) Generation() int64`
+  - `func NewTerm(holder string, generation int64, sentAt time.Time, life time.Duration) *Term`
+  - `func (t *Term) Holder() string`, `func (t *Term) Generation() int64`
   - `func (t *Term) Renewed(sentAt time.Time)`: the deadline becomes `sentAt + life`. Does nothing on an ended term.
   - `func (t *Term) End()`: ends the term for good. Safe to call twice.
   - `func (t *Term) Done() <-chan struct{}`: closed when the term ended.
@@ -69,7 +69,7 @@
 
 ```go
 func TestTermEndsAtItsDeadline(t *testing.T) {
-	term := lease.NewTerm(7, time.Now(), 30*time.Millisecond)
+	term := lease.NewTerm("a", 7, time.Now(), 30*time.Millisecond)
 	if err := term.Err(); err != nil { t.Fatalf("a new term: %v", err) }
 	select {
 	case <-term.Done():
@@ -82,12 +82,12 @@ func TestTermEndsAtItsDeadline(t *testing.T) {
 
 // The answer to a renew that was sent long ago must not give a full life.
 func TestTermCountsFromTheSend(t *testing.T) {
-	term := lease.NewTerm(1, time.Now().Add(-time.Hour), time.Minute)
+	term := lease.NewTerm("a", 1, time.Now().Add(-time.Hour), time.Minute)
 	if !errors.Is(term.Err(), lease.ErrNotLeader) { t.Fatal("the term counted from now") }
 }
 
 func TestWithoutCancelKeepsTheTerm(t *testing.T) {
-	term := lease.NewTerm(1, time.Now(), time.Minute)
+	term := lease.NewTerm("a", 1, time.Now(), time.Minute)
 	ctx, cancel := context.WithCancel(lease.With(context.Background(), term))
 	cancel()
 	if lease.From(context.WithoutCancel(ctx)) != term { t.Fatal("the term is gone") }
@@ -186,7 +186,7 @@ git commit -m "feat(store): add the engine lease"
 - Test: `internal/store/fence_test.go`
 
 **Interfaces:**
-- Consumes: `lease.From`, `(*lease.Term).Err`, `.End`, `.Generation`, `lease.ErrNotLeader`
+- Consumes: `lease.From`, `(*lease.Term).Err`, `.End`, `.Holder`, `.Generation`, `lease.ErrNotLeader`
 - Produces: `type fencedPool struct{ *pgxpool.Pool }` with its own `Exec`, `Query`, `QueryRow`, `Begin` and `BeginTx`. `Store.pool` becomes `*fencedPool`. No other store file changes.
 
 - [ ] **Step 1: Write the failing tests**
@@ -195,6 +195,7 @@ git commit -m "feat(store): add the engine lease"
 func TestAnOldTermWritesNothing(t *testing.T)
 // For Exec, Query (UPDATE ... RETURNING), QueryRow and Begin, under a term whose generation was taken over:
 // errors.Is(err, lease.ErrNotLeader), the row is unchanged, term.Done() is closed.
+func TestAnotherHolderWritesNothing(t *testing.T)       // the same generation, another holder: ErrNotLeader
 func TestAnExpiredLeaseWritesNothing(t *testing.T)      // nobody took over; the same result
 func TestACurrentTermWrites(t *testing.T)               // all 4 forms change the row
 func TestNoTermWritesAsBefore(t *testing.T)             // after a takeover, context.Background() still writes

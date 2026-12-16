@@ -99,8 +99,10 @@ A request from a webhook, a callback or the dashboard has no term in its context
 
 ```sql
 SELECT set_config('idle_in_transaction_session_timeout', '10s', true), set_config('lock_timeout', '10s', true)
-FROM engine_lease WHERE id = 1 AND generation = $1 AND expires_at > now() FOR KEY SHARE
+FROM engine_lease WHERE id = 1 AND holder = $1 AND generation = $2 AND expires_at > now() FOR KEY SHARE
 ```
+
+- The holder is checked too. When Postgres fails over to a standby that misses the last commits, the generation can go back, and two pods could get the same number.
 
 - No row means the lease is lost. The call returns `ErrNotLeader`, nothing is written, and the term ends.
 - `FOR KEY SHARE` blocks a takeover (`FOR UPDATE`) until the write commits. It does not block a renew, which changes no key column. `FOR SHARE` would block the renew too, and a busy leader could then lose its lease.
@@ -268,6 +270,7 @@ Lease and store (real Postgres in CI):
 
 - Acquire on an expired lease adds 1 to the generation. Acquire on a live lease changes nothing.
 - Renew after expiry changes 0 rows, even when nobody else acquired.
+- A term with the right generation and another holder writes nothing.
 - With an old term in the context, `Exec`, `Query`, `QueryRow` and `Begin` each return `ErrNotLeader` and write nothing. With no term, they work as today.
 - A renew does not wait for an open fenced transaction. A takeover does.
 - An open fenced transaction that goes idle is ended by Postgres, and the takeover goes on.
