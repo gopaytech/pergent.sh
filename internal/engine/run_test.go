@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
@@ -319,4 +321,164 @@ func TestReconcileSoonIsDebounced(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// untilReconcile decides whether a new term skips the full reconcile (above 0)
+// and when the next one comes. [no database]
+func TestUntilReconcile(t *testing.T) {
+	t.Parallel()
+	last := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		last, now time.Time
+		want      time.Duration
+	}{
+		"none yet":                  {time.Time{}, last, 0},
+		"just now":                  {last, last, time.Hour},
+		"10 minutes ago":            {last, last.Add(10 * time.Minute), 50 * time.Minute},
+		"almost an hour ago":        {last, last.Add(time.Hour - time.Second), time.Second},
+		"an hour ago":               {last, last.Add(time.Hour), 0},
+		"days ago":                  {last, last.Add(72 * time.Hour), 0},
+		"the clock went back":       {last, last.Add(-time.Second), 0},
+		"the clock went back a lot": {last, last.Add(-72 * time.Hour), 0},
+	} {
+		if got := untilReconcile(tc.last, tc.now); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A full reconcile that did not come to every repository leaves the time of the
+// one before. [no database]
+func TestAReconcileThatWasCutOffDoesNotCount(t *testing.T) {
+	t.Parallel()
+	e, _ := ciEngine()
+	e.Store = &store.Store{} // answers only that the term ended
+	before := ciNow.Add(-2 * time.Hour)
+	e.reconciledAt = before
+	ctx, term, _ := testTerm(t)
+	term.End()
+
+	if err := e.Reconcile(ctx); !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("Reconcile = %v, want ErrNotLeader", err)
+	}
+
+	if !e.reconciledAt.Equal(before) {
+		t.Errorf("the last full reconcile is now at %v, want %v", e.reconciledAt, before)
+	}
+}
+
+// projectLookup is the first request of a reconcile of acme/widgets. Nothing
+// else in these tests sends it.
+const projectLookup = "/projects/acme%2Fwidgets"
+
+// runTerm leads for one term, as production does, until ok.
+func runTerm(t *testing.T, env *testEnv, what string, ok func() bool) {
+	t.Helper()
+	tctx, term := env.lead(t)
+	ctx, cancel := context.WithCancel(tctx)
+	env.Engine.StartTerm(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		env.Engine.Run(ctx)
+	}()
+	defer func() {
+		term.End()
+		cancel()
+		<-done
+		env.Engine.EndTerm()
+		if err := env.Store.ReleaseLease(env.ctx, term.Holder(), term.Generation()); err != nil {
+			t.Errorf("ReleaseLease: %v", err)
+		}
+	}()
+	for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s:\n%s", what, env.Logs())
+		}
+	}
+}
+
+// queueReview queues a review that the next pass can start.
+func queueReview(env *testEnv, iid int64, head string) string {
+	env.GitLab.SetMR(openMR(iid, head))
+	env.GitLab.Reply(http.MethodPost, statusPath(head), http.StatusCreated, `{}`)
+	id := env.Enqueue(iid, head)
+	// The run is due at the time of the database.
+	env.SetNow(env.Now().Add(time.Minute))
+	return id
+}
+
+// A process that lost the lease and leads again starts the reviews at once. A
+// GitLab that is slow with the repositories does not hold them up.
+func TestASecondTermDoesNotWaitForTheReconcile(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	serveProject(env, testProjectID, testProjectPath)
+	first := queueReview(env, 1, sha('a'))
+	runTerm(t, env, "the first term started no review", func() bool { return env.Job(first) != nil })
+	if n := len(env.GitLab.Requests(http.MethodGet, projectLookup)); n != 1 {
+		t.Fatalf("%d lookups of the project in the first term, want 1", n)
+	}
+	env.GitLab.Handle(http.MethodGet, projectLookup, func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done() // no answer
+	})
+	second := queueReview(env, 2, sha('c'))
+
+	runTerm(t, env, "the second term started no review", func() bool { return env.Job(second) != nil })
+
+	if n := len(env.GitLab.Requests(http.MethodGet, projectLookup)); n != 1 {
+		t.Errorf("%d lookups of the project, want only the one of the first term", n)
+	}
+}
+
+// The term ended in the middle of the reconcile, so the next term does it again.
+func TestTheNextTermDoesAReconcileThatWasCutOff(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	ctx, term := env.lead(t)
+	env.GitLab.Handle(http.MethodGet, projectLookup, func(_ http.ResponseWriter, r *http.Request) {
+		term.End()
+		<-r.Context().Done()
+	})
+	if err := env.Engine.Reconcile(ctx); !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("Reconcile = %v, want ErrNotLeader", err)
+	}
+	if err := env.Store.ReleaseLease(env.ctx, term.Holder(), term.Generation()); err != nil {
+		t.Fatal(err)
+	}
+	serveProject(env, testProjectID, testProjectPath)
+
+	runTerm(t, env, "the next term did not reconcile", func() bool {
+		return len(env.GitLab.Requests(http.MethodPost, "/projects/7/hooks")) > 0
+	})
+}
+
+// A term that skips the reconcile does it when the hour since the last one is
+// over, not an hour after its own start.
+func TestATermReconcilesAtTheRestOfTheHour(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	serveProject(env, testProjectID, testProjectPath)
+	reconcile(t, env)
+	head := sha('a')
+	queueReview(env, 1, head) // moves the clock by a minute
+	env.SetNow(env.Now().Add(reconcileInterval - time.Minute - 200*time.Millisecond))
+
+	runTerm(t, env, "no reconcile at the end of the hour", func() bool {
+		return len(env.GitLab.Requests(http.MethodGet, projectLookup)) > 1
+	})
+
+	// The first pass comes before any tick of the loop.
+	started, lookup := -1, -1
+	for i, r := range env.GitLab.Requests("", "") {
+		switch {
+		case r.Method == http.MethodPost && r.Path == statusPath(head) && started < 0:
+			started = i
+		case r.Method == http.MethodGet && r.Path == projectLookup:
+			lookup = i
+		}
+	}
+	if started < 0 || lookup < started {
+		t.Errorf("review started at request %d, reconcile at %d; want the review first", started, lookup)
+	}
 }

@@ -71,6 +71,13 @@ func termOver(ctx context.Context) bool { return ctx.Err() != nil || lease.Check
 // ago: the wake-ups, the CI events with ciPending, soonKeys, the rechecks and
 // graphWant. securitySources stays too: it holds the downloads that run now and
 // how many each scan started, which is limited (securitySourceTries).
+//
+// reconciledAt stays, so that a new term starts reviews at once and not after a
+// request to every repository (Run). What a full reconcile did is on the
+// platforms and in the database, and a new term changes nothing there. This is
+// right only with one replica: with several, another pod may have led since, and
+// this process does not know what that one reconciled. The time must be in
+// Postgres before several replicas are allowed.
 func (e *Engine) forgetLastTerm() {
 	e.uncheckedMu.Lock()
 	e.unchecked = nil

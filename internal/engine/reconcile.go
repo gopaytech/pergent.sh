@@ -50,9 +50,16 @@ func HookURL(publicURL, instance string) string {
 // is deleted (finishRemovals). When the
 // dashboard's repositories can't be read, nothing is removed. Tokens and keys
 // are never logged.
+// One that came to every repository sets reconciledAt, also when some of them
+// failed: the next try is an hour later. One that stopped early does not: the
+// term ended on the way, or the database did not answer, and then the term often
+// ends a moment later. The next term must do it again.
 func (e *Engine) Reconcile(ctx context.Context) error {
-	err := e.reconcile(ctx, nil)
+	whole, err := e.reconcile(ctx, nil)
 	e.finishRemovals(ctx)
+	if whole && !termOver(ctx) {
+		e.reconciledAt = e.now()
+	}
 	return err
 }
 
@@ -68,13 +75,14 @@ func (e *Engine) ReconcileRepos(ctx context.Context, keys []RepoKey) error {
 	for _, k := range keys {
 		only[keyOf(k.Instance, k.Project)] = true
 	}
-	err := e.reconcile(ctx, only)
+	_, err := e.reconcile(ctx, only)
 	e.finishRemovals(ctx)
 	return err
 }
 
 // reconcile is Reconcile over every repository (only nil) or those in only.
-func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
+// whole is false when it stopped before it came to all of them.
+func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bool, err error) {
 	now := e.now()
 	var errs []error
 	fail := func(err error, args ...any) {
@@ -90,13 +98,13 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
 	if err != nil {
 		// Without the dashboard's repositories every one of them would
 		// look switched off: remove nothing until they can be read.
-		return errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
+		return false, errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
 	}
 	paused, err := e.pausedRepos(ctx, resolver)
 	if err != nil {
 		// Without them a paused repository would look removed, and lose its
 		// row: remove nothing until they can be read.
-		return errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
+		return false, errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
 	}
 
 	// The project id each repository switched on resolved to on this pass.
@@ -104,7 +112,7 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
 	resolved := map[repoKey]int64{}
 	for _, repo := range repos {
 		if ctx.Err() != nil {
-			return errors.Join(append(errs, ctx.Err())...)
+			return false, errors.Join(append(errs, ctx.Err())...)
 		}
 		if only != nil && !only[keyOf(repo.Instance, repo.Project)] {
 			continue
@@ -129,11 +137,11 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
 
 	stored, err := e.Store.Projects(ctx)
 	if err != nil {
-		return errors.Join(append(errs, fmt.Errorf("reconcile: list projects: %w", err))...)
+		return false, errors.Join(append(errs, fmt.Errorf("reconcile: list projects: %w", err))...)
 	}
 	for _, p := range stored {
 		if ctx.Err() != nil {
-			return errors.Join(append(errs, ctx.Err())...)
+			return false, errors.Join(append(errs, ctx.Err())...)
 		}
 		if only != nil && !only[keyOf(p.Instance, p.Path)] {
 			continue
@@ -177,7 +185,7 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
 			}
 		}
 	}
-	return errors.Join(errs...)
+	return true, errors.Join(errs...)
 }
 
 // repoKey identifies a repository by instance and path; GitLab and GitHub

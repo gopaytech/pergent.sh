@@ -202,10 +202,14 @@ func TestForgetLastTerm(t *testing.T) {
 		t.Fatalf("did again in the same term: %q, so the test proves nothing about them", again)
 	}
 
+	e.reconciledAt = now
 	e.forgetLastTerm()
 
 	if got := remember(); !slices.Equal(got, first) {
 		t.Errorf("the next term did %q; want everything again: %q", got, first)
+	}
+	if !e.reconciledAt.Equal(now) {
+		t.Error("the engine forgot the last full reconcile: the reviews of the next term would wait for a new one")
 	}
 	if got := f.Events("forget"); len(got) != 1 {
 		t.Errorf("the runner was told %d times to forget, want once", len(got))

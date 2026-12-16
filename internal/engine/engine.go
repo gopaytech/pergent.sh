@@ -129,6 +129,10 @@ type Engine struct {
 	ciMu      sync.Mutex
 	ciPending map[ciKey]bool
 
+	// reconciledAt is when the last full Reconcile finished in this process.
+	// Only the engine loop touches it. A new term keeps it (forgetLastTerm).
+	reconciledAt time.Time
+
 	reconcileOnce sync.Once
 	reconcileReq  chan struct{}
 	// soonMu guards soonKeys, the repositories ReconcileSoon asked for that
@@ -387,22 +391,35 @@ var (
 // after the upgrade are queued (upgradeScans, with scans on; RunScans runs
 // them), then Reconcile, SweepApprovals and the CI sweep run once, so a run
 // whose CI deadline passed while pergent.sh was down is released by the first
-// pass. Run does not put back the runs that an earlier stop stranded between
+// pass. A new term in a process that finished a full Reconcile less than an hour
+// ago goes to the first pass without Reconcile, SweepApprovals, the pruning and
+// the sweep of the fates: the reviews must not wait for them after each lost
+// lease. The next Reconcile then comes when that hour is over.
+// Run does not put back the runs that an earlier stop stranded between
 // claim and dispatch: call StartTerm before it.
 // Only the pod that holds the lease calls Run, once per term and next to the
 // HTTP server, so a slow GitLab or a wait for the lease delays only the loops.
 func (e *Engine) Run(ctx context.Context) {
 	log := e.log()
 	// Before the reconcile, which queues a switch-on scan for a repository
-	// with none: the repositories never scanned go first, oldest first.
+	// with none: the repositories never scanned go first, oldest first. Each term
+	// does it, also one that skips the full reconcile: ReconcileSoon queues such
+	// scans too, and this asks only the database, with a few short queries.
 	e.upgradeScans(ctx)
-	if err := e.Reconcile(ctx); err != nil && ctx.Err() == nil {
-		// Each failure is logged already; the hourly pass tries again.
-		log.Error("startup reconcile failed", "error", e.redact(err.Error()))
+	nextReconcile := untilReconcile(e.reconciledAt, e.now())
+	full := nextReconcile == 0
+	if full {
+		nextReconcile = reconcileInterval
+		if err := e.Reconcile(ctx); err != nil && ctx.Err() == nil {
+			// Each failure is logged already; the hourly pass tries again.
+			log.Error("startup reconcile failed", "error", e.redact(err.Error()))
+		}
+		e.sweepApprovals(ctx)
 	}
-	e.sweepApprovals(ctx)
 	e.sweepCI(ctx)
-	e.pruneRunLogs(ctx)
+	if full {
+		e.pruneRunLogs(ctx)
+	}
 
 	pass := time.NewTicker(passInterval)
 	defer pass.Stop()
@@ -414,7 +431,7 @@ func (e *Engine) Run(ctx context.Context) {
 	defer ciSweep.Stop()
 	fate := time.NewTicker(fateInterval)
 	defer fate.Stop()
-	reconcile := time.NewTicker(reconcileInterval)
+	reconcile := time.NewTicker(nextReconcile)
 	defer reconcile.Stop()
 
 	// Dashboard requests (ReconcileSoon): the last one's start and, while
@@ -432,9 +449,11 @@ func (e *Engine) Run(ctx context.Context) {
 	e.wakeLeftReconcile()
 
 	e.pass(ctx)
-	// A rollout is when webhooks are missed, and the hourly tick is an hour
-	// off. After the first pass, which it would only delay.
-	e.sweepFates(ctx)
+	if full {
+		// A rollout is when webhooks are missed, and the hourly tick is an hour
+		// off. After the first pass, which it would only delay.
+		e.sweepFates(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -456,6 +475,8 @@ func (e *Engine) Run(ctx context.Context) {
 		case <-fate.C:
 			e.workFates(ctx)
 		case <-reconcile.C:
+			// The first tick of a term can come early.
+			reconcile.Reset(reconcileInterval)
 			if err := e.Reconcile(ctx); err != nil && ctx.Err() == nil {
 				log.Error("reconcile failed", "error", e.redact(err.Error()))
 			}
@@ -480,6 +501,20 @@ func (e *Engine) Run(ctx context.Context) {
 			e.reconcileAsked(ctx)
 		}
 	}
+}
+
+// untilReconcile is how long the next full reconcile can wait at now, when the
+// last one finished at last (zero: none did). 0 means that it is due.
+func untilReconcile(last, now time.Time) time.Duration {
+	// Round(0) leaves the wall clock only. The monotonic one can stand still
+	// while the machine sleeps, and webhooks are missed then.
+	age := now.Round(0).Sub(last.Round(0))
+	if last.IsZero() || age < 0 {
+		// A clock that went back does not tell the age, and it could take more
+		// than an hour to reach last again.
+		return 0
+	}
+	return max(reconcileInterval-age, 0)
 }
 
 // sweepApprovals runs SweepApprovals, logging a failure.
