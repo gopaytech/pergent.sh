@@ -183,12 +183,13 @@ The wake-ups must reach the leader, and a config change must reach every pod. Bo
 | Kind | Sent by | Who acts |
 | --- | --- | --- |
 | `wake` (engine, scans, security, graphs) | Webhook, callback, review API, dashboard | The leader wakes that loop |
-| `ci` (instance, project, MR or SHA) | Webhooks | The leader feeds `ciEvents` |
+| `ci` (no data) | Webhooks, after they stored the event | The leader reads the stored CI events |
 | `reconcile_soon` (repo key) | Dashboard | The leader feeds `soonKeys` |
 | `recheck_readiness` (repo, or all) | Dashboard | The leader's recheck goroutine |
 | `want_graph` (repo) | Dashboard | The leader's `RunGraphs` |
 | `config` | Every write that changes instances, models, teams, skills or rule sets, and the engine when it finishes removing an instance | Every pod reloads |
 
+- A CI event is stored in a table `ci_events` (one row per instance, project and MR or SHA), and the message only wakes the leader. The leader deletes the row after the check, unless the event came again in the meantime. A lost CI event can do harm: no sweep looks again at a published review whose jobs all passed, so an approval can stay after a job was run again and failed. Today the events are in memory, and a restart loses them.
 - Every pod sends and every pod listens, the leader too. A pod that does not lead drops the first five kinds, so its queues never fill.
 - Where the change is written in a transaction, `pg_notify` runs inside it, so the message goes out only on commit.
 - On `config`, every pod reloads the registry (`Load` and `LoadLLM`), empties `inputsCache`, and compares the instances with the ones it has connected:
@@ -252,6 +253,7 @@ The comments that say "one replica" in `deployment.yaml`, `graphs-pvc.yaml` and 
 `internal/store/migrations/0064_engine_lease.sql` and the files after it (the latest on `main` is `0063_substrate.sql`). Each starts with the usual `--` comment on rollback safety:
 
 - the `engine_lease` table and its row
+- `ci_events`
 - `login_attempts` and `api_rate_limits`
 - `source_tries`, `source_holder` and `source_until` on `security_scans`
 
