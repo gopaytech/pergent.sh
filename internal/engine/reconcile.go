@@ -534,7 +534,7 @@ const singleApproval = "one approval is enough to merge here, so pergent's appro
 // approve bot's approval alone then unlocks the merge. The dashboard's
 // single_approval item is recorded with that warning and cleared once n is 2
 // or more. A read that failed (err) is logged at info, once per repository
-// while pergent.sh runs, and leaves the item as it was: the check never fails
+// in a term, and leaves the item as it was: the check never fails
 // reconcile.
 func (e *Engine) checkRequiredApprovals(ctx context.Context, instance, path, branch string, n int, err error) {
 	if err != nil {

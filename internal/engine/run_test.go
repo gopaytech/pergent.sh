@@ -9,8 +9,8 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
-// Run first puts back a run stranded between claim and dispatch by an earlier
-// stop, then dispatches it, and returns once its context is done.
+// StartTerm puts back a run stranded between claim and dispatch by an earlier
+// stop. Run then dispatches it, and returns once its context is done.
 func TestRunRecoversStrandedRunAndStops(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -21,12 +21,13 @@ func TestRunRecoversStrandedRunAndStops(t *testing.T) {
 	}
 	env.GitLab.SetMR(openMR(1, head))
 	env.GitLab.Reply(http.MethodPost, statusPath(head), http.StatusCreated, `{}`)
-	// The clock runs ahead of the claim, as it would after a restart, and of
-	// the database's now(), which the recovered run is due at.
+	// The clock runs ahead of the database's now(), which the recovered run is
+	// due at.
 	env.SetNow(env.Now().Add(time.Minute))
 
 	ctx, cancel := context.WithCancel(env.ctx)
 	defer cancel()
+	env.Engine.StartTerm(ctx)
 	done := make(chan struct{})
 	go func() {
 		env.Engine.Run(ctx)

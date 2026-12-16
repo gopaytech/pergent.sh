@@ -773,13 +773,15 @@ func sortRuns(runs []Run) {
 
 // RecoverUnlaunched puts running runs that never got a Job back in the queue,
 // due now and without counting an attempt: those claimed before olderThan
-// (or before claims were recorded). Such a run was stranded when pergent.sh
+// (or before claims were recorded). A zero olderThan means every one of them,
+// whenever it was claimed. Only a new leader may ask for that, before it claims
+// anything (Engine.StartTerm). Such a run was stranded when pergent.sh
 // stopped between ClaimQueued and MarkDispatched; left alone it would stay
 // running for ever and hold a jobs.max_running slot. It returns how many runs
 // it moved.
 func (s *Store) RecoverUnlaunched(ctx context.Context, olderThan time.Time) (int, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE runs SET state = 'queued', not_before = now()
-		WHERE state = 'running' AND job_name = '' AND (claimed_at IS NULL OR claimed_at < $1)`, olderThan)
+		WHERE state = 'running' AND job_name = '' AND ($2::boolean OR claimed_at IS NULL OR claimed_at < $1)`, olderThan, olderThan.IsZero())
 	if err != nil {
 		return 0, err
 	}

@@ -112,6 +112,9 @@ type Engine struct {
 
 	registryOnce sync.Once
 
+	// Below is what the engine keeps in memory between passes. A new field that
+	// holds what a term did or decided must be emptied in forgetLastTerm.
+
 	wakeOnce sync.Once
 	wake     chan struct{}
 
@@ -181,7 +184,7 @@ type Engine struct {
 	securityWakeOnce sync.Once
 	securityWake     chan struct{}
 	// securityHeld holds the queued scans that are not claimed before a time
-	// (holdSecurityScan). Only the security scan loop touches it; a restart
+	// (holdSecurityScan). Only the security scan loop touches it; a new term
 	// forgets it.
 	securityHeld map[string]time.Time
 	// securitySources holds the running scans' source downloads.
@@ -331,21 +334,16 @@ var (
 // one more when it ends, of all their repositories). They all run in
 // this one goroutine, one after another, so no two of them ever overlap (a
 // publish and a cleanup of the same merge request least of all). Errors are
-// logged and never stop the loop. Before the first pass, runs stranded
-// between claim and dispatch by an earlier stop go back to the queue (with
-// one replica, nothing is being dispatched yet), the readiness scans after
-// the upgrade are queued (upgradeScans, with scans on; RunScans runs them),
-// then Reconcile, SweepApprovals and the CI sweep run once, so a run whose CI
-// deadline passed while pergent.sh was down is released by the first pass.
+// logged and never stop the loop. Before the first pass, the readiness scans
+// after the upgrade are queued (upgradeScans, with scans on; RunScans runs
+// them), then Reconcile, SweepApprovals and the CI sweep run once, so a run
+// whose CI deadline passed while pergent.sh was down is released by the first
+// pass. Run does not put back the runs that an earlier stop stranded between
+// claim and dispatch: call StartTerm before it.
 // Run is started next to the HTTP server, never before it, so a slow GitLab
 // at startup delays only the loops.
 func (e *Engine) Run(ctx context.Context) {
 	log := e.log()
-	if n, err := e.Store.RecoverUnlaunched(ctx, e.now()); err != nil {
-		log.Error("couldn't requeue runs stranded before their job started", "error", e.redact(err.Error()))
-	} else if n > 0 {
-		log.Warn("requeued runs stranded before their job started", "runs", n)
-	}
 	// Before the reconcile, which queues a switch-on scan for a repository
 	// with none: the repositories never scanned go first, oldest first.
 	e.upgradeScans(ctx)

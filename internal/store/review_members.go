@@ -1049,11 +1049,11 @@ func (s *Store) RunningReviewMembers(ctx context.Context) ([]ReviewMember, error
 
 // RecoverUnlaunchedReviewMembers puts running members that never got a Job
 // back in the queue, due now and without counting an attempt: those claimed
-// before olderThan (or with no claim recorded). It returns how many it
-// moved.
+// before olderThan (or with no claim recorded). A zero olderThan means every
+// one of them, as in RecoverUnlaunched. It returns how many it moved.
 func (s *Store) RecoverUnlaunchedReviewMembers(ctx context.Context, olderThan time.Time) (int, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE review_members SET state = 'queued', not_before = now()
-		WHERE state = 'running' AND job_name = '' AND (claimed_at IS NULL OR claimed_at < $1)`, olderThan)
+		WHERE state = 'running' AND job_name = '' AND ($2::boolean OR claimed_at IS NULL OR claimed_at < $1)`, olderThan, olderThan.IsZero())
 	if err != nil {
 		return 0, err
 	}

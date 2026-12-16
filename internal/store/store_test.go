@@ -1349,6 +1349,69 @@ func TestRecoverUnlaunched(t *testing.T) {
 	}
 }
 
+// A zero time takes every run and every reviewer with no Job, also one whose
+// claim is ahead of every clock here: the pod that claimed it can have another
+// time than the one that takes over. No attempt is counted, and what has a Job
+// stays.
+func TestRecoverUnlaunchedWithNoTimeTakesEveryRow(t *testing.T) {
+	t.Parallel()
+	ahead := func() time.Time { return time.Now().Add(time.Hour) }
+	t.Run("runs", func(t *testing.T) {
+		t.Parallel()
+		s := newStore(t)
+		launched := dispatched(t, s, mr2, "bbbb", "tok")
+		claimed := enqueue(t, s, mr1, "aaaa")
+		// One failed attempt before: attempts must stay 1.
+		if _, err := s.ClaimQueued(ctx, 10, ahead()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Requeue(ctx, claimed, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if rs, err := s.ClaimQueued(ctx, 10, ahead()); err != nil || len(rs) != 1 || rs[0].ID != claimed {
+			t.Fatalf("ClaimQueued = %v, %v; want the one run", runIDs(rs), err)
+		}
+		if n, err := s.RecoverUnlaunched(ctx, time.Now()); err != nil || n != 0 {
+			t.Fatalf("RecoverUnlaunched(now) = %d, %v; want 0, the claim is ahead of now", n, err)
+		}
+
+		if n, err := s.RecoverUnlaunched(ctx, time.Time{}); err != nil || n != 1 {
+			t.Fatalf("RecoverUnlaunched with no time = %d, %v; want 1", n, err)
+		}
+		if r := getRun(t, s, claimed); r.State != Queued || r.Attempts != 1 || r.NotBefore.After(time.Now().Add(time.Minute)) {
+			t.Errorf("claimed run = %s with %d attempts, not before %s; want queued with 1, due now", r.State, r.Attempts, r.NotBefore)
+		}
+		if r := getRun(t, s, launched); r.State != Running || r.JobName == "" {
+			t.Errorf("launched run = %s with Job %q; want it left running", r.State, r.JobName)
+		}
+	})
+	t.Run("reviewers", func(t *testing.T) {
+		t.Parallel()
+		s := newStore(t)
+		id := multiRun(t, s, mr1, "a1", multiSplit(2, nil))
+		launched, claimed := reviewerOf(t, s, id, 1), reviewerOf(t, s, id, 2)
+		if ms, err := s.ClaimQueuedReviewMembers(ctx, 10, ahead()); err != nil || len(ms) != 2 {
+			t.Fatalf("ClaimQueuedReviewMembers = %d, %v; want 2", len(ms), err)
+		}
+		if _, err := s.MarkReviewMemberDispatched(ctx, launched.ID, "job-1", RunnerKubernetes, hash("tok"), ahead(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := s.RecoverUnlaunchedReviewMembers(ctx, time.Now()); err != nil || n != 0 {
+			t.Fatalf("RecoverUnlaunchedReviewMembers(now) = %d, %v; want 0, the claim is ahead of now", n, err)
+		}
+
+		if n, err := s.RecoverUnlaunchedReviewMembers(ctx, time.Time{}); err != nil || n != 1 {
+			t.Fatalf("RecoverUnlaunchedReviewMembers with no time = %d, %v; want 1", n, err)
+		}
+		if m := reviewerOf(t, s, id, 2); m.ID != claimed.ID || m.State != MemberQueued || m.Attempts != 0 {
+			t.Errorf("claimed reviewer = %s with %d attempts; want queued with 0", m.State, m.Attempts)
+		}
+		if m := reviewerOf(t, s, id, 1); m.State != MemberRunning || m.JobName != "job-1" {
+			t.Errorf("launched reviewer = %s with Job %q; want it left running", m.State, m.JobName)
+		}
+	})
+}
+
 func TestEnqueueRetargetIsANewRun(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)

@@ -247,3 +247,179 @@ func TestLaunchStartPanics(t *testing.T) {
 		})
 	}
 }
+
+// waitFor waits until ch is closed, or fails the test.
+func waitFor(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no %s in 30 seconds", what)
+	}
+}
+
+// stopStarts calls StopStarts and returns a channel that closes when it came
+// back.
+func (e *launchEnv) stopStarts() <-chan struct{} {
+	back := make(chan struct{})
+	go func() {
+		defer close(back)
+		e.StopStarts()
+	}()
+	return back
+}
+
+// At the end of a term a start under way is stopped, and StopStarts comes back
+// only after its goroutine. Nothing says that the review failed: the actor run
+// is open and has no status, as after a restart, so the next leader starts the
+// actor again. The same Runner can do that.
+func TestStopStartsWaits(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	e.startWait = time.Nanosecond
+	began, stopped, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	ended := false // written by the start and read after StopStarts: -race checks the wait
+	e.resume = func(ctx context.Context) error {
+		close(began)
+		<-ctx.Done()
+		close(stopped)
+		<-release // Substrate takes its time to answer
+		ended = true
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, began, "start")
+
+	back := e.stopStarts()
+	waitFor(t, stopped, "stop of the start")
+	select {
+	case <-back:
+		t.Error("StopStarts came back before the start ended")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	waitFor(t, back, "return of StopStarts")
+
+	if !ended || e.busy(p.Name) {
+		t.Errorf("ended = %v, in flight = %v; want the start gone", ended, e.busy(p.Name))
+	}
+	if len(e.statuses) != 0 || e.rows[p.Name].Closed || len(e.deleted) != 0 || len(e.objects(t)) == 0 {
+		t.Errorf("statuses %+v, closed %v, deleted %v, objects %v; want the run as a restart leaves it",
+			e.statuses, e.rows[p.Name].Closed, e.deleted, e.objects(t))
+	}
+
+	e.StopStarts() // nothing is on its way
+
+	e.resume = nil
+	e.actors = []*ateapi.Actor{actorIn(p.Name, stateResuming, 2)}
+	if obs, err := e.Inspect(t.Context(), p.Name, runTime); err != nil || obs != (kube.Observation{Exists: true}) {
+		t.Errorf("the next term sees %+v, %v; want a run that goes on", obs, err)
+	}
+	e.work.Wait()
+	if got := e.calls("ResumeActor"); got != 2 {
+		t.Errorf("%d starts, want a second one in the next term", got)
+	}
+}
+
+// A start that a delete stopped a moment ago is not in the list of starts any
+// more, but its goroutine may still run.
+func TestStopStartsWaitsForAStoppedStart(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	e.startWait = time.Nanosecond
+	began, release := make(chan struct{}), make(chan struct{})
+	ended := false
+	e.resume = func(context.Context) error {
+		close(began)
+		<-release
+		ended = true
+		return status.Error(codes.Canceled, "stopped")
+	}
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, began, "start")
+	if err := e.Delete(t.Context(), p.Name); err != nil {
+		t.Fatal(err)
+	}
+	if e.busy(p.Name) {
+		t.Fatal("the start is still in the list, so the test proves nothing")
+	}
+
+	back := e.stopStarts()
+	select {
+	case <-back:
+		t.Error("StopStarts came back before the start ended")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	waitFor(t, back, "return of StopStarts")
+	if !ended {
+		t.Error("the start still runs")
+	}
+}
+
+// A start that failed by itself is stored before StopStarts comes back: that
+// failure is real, and the next leader must see it.
+func TestStopStartsLetsAFailureBeStored(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	storing, release := make(chan struct{}), make(chan struct{})
+	e.Store = &slowStatus{launchEnv: e, storing: storing, release: release}
+	answer := e.slowStart()
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Fatal(err)
+	}
+	answer(status.Error(codes.FailedPrecondition, "the actor crashed"))
+	waitFor(t, storing, "write of the failure")
+
+	back := e.stopStarts()
+	select {
+	case <-back:
+		t.Error("StopStarts came back before the failure was stored")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	waitFor(t, back, "return of StopStarts")
+	if len(e.statuses) != 1 || e.statuses[0].ExitCode != exitNotStarted {
+		t.Errorf("statuses = %+v, want the failure", e.statuses)
+	}
+}
+
+// slowStatus is a store whose PutActorStatus waits for release.
+type slowStatus struct {
+	*launchEnv
+	storing, release chan struct{}
+}
+
+func (s *slowStatus) PutActorStatus(ctx context.Context, name string, tokenHash []byte, st store.ActorStatus) (store.ActorStatus, error) {
+	close(s.storing)
+	<-s.release
+	return s.launchEnv.PutActorStatus(ctx, name, tokenHash, st)
+}
+
+// A start may begin while StopStarts waits for others. Such a pair is not a
+// data race and no panic, which a WaitGroup would not promise.
+func TestStopStartsDuringOtherStarts(t *testing.T) {
+	t.Parallel()
+	e := newLaunchEnv(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			e.startAgain(t.Context(), store.ActorRun{Name: "x", Atespace: "pergent"})
+		}
+	}()
+	for range 200 {
+		e.StopStarts()
+	}
+	waitFor(t, done, "end of the other starts")
+	e.StopStarts()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.starts) != 0 || len(e.running) != 0 {
+		t.Errorf("left: %d starts, %d goroutines", len(e.starts), len(e.running))
+	}
+}

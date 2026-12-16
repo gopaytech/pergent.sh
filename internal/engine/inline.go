@@ -750,7 +750,7 @@ type blockRule struct {
 // resolved before a merge, which makes pergent keep suggestions out of
 // threads. The answer is kept for 10 minutes per instance, project and branch.
 // A rule that can't be read counts as no rule, and is logged once per
-// repository while pergent.sh runs; it isn't kept, so the next publish asks
+// repository in a term; it isn't kept, so the next publish asks
 // again.
 func (e *Engine) threadsBlockMerge(ctx context.Context, ft forge.Inline, run store.Run) bool {
 	key := blockKey{run.MR.Instance, run.MR.ProjectID, run.TargetBranch}

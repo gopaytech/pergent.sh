@@ -91,7 +91,8 @@ type Runner struct {
 	launches map[string]int     // how many launches of a name are under way
 	deletes  map[string]int     // how many deletes of a name are under way
 	starts   map[string]*start  // the starts on their way, by actor name
-	work     sync.WaitGroup     // their goroutines, so a test can wait for them
+	running  map[*start]bool    // the starts whose goroutine runs, also a stopped one
+	work     sync.WaitGroup     // those goroutines, so a test can wait for them
 	silent   map[string]silence // the addresses that did not answer, see watch
 
 	sweepMu sync.Mutex // held during a sweep; guards what follows
