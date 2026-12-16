@@ -31,6 +31,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/kube"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
@@ -97,8 +98,8 @@ type actorStatus struct {
 	store.ActorStatus
 }
 
-// ctxKube is a clientset whose deletes fail when their context ended, as the
-// real one's. The fake clientset ignores the context.
+// ctxKube is a clientset whose deletes fail when their context or its term ended,
+// as the real one's. The fake clientset ignores the context.
 type ctxKube struct{ kubernetes.Interface }
 
 type ctxCore struct{ typedcorev1.CoreV1Interface }
@@ -118,14 +119,14 @@ func (c ctxCore) ConfigMaps(ns string) typedcorev1.ConfigMapInterface {
 }
 
 func (s ctxSecrets) Delete(ctx context.Context, name string, o metav1.DeleteOptions) error {
-	if err := ctx.Err(); err != nil {
+	if err := errors.Join(ctx.Err(), lease.Check(ctx)); err != nil {
 		return err
 	}
 	return s.SecretInterface.Delete(ctx, name, o)
 }
 
 func (c ctxConfigMaps) Delete(ctx context.Context, name string, o metav1.DeleteOptions) error {
-	if err := ctx.Err(); err != nil {
+	if err := errors.Join(ctx.Err(), lease.Check(ctx)); err != nil {
 		return err
 	}
 	return c.ConfigMapInterface.Delete(ctx, name, o)
@@ -259,6 +260,9 @@ func (e *launchEnv) ResumeActor(ctx context.Context, _ *ateapi.ResumeActorReques
 }
 
 func (e *launchEnv) DeleteActor(ctx context.Context, in *ateapi.DeleteActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
+	if err := lease.Check(ctx); err != nil {
+		return nil, err // as the guard of the real client: nothing is sent
+	}
 	e.deleted = append(e.deleted, in.Actor)
 	e.uids = append(e.uids, in.Options.GetUid())
 	if slices.Contains(e.hang, in.Actor.Name) {
@@ -609,9 +613,8 @@ func TestLaunchBundle(t *testing.T) {
 }
 
 // Any failure after the actor run is open removes what the launch made, and the
-// launch error is the one returned, also when the caller's context is gone. The
-// actor run is closed only when nothing can be left: after a create with no
-// clear answer it stays open, so that the leftover is found.
+// launch error is the one returned, also when the caller's context is gone. After a
+// create with no clear answer the cleanup looks, and here nothing was made.
 func TestLaunchCleansUp(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("boom")
@@ -620,23 +623,22 @@ func TestLaunchCleansUp(t *testing.T) {
 	for _, c := range []struct {
 		name, step string
 		err        error
-		deletes    int  // only an actor that this launch made is deleted
-		open       bool // the actor run stays open
+		deletes    int // only an actor that this launch made is deleted
 	}{
-		{"secret", "create secrets", apierrors.NewForbidden(secrets, "x", boom), 0, false},
-		{"secret, no clear answer", "create secrets", boom, 0, true},
-		{"inputs", "create configmaps", apierrors.NewConflict(configMaps, "x", boom), 0, false},
-		{"inputs, no clear answer", "create configmaps", apierrors.NewTimeoutError("try later", 1), 0, true},
-		{"files", "create secrets pergent-review-7f3a9c120b4d-files", apierrors.NewTooManyRequests("slow down", 1), 0, false},
-		{"files, no clear answer", "create secrets pergent-review-7f3a9c120b4d-files", apierrors.NewInternalError(boom), 0, true},
-		{"connect", "connect", boom, 0, false},
-		{"template", "CreateActorTemplate", boom, 0, false},
-		{"template refused", "CreateActorTemplate", denied, 0, false},
-		{"actor refused", "CreateActor", denied, 0, false},
-		{"actor", "CreateActor", boom, 0, true},
-		{"actor, no clear answer", "CreateActor", status.Error(codes.Unavailable, "connection lost"), 0, true},
-		{"policy", "CreateActorEgressPolicy", boom, 1, false},
-		{"start", "ResumeActor", boom, 1, false},
+		{"secret", "create secrets", apierrors.NewForbidden(secrets, "x", boom), 0},
+		{"secret, no clear answer", "create secrets", boom, 0},
+		{"inputs", "create configmaps", apierrors.NewConflict(configMaps, "x", boom), 0},
+		{"inputs, no clear answer", "create configmaps", apierrors.NewTimeoutError("try later", 1), 0},
+		{"files", "create secrets pergent-review-7f3a9c120b4d-files", apierrors.NewTooManyRequests("slow down", 1), 0},
+		{"files, no clear answer", "create secrets pergent-review-7f3a9c120b4d-files", apierrors.NewInternalError(boom), 0},
+		{"connect", "connect", boom, 0},
+		{"template", "CreateActorTemplate", boom, 0},
+		{"template refused", "CreateActorTemplate", denied, 0},
+		{"actor refused", "CreateActor", denied, 0},
+		{"actor", "CreateActor", boom, 0},
+		{"actor, no clear answer", "CreateActor", status.Error(codes.Unavailable, "connection lost"), 0},
+		{"policy", "CreateActorEgressPolicy", boom, 1},
+		{"start", "ResumeActor", boom, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -662,8 +664,8 @@ func TestLaunchCleansUp(t *testing.T) {
 			if len(e.deleted) != c.deletes || e.ctxErr != nil || slices.ContainsFunc(e.uids, func(uid string) bool { return uid != uidOf(p.Name) }) {
 				t.Errorf("DeleteActor calls: %d, want %d, UIDs %v, context: %v", len(e.deleted), c.deletes, e.uids, e.ctxErr)
 			}
-			if e.rows[p.Name].Closed == c.open {
-				t.Errorf("the actor run is closed: %v, want %v: %v", c.open, !c.open, e.log)
+			if !e.rows[p.Name].Closed {
+				t.Errorf("the actor run was not closed: %v", e.log)
 			}
 		})
 	}
@@ -806,39 +808,97 @@ func TestAFailedActorLaunchTriesTheDeleteAgain(t *testing.T) {
 	}
 }
 
-// The answer to a create was lost, and the create was done. The launch can't
-// name what it made, so it leaves that and the open actor run. A new launch is
-// refused, and the Delete by name of the engine, or the sweep, removes it.
+// loseAnswer makes the create of the object name with that suffix, or of the actor
+// for "", work and its answer get lost. What it made has the UID "uid-lost".
+func (e *launchEnv) loseAnswer(t *testing.T, name, suffix string) (lost error) {
+	if suffix == "" {
+		lost = status.Error(codes.Unavailable, "connection lost")
+		e.fail["CreateActor"] = lost
+		made := actorIn(name, stateSuspended, 1)
+		made.Metadata.Uid = "uid-lost"
+		e.actors = []*ateapi.Actor{made}
+		return lost
+	}
+	lost = apierrors.NewTimeoutError("the request did not complete in time", 1)
+	e.kube.PrependReactor("create", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		o := a.(k8stesting.CreateAction).GetObject()
+		if m := o.(metav1.Object); m.GetName() != name+suffix {
+			return false, nil, nil
+		} else {
+			m.SetUID("uid-lost")
+		}
+		if err := e.kube.Tracker().Create(a.GetResource(), o, a.GetNamespace()); err != nil {
+			t.Error(err)
+		}
+		return true, nil, lost
+	})
+	return lost
+}
+
+// The answer to a create was lost, and the create was done. The cleanup looks for
+// what it made and deletes exactly that, so the name is free again and the engine
+// reads the launch as one that left nothing (actorLeft).
+func TestAFailedActorLaunchFindsWhatALostCreateMade(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"", "-secrets", "-inputs", "-files"} {
+		t.Run("create"+suffix, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), apiReviewParams()
+			lost := e.loseAnswer(t, p.Name, suffix)
+			err := e.Launch(t.Context(), p, runSecrets)
+			if !errors.Is(err, lost) || errors.Is(err, kube.ErrAlreadyExists) || strings.Contains(err.Error(), "cleanup") {
+				t.Errorf("err = %v, want only the one of the create", err)
+			}
+			if len(e.objects(t)) != 0 || len(e.actors) != 0 || !e.rows[p.Name].Closed {
+				t.Errorf("left %v and %v, closed = %v", e.objects(t), e.actors, e.rows[p.Name].Closed)
+			}
+			var actors []string
+			if suffix == "" {
+				actors = []string{"uid-lost"}
+			}
+			if !slices.Equal(e.uids, actors) {
+				t.Errorf("DeleteActor asked for %v, want %v", e.uids, actors)
+			}
+			for name, uid := range e.objectDeletes() {
+				want := uidOf(name)
+				if suffix != "" && name == p.Name+suffix {
+					want = "uid-lost"
+				}
+				if uid != want {
+					t.Errorf("%s was deleted with the UID %q, want %q", name, uid, want)
+				}
+			}
+		})
+	}
+}
+
+// The look fails too. What the lost create made stays, with the open actor run. A
+// new launch is refused, and the Delete by name of the engine, or the sweep,
+// removes it.
 func TestAFailedActorLaunchWithALostAnswer(t *testing.T) {
 	t.Parallel()
-	for _, step := range []string{"create secrets", "CreateActor"} {
+	for suffix, look := range map[string]string{"": "GetActor", "-secrets": "get secrets"} {
 		for _, by := range []string{"engine", "sweep"} {
-			t.Run(step+", "+by, func(t *testing.T) {
+			t.Run(look+", "+by, func(t *testing.T) {
 				t.Parallel()
 				e, p := newLaunchEnv(t), reviewParams()
-				lost := status.Error(codes.Unavailable, "connection lost")
+				lost := e.loseAnswer(t, p.Name, suffix)
+				e.fail[look] = status.Error(codes.Unavailable, "connection lost")
 				var left []string
-				if step == "CreateActor" {
-					e.fail[step] = lost
-					e.actors = []*ateapi.Actor{actorIn(p.Name, stateSuspended, 1)}
-				} else {
-					left = []string{p.Name + "-secrets"}
-					e.kube.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
-						if err := e.kube.Tracker().Create(a.GetResource(), a.(k8stesting.CreateAction).GetObject(), a.GetNamespace()); err != nil {
-							t.Error(err)
-						}
-						return true, nil, lost
-					})
+				actors := len(e.actors)
+				if suffix != "" {
+					left = []string{p.Name + suffix}
 				}
 				if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, lost) || strings.Contains(err.Error(), "cleanup") {
 					t.Errorf("err = %v", err)
 				}
-				if got := e.objects(t); !slices.Equal(got, left) || len(e.deleted) != 0 || e.rows[p.Name].Closed {
+				if got := e.objects(t); !slices.Equal(got, left) || len(e.actors) != actors || len(e.deleted) != 0 || e.rows[p.Name].Closed {
 					t.Errorf("left %v, want %v; %d DeleteActor calls, closed = %v", got, left, len(e.deleted), e.rows[p.Name].Closed)
 				}
 				if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, kube.ErrAlreadyExists) {
 					t.Errorf("launch again: %v, want it refused", err)
 				}
+				delete(e.fail, look)
 				if by == "engine" {
 					if err := e.Delete(t.Context(), p.Name); err != nil {
 						t.Error(err)
@@ -857,6 +917,36 @@ func TestAFailedActorLaunchWithALostAnswer(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The look went out late and found what the next leader made. The term is over by
+// then, so the delete that follows is not sent.
+func TestAFailedActorLaunchDeletesNothingAfterItsTerm(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"", "-secrets"} {
+		t.Run("create"+suffix, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), reviewParams()
+			lost := e.loseAnswer(t, p.Name, suffix)
+			term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+			looked := false
+			end := func() { looked = true; term.End() }
+			e.asked = end
+			e.kube.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+				end()
+				return false, nil, nil
+			})
+			if err := e.Launch(lease.With(t.Context(), term), p, runSecrets); !errors.Is(err, lost) {
+				t.Errorf("err = %v, want the one of the create", err)
+			}
+			if !looked {
+				t.Error("the cleanup did not look")
+			}
+			if len(e.deleted) != 0 || len(e.objectDeletes()) != 0 || e.rows[p.Name].Closed {
+				t.Errorf("%d DeleteActor calls, deletes %v, closed = %v; want none", len(e.deleted), e.objectDeletes(), e.rows[p.Name].Closed)
+			}
+		})
 	}
 }
 
@@ -1000,14 +1090,13 @@ func TestLaunchWorkerDown(t *testing.T) {
 		step string
 		code codes.Code
 		want bool
-		open bool // the actor may be there, with a UID nobody knows
 	}{
-		"start":            {"ResumeActor", codes.Unavailable, true, false},
-		"start, timed out": {"ResumeActor", codes.DeadlineExceeded, false, false},
-		"start, refused":   {"ResumeActor", codes.PermissionDenied, false, false},
-		"template":         {"CreateActorTemplate", codes.Unavailable, false, false},
-		"actor":            {"CreateActor", codes.Unavailable, false, true},
-		"policy":           {"CreateActorEgressPolicy", codes.Unavailable, false, false},
+		"start":            {"ResumeActor", codes.Unavailable, true},
+		"start, timed out": {"ResumeActor", codes.DeadlineExceeded, false},
+		"start, refused":   {"ResumeActor", codes.PermissionDenied, false},
+		"template":         {"CreateActorTemplate", codes.Unavailable, false},
+		"actor":            {"CreateActor", codes.Unavailable, false},
+		"policy":           {"CreateActorEgressPolicy", codes.Unavailable, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1017,8 +1106,8 @@ func TestLaunchWorkerDown(t *testing.T) {
 			if errors.Is(err, kube.ErrWorkerDown) != c.want || status.Code(err) != c.code || errors.Is(err, kube.ErrNoCapacity) {
 				t.Errorf("err = %v; want ErrWorkerDown %v, with the code %s", err, c.want, c.code)
 			}
-			if e.rows[p.Name].Closed == c.open {
-				t.Errorf("the actor run is closed: %v, want %v", c.open, !c.open)
+			if !e.rows[p.Name].Closed {
+				t.Error("the actor run is open")
 			}
 		})
 	}

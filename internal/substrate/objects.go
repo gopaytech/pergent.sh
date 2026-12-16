@@ -91,32 +91,52 @@ func (o runObjects) finish(spec kube.ActorSpec, deadline time.Time) error {
 // The cleanup of a failed launch may be sent late, after a freeze. By then the next
 // leader may have put its own things under the same name, so the cleanup deletes
 // nothing that is not in here.
+//
+// After a create with no clear answer, such as a timeout, the cleanup looks by name
+// for what it made, and takes the UID from there. What it finds is of this launch,
+// or a leftover that nobody runs: the open actor run is the lock on the name. After
+// a freeze that is not so, but the look and the delete are two requests, and each
+// checks the term right before it is sent. A look that goes out late can return the
+// UID of what the next leader made. The delete after it is then refused.
 type created struct {
-	objects []createdObject
-	actor   string // the UID of the actor, "" when there is none that is known
+	objects   []createdObject
+	actor     string // the UID of the actor, "" when there is none that is known
+	actorLost bool   // the create of the actor had no clear answer
 	// unknown is set when something may have the name that the cleanup can't
-	// delete: a leftover, what a create with no clear answer made, or something
-	// that came with no UID. The actor run then stays open. By it the engine's
-	// Delete and the sweep find that, and they delete by name.
+	// delete: a leftover, what it could not look for, or something that came with
+	// no UID. The actor run then stays open. By it the engine's Delete and the
+	// sweep find that, and they delete by name.
 	unknown bool
 }
 
 type createdObject struct {
 	what, name string
-	uid        types.UID
+	uid        types.UID // "" after a create with no clear answer
+	look       func(ctx context.Context) (metav1.Object, error)
 	delete     func(ctx context.Context, name string, o metav1.DeleteOptions) error
 }
 
-// note adds o, which a create returned with err.
-func (c *created) note(what string, o metav1.Object, err error, del func(context.Context, string, metav1.DeleteOptions) error) {
+// objectClient is the client of one kind of object.
+type objectClient[T metav1.Object] interface {
+	Create(ctx context.Context, o T, opts metav1.CreateOptions) (T, error)
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (T, error)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+}
+
+// createObject creates o and notes it in made.
+func createObject[T metav1.Object](ctx context.Context, c objectClient[T], what string, o T, made *created) error {
+	name := o.GetName()
+	look := func(ctx context.Context) (metav1.Object, error) { return c.Get(ctx, name, metav1.GetOptions{}) }
+	got, err := c.Create(ctx, o, metav1.CreateOptions{})
 	switch {
-	case err != nil:
-		c.unknown = c.unknown || !refusedCreate(err)
-	case o.GetUID() == "":
-		c.unknown = true // an empty UID in a delete checks nothing
-	default:
-		c.objects = append(c.objects, createdObject{what, o.GetName(), o.GetUID(), del})
+	case apierrors.IsAlreadyExists(err), err == nil && got.GetUID() == "":
+		made.unknown = true // an empty UID in a delete checks nothing
+	case err == nil:
+		made.objects = append(made.objects, createdObject{what, name, got.GetUID(), look, c.Delete})
+	case !refusedCreate(err):
+		made.objects = append(made.objects, createdObject{what, name, "", look, c.Delete})
 	}
+	return err
 }
 
 // refusedCreate says whether err, the error of a create in Kubernetes, is a clear
@@ -142,17 +162,14 @@ func (r *Runner) createObjects(ctx context.Context, name string, o runObjects, m
 		return fmt.Errorf("create the %s of actor %s: %w", what, name, err)
 	}
 	secrets, configMaps := r.Kube.CoreV1().Secrets(r.Namespace), r.Kube.CoreV1().ConfigMaps(r.Namespace)
-	secret, err := secrets.Create(ctx, o.secret, metav1.CreateOptions{})
-	if made.note("secret", secret, err, secrets.Delete); err != nil {
+	if err := createObject(ctx, secrets, "secret", o.secret, made); err != nil {
 		return failed("secret", err)
 	}
-	inputs, err := configMaps.Create(ctx, o.inputs, metav1.CreateOptions{})
-	if made.note("inputs", inputs, err, configMaps.Delete); err != nil {
+	if err := createObject(ctx, configMaps, "inputs", o.inputs, made); err != nil {
 		return failed("inputs", err)
 	}
 	if o.files != nil {
-		files, err := secrets.Create(ctx, o.files, metav1.CreateOptions{})
-		if made.note("files", files, err, secrets.Delete); err != nil {
+		if err := createObject(ctx, secrets, "files", o.files, made); err != nil {
 			return failed("files", err)
 		}
 	}
@@ -161,10 +178,22 @@ func (r *Runner) createObjects(ctx context.Context, name string, o runObjects, m
 
 // deleteCreatedObjects deletes the objects in made, the credential Secret last.
 // It tries each one and returns the first error. One that is gone is not an
-// error, and neither is another one that has the name now: made.unknown is set.
+// error, and neither is another one that has the name now, or one that it could not
+// look for: made.unknown is set.
 func (r *Runner) deleteCreatedObjects(ctx context.Context, name string, made *created) error {
 	var first error
 	for _, o := range slices.Backward(made.objects) {
+		if o.uid == "" {
+			found, err := o.look(ctx)
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			if err != nil || found.GetUID() == "" {
+				made.unknown = true
+				continue
+			}
+			o.uid = found.GetUID()
+		}
 		err := o.delete(ctx, o.name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &o.uid}})
 		switch {
 		case apierrors.IsConflict(err):

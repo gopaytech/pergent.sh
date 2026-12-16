@@ -350,10 +350,13 @@ func (r *Runner) start(ctx context.Context, l launch) error {
 
 // removeCreated is the cleanup of a launch of run that failed: it deletes what is
 // in made, then closes the actor run. That stays open when something may be left.
-// With no known actor Substrate is not asked: what failed, such as a wrong
-// address, would fail again and keep the name taken.
+// When no create of an actor was sent Substrate is not asked: what failed, such as a
+// wrong address, would fail again and keep the name taken.
 func (r *Runner) removeCreated(ctx context.Context, run store.ActorRun, made *created) error {
 	var first error
+	if made.actorLost {
+		r.lookForActor(ctx, run, made)
+	}
 	if made.actor != "" {
 		first = r.deleteCreatedActor(ctx, run, made.actor)
 		if errors.Is(first, errOtherActor) {
@@ -369,6 +372,21 @@ func (r *Runner) removeCreated(ctx context.Context, run store.ActorRun, made *cr
 		return first
 	}
 	return r.closeRun(ctx, run.Name)
+}
+
+// lookForActor notes in made the UID of the actor of run, whose create had no clear
+// answer. It sets made.unknown when it can't tell.
+func (r *Runner) lookForActor(ctx context.Context, run store.ActorRun, made *created) {
+	err := r.call(ctx, run.Address, watchTimeout, func(ctx context.Context, api API) error {
+		actor, err := api.GetActor(ctx, &ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: run.Atespace, Name: run.Name}})
+		if err == nil {
+			made.actor = actor.GetMetadata().GetUid()
+		}
+		return err
+	})
+	if status.Code(err) != codes.NotFound && made.actor == "" {
+		made.unknown = true
+	}
 }
 
 // startOpen creates the objects and the actor of run, which is open, and starts
@@ -401,9 +419,8 @@ func (r *Runner) startOpen(ctx context.Context, l launch, run store.ActorRun, ma
 	if len(l.settings.WorkerLabels) > 0 {
 		spec.WorkerSelector = &ateapi.Selector{MatchLabels: l.settings.WorkerLabels}
 	}
-	asked := false
 	err = r.call(ctx, address, callTimeout, func(ctx context.Context, api API) error {
-		asked = true
+		made.actorLost = true // until the answer is clear
 		actor, err := api.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: spec})
 		if err == nil {
 			made.actor = actor.GetMetadata().GetUid()
@@ -412,15 +429,14 @@ func (r *Runner) startOpen(ctx context.Context, l launch, run store.ActorRun, ma
 	})
 	switch status.Code(err) {
 	case codes.OK:
-		made.unknown = made.unknown || made.actor == ""
+		made.actorLost, made.unknown = false, made.unknown || made.actor == ""
 	case codes.AlreadyExists:
-		made.unknown = true
+		made.actorLost, made.unknown = false, true
 		return fmt.Errorf("create actor %s: %w: %w", l.name, kube.ErrAlreadyExists, err)
 	case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition:
-		return fmt.Errorf("create actor %s: %w", l.name, err) // refused: nothing was created
+		made.actorLost = false // refused: nothing was created
+		return fmt.Errorf("create actor %s: %w", l.name, err)
 	default:
-		// The actor may be there, unless Substrate was never asked.
-		made.unknown = made.unknown || asked
 		return fmt.Errorf("create actor %s: %w", l.name, err)
 	}
 
