@@ -23,6 +23,10 @@ const (
 	leaseTryEvery = 2 * time.Second
 	// leaseCallTimeout is the limit of one lease statement.
 	leaseCallTimeout = 3 * time.Second
+	// leaseWaitWarn is how long a wait for the lease is normal. After a crash the
+	// old lease runs out much sooner. With several replicas a long wait is normal
+	// too, so the warning must change before they are allowed.
+	leaseWaitWarn = time.Minute
 )
 
 // Store is the lease row.
@@ -39,11 +43,17 @@ type Elector struct {
 	Log    *slog.Logger
 
 	// The tests set shorter times. Zero means the constant.
-	ttl, stopAfter, renewEvery, tryEvery, callTimeout time.Duration
+	ttl, stopAfter, renewEvery, tryEvery, callTimeout, waitWarn time.Duration
 
-	// failing is true from a failed statement to the next good one. Only the
-	// goroutine of Run uses it.
+	// Only the goroutine of Run uses the fields below.
+
+	// failing is true from a failed statement to the next good one.
 	failing bool
+	// waitFrom is when the lease was refused for the first time since this pod
+	// last won it, zero when it was not. waitWarned says that the log has the
+	// warning about this wait.
+	waitFrom   time.Time
+	waitWarned bool
 }
 
 // Run takes part in the election until ctx is done. While this pod leads, lead
@@ -70,9 +80,14 @@ func (e *Elector) acquire(ctx context.Context) (term *Term, sentAt time.Time) {
 	sentAt = time.Now()
 	generation, ok, err := e.Store.AcquireLease(call, e.Holder, cmp.Or(e.ttl, leaseTTL))
 	e.note(err)
-	if err != nil || !ok {
+	if err != nil {
 		return nil, sentAt
 	}
+	if !ok {
+		e.noteRefused()
+		return nil, sentAt
+	}
+	e.waitFrom, e.waitWarned = time.Time{}, false
 	return NewTerm(e.Holder, generation, sentAt, cmp.Or(e.stopAfter, leaseStopAfter)), sentAt
 }
 
@@ -162,6 +177,7 @@ func (e *Elector) renew(ctx context.Context, term *Term, sentAt time.Time, retur
 		case err != nil:
 			wait = cmp.Or(e.tryEvery, leaseTryEvery)
 		case !ok:
+			e.Log.Warn("the lease is lost: it ran out in Postgres, or another pod took it", "generation", term.Generation())
 			term.End()
 			return true
 		default:
@@ -195,4 +211,22 @@ func (e *Elector) note(err error) {
 		e.Log.Info("the lease works again")
 	}
 	e.failing = err != nil
+}
+
+// noteRefused logs that this pod waits for the lease: once when the wait begins,
+// and once more when it is too long. A pod with no lease starts no review, and
+// nothing else in its log says why. A failed try does not end the wait.
+func (e *Elector) noteRefused() {
+	if e.waitFrom.IsZero() {
+		e.waitFrom = time.Now()
+		e.Log.Info("the lease is not free; waiting for it")
+		return
+	}
+	waited := time.Since(e.waitFrom)
+	if e.waitWarned || waited <= cmp.Or(e.waitWarn, leaseWaitWarn) {
+		return
+	}
+	e.waitWarned = true
+	e.Log.Warn("still waiting for the lease, so this pod starts no review: look for another pod that leads, "+
+		"and check the row in engine_lease and the clock of Postgres", "waited", waited.Round(time.Second))
 }

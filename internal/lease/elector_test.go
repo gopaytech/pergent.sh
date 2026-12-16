@@ -215,6 +215,7 @@ func newElector(f *fakeStore) (*Elector, *logBuffer) {
 		renewEvery:  2 * time.Millisecond,
 		tryEvery:    2 * time.Millisecond,
 		callTimeout: time.Minute,
+		waitWarn:    time.Hour,
 	}, logs
 }
 
@@ -342,13 +343,14 @@ func TestElectorLeadsAndStepsDown(t *testing.T) {
 		`level=INFO msg="this pod stopped leading" generation=1`,
 		`level=INFO msg="this pod leads" generation=3`,
 		`level=INFO msg="this pod stopped leading" generation=3`,
+		`level=WARN msg="the lease is lost: it ran out in Postgres, or another pod took it" generation=1`,
 	} {
 		if logs.count(text) != 1 {
 			t.Errorf("the log has %q %d times, want 1", text, logs.count(text))
 		}
 	}
-	if logs.count("level=WARN") != 0 {
-		t.Error("a warning with nothing wrong")
+	if logs.count("level=WARN") != 1 {
+		t.Error("a warning that is not about the lost lease")
 	}
 }
 
@@ -855,6 +857,67 @@ func TestElectorLogsAnOutageOnce(t *testing.T) {
 	}
 	if n := logs.count("the lease works again"); n != 1 {
 		t.Errorf("%d all-clears for 1 outage that ended", n)
+	}
+}
+
+// What the log says about a wait for the lease, and how often.
+const (
+	waitBegins  = `level=INFO msg="the lease is not free; waiting for it"`
+	waitTooLong = `level=WARN msg="still waiting for the lease`
+)
+
+func TestElectorLogsAWaitOnce(t *testing.T) {
+	t.Parallel()
+	f := newFakeStore(t)
+	f.holder, f.expires = "other", time.Now().Add(time.Hour)
+	e, logs := newElector(f)
+	// A failed try does not end the wait, so no second line follows it.
+	tries := 0
+	f.onAcquire = func(context.Context) error {
+		if tries++; tries == 5 {
+			return errDown
+		}
+		return nil
+	}
+	stop := start(t, f, e, context.Background(), untilDone)
+	f.wait("acquire refused", 20)
+	stop()
+	if f.count("acquire failed") != 1 {
+		t.Fatalf("no try failed, so the test proves less: %v", f.list())
+	}
+	if n := logs.count(waitBegins); n != 1 {
+		t.Errorf("%d lines for the start of one wait, want 1", n)
+	}
+	if n := logs.count(waitTooLong); n != 0 {
+		t.Errorf("%d warnings about a wait that is not too long", n)
+	}
+}
+
+// Each wait that is too long gives one warning. A won lease ends the wait, so the
+// next one is logged again.
+func TestElectorWarnsOfALongWait(t *testing.T) {
+	t.Parallel()
+	f := newFakeStore(t)
+	f.holder, f.expires = "other", time.Now().Add(time.Hour)
+	e, logs := newElector(f)
+	e.waitWarn = time.Nanosecond // every try after the first is too late
+	stop := start(t, f, e, context.Background(), untilDone)
+	f.wait("acquire refused", 10)
+	if b, w := logs.count(waitBegins), logs.count(waitTooLong); b != 1 || w != 1 {
+		t.Errorf("first wait: %d lines for its start and %d warnings, want 1 and 1", b, w)
+	}
+
+	f.mu.Lock()
+	f.expires = time.Now()
+	f.mu.Unlock()
+	f.wait("lead 1", 1)
+	f.mu.Lock()
+	f.holder, f.expires = "other", time.Now().Add(time.Hour)
+	f.mu.Unlock()
+	f.wait("acquire refused", f.count("acquire refused")+10)
+	stop()
+	if b, w := logs.count(waitBegins), logs.count(waitTooLong); b != 2 || w != 2 {
+		t.Errorf("after the second wait: %d lines for a start and %d warnings, want 2 and 2", b, w)
 	}
 }
 
