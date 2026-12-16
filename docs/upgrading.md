@@ -6,7 +6,7 @@
 - **One migration, `0064`, only adds.** It adds the table `engine_lease` with one row. The previous release does not read it, so rolling back to 0.36.0 works.
 - **After a crash, the engine of the new pod waits up to 15 seconds for the old lease to run out.** The dashboard and the webhooks do not wait: a review that is asked for in that time is queued. After a normal stop the lease is free, so the engine starts at once.
 - **The pod gets 60 seconds to stop** (`terminationGracePeriodSeconds`, it was the Kubernetes default of 30), so the engine can finish the step it is in and release the lease. Most stops take a few seconds.
-- **The pod opens one more database connection,** for the lease only. It comes on top of `pool_max_conns` in `DATABASE_URL`.
+- **The pod opens one more database connection,** for the lease only. It can be two for a short time, when the first one stops answering. They come on top of `pool_max_conns` in `DATABASE_URL`.
 
 ## Upgrading to 0.36.0
 

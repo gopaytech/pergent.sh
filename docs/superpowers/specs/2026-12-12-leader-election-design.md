@@ -87,7 +87,7 @@ INSERT INTO engine_lease (id) VALUES (1);
 - Each lease statement gets 3 s. A renew that fails is tried again until the 10 s are over.
 - A renew that changes 0 rows means the lease is lost, at once. The pod may acquire a new generation later, like any other pod.
 - `holder` is the pod name plus a random id made at process start.
-- The lease statements have a database connection of their own, one per pod. A busy engine can use every connection of the normal pool, and a renew must not wait for it.
+- The lease statements have a small database pool of their own in each pod. A busy engine can use every connection of the normal pool, and a renew must not wait for it. Normally one connection is open. There is room for a second one, so one dead connection does not cost the lease.
 - The timings are constants. A config key would break rollback, and nobody has asked to tune them.
 - After a crash, another pod leads within about 17 s. After a clean shutdown, within 2 s.
 

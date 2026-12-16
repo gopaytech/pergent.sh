@@ -474,7 +474,7 @@ Expected: FAIL
 - Leader: `eng.Run`, `eng.RunCallbacks`, the one-shot loop (`RecoverLegacyPanels`, then both usage backfills, in that order), `eng.RunScans`, `eng.RunSecurityScans`, `eng.RunGraphs`.
 - Every pod: the prunes, the session prune, the skill-fetch sweep, the metrics server.
 - The elector is always on, also with one replica.
-- The elector gets a store of its own with one connection: `func OpenForLease(ctx context.Context, url string) (*Store, error)` in `internal/store/store.go`, `Open` with `MaxConns` 1 whatever the URL says. The engine and HTTP can use every connection of the normal pool, and a renew that waits for one could lose the lease.
+- The elector gets a store of its own: `func OpenForLease(ctx context.Context, url string) (*Store, error)` in `internal/store/store.go`, `Open` with `MaxConns` 2, no minimum and a connect limit of 5 s, whatever the URL says. Normally one connection is open. The second place is for when that one stops answering. The engine and HTTP can use every connection of the normal pool, and a renew that waits for one could lose the lease.
 
 - [ ] **Step 4: Change the chart and the docs**
 

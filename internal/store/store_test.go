@@ -2276,14 +2276,16 @@ func TestRunnerCheck(t *testing.T) {
 	}
 }
 
-// The lease has one connection of its own whatever the URL says, and is else
-// opened as the normal pool is. A URL that Open refuses is refused too.
-func TestLeaseConfigHasOneConnection(t *testing.T) {
+// The pool of the lease has room for a second connection and keeps none open
+// that it does not need, whatever the URL says. It is else opened as the normal
+// pool is. A URL that Open refuses is refused too.
+func TestLeaseConfigHasRoomForASecondConnection(t *testing.T) {
 	for name, url := range map[string]string{
 		"no pool setting":   "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable",
-		"pool_max_conns":    "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=20&pool_min_conns=5&pool_max_conn_lifetime=7m",
+		"pool_max_conns":    "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=20&pool_min_conns=5&pool_min_idle_conns=3&pool_max_conn_lifetime=7m",
+		"pool_max_conns=1":  "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=1",
 		"postgresql scheme": "postgresql://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=20&application_name=reviews",
-		"keywords":          "host=db.example.com port=5433 user=pergent password=pw dbname=pergent sslmode=disable pool_max_conns=20",
+		"keywords":          "host=db.example.com port=5433 user=pergent password=pw dbname=pergent sslmode=disable pool_max_conns=20 pool_min_conns=5 pool_min_idle_conns=3",
 	} {
 		t.Run(name, func(t *testing.T) {
 			normal, err := poolConfig(url, "")
@@ -2294,11 +2296,11 @@ func TestLeaseConfigHasOneConnection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.MaxConns != 1 {
-				t.Errorf("MaxConns = %d, want 1", got.MaxConns)
+			if got.MaxConns != 2 {
+				t.Errorf("MaxConns = %d, want 2", got.MaxConns)
 			}
-			if normal.MaxConns < 2 {
-				t.Errorf("MaxConns of the normal pool = %d; the lease must not change it", normal.MaxConns)
+			if got.MinConns != 0 || got.MinIdleConns != 0 {
+				t.Errorf("MinConns = %d and MinIdleConns = %d, want 0: a second connection must not stay open", got.MinConns, got.MinIdleConns)
 			}
 			g, n := got.ConnConfig, normal.ConnConfig
 			if g.Host != "db.example.com" || g.Port != 5433 || g.User != "pergent" || g.Password != "pw" || g.Database != "pergent" {

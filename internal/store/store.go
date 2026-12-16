@@ -36,10 +36,10 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	return open(ctx, url, "")
 }
 
-// OpenForLease is Open with a single connection, whatever pool_max_conns in url
-// says. The elector gets this store for the lease statements only: the engine
-// and the HTTP server can use every connection of the normal pool, and a renew
-// that waits for one could lose the lease. It runs no migrations.
+// OpenForLease is Open with a small pool for the lease statements only,
+// whatever the pool sizes in url say (leaseConfig). The engine and the HTTP
+// server can use every connection of the normal pool, and a renew that waits for
+// one could lose the lease. It runs no migrations.
 func OpenForLease(ctx context.Context, url string) (*Store, error) {
 	cfg, err := leaseConfig(url)
 	if err != nil {
@@ -92,18 +92,23 @@ func poolConfig(url, schema string) (*pgxpool.Config, error) {
 // leaseConnectTimeout is the longest a connect of the lease may take, for each
 // address of the database. The 3 s limit of a lease statement ends only the wait
 // of the elector: pgx goes on with a connect that hangs, for 2 minutes when
-// nothing else is set. That connect would hold the only connection of the pool,
-// and this pod could not lead until it ends.
+// nothing else is set. Two such connects would fill the pool, and this pod could
+// not lead until one of them ends.
 const leaseConnectTimeout = 5 * time.Second
 
-// leaseConfig is poolConfig for OpenForLease. A shorter connect_timeout in url
-// is kept.
+// leaseConfig is poolConfig for OpenForLease. The elector runs one statement at
+// a time, so one connection is open in the normal case, also when url asks for
+// a minimum. There is room for a second one because pgx holds the place of a
+// connection that stopped answering for up to 15 s, while it tries to cancel
+// the statement. The next renew must not wait for that: the term would end with
+// a healthy database. A shorter connect_timeout in url is kept.
 func leaseConfig(url string) (*pgxpool.Config, error) {
 	cfg, err := poolConfig(url, "")
 	if err != nil {
 		return nil, err
 	}
-	cfg.MaxConns = 1
+	cfg.MaxConns = 2
+	cfg.MinConns, cfg.MinIdleConns = 0, 0
 	if t := cfg.ConnConfig.ConnectTimeout; t <= 0 || t > leaseConnectTimeout {
 		cfg.ConnConfig.ConnectTimeout = leaseConnectTimeout
 	}
