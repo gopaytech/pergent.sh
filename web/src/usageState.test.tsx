@@ -1,19 +1,23 @@
 import { act, render, screen } from "@testing-library/react";
-import { MemoryRouter, useSearchParams } from "react-router";
+import { MemoryRouter, useNavigationType, useNavigate, useSearchParams } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { paths } from "./api";
-import { pageOf, periodProblem, useUsageState, utcToday } from "./usageState";
+import { datesPeriod, pageOf, periodProblem, useUsageState, utcToday } from "./usageState";
 
 const views = ["repositories", "models"] as const;
 type Api = ReturnType<typeof useUsageState<(typeof views)[number]>>;
 let api: Api;
 
 function Probe() {
-  api = useUsageState(views);
+  api = useUsageState(views, ["total", "name", "reviews"]);
   const [params] = useSearchParams();
+  const nav = useNavigationType();
+  const go = useNavigate();
   return (
     <>
+      <pre data-testid="nav">{nav}</pre>
+      <button onClick={() => go(-1)}>back</button>
       <pre data-testid="state">
         {JSON.stringify({ period: api.period, kinds: api.kinds, view: api.view, sort: api.sort, page: api.page, q: api.q })}
       </pre>
@@ -146,7 +150,53 @@ describe("useUsageState writing", () => {
   });
 });
 
+describe("sort keys and history", () => {
+  it("reads an unknown sort key as the default, a known one as is", () => {
+    setup("/?sort=bogus");
+    expect(state().sort).toEqual({ key: "total", desc: true });
+  });
+
+  it("keeps a known sort key", () => {
+    setup("/?sort=name");
+    expect(state().sort).toEqual({ key: "name", desc: false });
+  });
+
+  it("falls back when the sorted kind is turned off with toggleKind", () => {
+    setup("/?sort=cacheRead-desc");
+    expect(state().sort.key).toBe("total");
+    act(() => api.toggleKind("cacheRead"));
+    expect(state().sort).toEqual({ key: "total", desc: true });
+  });
+
+  it("setPeriod and setView push, the others replace", () => {
+    setup();
+    const nav = () => screen.getByTestId("nav").textContent;
+    act(() => api.setPeriod({ days: 7 }));
+    expect(nav()).toBe("PUSH");
+    act(() => api.setQ("a"));
+    expect(nav()).toBe("REPLACE");
+    act(() => api.setView("models"));
+    expect(nav()).toBe("PUSH");
+    act(() => api.onSort("name"));
+    expect(nav()).toBe("REPLACE");
+    act(() => api.toggleKind("in"));
+    expect(nav()).toBe("REPLACE");
+    act(() => api.setPage(2));
+    expect(nav()).toBe("REPLACE");
+  });
+});
+
 describe("helpers", () => {
+  it("datesPeriod is a period only for a whole right pair", () => {
+    const today = "2026-12-17";
+    expect(datesPeriod("2026-12-01", "2026-12-15", today)).toEqual({ from: "2026-12-01", to: "2026-12-15" });
+    expect(datesPeriod("", "2026-12-15", today)).toBeNull();
+    expect(datesPeriod("2026-12-0", "2026-12-15", today)).toBeNull();
+    expect(datesPeriod("2026-12-15", "2026-12-01", today)).toBeNull();
+    expect(datesPeriod("2026-12-01", "2026-12-18", today)).toBeNull();
+    expect(datesPeriod("2026-09-01", "2026-12-01", today)).toBeNull();
+  });
+
   it("utcToday reads the UTC day", () => {
     expect(utcToday(new Date("2026-12-18T01:00:00+07:00"))).toBe("2026-12-17");
   });

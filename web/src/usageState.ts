@@ -41,13 +41,18 @@ export function periodProblem(from: string, to: string, today: string): string {
   return "";
 }
 
+// datesPeriod is the period of chosen dates, or null unless both are whole
+// real days that pass every rule. The address and the date fields both use
+// it, so they cannot differ.
+export function datesPeriod(from: string, to: string, today: string): UsagePeriod | null {
+  if (dayNumber(from) === null || dayNumber(to) === null || dayNumber(today) === null) return null;
+  return periodProblem(from, to, today) === "" ? { from, to } : null;
+}
+
 // readPeriod reads the period from the address; anything wrong is the default.
 function readPeriod(params: URLSearchParams): UsagePeriod {
-  const from = params.get("from");
-  const to = params.get("to");
-  if (from !== null && to !== null && dayNumber(from) !== null && dayNumber(to) !== null && periodProblem(from, to, utcToday()) === "") {
-    return { from, to };
-  }
+  const dates = datesPeriod(params.get("from") ?? "", params.get("to") ?? "", utcToday());
+  if (dates) return dates;
   const days = Number(params.get("days"));
   if (days === 7 || days === 90) return { days };
   return DEFAULT_PERIOD;
@@ -106,8 +111,9 @@ const DEFAULT_SORT: SortState<string> = { key: "total", desc: true };
 // kinds, view, search, sort and page. Each setter writes the address once,
 // and one that changes the rows also resets the page in that write (two
 // setSearchParams calls in one event lose the first). It leaves other
-// parameters, such as a team page's tab, alone.
-export function useUsageState<V extends string>(views: readonly V[]): UsageState<V> {
+// parameters, such as a team page's tab, alone. With sortKeys, a sort key
+// not in the list reads as the default sort.
+export function useUsageState<V extends string>(views: readonly V[], sortKeys?: readonly string[]): UsageState<V> {
   const [params, setParams] = useSearchParams();
 
   const period = readPeriod(params);
@@ -122,7 +128,8 @@ export function useUsageState<V extends string>(views: readonly V[]): UsageState
   const desc = rawSort.endsWith(DESC);
   const named = desc ? rawSort.slice(0, -DESC.length) : rawSort;
   const kindOff = KINDS.some((k) => k.key === named) && !kinds.includes(named as Kind);
-  const sort: SortState<string> = rawSort === "" || named === "" || kindOff ? DEFAULT_SORT : { key: named, desc };
+  const unknownKey = sortKeys !== undefined && !sortKeys.includes(named);
+  const sort: SortState<string> = rawSort === "" || named === "" || kindOff || unknownKey ? DEFAULT_SORT : { key: named, desc };
 
   // write changes a copy of the address and sets it once.
   const write = (change: (next: URLSearchParams) => void, push: boolean) =>
