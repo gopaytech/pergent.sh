@@ -68,7 +68,7 @@ func termOver(ctx context.Context) bool { return ctx.Err() != nil || lease.Check
 // what it did, tried, logged or puts off.
 //
 // What HTTP fills stays, because it is work that someone asked for a moment
-// ago: the wake-ups, the CI events with ciPending, soonKeys, the rechecks and
+// ago: the wake-ups, the CI events with ciPending and ciLater, soonKeys, the rechecks and
 // graphWant. securitySources stays too: it holds the downloads that run now and
 // how many each scan started, which is limited (securitySourceTries).
 //

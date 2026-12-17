@@ -394,6 +394,53 @@ func TestCIEventCutInTheMiddle(t *testing.T) {
 	wantCIEvent(t, e, ev)
 }
 
+// The database is gone while the term goes on. The event waits for the next
+// sweep: put back at once, it would keep the loop busy for the whole outage.
+// [no database]
+func TestCIEventOutlivesAnOutage(t *testing.T) {
+	t.Parallel()
+	e, _ := ciEngine()
+	e.Store = closedStore(t)
+	ctx, term, _ := testTerm(t)
+	e.CIChanged(testInstance, testProjectPath, sha('a'))
+	ev := <-e.ciCh()
+
+	e.checkCIEvent(ctx, ev)
+
+	if n := len(e.ciCh()); n != 0 {
+		t.Fatalf("%d events queued before the next sweep, want 0", n)
+	}
+	e.sweepCI(ctx)
+	ev.tries = 1
+	wantCIEvent(t, e, ev)
+	if term.Err() != nil {
+		t.Error("the term ended, so the test proves nothing")
+	}
+}
+
+// An event whose check always fails is given up in the end, with a line in the
+// log. [no database]
+func TestCIEventIsGivenUpAfterItsTries(t *testing.T) {
+	t.Parallel()
+	e, logs := ciEngine()
+	e.Store = closedStore(t)
+	ctx, _, _ := testTerm(t)
+	e.CIChanged(testInstance, testProjectPath, sha('a'))
+
+	checks := 0
+	for ; len(e.ciCh()) > 0 && checks < 10*ciEventTries; checks++ {
+		e.checkCIEvent(ctx, <-e.ciCh())
+		e.sweepCI(ctx)
+	}
+
+	if checks != ciEventTries {
+		t.Errorf("%d checks, want %d", checks, ciEventTries)
+	}
+	if n := strings.Count(logs.String(), "CI event given up"); n != 1 {
+		t.Errorf("%d lines say that the event is given up, want 1", n)
+	}
+}
+
 // The webhooks can fill the queue while the loop checks an event. There is
 // still room for that one. [no database]
 func TestCIEventOutlivesTheTermWithAFullQueue(t *testing.T) {

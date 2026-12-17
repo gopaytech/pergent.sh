@@ -128,6 +128,9 @@ type Engine struct {
 	// ciMu guards ciPending, the events queued and not yet taken.
 	ciMu      sync.Mutex
 	ciPending map[ciKey]bool
+	// ciLater holds the CI events whose check failed; the next CI sweep queues
+	// them again. Only the engine loop touches it, and a new term keeps it.
+	ciLater []ciEvent
 
 	// reconciledAt is when the last full Reconcile finished in this process.
 	// Only the engine loop touches it. A new term keeps it (forgetLastTerm).

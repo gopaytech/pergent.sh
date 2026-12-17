@@ -28,6 +28,10 @@ const (
 	// of the chosen jobs still waits: GitLab creates a push's pipeline after
 	// the merge request's hook, so the first look often finds nothing.
 	ciNoPipelineGrace = 3 * time.Minute
+	// ciEventTries is how many checks of one CI event may fail. The sweep is
+	// two minutes apart, so a platform has about ten minutes to come back, and
+	// a project that can't be read is not asked about for ever.
+	ciEventTries = 6
 )
 
 // ciSweepBudget bounds one CI sweep: it starts no check after it, and every
@@ -269,10 +273,15 @@ func unreadableCI(head string, jobs []store.CIJob) ci.Snapshot {
 // that didn't pass: a lost CI event only delays a run or its gate. The
 // waiting runs go first, and the sweep stops at ciSweepBudget; what is left
 // waits for the next one. One run's trouble is logged and left for the next
-// sweep.
+// sweep. It also queues the CI events whose check failed (ciLater).
 func (e *Engine) sweepCI(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
+	}
+	later := e.ciLater
+	e.ciLater = nil
+	for _, ev := range later {
+		e.queueCI(ev, ciEventQueue)
 	}
 	recheck := e.ciSweepRechecks()
 	runs, err := e.Store.CIPendingRuns(ctx)
@@ -303,20 +312,25 @@ func (e *Engine) ciSweepRechecks() bool {
 
 // sweepCIRuns runs check on each of runs, in order, for at most
 // ciSweepBudget. A shutdown (ctx) or the end of the budget stops it; neither
-// is an error to log.
-func (e *Engine) sweepCIRuns(ctx context.Context, runs []store.Run, check func(context.Context, store.Run) error) {
+// is an error to log. It returns true when every run was checked with no error.
+func (e *Engine) sweepCIRuns(ctx context.Context, runs []store.Run, check func(context.Context, store.Run) error) (all bool) {
 	bctx, cancel := context.WithTimeout(ctx, ciSweepBudget)
 	defer cancel()
+	all = true
 	for i, run := range runs {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		if bctx.Err() != nil {
 			e.log().Info("CI sweep: out of time; the next sweep checks the rest", "left", len(runs)-i)
-			return
+			return false
 		}
 		err := check(bctx, run)
-		if err == nil || ctx.Err() != nil {
+		if err == nil {
+			continue
+		}
+		all = false
+		if ctx.Err() != nil {
 			continue
 		}
 		if bctx.Err() != nil {
@@ -327,6 +341,7 @@ func (e *Engine) sweepCIRuns(ctx context.Context, runs []store.Run, check func(c
 			"run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath, "mr", run.MR.IID,
 			"error", e.redact(err.Error()))
 	}
+	return all
 }
 
 // checkCIRun looks at run's CI jobs again, status only. A run waiting for CI
@@ -506,6 +521,7 @@ const ciEventQueue = 256
 type ciEvent struct {
 	instance, project, head string
 	iid                     int64
+	tries                   int // the checks that failed
 }
 
 // ciKey is what two events must share to count as one.
@@ -580,13 +596,20 @@ func (e *Engine) takeCIEvent(ev ciEvent) {
 
 // checkCIEvent checks again the runs of ev's head (store.CIRunsForHead) or
 // merge request (CIRunsForMR), with the sweep's budget, so a burst of events
-// can't hold the loop. When the term ends before the check does, the event is
-// queued again: the sweep does not look at a review whose jobs had all passed.
+// can't hold the loop. The sweep does not look at a review whose jobs had all
+// passed, so an event is not lost with its check. When the term ends before the
+// check does, the event is queued again for the next term. When the check failed
+// (the database or the platform did not answer, or the time was over), the next
+// sweep queues it: at once, it would keep the loop busy during an outage.
 func (e *Engine) checkCIEvent(ctx context.Context, ev ciEvent) {
 	e.takeCIEvent(ev)
+	checked := false
 	defer func() {
-		if termOver(ctx) {
+		switch {
+		case termOver(ctx):
 			e.queueCIAgain(ev)
+		case !checked:
+			e.checkCIEventLater(ev)
 		}
 	}()
 	if termOver(ctx) {
@@ -606,5 +629,17 @@ func (e *Engine) checkCIEvent(ctx context.Context, ev ciEvent) {
 		}
 		return
 	}
-	e.sweepCIRuns(ctx, runs, e.checkCIRun)
+	checked = e.sweepCIRuns(ctx, runs, e.checkCIRun)
+}
+
+// checkCIEventLater keeps ev, whose check failed, for the next sweep, until it
+// failed ciEventTries times.
+func (e *Engine) checkCIEventLater(ev ciEvent) {
+	ev.tries++
+	if ev.tries >= ciEventTries {
+		e.log().Warn("CI event given up: each check failed; a waiting run is released by the sweep, a published review may stay as it is",
+			"instance", ev.instance, "project", ev.project, "tries", ev.tries)
+		return
+	}
+	e.ciLater = append(e.ciLater, ev)
 }

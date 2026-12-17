@@ -826,11 +826,14 @@ func TestCISweepStopsAtBudget(t *testing.T) {
 	runs := []store.Run{ciRun(), ciRun(), ciRun()}
 	runs[1].ID, runs[2].ID = "22222222-2222-2222-2222-222222222222", "33333333-3333-3333-3333-333333333333"
 	var checked []string
-	e.sweepCIRuns(context.Background(), runs, func(ctx context.Context, r store.Run) error {
+	all := e.sweepCIRuns(context.Background(), runs, func(ctx context.Context, r store.Run) error {
 		checked = append(checked, r.ID)
 		<-ctx.Done() // a platform call that hangs until the budget ends
 		return ctx.Err()
 	})
+	if all {
+		t.Error("a sweep out of time says that it checked all runs")
+	}
 	if len(checked) != 1 {
 		t.Errorf("checked %v, want only the first run", checked)
 	}
@@ -845,10 +848,16 @@ func TestCISweepLogsFailuresAndStopsOnShutdown(t *testing.T) {
 	e, logs := ciEngine()
 	runs := []store.Run{ciRun(), ciRun()}
 	var n int
-	e.sweepCIRuns(context.Background(), runs, func(context.Context, store.Run) error {
+	all := e.sweepCIRuns(context.Background(), runs, func(context.Context, store.Run) error {
 		n++
-		return errors.New("gitlab: 502")
+		if n == 1 {
+			return errors.New("gitlab: 502")
+		}
+		return nil
 	})
+	if all {
+		t.Error("a sweep with a failed check says that it checked all runs")
+	}
 	if n != 2 || !strings.Contains(logs.String(), "level=ERROR") {
 		t.Errorf("checked %d runs, logs:\n%s; want both checked and the failures logged", n, logs.String())
 	}
@@ -863,6 +872,16 @@ func TestCISweepLogsFailuresAndStopsOnShutdown(t *testing.T) {
 	})
 	if n != 1 || strings.Contains(logs.String(), "level=ERROR") {
 		t.Errorf("checked %d runs, logs:\n%s; want one, quietly", n, logs.String())
+	}
+}
+
+// Only a sweep that checked every run says so, also when there was none.
+func TestCISweepSaysThatItCheckedAll(t *testing.T) {
+	e, _ := ciEngine()
+	for _, runs := range [][]store.Run{nil, {ciRun(), ciRun()}} {
+		if !e.sweepCIRuns(context.Background(), runs, func(context.Context, store.Run) error { return nil }) {
+			t.Errorf("a sweep of %d runs says that it did not check them all", len(runs))
+		}
 	}
 }
 
