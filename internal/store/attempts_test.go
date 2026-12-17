@@ -426,10 +426,10 @@ func TestUsageBySource(t *testing.T) {
 	seedUsage(t, s, MRKey{Instance: "main", ProjectID: 2, IID: 1}, at, TriggerPush, false, "m", skillRow("a", "v", 9, 0))
 	seedUsage(t, s, MRKey{Instance: "main", ProjectID: 1, IID: 3}, at.Add(-48*time.Hour), TriggerPush, false, "m", skillRow("a", "v", 5, 0))
 	since := at.Add(-time.Hour)
-	if global, teamTokens, err := s.UsageBySource(ctx, "main", 1, since); err != nil || global != 150 || teamTokens != 1007 {
+	if global, teamTokens, err := s.UsageBySource(ctx, "main", 1, Period{Since: since}); err != nil || global != 150 || teamTokens != 1007 {
 		t.Errorf("UsageBySource = %d, %d, %v; want 150 and 1007", global, teamTokens, err)
 	}
-	if global, teamTokens, err := s.UsageBySource(ctx, "main", 3, since); err != nil || global != 0 || teamTokens != 0 {
+	if global, teamTokens, err := s.UsageBySource(ctx, "main", 3, Period{Since: since}); err != nil || global != 0 || teamTokens != 0 {
 		t.Errorf("UsageBySource(no usage) = %d, %d, %v; want 0 and 0", global, teamTokens, err)
 	}
 }
@@ -446,7 +446,7 @@ func TestUsageRowsSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []string
-	if err := s.UsageRows(ctx, at.Add(-time.Hour), "", 0, 10, func(u UsageRow) error {
+	if err := s.UsageRows(ctx, Period{Since: at.Add(-time.Hour)}, "", 0, 10, func(u UsageRow) error {
 		got = append(got, u.Source)
 		return nil
 	}); err != nil {

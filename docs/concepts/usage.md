@@ -4,39 +4,69 @@ See where the model tokens went on the admin **Usage** page (`/admin/usage`). It
 
 ## What the pages show
 
-**All repositories** (`/admin/usage`), for the last 7, 30 or 90 days:
+All 3 pages (all repositories, one repository, and a team's **Usage** tab) start the same way:
 
-- Each repository, busiest first, with its tokens and reviews. **On global keys** and **On team keys** split its tokens by whose key paid: the global entries' or a team's own ([Models](models.md)).
-- Each API client, busiest first, with its tokens and reviews and a line for each of its tenants (the first 100, then `and N more tenants`). A tenant is whatever the caller sent, shown as text; reviews with none are `(no tenant)`. The client's name opens its page. The total at the top is the repositories plus the clients, which is what the daily chart adds up to. The CSV is repositories only.
-- A client's **Monthly token budget** is not this page's window: it is the tokens of the reviews asked for in the UTC month ([Limits](../setup/review-api.md#limits)). `GET /v1/client` shows what is used and left. Prometheus has the same numbers per client: [Metrics](metrics.md).
-- The tokens of each day. Days are cut at midnight UTC.
+- The total of the tokens, with the number of reviews.
+- One button for each token kind: **Input**, **Cache read**, **Cache write**, **Output** and **Reasoning**. Each shows its tokens and its share of all tokens. **Cache read** also shows its share of the prompt.
+- A chart with one column for each day. **Show as table** swaps it for the exact numbers, newest day first.
+- Tabs with the tables.
 
-**One repository** (`/admin/usage/<instance>/<project>`):
+**All repositories** (`/admin/usage`) has 3 tabs:
 
-- The same split, as `Tokens on global keys: 800k · on team keys: 300k`.
-- Tokens per skill and per model, with the model's provider.
-- The 50 merge requests that used the most, with the models each used.
-- The tokens of each day.
-- What was wasted, and what a review costs.
+- **Repositories**, busiest first, with a search. A removed repository has no page, so its row has a **Download result** link. The split by whose key paid is on the repository's own page.
+- **Models**: each model with its provider and runs, over all repositories and API clients, so it adds up to the total at the top.
+- **API clients**, busiest first, with a line for each of its tenants (the first 100, then `and N more tenants`). A tenant is whatever the caller sent, shown as text. Reviews with none are `(no tenant)`. The client's name opens its page. This tab has no search and no sort buttons. With a kind filter on, the tenants shown under a client are still the busiest by all kinds, so a hidden tenant can have more of the shown kinds.
+
+The total at the top is the repositories plus the clients, which is what the chart adds up to. The CSV is repositories only.
+
+**One repository** (`/admin/usage/<instance>/<project>`) has a header with links to the repository's page and to GitLab or GitHub. The **Usage** breadcrumb keeps the period and the token kinds. One line under the total gives the split: `Tokens on global keys: 800k · on team keys: 300k (all token kinds)`. It has 4 tabs:
+
+- **Merge requests**: up to 1,000, with a search. A number and title open the review page, and a separate arrow opens GitLab or GitHub. When there are more, the page says `Only the 1,000 merge requests with the most tokens are listed.`
+- **Skills** and **Models**, with the model's provider.
+- **Waste and cost**: what was wasted, and what a review costs.
+
+A client's **Monthly token budget** is not this page's window: it is the tokens of the reviews asked for in the UTC month ([Limits](../setup/review-api.md#limits)). `GET /v1/client` shows what is used and left. Prometheus has the same numbers per client: [Metrics](metrics.md).
+
+## The kind filter
+
+A click on a kind button turns it on or off. All are on at first. The last kind that is on stays on. With a kind off, the total reads `163M of 1.2B tokens · 4 of 5 kinds`, next to a **Show all** button.
+
+- **Follows the filter:** the total, the chart, the table columns, each row's **Total**, the order when a table is sorted by Total, and the Wasted table.
+- **Does not follow it:** the number of reviews, the split by global and team keys, the two medians, the list of costly reviews, and the download. The server sends them only as sums of all 5 kinds. The page marks them `all token kinds`.
+
+## Tables
+
+- The columns are the name, **Reviews** (or **Runs**), one column for each kind that is on, and **Total**.
+- A **Sort by** row has a button for Total, for each kind that is on, and for Reviews (or Runs). The first click puts the biggest first, and a second click turns the order around. A click on a column head does the same, also for the name, which sorts A to Z first.
+- The first order is Total, biggest first. Turning off the kind a table is sorted by goes back to Total.
+- A table with more than 25 rows has pages of 25, with **Previous**, **Next** and `1-25 of 1,000`.
+- The Repositories and Merge requests tables have a search. It matches part of the path, or of the number or title, and ignores case. With no match it says `Nothing matches "<text>".`
+
+## The period
+
+The menu has **Last 7 days**, **Last 30 days**, **Last 90 days** and **Custom dates**. `Last N days` is today and the N-1 full days before it, from midnight UTC. The chart always has N days, and a day with no usage is zero. The last day is marked `today so far`.
+
+**Custom dates** shows two fields, **From** and **To**, filled with the period that was on the page. Both days count in full, in UTC. One day is the same date twice. You can choose at most 90 days at once, but the dates can be old, because usage is never pruned. A date field changes with each part you type, so the page waits until you are done: you leave the field, press Enter, or stop typing for a moment. Then it loads the new period if both dates are right. If they are not, it keeps the old numbers and says what is wrong: `From must be on or before To.`, `To cannot be after today (UTC).` or `Choose at most 90 days.`
+
+The period, the kinds, the tab, the search, the sort and the page are in the address, so a link keeps them. Links between the usage pages keep the period and the kinds. In the API, `from` and `to` are dates as `YYYY-MM-DD`. A wrong pair, or `days` next to them, gets a 400 that says why.
 
 ## How tokens are counted
 
 Totals count all tokens: input, cache read, cache write, output and reasoning. Every total, ranking and median adds all 5 parts, with no weights.
 
-- **Prompt** is input, cache read and cache write. **Output** is output and reasoning. **Tokens** is Prompt plus Output.
-- The cards are **Tokens**, **Prompt**, **Output** and **Reviews**. Prompt says how much of it came from cache, and Output says "incl. reasoning". Under the cards: "Prompt: input · cache read · cache write" and "Output: output · reasoning".
-- The tables have the columns **Prompt**, **Output**, **Tokens** and **Cached**. **Cached** is cache read divided by Prompt, as a whole percent. It shows "—" when there is no prompt, or when no run in the period reported cache (unknown runs, and no cache read, cache write or reasoning). A period where some runs reported cache shows a real percent.
-- Hover the **Tokens** cell, or put keyboard focus on it, to see the 5 parts.
+- **Prompt** is input, cache read and cache write. **Output** is output and reasoning. **Total** is both.
+- When skill runs did not report cache or reasoning, a line says `cache and reasoning unknown for N skill runs`. The **Cache read** share shows a dash when there is no prompt, or when no run in the period reported cache.
 - A review's run card shows 3 lines: Tokens, Prompt and Output.
-- A review by a pergent that doesn't report cache and reasoning counts them as 0 in the total. The page says "unknown for N skill runs" in the hover and accessible name of the Tokens cell and at the end of the run card's Prompt line. The Prompt card says "cache share unknown" when Cached is "—".
+- A review by a pergent that doesn't report cache and reasoning counts them as 0 in the total.
+- Token counts of 1,000 million and more show as `2.5B`.
 
 ## Team usage
 
-A team's page has a **Usage** tab. Only the team's maintainers and admins see it. A viewer of the team gets a 403 from `GET /api/teams/{id}/usage?days=N`, and anyone else a 404. `days` is 1 to 90 and the default is 30.
+A team's page has a **Usage** tab. Only the team's maintainers and admins see it. A viewer of the team gets a 403 from `GET /api/teams/{id}/usage?days=N`, and anyone else a 404. `days` is 1 to 90 and the default is 30. The route takes `from` and `to` too.
 
-- It shows the tokens (all 5 parts) and reviews of the repositories the team owns, each day, each repository and each model, busiest first.
+- It has the same top, then 2 tabs: **Repositories** and **Models**. A repository links to its repository page, because a maintainer cannot open the admin usage page. The tab is `view` in the address, because the team page already uses `tab`.
 - A review counts on the owner team the repository had **when the review was written**. If a repository moves to another team, its old rows stay on the old team.
-- `Counts reviews since v0.19.0` shows when the period starts before the oldest review that has any owner team. Older reviews have no team, so they are not counted. It is checked over all teams, not only this one, so a new team does not get the note just because it is new.
+- `Counts reviews since v0.19.0` shows when the period starts before the oldest review that has any owner team. Older reviews have no team, so they are not counted. It is checked over all teams, so a new team does not get the note just because it is new.
 
 ## Wasted tokens
 
@@ -70,7 +100,7 @@ A [security scan](security-scan.md)'s tokens count in every total on these pages
 
 ## CSV export
 
-Both pages have a **Download CSV** link: `GET /api/admin/usage.csv?days=N`, with `instance` and `project` for one repository.
+The all repositories page and a repository's page have a **Download result** button: `GET /api/admin/usage.csv?days=N` (or `from` and `to`), with `instance` and `project` for one repository. The file follows the period, not the search or the token kinds, and always has all 5 kinds. With chosen dates its name is like `pergent-usage-2026-12-01-to-2026-12-15.csv`.
 
 There's one row per skill per review, oldest first:
 
@@ -85,7 +115,7 @@ There's one row per skill per review, oldest first:
 
 ## Good to know
 
-- **Switched-off repositories** keep their usage, marked "switched off". They have no page of their own, but their row links to a CSV.
+- **Removed repositories** keep their usage, marked `removed`. They have no page of their own, but their row has a **Download result** link.
 - **The review page** still shows a review's own tokens to anyone who can see that review. A `review failed` re-run shows only the skills it ran.
 - **Backup models.** A review attempt dropped for the next entry of its [review models](models.md#attempts) keeps its tokens here, on the entry that used them. On these pages each attempt counts as a review of its own.
 - **Global and team keys.** `GET /api/admin/usage` gives each repository's tokens (all 5 parts) on global keys as `globalTokens` and on teams' own keys as `teamTokens`, and a repository's usage route gives the same two. The instance's [token quota](token-quota.md) counts `globalTokens` only. The API clients have no split: their reviews always run on global keys.

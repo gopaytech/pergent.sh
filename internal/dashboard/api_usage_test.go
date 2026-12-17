@@ -68,8 +68,37 @@ func TestUsageOverviewForAdmins(t *testing.T) {
 	if second.Project != "acme/old" || second.SwitchedOn || second.Reviews != 1 {
 		t.Errorf("second = %+v; want acme/old, not switched on", second)
 	}
-	if len(got.Daily) != 2 || got.Daily[0].Day >= got.Daily[1].Day {
-		t.Errorf("daily = %+v; want two days, oldest first", got.Daily)
+	wantDays(t, "overview", got.Daily, 30, 2)
+}
+
+// wantDays checks daily is every day of the period, oldest first, and that
+// used of them have tokens.
+func wantDays(t *testing.T, what string, daily []UsageDayView, days, used int) {
+	t.Helper()
+	n := 0
+	for i, d := range daily {
+		if i > 0 && daily[i-1].Day >= d.Day {
+			t.Errorf("%s: daily is not oldest first at %s", what, d.Day)
+		}
+		if d.Tokens != (UsageTokensView{}) {
+			n++
+		}
+	}
+	if len(daily) != days || n != used {
+		t.Errorf("%s: %d days, %d with tokens; want %d and %d", what, len(daily), n, days, used)
+	}
+}
+
+// wantModelsAddUp checks the tokens of models add up to total: no model is left
+// out or counted twice.
+func wantModelsAddUp(t *testing.T, what string, models []UsageNamedView, total UsageTokensView) {
+	t.Helper()
+	var sum int64
+	for _, m := range models {
+		sum += m.Tokens.Total
+	}
+	if sum != total.Total {
+		t.Errorf("%s: the models add up to %d tokens, the total is %d", what, sum, total.Total)
 	}
 }
 
@@ -81,11 +110,10 @@ func TestUsageOverviewIsEmptyWithNoUsage(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/admin/usage = %d %s", rec.Code, rec.Body)
 	}
-	for _, want := range []string{`"daily":[]`, `"repositories":[]`} {
-		if !strings.Contains(rec.Body.String(), want) {
-			t.Errorf("body %s lacks %s", rec.Body, want)
-		}
+	if !strings.Contains(rec.Body.String(), `"repositories":[]`) || !strings.Contains(rec.Body.String(), `"models":[]`) {
+		t.Errorf("body %s lacks an empty repositories list", rec.Body)
 	}
+	wantDays(t, "overview", decode[UsageOverviewView](t, rec, "overview", http.StatusOK).Daily, 30, 0)
 }
 
 // A repository's switch is read by instance and the path ignoring case.
@@ -163,8 +191,15 @@ func TestUsageOfARepository(t *testing.T) {
 
 	c := e.operator()
 	got := getJSON[UsageRepositoryView](e, c, "/api/repositories/main/acme/widgets/usage")
-	if got.Days != 30 || len(got.Daily) != 2 {
-		t.Errorf("days %d, daily %+v; want 30 and two days", got.Days, got.Daily)
+	if got.Days != 30 {
+		t.Errorf("days %d; want 30", got.Days)
+	}
+	// The run of !2 on the last day used no tokens.
+	wantDays(t, "repository", got.Daily, 30, 1)
+	// acme/widgets: !1 has 2 skills and !2 has 1 (of 0 tokens): 2 runs.
+	if got.Platform != "gitlab" || got.Reviews != 2 || !strings.HasSuffix(got.WebURL, "/acme/widgets") || got.MoreMergeRequests {
+		t.Errorf("platform %q, reviews %d, webURL %q, more %v; want gitlab, 2, an address of acme/widgets, false",
+			got.Platform, got.Reviews, got.WebURL, got.MoreMergeRequests)
 	}
 	if len(got.Skills) != 2 || got.Skills[0].Name != "security" || got.Skills[0].Tokens.In != 800 || got.Skills[0].Runs != 2 || got.Skills[0].Failed != 1 {
 		t.Errorf("skills = %+v; want security first with 2 runs, 1 failed", got.Skills)
@@ -229,7 +264,8 @@ func TestUsageOfARepositoryWithNone(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET usage of gh/acme/widgets = %d %s", rec.Code, rec.Body)
 	}
-	for _, want := range []string{`"daily":[]`, `"skills":[]`, `"models":[]`, `"mergeRequests":[]`, `"outliers":[]`, `"fullMedian":null`, `"incrementalMedian":null`} {
+	wantDays(t, "no project", decode[UsageRepositoryView](t, rec, "no project", http.StatusOK).Daily, 30, 0)
+	for _, want := range []string{`"skills":[]`, `"models":[]`, `"mergeRequests":[]`, `"outliers":[]`, `"fullMedian":null`, `"incrementalMedian":null`, `"reviews":0`, `"platform":"github"`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("body %s lacks %s", rec.Body, want)
 		}
@@ -389,8 +425,13 @@ func TestUsageCSVIsForAdmins(t *testing.T) {
 // records what it used, reported an hour before the clock.
 func (e *env) usageAPIReview(client, tenant, subject string, skills ...store.SkillUsage) string {
 	e.t.Helper()
+	return e.usageAPIReviewAt(e.clock.now().Add(-time.Hour), client, tenant, subject, skills...)
+}
+
+// usageAPIReviewAt is usageAPIReview with its usage reported at at.
+func (e *env) usageAPIReviewAt(at time.Time, client, tenant, subject string, skills ...store.SkillUsage) string {
+	e.t.Helper()
 	id := e.askAPIReview(client, tenant, subject)
-	at := e.clock.now().Add(-time.Hour)
 	e.exec(`UPDATE runs SET created_at = $2::timestamptz, reported_at = $2::timestamptz WHERE id = $1::uuid`, id, at)
 	if err := e.st.RecordUsage(ctx, id, skills); err != nil {
 		e.t.Fatalf("RecordUsage: %v", err)
@@ -436,6 +477,14 @@ func TestUsageOverviewAddsClients(t *testing.T) {
 	if len(fg.Tenants) != 2 || fg.Tenants[0].Tenant != "acme" || fg.Tenants[0].Reviews != 2 || fg.Tenants[0].Tokens.In != 540 ||
 		fg.Tenants[1].Tenant != "beta" || fg.Tenants[1].Reviews != 1 || fg.Tenants[1].Tokens.In != 10 {
 		t.Errorf("tenants = %+v, want acme (2 reviews, 540 in) then beta (1 review, 10 in)", fg.Tenants)
+	}
+
+	// The models: (anthropic, m1) is !1 of widgets, 800+100+200+60 = 1,160; the
+	// rest is old's !3 (200), !2 (0) and the API reviews with no model
+	// (500+60 + 40 + 10 = 610). All: 1,970 = 1,700 in + 270 out.
+	wantModelsAddUp(t, "overview", got.Models, got.Tokens)
+	if len(got.Models) == 0 || got.Models[0].Provider != "anthropic" || got.Models[0].Name != "m1" || got.Models[0].Tokens.Total != 1160 {
+		t.Errorf("models = %+v; want anthropic's m1 first, with 1,160", got.Models)
 	}
 
 	var in, out int64
@@ -550,9 +599,7 @@ func TestTeamUsageAccess(t *testing.T) {
 			if len(v.Models) != 2 || v.Models[0].Name != "m2" || v.Models[1].Name != "m1" || v.Models[1].Tokens.In != 5 {
 				t.Errorf("models = %+v; want m2, then m1 with Payments' 5 tokens only", v.Models)
 			}
-			if len(v.Daily) != 2 || v.Daily[0].Day >= v.Daily[1].Day {
-				t.Errorf("daily = %+v; want 2 days, oldest first", v.Daily)
-			}
+			wantDays(t, "team", v.Daily, 30, 2)
 		})
 	}
 	for _, q := range []string{"?days=0", "?days=91"} {
@@ -609,4 +656,219 @@ func TestUsageTotalCountsAllFiveParts(t *testing.T) {
 	if len(rows) != 2 || rows[0][len(rows[0])-1] != "tokens" || rows[1][len(rows[1])-1] != "604542" {
 		t.Errorf("csv = %v; want a last column tokens with 604542", rows)
 	}
+}
+
+// usageNow is the clock of TestUsagePeriodDates.
+var usageNow = time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
+
+func TestUsageSince(t *testing.T) {
+	t.Parallel()
+	for _, clock := range []string{"2026-10-31T00:00:00Z", "2026-10-31T12:00:00Z", "2026-10-31T23:59:59Z", "2026-11-01T06:59:59+07:00"} {
+		now, _ := time.Parse(time.RFC3339, clock)
+		for days, want := range map[int]string{1: "2026-10-31", 7: "2026-10-25", 30: "2026-10-02", 90: "2026-08-03"} {
+			if got := usageSince(now, days).Format(time.RFC3339); got != want+"T00:00:00Z" {
+				t.Errorf("usageSince(%s, %d) = %s, want midnight of %s", clock, days, got, want)
+			}
+		}
+	}
+}
+
+func TestUsageDaysFillsEmptyDays(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
+	rows := []store.DayUsage{{Day: since, Tokens: store.TokenSum{In: 5}}, {Day: since.AddDate(0, 0, 6), Tokens: store.TokenSum{Out: 7}}}
+	got := usageDays(rows, since, 7)
+	if len(got) != 7 || got[0].Day != "2026-10-25" || got[6].Day != "2026-10-31" || got[0].Tokens.In != 5 || got[6].Tokens.Out != 7 {
+		t.Fatalf("days = %+v; want 7, 2026-10-25 to 2026-10-31, with both rows", got)
+	}
+	for _, d := range got[1:6] {
+		if d.Tokens != (UsageTokensView{}) {
+			t.Errorf("%s has tokens %+v; want none", d.Day, d.Tokens)
+		}
+	}
+	if empty := usageDays(nil, since, 7); len(empty) != 7 || empty[3].Tokens != (UsageTokensView{}) {
+		t.Errorf("no rows: %+v; want 7 zero days", empty)
+	}
+}
+
+func TestUsagePeriodDates(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		query, since, until, problem string
+		days                         int
+	}{
+		{query: "from=2026-10-01&to=2026-10-15", since: "2026-10-01", until: "2026-10-16", days: 15},
+		{query: "from=2026-10-31&to=2026-10-31", since: "2026-10-31", until: "2026-11-01", days: 1},
+		{query: "from=2025-01-01&to=2025-03-31", since: "2025-01-01", until: "2025-04-01", days: 90},
+		{query: "from=2025-01-01&to=2025-04-01", problem: "choose at most 90 days"},
+		{query: "from=2026-10-15&to=2026-10-01", problem: "from must be on or before to"},
+		{query: "from=2026-10-30&to=2026-11-01", problem: "to cannot be after today (UTC)"},
+		{query: "from=2026-10-01", problem: "from and to go together: give both or neither"},
+		{query: "to=2026-10-01", problem: "from and to go together: give both or neither"},
+		{query: "from=2026-02-30&to=2026-03-01", problem: "from and to must be dates as YYYY-MM-DD"},
+		{query: "from=1/10/2026&to=2026-10-15", problem: "from and to must be dates as YYYY-MM-DD"},
+		{query: "from=0000-12-31&to=0000-12-31", problem: "from and to must be dates as YYYY-MM-DD"},
+		{query: "from=1969-12-31&to=1970-01-01", problem: "from and to must be dates as YYYY-MM-DD"},
+		{query: "from=1970-01-01&to=1970-01-01", since: "1970-01-01", until: "1970-01-02", days: 1},
+		{query: "days=7&from=2026-10-01&to=2026-10-15", problem: "give days, or from and to, not both"},
+		{query: "days=91", problem: msgBadUsageDays},
+		{query: "", since: "2026-10-02", until: "2026-11-01", days: 30},
+		{query: "days=7", since: "2026-10-25", until: "2026-11-01", days: 7},
+	} {
+		t.Run(c.query, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/x?"+c.query, nil)
+			p, days, problem := usagePeriod(r, usageNow)
+			if problem != c.problem {
+				t.Fatalf("problem = %q, want %q", problem, c.problem)
+			}
+			if c.problem != "" {
+				return
+			}
+			if got, want := p.Since.Format(time.DateTime)+" "+p.Until.Format(time.DateTime), c.since+" 00:00:00 "+c.until+" 00:00:00"; got != want || days != c.days {
+				t.Errorf("period = %s over %d days, want %s over %d", got, days, want, c.days)
+			}
+		})
+	}
+}
+
+// usageReportedAt stores a run of project whose usage is reported exactly at
+// at (addRun alone reports it 2 minutes and 10 seconds after at), with a
+// security skill that used in and out tokens, on the model m1. A team other
+// than 0 paid with its own key.
+func (e *env) usageReportedAt(project string, number int64, at time.Time, in, out, team int64) string {
+	e.t.Helper()
+	id := e.addRun(runFix{project: project, number: number, head: head(byte('a' + number)), at: at, model: "m1"})
+	e.exec(`UPDATE runs SET reported_at = $2::timestamptz WHERE id = $1::uuid`, id, at)
+	if team != 0 {
+		e.exec(`UPDATE runs SET model_source = 'team', model_team_id = $2 WHERE id = $1::uuid`, id, team)
+	}
+	if err := e.st.RecordUsage(ctx, id, []store.SkillUsage{usageSkill("security", "no_blocking_issues", in, out)}); err != nil {
+		e.t.Fatalf("RecordUsage: %v", err)
+	}
+	return id
+}
+
+// A period starts at midnight UTC of its first day, so the whole first day is
+// in it.
+func TestUsagePeriodKeepsTheWholeFirstDay(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.usageReportedAt("acme/widgets", 1, time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), 10, 1, 0)
+	e.usageReportedAt("acme/widgets", 2, time.Date(2026, 10, 24, 23, 59, 59, 0, time.UTC), 10, 1, 0)
+	c := e.operator()
+	if got := getJSON[UsageOverviewView](e, c, "/api/admin/usage?days=7"); got.Reviews != 1 || got.Tokens.In != 10 {
+		t.Errorf("overview: %d reviews, %+v; want the run at midnight only", got.Reviews, got.Tokens)
+	}
+	got := getJSON[UsageRepositoryView](e, c, "/api/repositories/main/acme/widgets/usage?days=7")
+	if len(got.Skills) != 1 || got.Skills[0].Runs != 1 {
+		t.Errorf("repository: skills %+v; want 1 run", got.Skills)
+	}
+	if rows := csvRows(t, e.get(c, "/api/admin/usage.csv?days=7")); len(rows) != 2 {
+		t.Errorf("csv: %v; want the header and 1 row", rows)
+	}
+}
+
+// A chosen last day ends at midnight UTC after it, in every read the routes
+// use: the runs at 23:59:59 are in, those at 00:00:00 are out.
+func TestUsageDatesEnd(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.signInOperator()
+	e.addAPIClient(c, goodClient(nil))
+	team := e.team("Payments", nil)
+	end := time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)
+	last := end.Add(-time.Second)
+	// In: !1 is global (100 in, 10 out) and !2 is on a team's key (40 in, 4 out).
+	// Out: !3 (global, 5,000 in) and !4 (team, 700 in) are at the end.
+	e.usageReportedAt("acme/widgets", 1, last, 100, 10, 0)
+	e.usageReportedAt("acme/widgets", 2, time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC), 40, 4, team)
+	// !3 is a failed re-run: a read that lost its end would count its tokens as
+	// failed and as a re-run.
+	rerun := e.addRun(runFix{project: "acme/widgets", number: 3, head: head('3'), at: end, model: "m1"})
+	e.exec(`UPDATE runs SET reported_at = $2::timestamptz, trigger = $3 WHERE id = $1::uuid`, rerun, end, store.TriggerRerun)
+	if err := e.st.RecordUsage(ctx, rerun, []store.SkillUsage{usageSkill("security", "failed", 5000, 0)}); err != nil {
+		t.Fatalf("RecordUsage: %v", err)
+	}
+	e.usageReportedAt("acme/widgets", 4, end, 700, 0, team)
+	// A review with no result: one inside, one created at the end.
+	e.addRun(runFix{project: "acme/widgets", number: 5, head: head('5'), failure: "out of memory", outcome: OutcomeFailed, at: last.Add(-time.Hour)})
+	e.addRun(runFix{project: "acme/widgets", number: 6, head: head('6'), failure: "out of memory", outcome: OutcomeFailed, at: end})
+	// An API client's review on each side.
+	e.usageAPIReviewAt(last, "fastgateway", "acme", "in", usageSkill("gateway", "no_blocking_issues", 20, 0))
+	e.usageAPIReviewAt(end, "fastgateway", "acme", "out", usageSkill("gateway", "no_blocking_issues", 3000, 0))
+	q := "?from=2026-10-10&to=2026-10-15"
+
+	t.Run("overview", func(t *testing.T) {
+		got := getJSON[UsageOverviewView](e, c, "/api/admin/usage"+q)
+		// 2 repository reviews and 1 API review; 100+40+20 in, 10+4 out.
+		if got.Days != 6 || got.Reviews != 3 || got.Tokens.In != 160 || got.Tokens.Out != 14 {
+			t.Errorf("%d days, %d reviews, %+v; want 6, 3, 160 in, 14 out", got.Days, got.Reviews, got.Tokens)
+		}
+		if len(got.Repositories) != 1 || got.Repositories[0].Tokens.In != 140 || got.Repositories[0].Reviews != 2 ||
+			got.Repositories[0].GlobalTokens != 110 || got.Repositories[0].TeamTokens != 44 {
+			t.Errorf("repositories = %+v; want widgets with 2 reviews, 110 global and 44 team", got.Repositories)
+		}
+		if len(got.Clients) != 1 || got.Clients[0].Reviews != 1 || got.Clients[0].Tokens.In != 20 {
+			t.Errorf("clients = %+v; want 1 review of 20 in", got.Clients)
+		}
+		wantDays(t, "overview", got.Daily, 6, 2)
+		// The models read with no repository: lost ends would add the runs at the end.
+		wantModelsAddUp(t, "overview", got.Models, got.Tokens)
+	})
+	t.Run("repository", func(t *testing.T) {
+		got := getJSON[UsageRepositoryView](e, c, "/api/repositories/main/acme/widgets/usage"+q)
+		if len(got.Skills) != 1 || got.Skills[0].Runs != 2 || got.Skills[0].Tokens.In != 140 {
+			t.Errorf("skills = %+v; want 2 runs of 140 in", got.Skills)
+		}
+		if len(got.Models) != 1 || got.Models[0].Runs != 2 || got.Models[0].Tokens.In != 140 {
+			t.Errorf("models = %+v; want 2 runs of 140 in", got.Models)
+		}
+		if len(got.MergeRequests) != 2 || got.MergeRequests[0].IID != 1 || got.MergeRequests[1].IID != 2 ||
+			len(got.MergeRequests[0].Models) != 1 {
+			t.Errorf("mergeRequests = %+v; want !1 and !2 with one model each", got.MergeRequests)
+		}
+		if got.GlobalTokens != 110 || got.TeamTokens != 44 {
+			t.Errorf("split = %d global, %d team; want 110 and 44", got.GlobalTokens, got.TeamTokens)
+		}
+		// Two full reviews of 110 and 44 tokens: the median is 77. Either run at
+		// the end would move it. Neither is above 3 times it.
+		if got.FullMedian == nil || *got.FullMedian != 77 || got.IncrementalMedian != nil || len(got.Outliers) != 0 {
+			t.Errorf("medians = %v, %v, outliers %+v; want 77, none, none", got.FullMedian, got.IncrementalMedian, got.Outliers)
+		}
+		if got.Wasted.Failed.In != 0 || got.Wasted.Reruns.In != 0 || got.Wasted.RerunCount != 0 {
+			t.Errorf("wasted = %+v; want no failed or re-run tokens: the failed re-run is at the end", got.Wasted)
+		}
+		if got.Wasted.NoResult != 1 {
+			t.Errorf("noResult = %d; want the review before the end only", got.Wasted.NoResult)
+		}
+		// !1 and !2: the 2 runs at the end are not counted.
+		if got.Reviews != 2 {
+			t.Errorf("reviews = %d; want 2, not the runs at the end", got.Reviews)
+		}
+		wantDays(t, "repository", got.Daily, 6, 2)
+	})
+	t.Run("csv", func(t *testing.T) {
+		rec := e.get(c, "/api/admin/usage.csv"+q)
+		if rows := csvRows(t, rec); len(rows) != 3 || rows[1][3] != "2" || rows[2][3] != "1" {
+			t.Errorf("csv = %v; want the header, then !2 and !1", rows)
+		}
+		if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="pergent-usage-2026-10-10-to-2026-10-15.csv"` {
+			t.Errorf("Content-Disposition = %q; want it named by the dates", got)
+		}
+	})
+}
+
+// The team route ends a chosen period at midnight UTC after its last day too.
+func TestTeamUsageDatesEnd(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	end := time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)
+	te.usageReportedAt("acme/payments", 1, end.Add(-time.Second), 7, 1, 0)
+	te.usageReportedAt("acme/payments", 2, end, 900, 0, 0)
+	v := decode[TeamUsageView](t, te.get(te.maintainer, teamURL(te.payments, "/usage")+"?from=2026-10-10&to=2026-10-15"), "dates", http.StatusOK)
+	if v.Days != 6 || v.Tokens.In != 7 || v.Tokens.Out != 1 || v.Reviews != 1 || len(v.Models) != 1 || v.Models[0].Tokens.In != 7 ||
+		len(v.Repositories) != 1 || v.Repositories[0].Tokens.In != 7 {
+		t.Errorf("%d days, %+v, %d reviews, models %+v, repositories %+v; want the run before the end only", v.Days, v.Tokens, v.Reviews, v.Models, v.Repositories)
+	}
+	wantDays(t, "team dates", v.Daily, 6, 1)
 }

@@ -147,7 +147,7 @@ func TestUsageLegacyPanelNoResult(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `UPDATE run_usage SET reported_at = $2 WHERE run_id = $1::uuid`, id, usageAt(5, 10, 0)); err != nil {
 		t.Fatal(err)
 	}
-	w, err := s.UsageWasted(ctx, mr.Instance, 7, usageSince)
+	w, err := s.UsageWasted(ctx, mr.Instance, 7, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}

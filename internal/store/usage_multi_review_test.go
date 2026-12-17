@@ -483,7 +483,7 @@ func TestReviewNoResultIsWasted(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `UPDATE runs SET created_at = $2 WHERE id = $1::uuid`, id, usageAt(5, 9, 0)); err != nil {
 		t.Fatal(err)
 	}
-	w, err := s.UsageWasted(ctx, mr.Instance, 7, usageSince)
+	w, err := s.UsageWasted(ctx, mr.Instance, 7, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +527,7 @@ func TestReviewNoResultOffIsSingle(t *testing.T) {
 	if err := s.RecordUsage(ctx, id, []SkillUsage{{Skill: "security", Verdict: "no_blocking_issues", In: 40}}); err != nil {
 		t.Fatal(err)
 	}
-	w, err := s.UsageWasted(ctx, mr.Instance, 7, usageSince)
+	w, err := s.UsageWasted(ctx, mr.Instance, 7, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,17 +611,17 @@ func TestMultiReviewUsageSplitBySource(t *testing.T) {
 	if n, err := s.InstanceGlobalTokensSince(ctx, mr1.Instance, since); err != nil || n != global+plainT {
 		t.Errorf("InstanceGlobalTokensSince = %d, %v; want %d", n, err, global+plainT)
 	}
-	if g, tm, err := s.UsageBySource(ctx, mr1.Instance, mr1.ProjectID, since); err != nil || g != global+plainT || tm != team {
+	if g, tm, err := s.UsageBySource(ctx, mr1.Instance, mr1.ProjectID, Period{Since: since}); err != nil || g != global+plainT || tm != team {
 		t.Errorf("UsageBySource = %d global, %d team, %v; want %d and %d", g, tm, err, global+plainT, team)
 	}
-	repos, err := s.UsageByRepository(ctx, since)
+	repos, err := s.UsageByRepository(ctx, Period{Since: since})
 	if err != nil || len(repos) != 1 {
 		t.Fatalf("UsageByRepository = %+v, %v", repos, err)
 	}
 	if r := repos[0]; r.GlobalTokens != global+plainT || r.TeamTokens != team || r.Tokens.In+r.Tokens.Out != team+global+plainT || r.Reviews != 2 {
 		t.Errorf("UsageByRepository = %+v; want %d global, %d team, 2 reviews", r, global+plainT, team)
 	}
-	models, err := s.UsageByModel(ctx, mr1.Instance, mr1.ProjectID, since)
+	models, err := s.UsageByModel(ctx, mr1.Instance, mr1.ProjectID, Period{Since: since})
 	if err != nil {
 		t.Fatal(err)
 	}

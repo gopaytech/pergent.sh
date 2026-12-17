@@ -137,7 +137,7 @@ func TestScanUsageShowsInTokenPages(t *testing.T) {
 	e.record(t, e.scan, millionRow())
 
 	t.Run("by skill", func(t *testing.T) {
-		got, err := e.s.UsageBySkill(ctx, mr1.Instance, 7, usageSince)
+		got, err := e.s.UsageBySkill(ctx, mr1.Instance, 7, Period{Since: usageSince})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,7 +152,7 @@ func TestScanUsageShowsInTokenPages(t *testing.T) {
 		}
 	})
 	t.Run("by day", func(t *testing.T) {
-		got, err := e.s.UsageDaily(ctx, usageSince, mr1.Instance, 7)
+		got, err := e.s.UsageDaily(ctx, Period{Since: usageSince}, mr1.Instance, 7)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestScanUsageShowsInTokenPages(t *testing.T) {
 	})
 	t.Run("rows", func(t *testing.T) {
 		var scan *UsageRow
-		err := e.s.UsageRows(ctx, usageSince, mr1.Instance, 7, 100, func(u UsageRow) error {
+		err := e.s.UsageRows(ctx, Period{Since: usageSince}, mr1.Instance, 7, 100, func(u UsageRow) error {
 			if u.Skill == "security-scan" {
 				scan = &u
 			}
@@ -186,7 +186,7 @@ func TestScanUsageIsNoReview(t *testing.T) {
 	e.record(t, e.scan, millionRow())
 
 	t.Run("by repository", func(t *testing.T) {
-		got, err := e.s.UsageByRepository(ctx, usageSince)
+		got, err := e.s.UsageByRepository(ctx, Period{Since: usageSince})
 		if err != nil || len(got) != 1 {
 			t.Fatalf("UsageByRepository = %+v, %v", got, err)
 		}
@@ -195,7 +195,7 @@ func TestScanUsageIsNoReview(t *testing.T) {
 		}
 	})
 	t.Run("merge requests", func(t *testing.T) {
-		got, err := e.s.UsageByMR(ctx, mr1.Instance, 7, usageSince, 10)
+		got, err := e.s.UsageByMR(ctx, mr1.Instance, 7, Period{Since: usageSince}, 10)
 		if err != nil || len(got) != 1 || got[0].IID != 1 || got[0].Tokens.Total() != 150 || got[0].Reviews != 1 {
 			t.Errorf("UsageByMR = %+v, %v; want only merge request 1 with 150 tokens", got, err)
 		}
@@ -208,7 +208,7 @@ func TestScanUsageIsNoReview(t *testing.T) {
 		}
 	})
 	t.Run("cost per review", func(t *testing.T) {
-		got, err := e.s.UsageCostPerReview(ctx, mr1.Instance, 7, usageSince)
+		got, err := e.s.UsageCostPerReview(ctx, mr1.Instance, 7, Period{Since: usageSince})
 		if err != nil || got.FullMedian == nil || *got.FullMedian != 150 || len(got.Outliers) != 0 {
 			t.Errorf("UsageCostPerReview = %+v, %v; want a full median of 150 and no outlier", got, err)
 		}
@@ -217,13 +217,13 @@ func TestScanUsageIsNoReview(t *testing.T) {
 		if _, err := e.s.pool.Exec(ctx, `UPDATE run_usage SET verdict = 'failed' WHERE run_id = $1::uuid`, e.scan.RunID); err != nil {
 			t.Fatal(err)
 		}
-		got, err := e.s.UsageWasted(ctx, mr1.Instance, 7, usageSince)
+		got, err := e.s.UsageWasted(ctx, mr1.Instance, 7, Period{Since: usageSince})
 		if err != nil || got.Failed.Total() != 0 || got.Reruns.Total() != 0 || got.RerunCount != 0 {
 			t.Errorf("UsageWasted = %+v, %v; want none", got, err)
 		}
 	})
 	t.Run("team usage", func(t *testing.T) {
-		got, err := e.s.TeamUsage(ctx, e.team, usageSince)
+		got, err := e.s.TeamUsage(ctx, e.team, Period{Since: usageSince})
 		if err != nil || got.Reviews != 1 || got.Tokens.Total() != 1000150 || len(got.Repos) != 1 ||
 			got.Repos[0].Reviews != 1 || got.Repos[0].Tokens.Total() != 1000150 {
 			t.Errorf("TeamUsage = %+v, %v; want 1 review (team and repository) and 1000150 tokens", got, err)
@@ -292,7 +292,7 @@ func TestScanUsagePerModel(t *testing.T) {
 		t.Fatalf("rows = %d, %v; want 2", n, err)
 	}
 	t.Run("by model", func(t *testing.T) {
-		got, err := e.s.UsageByModel(ctx, mr1.Instance, 7, usageSince)
+		got, err := e.s.UsageByModel(ctx, mr1.Instance, 7, Period{Since: usageSince})
 		if err != nil {
 			t.Fatal(err)
 		}

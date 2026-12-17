@@ -4,6 +4,8 @@
 // Everything the API returns that a person or a model wrote (titles,
 // findings, logs, messages) is shown as text only, never as HTML.
 
+import { type UsageKeep, type UsagePeriod, usageKeepQuery } from "./usageState";
+
 export type Platform = "gitlab" | "github";
 
 export type Outcome =
@@ -466,6 +468,8 @@ export type RepoSettings = {
 
 export type RepositoryDetailView = {
   repo: RepositoryView;
+  // webURL is the repository's page on the platform; "" when unknown.
+  webURL: string;
   settings: RepoSettings;
   // substrateAvailable is whether an admin has turned Substrate on.
   substrateAvailable: boolean;
@@ -941,6 +945,8 @@ export type UsageOverviewView = {
   daily: UsageDayView[];
   repositories: UsageRepositoryRowView[];
   clients: UsageClientView[];
+  // models is what each model used over every review, busiest first.
+  models: UsageNamedView[];
 };
 
 // UsageNamedView is one skill or model of a repository's usage. failed is
@@ -987,6 +993,13 @@ export type UsageRepositoryView = {
   fullMedian: number | null;
   incrementalMedian: number | null;
   outliers: UsageOutlierView[];
+  platform: Platform;
+  // reviews counts the runs that left usage in the period.
+  reviews: number;
+  // webURL is the repository's page on the platform; "" when unknown.
+  webURL: string;
+  // moreMergeRequests is true when more merge requests used tokens than mergeRequests lists.
+  moreMergeRequests: boolean;
   // globalTokens and teamTokens split its tokens (all parts) by whose key
   // paid, as on the overview's row.
   globalTokens: number;
@@ -2038,6 +2051,15 @@ const seg = encodeURIComponent;
 // A project path keeps its slashes; each part is encoded on its own.
 const proj = (project: string) => project.split("/").map(seg).join("/");
 
+// periodPairs is a usage period as address parameters, always spelled out.
+function periodPairs(p: UsagePeriod): [string, string | number][] {
+  return "days" in p ? [["days", p.days]] : [["from", p.from], ["to", p.to]];
+}
+
+function periodQuery(p: UsagePeriod): string {
+  return query(periodPairs(p));
+}
+
 // query builds "?a=1&b=2" from the set values, in order.
 export function query(params: [string, string | number | undefined][]): string {
   const q = new URLSearchParams();
@@ -2086,12 +2108,16 @@ export const paths = {
     `/api/repositories/${seg(instance)}/${proj(project)}/skill-results${days === 30 ? "" : `?days=${days}`}`,
   // Admin pages and routes. The CSV is a plain GET download; instance and
   // project narrow it to one repository.
-  usageRepo: (instance: string, project: string) => `/admin/usage/${seg(instance)}/${proj(project)}`,
-  apiUsage: (days: number) => `/api/admin/usage?days=${days}`,
-  apiRepoUsage: (instance: string, project: string, days: number) =>
-    `/api/repositories/${seg(instance)}/${proj(project)}/usage?days=${days}`,
-  apiUsageCSV: (days: number, instance?: string, project?: string) =>
-    `/api/admin/usage.csv${query([["days", String(days)], ["instance", instance], ["project", project]])}`,
+  // usage and usageRepo are the pages; keep carries the period and the token
+  // kinds, each left out at its default.
+  usage: (keep?: UsageKeep) => `/admin/usage${usageKeepQuery(keep)}`,
+  usageRepo: (instance: string, project: string, keep?: UsageKeep) =>
+    `/admin/usage/${seg(instance)}/${proj(project)}${usageKeepQuery(keep)}`,
+  apiUsage: (period: UsagePeriod) => `/api/admin/usage${periodQuery(period)}`,
+  apiRepoUsage: (instance: string, project: string, period: UsagePeriod) =>
+    `/api/repositories/${seg(instance)}/${proj(project)}/usage${periodQuery(period)}`,
+  apiUsageCSV: (period: UsagePeriod, instance?: string, project?: string) =>
+    `/api/admin/usage.csv${query([...periodPairs(period), ["instance", instance], ["project", project]])}`,
   // days is 30 or 90.
   apiRepoSkillTokens: (instance: string, project: string, days: 30 | 90) =>
     `/api/repositories/${seg(instance)}/${proj(project)}/skill-results/tokens${days === 30 ? "" : `?days=${days}`}`,
@@ -2131,7 +2157,7 @@ export const paths = {
   apiTeam: (id: number) => `/api/teams/${seg(String(id))}`,
   apiTeamMembers: (id: number) => `/api/teams/${seg(String(id))}/members`,
   apiTeamMember: (id: number, accountId: number) => `/api/teams/${seg(String(id))}/members/${seg(String(accountId))}`,
-  apiTeamUsage: (id: number, days: number) => `/api/teams/${seg(String(id))}/usage?days=${days}`,
+  apiTeamUsage: (id: number, period: UsagePeriod) => `/api/teams/${seg(String(id))}/usage${periodQuery(period)}`,
   apiTeamRepositoryChoices: (id: number, search: string, page: number) =>
     `/api/teams/${seg(String(id))}/repository-choices?search=${encodeURIComponent(search)}&page=${page}`,
   apiTeamModels: (id: number) => `/api/teams/${seg(String(id))}/models`,

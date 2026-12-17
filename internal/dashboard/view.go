@@ -504,7 +504,10 @@ type Last7View struct {
 // only, left out for anyone else). The model is the model chain's (GET
 // .../chain).
 type RepositoryDetailView struct {
-	Repo      RepositoryView         `json:"repo"`
+	Repo RepositoryView `json:"repo"`
+	// WebURL is the repository's page on the platform; "" when the registry
+	// has no address for its instance.
+	WebURL    string                 `json:"webURL"`
 	Settings  map[string]SettingView `json:"settings"`
 	Attention []AttentionView        `json:"attention"`
 	// SubstrateAvailable is whether the admin's Substrate switch is on. The
@@ -1942,6 +1945,9 @@ type UsageOverviewView struct {
 	Daily        []UsageDayView           `json:"daily"`
 	Repositories []UsageRepositoryRowView `json:"repositories"`
 	Clients      []UsageClientView        `json:"clients"`
+	// Models are what each model used, busiest first, over every review of
+	// the period: the API clients' too.
+	Models []UsageNamedView `json:"models"`
 }
 
 // UsageNamedView is one skill or model of a repository's usage. Provider is
@@ -2034,6 +2040,16 @@ type UsageRepositoryView struct {
 	// paid, as UsageRepositoryRowView does.
 	GlobalTokens int64 `json:"globalTokens"`
 	TeamTokens   int64 `json:"teamTokens"`
+	// Platform is "gitlab" or "github", as the repository page's view has it.
+	Platform string `json:"platform"`
+	// Reviews counts the runs that left usage in the period, a security scan
+	// left out.
+	Reviews int64 `json:"reviews"`
+	// WebURL is the repository's page on the platform; "" when unknown.
+	WebURL string `json:"webURL"`
+	// MoreMergeRequests is true when more merge requests used tokens than
+	// MergeRequests lists.
+	MoreMergeRequests bool `json:"moreMergeRequests"`
 }
 
 // --- API clients (admins) ---

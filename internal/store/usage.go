@@ -581,13 +581,25 @@ const sourceTokensColumns = `COALESCE(sum(` + allTokensSQL + `) FILTER (WHERE so
 const sourceTokensColumnsNamed = `COALESCE(sum(` + allTokensSQL + `) FILTER (WHERE source = 'global'), 0) AS global,
 			COALESCE(sum(` + allTokensSQL + `) FILTER (WHERE source = 'team'), 0) AS team`
 
+// Period is the time a usage read covers: from Since on, before Until. A zero
+// Until has no end.
+type Period struct{ Since, Until time.Time }
+
+// until is Until as a query argument: NULL when there is no end.
+func (p Period) until() *time.Time {
+	if p.Until.IsZero() {
+		return nil
+	}
+	return &p.Until
+}
+
 // UsageBySource returns the tokens (all parts) one repository used since
 // the given time on global keys and on teams' own. A multi review counts
 // each Job on its own source (splitUsageSQL).
-func (s *Store) UsageBySource(ctx context.Context, instance string, projectID int64, since time.Time) (global, team int64, err error) {
+func (s *Store) UsageBySource(ctx context.Context, instance string, projectID int64, period Period) (global, team int64, err error) {
 	err = s.pool.QueryRow(ctx, `SELECT `+sourceTokensColumns+` FROM `+splitUsageSQL+`
-		WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz`,
-		instance, projectID, since).Scan(&global, &team)
+		WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz)`,
+		instance, projectID, period.Since, period.until()).Scan(&global, &team)
 	return global, team, err
 }
 
@@ -595,19 +607,19 @@ func (s *Store) UsageBySource(ctx context.Context, instance string, projectID in
 // busiest first, with the path it was last reported under. Reviews counts a
 // run once, however many skills it ran. An API review has no repository (its
 // instance is empty) and is left out.
-func (s *Store) UsageByRepository(ctx context.Context, since time.Time) ([]RepoUsage, error) {
+func (s *Store) UsageByRepository(ctx context.Context, period Period) ([]RepoUsage, error) {
 	// The split by source reads splitUsageSQL, so a multi review counts each
 	// Job on its own source; the totals stay run_usage's.
 	rows, err := s.pool.Query(ctx, `SELECT a.instance, a.project_id, a.path, a.t_in, a.t_out, a.cr, a.cw, a.rs, a.unknown,
 			a.reviews, COALESCE(src.global, 0), COALESCE(src.team, 0)
 		FROM (SELECT instance, project_id, (array_agg(project_path ORDER BY reported_at DESC))[1] AS path,
 				`+tokenSumColumnsNamed+`, count(DISTINCT run_id) FILTER (WHERE `+notScanSQL+`) AS reviews
-			FROM run_usage WHERE reported_at >= $1::timestamptz AND instance <> ''
+			FROM run_usage WHERE reported_at >= $1::timestamptz AND ($2::timestamptz IS NULL OR reported_at < $2::timestamptz) AND instance <> ''
 			GROUP BY instance, project_id) a
 		LEFT JOIN (SELECT instance, project_id, `+sourceTokensColumnsNamed+`
-			FROM `+splitUsageSQL+` WHERE reported_at >= $1::timestamptz AND instance <> ''
+			FROM `+splitUsageSQL+` WHERE reported_at >= $1::timestamptz AND ($2::timestamptz IS NULL OR reported_at < $2::timestamptz) AND instance <> ''
 			GROUP BY instance, project_id) src USING (instance, project_id)
-		ORDER BY a.t_in + a.cr + a.cw + a.t_out + a.rs DESC, a.instance, a.project_id`, since)
+		ORDER BY a.t_in + a.cr + a.cw + a.t_out + a.rs DESC, a.instance, a.project_id`, period.Since, period.until())
 	if err != nil {
 		return nil, err
 	}
@@ -640,12 +652,12 @@ type ClientUsage struct {
 // UsageByRepository does, by when the usage was reported, so the page's totals
 // are its daily chart's: a client with no usage in the period is not listed,
 // and Reviews counts the reviews that left usage.
-func (s *Store) UsageByAPIClient(ctx context.Context, since time.Time) ([]ClientUsage, error) {
+func (s *Store) UsageByAPIClient(ctx context.Context, period Period) ([]ClientUsage, error) {
 	rows, err := s.pool.Query(ctx, `SELECT c.name, ar.tenant, `+tokenSumColumnsOfUsage+`, count(DISTINCT u.run_id)
 		FROM run_usage u JOIN api_reviews ar ON ar.run_id = u.run_id JOIN api_clients c ON c.id = ar.client_id
-		WHERE u.reported_at >= $1::timestamptz
+		WHERE u.reported_at >= $1::timestamptz AND ($2::timestamptz IS NULL OR u.reported_at < $2::timestamptz)
 		GROUP BY c.name, ar.tenant
-		ORDER BY COALESCE(sum(`+allTokensOf("u")+`), 0) DESC, c.name, ar.tenant`, since)
+		ORDER BY COALESCE(sum(`+allTokensOf("u")+`), 0) DESC, c.name, ar.tenant`, period.Since, period.until())
 	if err != nil {
 		return nil, err
 	}
@@ -688,11 +700,12 @@ func (s *Store) UsageByAPIClient(ctx context.Context, since time.Time) ([]Client
 // UsageDaily returns what was used on each day since the given time, oldest
 // first, for one repository or, with an empty instance, for every one. A day
 // without usage has no entry.
-func (s *Store) UsageDaily(ctx context.Context, since time.Time, instance string, projectID int64) ([]DayUsage, error) {
+func (s *Store) UsageDaily(ctx context.Context, period Period, instance string, projectID int64) ([]DayUsage, error) {
 	rows, err := s.pool.Query(ctx, `SELECT ((reported_at AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC' AS day, `+tokenSumColumns+`
 		FROM run_usage
 		WHERE reported_at >= $1::timestamptz AND ($2::text = '' OR (instance = $2::text AND project_id = $3::bigint))
-		GROUP BY day ORDER BY day`, since, instance, projectID)
+			AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz)
+		GROUP BY day ORDER BY day`, period.Since, instance, projectID, period.until())
 	if err != nil {
 		return nil, err
 	}
@@ -706,22 +719,42 @@ func (s *Store) UsageDaily(ctx context.Context, since time.Time, instance string
 
 // UsageBySkill returns what each skill used in a repository since the given
 // time, busiest first, with the runs in which it failed.
-func (s *Store) UsageBySkill(ctx context.Context, instance string, projectID int64, since time.Time) ([]NamedUsage, error) {
+func (s *Store) UsageBySkill(ctx context.Context, instance string, projectID int64, period Period) ([]NamedUsage, error) {
 	return s.namedUsage(ctx, `SELECT ''::text, skill, `+tokenSumColumns+`, count(*), count(*) FILTER (WHERE verdict = 'failed')
-		FROM run_usage WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz
+		FROM run_usage WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz)
 		GROUP BY skill ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, skill`,
-		instance, projectID, since)
+		instance, projectID, period.Since, period.until())
 }
 
 // UsageByModel returns what each model used in a repository since the given
 // time, busiest first; one provider's model is apart from another's of the
 // same name. Runs counts a run once, however many skills it ran. A multi
 // review counts each Job on its own model (splitUsageSQL).
-func (s *Store) UsageByModel(ctx context.Context, instance string, projectID int64, since time.Time) ([]NamedUsage, error) {
+func (s *Store) UsageByModel(ctx context.Context, instance string, projectID int64, period Period) ([]NamedUsage, error) {
 	return s.namedUsage(ctx, `SELECT provider, model, `+tokenSumColumns+`, count(DISTINCT run_id), 0::bigint
-		FROM `+splitUsageSQL+` WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz
+		FROM `+splitUsageSQL+` WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz)
 		GROUP BY provider, model ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, model, provider`,
-		instance, projectID, since)
+		instance, projectID, period.Since, period.until())
+}
+
+// UsageByModelAll is UsageByModel for every repository and every API client:
+// what each model used in the period. It has no repository filter, so an API
+// client's reviews, which have no instance, are in it.
+func (s *Store) UsageByModelAll(ctx context.Context, period Period) ([]NamedUsage, error) {
+	return s.namedUsage(ctx, `SELECT provider, model, `+tokenSumColumns+`, count(DISTINCT run_id), 0::bigint
+		FROM `+splitUsageSQL+` WHERE reported_at >= $1::timestamptz AND ($2::timestamptz IS NULL OR reported_at < $2::timestamptz)
+		GROUP BY provider, model ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, model, provider`,
+		period.Since, period.until())
+}
+
+// UsageReviews counts the runs of a repository that left usage in the period,
+// once each however many skills they ran. A security scan is no review.
+func (s *Store) UsageReviews(ctx context.Context, instance string, projectID int64, period Period) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, `SELECT count(DISTINCT run_id) FROM run_usage
+		WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND `+notScanSQL,
+		instance, projectID, period.Since, period.until()).Scan(&n)
+	return n, err
 }
 
 func (s *Store) namedUsage(ctx context.Context, query string, args ...any) ([]NamedUsage, error) {
@@ -751,9 +784,11 @@ type TeamUsage struct {
 	Models  []NamedUsage
 }
 
-// teamUsageRows are the splitUsageSQL rows of owner team $1 from $2 on:
+// teamUsageRows are the splitUsageSQL rows of owner team $1 from $2 on, before
+// $3 (no end when it is NULL):
 // every part of TeamUsage reads them, so the parts add up.
-const teamUsageRows = splitUsageSQL + ` WHERE owner_team_id = $1::bigint AND reported_at >= $2::timestamptz`
+const teamUsageRows = splitUsageSQL + ` WHERE owner_team_id = $1::bigint AND reported_at >= $2::timestamptz
+	AND ($3::timestamptz IS NULL OR reported_at < $3::timestamptz)`
 
 // TeamUsage returns what team used from since on, by reported time: the
 // splitUsageSQL rows whose owner team is the team (the owner of the
@@ -763,19 +798,19 @@ const teamUsageRows = splitUsageSQL + ` WHERE owner_team_id = $1::bigint AND rep
 // order of repositories and models, ties included, is UsageByRepository's
 // and UsageByModel's. It reads in one repeatable-read transaction, so a
 // write in between can't make the parts disagree.
-func (s *Store) TeamUsage(ctx context.Context, team int64, since time.Time) (TeamUsage, error) {
+func (s *Store) TeamUsage(ctx context.Context, team int64, period Period) (TeamUsage, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return TeamUsage{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // read-only
 	var out TeamUsage
-	if err := tx.QueryRow(ctx, `SELECT `+tokenSumColumns+`, count(DISTINCT run_id) FILTER (WHERE `+notScanSQL+`) FROM `+teamUsageRows, team, since).
+	if err := tx.QueryRow(ctx, `SELECT `+tokenSumColumns+`, count(DISTINCT run_id) FILTER (WHERE `+notScanSQL+`) FROM `+teamUsageRows, team, period.Since, period.until()).
 		Scan(append(out.Tokens.dests(), &out.Reviews)...); err != nil {
 		return TeamUsage{}, err
 	}
 	rows, err := tx.Query(ctx, `SELECT ((reported_at AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC' AS day, `+tokenSumColumns+`
-		FROM `+teamUsageRows+` GROUP BY day ORDER BY day`, team, since)
+		FROM `+teamUsageRows+` GROUP BY day ORDER BY day`, team, period.Since, period.until())
 	if err != nil {
 		return TeamUsage{}, err
 	}
@@ -790,7 +825,7 @@ func (s *Store) TeamUsage(ctx context.Context, team int64, since time.Time) (Tea
 	rows, err = tx.Query(ctx, `SELECT instance, project_id, (array_agg(project_path ORDER BY reported_at DESC))[1], `+tokenSumColumns+`,
 			count(DISTINCT run_id) FILTER (WHERE `+notScanSQL+`)
 		FROM `+teamUsageRows+` GROUP BY instance, project_id
-		ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, instance, project_id`, team, since)
+		ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, instance, project_id`, team, period.Since, period.until())
 	if err != nil {
 		return TeamUsage{}, err
 	}
@@ -803,7 +838,7 @@ func (s *Store) TeamUsage(ctx context.Context, team int64, since time.Time) (Tea
 	}
 	rows, err = tx.Query(ctx, `SELECT provider, model, `+tokenSumColumns+`, count(DISTINCT run_id), 0::bigint
 		FROM `+teamUsageRows+` GROUP BY provider, model
-		ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, model, provider`, team, since)
+		ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, model, provider`, team, period.Since, period.until())
 	if err != nil {
 		return TeamUsage{}, err
 	}
@@ -831,14 +866,14 @@ func (s *Store) OwnerTeamUsageStart(ctx context.Context) (start time.Time, found
 // UsageByMR returns what the busiest limit merge requests of a repository
 // used since the given time, busiest first, with the title and address of the
 // latest run and the models its reviews ran on.
-func (s *Store) UsageByMR(ctx context.Context, instance string, projectID int64, since time.Time, limit int) ([]MRUsage, error) {
+func (s *Store) UsageByMR(ctx context.Context, instance string, projectID int64, period Period, limit int) ([]MRUsage, error) {
 	rows, err := s.pool.Query(ctx, `SELECT u.mr_iid, (array_agg(r.title ORDER BY r.created_at DESC))[1],
 			(array_agg(r.web_url ORDER BY r.created_at DESC))[1], `+tokenSumColumnsOfUsage+`, count(DISTINCT u.run_id)
 		FROM run_usage u JOIN runs r ON r.id = u.run_id
-		WHERE u.instance = $1::text AND u.project_id = $2::bigint AND u.reported_at >= $3::timestamptz AND u.`+notScanSQL+`
+		WHERE u.instance = $1::text AND u.project_id = $2::bigint AND u.reported_at >= $3::timestamptz AND ($5::timestamptz IS NULL OR u.reported_at < $5::timestamptz) AND u.`+notScanSQL+`
 		GROUP BY u.mr_iid
 		ORDER BY COALESCE(sum(`+allTokensOf("u")+`), 0) DESC, u.mr_iid
-		LIMIT $4::integer`, instance, projectID, since, limit)
+		LIMIT $4::integer`, instance, projectID, period.Since, limit, period.until())
 	if err != nil {
 		return nil, err
 	}
@@ -859,9 +894,9 @@ func (s *Store) UsageByMR(ctx context.Context, instance string, projectID int64,
 		iids[i], at[m.IID] = m.IID, i
 	}
 	rows, err = s.pool.Query(ctx, `SELECT mr_iid, provider, model FROM run_usage
-		WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz
+		WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($5::timestamptz IS NULL OR reported_at < $5::timestamptz)
 			AND mr_iid = ANY($4::bigint[]) AND model <> '' AND `+notScanSQL+`
-		GROUP BY mr_iid, provider, model ORDER BY mr_iid, provider, model`, instance, projectID, since, iids)
+		GROUP BY mr_iid, provider, model ORDER BY mr_iid, provider, model`, instance, projectID, period.Since, iids, period.until())
 	if err != nil {
 		return nil, err
 	}
@@ -881,7 +916,7 @@ func (s *Store) UsageByMR(ctx context.Context, instance string, projectID int64,
 // review since the given time: the tokens of skills that failed, the tokens
 // of re-runs asked for (counted apart), and the reviews that left
 // no result, whose tokens are unknown.
-func (s *Store) UsageWasted(ctx context.Context, instance string, projectID int64, since time.Time) (WastedUsage, error) {
+func (s *Store) UsageWasted(ctx context.Context, instance string, projectID int64, period Period) (WastedUsage, error) {
 	var w WastedUsage
 	// A failed skill, or a multi review's member tokens when its judge left
 	// no result (multiReviewNoResult): both are wasted.
@@ -900,8 +935,8 @@ func (s *Store) UsageWasted(ctx context.Context, instance string, projectID int6
 			COALESCE(sum(reasoning)  FILTER (WHERE trigger IN ('rerun', 'rerun_failed')), 0),
 			count(*) FILTER (WHERE trigger IN ('rerun', 'rerun_failed') AND (cache_read IS NULL OR cache_write IS NULL OR reasoning IS NULL)),
 			count(DISTINCT run_id) FILTER (WHERE trigger IN ('rerun', 'rerun_failed'))
-		FROM run_usage WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND `+notScanSQL,
-		instance, projectID, since).Scan(append(append(w.Failed.dests(), w.Reruns.dests()...), &w.RerunCount)...)
+		FROM run_usage WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND `+notScanSQL,
+		instance, projectID, period.Since, period.until()).Scan(append(append(w.Failed.dests(), w.Reruns.dests()...), &w.RerunCount)...)
 	if err != nil {
 		return WastedUsage{}, err
 	}
@@ -915,8 +950,8 @@ func (s *Store) UsageWasted(ctx context.Context, instance string, projectID int6
 	err = s.pool.QueryRow(ctx, `SELECT
 			count(*) FILTER (WHERE result IS NULL AND failure_reason <> '' AND dispatched_at IS NOT NULL),
 			count(*) FILTER (WHERE state = 'superseded' AND result IS NULL AND failure_reason = '' AND dispatched_at IS NOT NULL)
-		FROM runs WHERE instance = $1::text AND project_id = $2::bigint AND created_at >= $3::timestamptz`,
-		instance, projectID, since).Scan(&w.NoResult, &w.Superseded)
+		FROM runs WHERE instance = $1::text AND project_id = $2::bigint AND created_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR created_at < $4::timestamptz)`,
+		instance, projectID, period.Since, period.until()).Scan(&w.NoResult, &w.Superseded)
 	if err != nil {
 		return WastedUsage{}, err
 	}
@@ -928,19 +963,19 @@ func (s *Store) UsageWasted(ctx context.Context, instance string, projectID int6
 // incremental reviews that used more than three times their kind's median,
 // costliest first. A re-run of only the failed skills covers a subset, so it
 // is in neither.
-func (s *Store) UsageCostPerReview(ctx context.Context, instance string, projectID int64, since time.Time) (CostPerReview, error) {
+func (s *Store) UsageCostPerReview(ctx context.Context, instance string, projectID int64, period Period) (CostPerReview, error) {
 	rows, err := s.pool.Query(ctx, `WITH per_run AS (
 			SELECT run_id, bool_or(incremental) AS incremental, max(mr_iid) AS iid, max(reported_at) AS at,
 				sum(`+allTokensSQL+`)::bigint AS total
 			FROM run_usage
-			WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND trigger <> 'rerun_failed' AND `+notScanSQL+`
+			WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND trigger <> 'rerun_failed' AND `+notScanSQL+`
 			GROUP BY run_id
 		), medians AS (
 			SELECT incremental, percentile_cont(0.5) WITHIN GROUP (ORDER BY total) AS median FROM per_run GROUP BY incremental
 		)
 		SELECT p.run_id::text, p.iid, p.incremental, p.total, p.at, m.median
 		FROM per_run p JOIN medians m USING (incremental)
-		ORDER BY p.total DESC, p.run_id::text`, instance, projectID, since)
+		ORDER BY p.total DESC, p.run_id::text`, instance, projectID, period.Since, period.until())
 	if err != nil {
 		return CostPerReview{}, err
 	}
@@ -1010,13 +1045,13 @@ func (s *Store) UsageProjectID(ctx context.Context, instance, project string) (i
 // instead of collecting them, so an export of 90 days is never in memory at
 // once. An error from each stops it and is returned. An API review has no
 // repository and is left out.
-func (s *Store) UsageRows(ctx context.Context, since time.Time, instance string, projectID int64, limit int, each func(UsageRow) error) error {
+func (s *Store) UsageRows(ctx context.Context, period Period, instance string, projectID int64, limit int, each func(UsageRow) error) error {
 	rows, err := s.pool.Query(ctx, `SELECT reported_at, instance, project_path, mr_iid, trigger, incremental, model, skill, verdict,
 			tokens_in, tokens_out, cache_read, cache_write, reasoning, findings, blocking, provider, source
 		FROM run_usage
-		WHERE reported_at >= $1::timestamptz AND instance <> '' AND ($2::text = '' OR (instance = $2::text AND project_id = $3::bigint))
+		WHERE reported_at >= $1::timestamptz AND ($5::timestamptz IS NULL OR reported_at < $5::timestamptz) AND instance <> '' AND ($2::text = '' OR (instance = $2::text AND project_id = $3::bigint))
 		ORDER BY reported_at, run_id, skill
-		LIMIT $4::integer`, since, instance, projectID, limit)
+		LIMIT $4::integer`, period.Since, instance, projectID, limit, period.until())
 	if err != nil {
 		return err
 	}

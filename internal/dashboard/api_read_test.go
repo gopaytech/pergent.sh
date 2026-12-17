@@ -1850,6 +1850,53 @@ func TestRepoSkillURLEscapesPath(t *testing.T) {
 	}
 }
 
+// repoWebURL is the address of the repository's page on the platform.
+func TestRepoWebURL(t *testing.T) {
+	gl := instances.Instance{Platform: config.PlatformGitLab, GitLab: &config.Instance{URL: "https://gitlab.example.com/"}}
+	badGL := instances.Instance{Platform: config.PlatformGitLab, GitLab: &config.Instance{URL: "javascript:alert(1)"}}
+	gh := instances.Instance{Platform: config.PlatformGitHub, GitHub: &config.GitHubInstance{APIURL: "https://api.github.com"}}
+	ghe := instances.Instance{Platform: config.PlatformGitHub, GitHub: &config.GitHubInstance{APIURL: "https://ghe.example.com/api/v3"}}
+	for name, tc := range map[string]struct {
+		inst    instances.Instance
+		project string
+		want    string
+	}{
+		"gitlab, escaped":   {gl, "group/sub group/proj", "https://gitlab.example.com/group/sub%20group/proj"},
+		"github":            {gh, "acme/widgets", "https://github.com/acme/widgets"},
+		"github enterprise": {ghe, "acme/widgets", "https://ghe.example.com/acme/widgets"},
+		"unknown instance":  {instances.Instance{}, "acme/widgets", ""},
+		"not http(s)":       {badGL, "acme/widgets", ""},
+	} {
+		if got := repoWebURL(tc.inst, tc.project); got != tc.want {
+			t.Errorf("%s: repoWebURL = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// The usage page lists at most limit merge requests and says when more exist.
+func TestCutMRs(t *testing.T) {
+	mrs := func(n int) []store.MRUsage {
+		out := make([]store.MRUsage, n)
+		for i := range out {
+			out[i].IID = int64(i + 1)
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		in       int
+		wantLen  int
+		wantMore bool
+	}{"exactly the limit": {1000, 1000, false}, "one more": {1001, 1000, true}, "none": {0, 0, false}} {
+		got, more := cutMRs(mrs(tc.in), 1000)
+		if len(got) != tc.wantLen || more != tc.wantMore {
+			t.Errorf("%s: cutMRs = %d rows, %v; want %d, %v", name, len(got), more, tc.wantLen, tc.wantMore)
+		}
+		if len(got) == 1000 && got[999].IID != 1000 {
+			t.Errorf("%s: the last row kept is !%d, want the 1000th", name, got[999].IID)
+		}
+	}
+}
+
 // The step limit is a setting of the repository like the others.
 func TestSettingViewsMaxTurns(t *testing.T) {
 	repo := settings.Effective{MaxTurns: 120, Overridden: map[string]bool{settings.KeyMaxTurns: true}}

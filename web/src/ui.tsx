@@ -251,20 +251,34 @@ export function duration(secs: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-// count is a token count as "48.2k".
+// count is a token count as "48.2k", "1.5M" or "2.5B".
 export function count(n: number): string {
   if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  const k = (n / 1000).toFixed(1);
+  if (n < 1_000_000 && k !== "1000.0") return `${k.replace(/\.0$/, "")}k`;
+  const m = (n / 1_000_000).toFixed(1);
+  if (n < 1_000_000_000 && m !== "1000.0") return `${m.replace(/\.0$/, "")}M`;
+  return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
 }
 
 // ExternalLink links to a page on GitLab or GitHub. Anything but an http(s)
-// address is shown as no link at all.
-export function ExternalLink({ href, children }: { href: string | undefined; children: ReactNode }) {
+// address is shown as no link at all. label names a link whose text alone
+// says too little, such as an arrow; it is the hover text too.
+export function ExternalLink({
+  href,
+  children,
+  className,
+  label,
+}: {
+  href: string | undefined;
+  children: ReactNode;
+  className?: string;
+  label?: string;
+}) {
   const safe = safeHref(href);
   if (!safe) return null;
   return (
-    <a href={safe} target="_blank" rel="noopener noreferrer">
+    <a href={safe} target="_blank" rel="noopener noreferrer" className={className} aria-label={label} title={label}>
       {children}
     </a>
   );

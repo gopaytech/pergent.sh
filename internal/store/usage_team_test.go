@@ -59,7 +59,7 @@ func TestTeamUsage(t *testing.T) {
 	since := t0.Add(-24 * time.Hour)
 	usage := func(t *testing.T, team int64, since time.Time) TeamUsage {
 		t.Helper()
-		u, err := s.TeamUsage(ctx, team, since)
+		u, err := s.TeamUsage(ctx, team, Period{Since: since})
 		if err != nil {
 			t.Fatal(err)
 		}

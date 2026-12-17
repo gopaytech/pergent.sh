@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { RepoActionsView, RepositoryDetailView } from "../api";
+import type { RepoActionsView, RepositoryDetailView, Role } from "../api";
 import { fakeApi } from "../test/fakeApi";
 import {
   chainRepoInherit,
@@ -105,6 +105,41 @@ describe("RepositoryDetail: the owner team line", () => {
     renderAt("/repos/main/acme/payments", withOwner(null));
     await screen.findByText("Multi review: off");
     expect(screen.queryByText(/Owner team/)).not.toBeInTheDocument();
+  });
+});
+
+describe("RepositoryDetail: the header links", () => {
+  // header is the page's header, where the links are.
+  const header = async () => (await screen.findByRole("heading", { level: 1, name: "acme/payments" })).closest(".top") as HTMLElement;
+  const as = (role: Role, body: Partial<RepositoryDetailView> = {}) => ({
+    ...base,
+    "GET /api/me": { body: role === "admin" ? ssoAdmin : viewer },
+    "GET /api/repositories/main/acme/payments": { body: { ...repoDetail(repoPayments, role), ...body } },
+  });
+
+  it("links an admin to the repository's usage", async () => {
+    renderAt("/repos/main/acme/payments", as("admin"));
+    expect(within(await header()).getByRole("link", { name: "Usage" })).toHaveAttribute("href", "/admin/usage/main/acme/payments");
+  });
+
+  it.each(["maintainer", "viewer"] as const)("has no usage link for a %s, who cannot open that page", async (role) => {
+    renderAt("/repos/main/acme/payments", as(role));
+    expect(within(await header()).queryByRole("link", { name: "Usage" })).toBeNull();
+  });
+
+  it.each(["admin", "maintainer", "viewer"] as const)("links to the repository on GitLab for the role %s", async (role) => {
+    renderAt("/repos/main/acme/payments", as(role));
+    expect(within(await header()).getByRole("link", { name: "Open in GitLab ↗" })).toHaveAttribute("href", "https://gitlab.example.com/acme/payments");
+  });
+
+  it("has no GitLab link when the address is unknown or not http(s)", async () => {
+    for (const webURL of ["", "javascript:alert(1)"]) {
+      const { unmount } = renderAt("/repos/main/acme/payments", as("admin", { webURL }));
+      const top = await header();
+      expect(within(top).getByRole("link", { name: "Usage" })).toBeInTheDocument();
+      expect(within(top).queryByRole("link", { name: /Open in/ })).toBeNull();
+      unmount();
+    }
   });
 });
 

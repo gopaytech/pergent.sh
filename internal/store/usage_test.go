@@ -70,7 +70,7 @@ func TestUsageByMRListsEachModel(t *testing.T) {
 	seedUsageOn(t, s, usageMR(8, 3), usageAt(5, 10, 0), TriggerPush, false, "other", "elsewhere", skillRow("a", "no_blocking_issues", 10, 0))
 	seedUsageOn(t, s, usageMR(7, 4), usageSince.Add(-time.Second), TriggerPush, false, "old", "too-old", skillRow("a", "no_blocking_issues", 10, 0))
 
-	mrs, err := s.UsageByMR(ctx, mr1.Instance, 7, usageSince, 50)
+	mrs, err := s.UsageByMR(ctx, mr1.Instance, 7, Period{Since: usageSince}, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,14 +97,14 @@ func TestUsageByModelSplitsByProvider(t *testing.T) {
 	seedUsageOn(t, s, usageMR(7, 2), usageAt(5, 11, 0), TriggerPush, false, "gateway", "sonnet", skillRow("a", "no_blocking_issues", 50, 0))
 	seedUsage(t, s, usageMR(7, 3), usageAt(5, 12, 0), TriggerPush, false, "sonnet", skillRow("a", "no_blocking_issues", 5, 0))
 
-	models, err := s.UsageByModel(ctx, mr1.Instance, 7, usageSince)
+	models, err := s.UsageByModel(ctx, mr1.Instance, 7, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(models) != 3 || models[0].Provider != "anthropic" || models[1].Provider != "gateway" || models[2].Provider != "" || models[2].Name != "sonnet" {
 		t.Fatalf("UsageByModel = %+v, want anthropic, gateway and a recorded-before-providers sonnet", models)
 	}
-	skills, err := s.UsageBySkill(ctx, mr1.Instance, 7, usageSince)
+	skills, err := s.UsageBySkill(ctx, mr1.Instance, 7, Period{Since: usageSince})
 	if err != nil || len(skills) != 1 || skills[0].Provider != "" {
 		t.Errorf("UsageBySkill = %+v, %v; want one skill with no provider", skills, err)
 	}
@@ -262,7 +262,7 @@ func TestUsageByRepository(t *testing.T) {
 	// Before the period: not counted.
 	seedUsage(t, s, usageMR(7, 3), usageAt(1, 0, 0).Add(-time.Second), TriggerPush, false, "m", skillRow("security", "no_blocking_issues", 5000, 0))
 
-	got, err := s.UsageByRepository(ctx, usageSince)
+	got, err := s.UsageByRepository(ctx, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestUsageDaily(t *testing.T) {
 	seedUsage(t, s, usageMR(7, 3), usageAt(6, 12, 0), TriggerPush, false, "m", skillRow("security", "no_blocking_issues", 30, 3))
 	seedUsage(t, s, usageMR(8, 1), usageAt(6, 12, 0), TriggerPush, false, "m", skillRow("security", "no_blocking_issues", 400, 0))
 
-	all, err := s.UsageDaily(ctx, usageSince, "", 0)
+	all, err := s.UsageDaily(ctx, Period{Since: usageSince}, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestUsageDaily(t *testing.T) {
 	wantTokens(t, "5th", all[0].Tokens, TokenSum{In: 10, Out: 1})
 	wantTokens(t, "6th", all[1].Tokens, TokenSum{In: 450, Out: 5})
 
-	one, err := s.UsageDaily(ctx, usageSince, mr1.Instance, 7)
+	one, err := s.UsageDaily(ctx, Period{Since: usageSince}, mr1.Instance, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestUsageDaily(t *testing.T) {
 	}
 	wantTokens(t, "6th of project 7", one[1].Tokens, TokenSum{In: 50, Out: 5})
 
-	late, err := s.UsageDaily(ctx, usageAt(6, 0, 0), "", 0)
+	late, err := s.UsageDaily(ctx, Period{Since: usageAt(6, 0, 0)}, "", 0)
 	if err != nil || len(late) != 1 {
 		t.Fatalf("UsageDaily(since the 6th) = %+v, %v; want 1 day", late, err)
 	}
@@ -331,7 +331,7 @@ func TestUsageRepositoryBySkillMRModel(t *testing.T) {
 		}
 	}
 
-	skills, err := s.UsageBySkill(ctx, mr1.Instance, 7, usageSince)
+	skills, err := s.UsageBySkill(ctx, mr1.Instance, 7, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestUsageRepositoryBySkillMRModel(t *testing.T) {
 		t.Errorf("runs/failed = %d/%d and %d/%d; want 3/0 and 2/1", skills[0].Runs, skills[0].Failed, skills[1].Runs, skills[1].Failed)
 	}
 
-	models, err := s.UsageByModel(ctx, mr1.Instance, 7, usageSince)
+	models, err := s.UsageByModel(ctx, mr1.Instance, 7, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func TestUsageRepositoryBySkillMRModel(t *testing.T) {
 		t.Errorf("runs = %d (failed %d) and %d; want 2 (0) and 1: a run counts once, not per skill", models[0].Runs, models[0].Failed, models[1].Runs)
 	}
 
-	mrs, err := s.UsageByMR(ctx, mr1.Instance, 7, usageSince, 50)
+	mrs, err := s.UsageByMR(ctx, mr1.Instance, 7, Period{Since: usageSince}, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestUsageRepositoryBySkillMRModel(t *testing.T) {
 	if mrs[1].Reviews != 2 || mrs[1].Title != "New title" || mrs[1].WebURL != "https://gitlab.example.com/mr/New title" {
 		t.Errorf("!3 = %+v, want 2 reviews and the latest title and address", mrs[1])
 	}
-	top, err := s.UsageByMR(ctx, mr1.Instance, 7, usageSince, 1)
+	top, err := s.UsageByMR(ctx, mr1.Instance, 7, Period{Since: usageSince}, 1)
 	if err != nil || len(top) != 1 || top[0].IID != 4 {
 		t.Errorf("UsageByMR(limit 1) = %+v, %v; want only !4", top, err)
 	}
@@ -410,7 +410,7 @@ func TestUsageWasted(t *testing.T) {
 	// A superseded run that never started: neither.
 	setState(enqueue(t, s, usageMR(7, 14), "never"), "superseded", "")
 
-	got, err := s.UsageWasted(ctx, mr1.Instance, 7, usageSince)
+	got, err := s.UsageWasted(ctx, mr1.Instance, 7, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestUsageMediansAndOutliers(t *testing.T) {
 	// A re-run of the failed skills covers a subset: in neither kind.
 	seedUsage(t, s, usageMR(7, 9), usageAt(5, 12, 0), "rerun_failed", true, "m", skillRow("security", "failed", 9999, 0))
 
-	got, err := s.UsageCostPerReview(ctx, mr1.Instance, 7, usageSince)
+	got, err := s.UsageCostPerReview(ctx, mr1.Instance, 7, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +460,7 @@ func TestUsageMediansAndOutliers(t *testing.T) {
 		t.Errorf("outlier = %+v, want run %s, !5, full, 301 tokens", o, over)
 	}
 
-	none, err := s.UsageCostPerReview(ctx, mr1.Instance, 99, usageSince)
+	none, err := s.UsageCostPerReview(ctx, mr1.Instance, 99, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func TestUsageCacheUnknown(t *testing.T) {
 		SkillUsage{Skill: "old", Verdict: "no_blocking_issues", In: 1, Out: 1, CacheWrite: &three, Reasoning: &four},
 		SkillUsage{Skill: "new", Verdict: "no_blocking_issues", In: 1, Out: 1, CacheRead: &known, CacheWrite: &known, Reasoning: &known})
 
-	got, err := s.UsageByRepository(ctx, usageSince)
+	got, err := s.UsageByRepository(ctx, Period{Since: usageSince})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("UsageByRepository = %+v, %v", got, err)
 	}
@@ -502,7 +502,7 @@ func TestUsageRows(t *testing.T) {
 	collect := func(instance string, projectID int64, limit int) []UsageRow {
 		t.Helper()
 		var got []UsageRow
-		if err := s.UsageRows(ctx, usageSince, instance, projectID, limit, func(u UsageRow) error {
+		if err := s.UsageRows(ctx, Period{Since: usageSince}, instance, projectID, limit, func(u UsageRow) error {
 			got = append(got, u)
 			return nil
 		}); err != nil {
@@ -540,7 +540,7 @@ func TestUsageRows(t *testing.T) {
 	}
 	stop := errors.New("stop")
 	n := 0
-	if err := s.UsageRows(ctx, usageSince, "", 0, 100, func(UsageRow) error { n++; return stop }); !errors.Is(err, stop) || n != 1 {
+	if err := s.UsageRows(ctx, Period{Since: usageSince}, "", 0, 100, func(UsageRow) error { n++; return stop }); !errors.Is(err, stop) || n != 1 {
 		t.Errorf("an error from each: err = %v after %d rows; want it returned after 1", err, n)
 	}
 }
@@ -758,7 +758,7 @@ func TestUsageRankingCountsAllTokens(t *testing.T) {
 	seedTenantUsage(t, s, cb.ID, "t", "s1", usageAt(5, 15, 0), b())
 
 	t.Run("repository", func(t *testing.T) {
-		got, err := s.UsageByRepository(ctx, usageSince)
+		got, err := s.UsageByRepository(ctx, Period{Since: usageSince})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -776,31 +776,31 @@ func TestUsageRankingCountsAllTokens(t *testing.T) {
 		}
 	})
 	t.Run("skill", func(t *testing.T) {
-		got, err := s.UsageBySkill(ctx, mr1.Instance, 30, usageSince)
+		got, err := s.UsageBySkill(ctx, mr1.Instance, 30, Period{Since: usageSince})
 		if err != nil || len(got) != 2 || got[0].Name != "sk-b" {
 			t.Errorf("UsageBySkill = %+v, %v; want sk-b first", got, err)
 		}
 	})
 	t.Run("model", func(t *testing.T) {
-		got, err := s.UsageByModel(ctx, mr1.Instance, 30, usageSince)
+		got, err := s.UsageByModel(ctx, mr1.Instance, 30, Period{Since: usageSince})
 		if err != nil || len(got) != 2 || got[0].Name != "m-b" {
 			t.Errorf("UsageByModel = %+v, %v; want m-b first", got, err)
 		}
 	})
 	t.Run("merge request", func(t *testing.T) {
-		got, err := s.UsageByMR(ctx, mr1.Instance, 30, usageSince, 10)
+		got, err := s.UsageByMR(ctx, mr1.Instance, 30, Period{Since: usageSince}, 10)
 		if err != nil || len(got) != 2 || got[0].IID != 2 {
 			t.Errorf("UsageByMR = %+v, %v; want merge request 2 first", got, err)
 		}
 	})
 	t.Run("api client", func(t *testing.T) {
-		got, err := s.UsageByAPIClient(ctx, usageSince)
+		got, err := s.UsageByAPIClient(ctx, Period{Since: usageSince})
 		if err != nil || len(got) != 2 || got[0].Name != "b-client" {
 			t.Errorf("UsageByAPIClient = %+v, %v; want b-client first", got, err)
 		}
 	})
 	t.Run("team", func(t *testing.T) {
-		got, err := s.TeamUsage(ctx, team, usageSince)
+		got, err := s.TeamUsage(ctx, team, Period{Since: usageSince})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -823,7 +823,7 @@ func TestUsageBySourceCountsAllTokens(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `UPDATE run_usage SET source = 'team', team_id = $2 WHERE run_id = $1::uuid`, paid, team); err != nil {
 		t.Fatal(err)
 	}
-	global, teamTokens, err := s.UsageBySource(ctx, mr1.Instance, 60, usageSince)
+	global, teamTokens, err := s.UsageBySource(ctx, mr1.Instance, 60, Period{Since: usageSince})
 	if err != nil || global != 604542 || teamTokens != 31 {
 		t.Errorf("UsageBySource = %d, %d, %v; want 604542 and 31", global, teamTokens, err)
 	}
@@ -847,11 +847,11 @@ func TestCostPerReviewCountsAllTokens(t *testing.T) {
 	review(71, 2, 600000)
 	review(71, 3, 4000000)
 
-	got, err := s.UsageCostPerReview(ctx, mr1.Instance, 70, usageSince)
+	got, err := s.UsageCostPerReview(ctx, mr1.Instance, 70, Period{Since: usageSince})
 	if err != nil || got.FullMedian == nil || *got.FullMedian != 600042 || len(got.Outliers) != 0 {
 		t.Errorf("UsageCostPerReview(under 3x) = %+v, %v; want median 600042 and no outlier", got, err)
 	}
-	got, err = s.UsageCostPerReview(ctx, mr1.Instance, 71, usageSince)
+	got, err = s.UsageCostPerReview(ctx, mr1.Instance, 71, Period{Since: usageSince})
 	if err != nil || got.FullMedian == nil || *got.FullMedian != 600042 || len(got.Outliers) != 1 || got.Outliers[0].IID != 3 || got.Outliers[0].Total != 4000042 {
 		t.Errorf("UsageCostPerReview(over 3x) = %+v, %v; want median 600042 and review 3 of 4000042", got, err)
 	}
@@ -889,5 +889,80 @@ func TestUsageOnDecidedChangesAllParts(t *testing.T) {
 	got, err := s.UsageOnDecidedChanges(ctx, mr.Instance, mr.ProjectID, usageSince)
 	if err != nil || len(got) != 1 || got[0].Skill != "security" || got[0].Tokens.Total() != 604542 || got[0].Tokens.CacheRead != 525000 {
 		t.Errorf("UsageOnDecidedChanges = %+v, %v; want security with 604542 tokens", got, err)
+	}
+}
+
+// No read gives a row at Until, and the days it makes are those before it. The
+// routes cannot show two of these: a day at Until is left out of a chart by
+// its days, and a model of a merge request is not a total.
+func TestUsageReadsStopAtUntil(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	team := newTeam(t, s, "Until")
+	if err := setOwner(t, s, team, TeamRepo{Instance: mr1.Instance, Project: "acme/p40", Owner: true}); err != nil {
+		t.Fatal(err)
+	}
+	until := usageAt(10, 0, 0)
+	p := Period{Since: usageSince, Until: until}
+	// !1 is reviewed on m-in the last second before Until and on m-end at Until.
+	seedUsage(t, s, usageMR(40, 1), until.Add(-time.Second), TriggerPush, false, "m-in", skillRow("security", "no_blocking_issues", 10, 0))
+	seedUsage(t, s, usageMR(40, 1), until, TriggerPush, false, "m-end", skillRow("security", "no_blocking_issues", 500, 0))
+
+	days, err := s.UsageDaily(ctx, p, "", 0)
+	if err != nil || len(days) != 1 || !days[0].Day.Equal(usageAt(9, 0, 0)) || days[0].Tokens.In != 10 {
+		t.Errorf("UsageDaily = %+v, %v; want only 9 March, with 10 in", days, err)
+	}
+	got, err := s.TeamUsage(ctx, team, p)
+	if err != nil || len(got.Daily) != 1 || !got.Daily[0].Day.Equal(usageAt(9, 0, 0)) || got.Tokens.In != 10 || len(got.Models) != 1 {
+		t.Errorf("TeamUsage = %+v, %v; want only 9 March, 10 in, 1 model", got, err)
+	}
+	mrs, err := s.UsageByMR(ctx, mr1.Instance, 40, p, 10)
+	if err != nil || len(mrs) != 1 || mrs[0].IID != 1 || mrs[0].Tokens.In != 10 || len(mrs[0].Models) != 1 || mrs[0].Models[0].Model != "m-in" {
+		t.Errorf("UsageByMR = %+v, %v; want !1 with 10 in and the model m-in only", mrs, err)
+	}
+}
+
+// UsageReviews counts runs, not skills, and leaves out a security scan, but
+// every model count keeps the scan's tokens. Both stop at Until.
+func TestUsageReviewsAndModelsOfAll(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	// Project 7: run A has 2 skills (10 + 20 in) on m1, run B has 2 skills (5 + 5)
+	// on m2, and a scan (1,000) on m1.
+	seedUsage(t, s, usageMR(7, 1), usageAt(5, 10, 0), TriggerPush, false, "m1",
+		skillRow("security", "no_blocking_issues", 10, 0), skillRow("style", "no_blocking_issues", 20, 0))
+	seedUsage(t, s, usageMR(7, 2), usageAt(6, 10, 0), TriggerPush, false, "m2",
+		skillRow("security", "no_blocking_issues", 5, 0), skillRow("style", "no_blocking_issues", 5, 0))
+	scan := seedUsage(t, s, usageMR(7, 3), usageAt(6, 11, 0), TriggerPush, false, "m1", skillRow("security-scan", "security", 1000, 0))
+	if _, err := s.pool.Exec(ctx, `UPDATE run_usage SET trigger = 'security_scan' WHERE run_id = $1::uuid`, scan); err != nil {
+		t.Fatal(err)
+	}
+	// At Until and before Since: out. Another repository's (300 in): in the models only.
+	seedUsage(t, s, usageMR(7, 4), usageAt(10, 0, 0), TriggerPush, false, "m1", skillRow("security", "no_blocking_issues", 7000, 0))
+	seedUsage(t, s, usageMR(7, 5), usageSince.Add(-time.Second), TriggerPush, false, "m1", skillRow("security", "no_blocking_issues", 9000, 0))
+	seedUsage(t, s, usageMR(8, 1), usageAt(5, 10, 0), TriggerPush, false, "m3", skillRow("security", "no_blocking_issues", 300, 0))
+	p := Period{Since: usageSince, Until: usageAt(10, 0, 0)}
+
+	if n, err := s.UsageReviews(ctx, mr1.Instance, 7, p); err != nil || n != 2 {
+		t.Errorf("UsageReviews = %d, %v; want 2: runs A and B, not their 4 skills, the scan or the run at Until", n, err)
+	}
+	// With no end, the run at Until is a third review: the end is what leaves it out.
+	if n, err := s.UsageReviews(ctx, mr1.Instance, 7, Period{Since: usageSince}); err != nil || n != 3 {
+		t.Errorf("UsageReviews with no end = %d, %v; want 3", n, err)
+	}
+
+	got, err := s.UsageByModelAll(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// m1: 10 + 20 + the scan's 1,000 in 2 runs; m3: 300; m2: 5 + 5.
+	if len(got) != 3 || got[0].Name != "m1" || got[1].Name != "m3" || got[2].Name != "m2" {
+		t.Fatalf("UsageByModelAll = %+v; want m1, m3, m2", got)
+	}
+	wantTokens(t, "m1", got[0].Tokens, TokenSum{In: 1030})
+	wantTokens(t, "m3", got[1].Tokens, TokenSum{In: 300})
+	wantTokens(t, "m2", got[2].Tokens, TokenSum{In: 10})
+	if got[0].Runs != 2 || got[2].Runs != 1 {
+		t.Errorf("runs = %d for m1, %d for m2; want 2 and 1", got[0].Runs, got[2].Runs)
 	}
 }
