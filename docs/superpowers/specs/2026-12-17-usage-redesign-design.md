@@ -138,6 +138,7 @@ The same top, then 2 tabs: **Repositories** and **Models**. A repository still l
 No migration and no new route.
 
 - `GET /api/repositories/{instance}/{project}/usage` gains:
+  - `platform`: `gitlab` or `github`, for the link texts and the `!77` or `#77` of a merge request.
   - `reviews`: the reviews in the period. Security scans do not count, as everywhere.
   - `webURL`: the repository on GitLab or GitHub, or empty. It is built from the instance's address, as the link to a repository skill is.
   - `moreMergeRequests`: true when the list was cut at 1,000.
