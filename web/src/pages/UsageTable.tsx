@@ -1,4 +1,4 @@
-import { type ReactElement, type ReactNode, useEffect, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -107,10 +107,22 @@ export function UsageTable<T extends { tokens: UsageTokensView }>({
 }): ReactElement {
   const { kinds, sort, onSort, q, setQ } = state;
   const [typed, setTyped] = useState(q);
+  // lastSent is the search this table put in the address. A q that differs
+  // came from outside (Back, Forward, a link): the box shows it, and a
+  // pending send of the old text is dropped when typed changes.
+  const lastSent = useRef(q);
+  useEffect(() => {
+    if (q === lastSent.current) return;
+    lastSent.current = q;
+    setTyped(q);
+  }, [q]);
   useEffect(() => {
     const t = typed.trim();
     if (t === q) return;
-    const timer = setTimeout(() => setQ(t), 300);
+    const timer = setTimeout(() => {
+      lastSent.current = t;
+      setQ(t);
+    }, 300);
     return () => clearTimeout(timer);
   }, [typed, q, setQ]);
 

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { tok } from "../test/fixtures";
@@ -32,6 +32,16 @@ function Table({ rows }: { rows: Row[] }) {
       search={{ label: "Search repositories", placeholder: "Search", text: (r) => r.name }}
       note="a note"
     />
+  );
+}
+
+function Back() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button onClick={() => navigate(-1)}>go back</button>
+      <output>{useLocation().search}</output>
+    </>
   );
 }
 
@@ -132,6 +142,23 @@ describe("UsageTable", () => {
     fireEvent.change(box, { target: { value: "a(b\\" } });
     act(() => void vi.advanceTimersByTime(300));
     expect(names()).toEqual(["main/acme/a(b\\"]);
+  });
+
+  it("follows the address when q changes from outside, and does not send the old text", () => {
+    render(
+      <MemoryRouter initialEntries={["/", "/?q=pay"]} initialIndex={1}>
+        <Table rows={[row("main/acme/payments", 1, 5), row("main/acme/widgets", 1, 5)]} />
+        <Back />
+      </MemoryRouter>,
+    );
+    const box = screen.getByRole("searchbox");
+    expect(box).toHaveValue("pay");
+    expect(names()).toEqual(["main/acme/payments"]);
+    fireEvent.click(screen.getByRole("button", { name: "go back" }));
+    expect(box).toHaveValue("");
+    act(() => void vi.advanceTimersByTime(600));
+    expect(screen.getByRole("status")).toHaveTextContent("");
+    expect(names()).toHaveLength(2);
   });
 
   it("says when nothing matches, and when there is no usage", () => {
