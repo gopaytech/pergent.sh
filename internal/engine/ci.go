@@ -278,10 +278,10 @@ func (e *Engine) sweepCI(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	later := e.ciLater
-	e.ciLater = nil
-	for _, ev := range later {
-		e.queueCI(ev, ciEventQueue)
+	for k, ev := range e.ciLater {
+		if e.queueCI(ev, ciEventQueue) {
+			delete(e.ciLater, k)
+		}
 	}
 	recheck := e.ciSweepRechecks()
 	runs, err := e.Store.CIPendingRuns(ctx)
@@ -521,7 +521,6 @@ const ciEventQueue = 256
 type ciEvent struct {
 	instance, project, head string
 	iid                     int64
-	tries                   int // the checks that failed
 }
 
 // ciKey is what two events must share to count as one.
@@ -547,43 +546,70 @@ func (e *Engine) ciCh() chan ciEvent {
 // one that finds the queue full is dropped and logged. An event for a head
 // that is already queued is merged into it.
 func (e *Engine) CIChanged(instance, project, head string) {
-	e.queueCI(ciEvent{instance: instance, project: project, head: head}, ciEventQueue)
+	e.ciReported(ciEvent{instance: instance, project: project, head: head})
 }
 
 // CIChangedMR is CIChanged for a merged-results pipeline, which has the merge
 // commit's sha: it names merge request iid instead.
 func (e *Engine) CIChangedMR(instance, project string, iid int64) {
-	e.queueCI(ciEvent{instance: instance, project: project, iid: iid}, ciEventQueue)
+	e.ciReported(ciEvent{instance: instance, project: project, iid: iid})
+}
+
+// ciReported queues ev, which a webhook has just reported. It gets all its tries,
+// also when an older event of the same head has used some.
+func (e *Engine) ciReported(ev ciEvent) {
+	e.forgetCITries(ev)
+	if !e.queueCI(ev, ciEventQueue) {
+		e.log().Warn("CI event dropped: the queue is full; a waiting run is released by the sweep, a published review may stay as it is",
+			"instance", ev.instance, "project", ev.project)
+	}
+}
+
+// forgetCITries forgets the failed checks of ev.
+func (e *Engine) forgetCITries(ev ciEvent) {
+	e.ciMu.Lock()
+	defer e.ciMu.Unlock()
+	delete(e.ciTries, ev.key())
+}
+
+// countCITry counts one more failed check of ev, and returns how many failed
+// since a webhook last reported it.
+func (e *Engine) countCITry(ev ciEvent) int {
+	e.ciMu.Lock()
+	defer e.ciMu.Unlock()
+	if e.ciTries == nil {
+		e.ciTries = map[ciKey]int{}
+	}
+	e.ciTries[ev.key()]++
+	return e.ciTries[ev.key()]
 }
 
 // queueCIAgain puts ev, which the loop took, back for the next term. A full queue
 // has room for it: the loop has one event in hand at a time.
 func (e *Engine) queueCIAgain(ev ciEvent) { e.queueCI(ev, ciEventQueue+1) }
 
-// queueCI queues ev unless room events are queued already. Every event in the
-// channel has its key in ciPending, so the send always finds a free place and
-// never blocks.
-func (e *Engine) queueCI(ev ciEvent, room int) {
+// queueCI queues ev unless room events are queued already, and returns false
+// when it had no room. An event that is queued already is merged into that one.
+// Every event in the channel has its key in ciPending, so the send always finds a
+// free place and never blocks.
+func (e *Engine) queueCI(ev ciEvent, room int) bool {
 	k := ev.key()
 	e.ciMu.Lock()
 	if e.ciPending[k] {
 		e.ciMu.Unlock()
-		return
+		return true
 	}
-	full := len(e.ciPending) >= room
-	if !full {
-		if e.ciPending == nil {
-			e.ciPending = map[ciKey]bool{}
-		}
-		e.ciPending[k] = true
+	if len(e.ciPending) >= room {
+		e.ciMu.Unlock()
+		return false
 	}
+	if e.ciPending == nil {
+		e.ciPending = map[ciKey]bool{}
+	}
+	e.ciPending[k] = true
 	e.ciMu.Unlock()
-	if full {
-		e.log().Warn("CI event dropped: the queue is full; a waiting run is released by the sweep, a published review may stay as it is",
-			"instance", ev.instance, "project", ev.project)
-		return
-	}
 	e.ciCh() <- ev
+	return true
 }
 
 // takeCIEvent forgets ev's key, before the check: an event that arrives while
@@ -610,6 +636,8 @@ func (e *Engine) checkCIEvent(ctx context.Context, ev ciEvent) {
 			e.queueCIAgain(ev)
 		case !checked:
 			e.checkCIEventLater(ev)
+		default:
+			e.forgetCITries(ev)
 		}
 	}()
 	if termOver(ctx) {
@@ -632,14 +660,17 @@ func (e *Engine) checkCIEvent(ctx context.Context, ev ciEvent) {
 	checked = e.sweepCIRuns(ctx, runs, e.checkCIRun)
 }
 
-// checkCIEventLater keeps ev, whose check failed, for the next sweep, until it
-// failed ciEventTries times.
+// checkCIEventLater keeps ev, whose check failed, for the next sweep, until
+// ciEventTries checks failed since a webhook last reported it.
 func (e *Engine) checkCIEventLater(ev ciEvent) {
-	ev.tries++
-	if ev.tries >= ciEventTries {
+	if tries := e.countCITry(ev); tries >= ciEventTries {
+		e.forgetCITries(ev)
 		e.log().Warn("CI event given up: each check failed; a waiting run is released by the sweep, a published review may stay as it is",
-			"instance", ev.instance, "project", ev.project, "tries", ev.tries)
+			"instance", ev.instance, "project", ev.project, "head", ev.head, "mr", ev.iid, "tries", tries)
 		return
 	}
-	e.ciLater = append(e.ciLater, ev)
+	if e.ciLater == nil {
+		e.ciLater = map[ciKey]ciEvent{}
+	}
+	e.ciLater[ev.key()] = ev
 }

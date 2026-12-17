@@ -411,7 +411,6 @@ func TestCIEventOutlivesAnOutage(t *testing.T) {
 		t.Fatalf("%d events queued before the next sweep, want 0", n)
 	}
 	e.sweepCI(ctx)
-	ev.tries = 1
 	wantCIEvent(t, e, ev)
 	if term.Err() != nil {
 		t.Error("the term ended, so the test proves nothing")
@@ -436,8 +435,72 @@ func TestCIEventIsGivenUpAfterItsTries(t *testing.T) {
 	if checks != ciEventTries {
 		t.Errorf("%d checks, want %d", checks, ciEventTries)
 	}
-	if n := strings.Count(logs.String(), "CI event given up"); n != 1 {
-		t.Errorf("%d lines say that the event is given up, want 1", n)
+	if n := strings.Count(logs.String(), "CI event given up"); n != 1 || !strings.Contains(logs.String(), "head="+sha('a')) {
+		t.Errorf("%d lines say that the event is given up; want 1, with the head\n%s", n, logs)
+	}
+	if len(e.ciTries) != 0 || len(e.ciLater) != 0 {
+		t.Errorf("the engine still remembers %v, %v", e.ciTries, e.ciLater)
+	}
+}
+
+// A webhook that reports the same head again is a new change of its CI, so it gets
+// all its tries, also when an older event has used most of them. [no database]
+func TestANewCIEventGetsAllItsTries(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"the old one waits for the sweep", "the old one is queued"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			e, logs := ciEngine()
+			e.Store = closedStore(t)
+			ctx, _, _ := testTerm(t)
+			report := func() { e.CIChanged(testInstance, testProjectPath, sha('a')) }
+			report()
+			for i := range ciEventTries - 1 {
+				if i > 0 {
+					e.sweepCI(ctx)
+				}
+				e.checkCIEvent(ctx, <-e.ciCh())
+			}
+			if when == "the old one is queued" {
+				e.sweepCI(ctx)
+			}
+
+			report()
+
+			checks := 0
+			for ; len(e.ciCh()) > 0 && checks < 10*ciEventTries; checks++ {
+				e.checkCIEvent(ctx, <-e.ciCh())
+				e.sweepCI(ctx)
+			}
+			if checks != ciEventTries {
+				t.Errorf("%d checks of the new event, want %d\n%s", checks, ciEventTries, logs)
+			}
+		})
+	}
+}
+
+// With no room in the queue, an event whose check failed waits for another sweep.
+// [no database]
+func TestCISweepKeepsWhatHasNoRoom(t *testing.T) {
+	t.Parallel()
+	e, _ := ciEngine()
+	e.Store = closedStore(t)
+	ctx, _, _ := testTerm(t)
+	e.CIChanged(testInstance, testProjectPath, "failed")
+	e.checkCIEvent(ctx, <-e.ciCh())
+	for i := range ciEventQueue {
+		e.CIChanged(testInstance, testProjectPath, fmt.Sprintf("head%d", i))
+	}
+
+	e.sweepCI(ctx)
+	if len(e.ciLater) != 1 {
+		t.Fatalf("%d events wait for the next sweep, want 1", len(e.ciLater))
+	}
+	e.takeCIEvent(<-e.ciCh())
+	e.sweepCI(ctx)
+
+	if len(e.ciLater) != 0 || len(e.ciCh()) != ciEventQueue {
+		t.Errorf("%d events wait and %d are queued; want 0 and %d", len(e.ciLater), len(e.ciCh()), ciEventQueue)
 	}
 }
 

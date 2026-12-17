@@ -125,12 +125,14 @@ type Engine struct {
 	// ciEvents holds the CI events (CIChanged) the loop has not looked at.
 	ciOnce   sync.Once
 	ciEvents chan ciEvent
-	// ciMu guards ciPending, the events queued and not yet taken.
+	// ciMu guards ciPending, the events queued and not yet taken, and ciTries,
+	// how many checks of an event failed since it was last reported.
 	ciMu      sync.Mutex
 	ciPending map[ciKey]bool
+	ciTries   map[ciKey]int
 	// ciLater holds the CI events whose check failed; the next CI sweep queues
 	// them again. Only the engine loop touches it, and a new term keeps it.
-	ciLater []ciEvent
+	ciLater map[ciKey]ciEvent
 
 	// reconciledAt is when the last full Reconcile finished in this process.
 	// Only the engine loop touches it. A new term keeps it (forgetLastTerm).
