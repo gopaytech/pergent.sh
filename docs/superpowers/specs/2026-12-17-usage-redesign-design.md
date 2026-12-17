@@ -17,12 +17,16 @@ The Usage pages do not scale and hide the numbers people look for:
 - See the daily trend in one chart.
 - Go from a usage row to the review page, the repository page, and GitLab or GitHub.
 - A period that means the same on every page and always has complete days.
+- Look at a past period, such as one month or one day, by its dates.
+- See which model uses the most across all repositories.
 
 ## Non-goals
 
 - Prices or cost in money.
 - Usage by person.
-- Periods other than 7, 30 and 90 days.
+- A time of day in the period, or a chart per hour. All tokens of a review count at the moment it finished, so hours would look more exact than they are.
+- A team filter on the Repositories table. The team's own Usage tab has its total, chart and repositories.
+- A click on a day that lists its repositories. The same day as first and last date gives that list.
 - The period of the other pages (Overview, Reviews, Security scans, Skill results). They keep their rolling window.
 - A database migration.
 
@@ -85,18 +89,21 @@ Turning a kind off puts other colours side by side, so every pair must be easy t
 
 Columns: the name, **Reviews** (or **Runs**), one column for each kind that is on, then **Total**.
 
-- A click on a column head sorts by it. The first order is Total, biggest first.
+- A **Sort by** row above the table has one button for Total, for each kind that is on, and for Reviews (or Runs). A click puts the biggest first, and a second click turns the order around. The button of the current order is marked.
+- A click on a column head does the same, also for the name. Both show the same order.
+- The first order is Total, biggest first. Turning off the kind the table is sorted by goes back to it.
 - A table with more than 25 rows has pages of 25, with **Previous**, **Next** and `1-25 of 1,000`.
 - The Repositories and Merge requests tables have a search. It matches a part of the repository path, or of the merge request's number or title, and ignores case. With no match it says `Nothing matches "<text>".`
 
 ## All repositories (`/admin/usage`)
 
-Two tabs under the chart: **Repositories** (first) and **API clients**.
+3 tabs under the chart: **Repositories** (first), **Models** and **API clients**.
 
 - **On global keys** and **On team keys** leave this table, because they push it off the screen. The repository's page shows the split.
 - The link to a repository carries the period and the token kinds.
 - A removed repository has no page, so its row keeps a download link.
-- API clients keep their tenant lines, with the new columns. They have no search.
+- **Models** lists each model with its provider and runs, over all repositories and API clients, so it adds up to the total at the top.
+- API clients keep their tenant lines, with the new columns. They have no search and no sort buttons. The biggest sum of the kinds that are on comes first.
 
 ## One repository (`/admin/usage/<instance>/<project>`)
 
@@ -108,6 +115,15 @@ Two tabs under the chart: **Repositories** (first) and **API clients**.
 - The **Models** cell shows the one model, or `2 models`. The names are in its hover text and accessible name.
 - The table holds up to 1,000 merge requests (50 today). When there are more, it says `Only the 1,000 merge requests with the most tokens are listed.`
 
+## The repository page (`/repos/<instance>/<project>`)
+
+This page has no way to its usage, nor to GitLab or GitHub. Its header gets 2 links:
+
+- **Usage**, for admins only, because only they can open the usage page.
+- `Open in GitLab ↗` or `Open in GitHub ↗`, for everyone who can see the page. It is left out when the address is unknown.
+
+Nothing else on this page changes. The review page does not change either: it already links to the repository page and to the merge request.
+
 ## A team's Usage tab
 
 The same top, then 2 tabs: **Repositories** and **Models**. A repository still links to its repository page, because a maintainer cannot open the admin usage page. The note about reviews since v0.19.0 stays.
@@ -116,7 +132,8 @@ The same top, then 2 tabs: **Repositories** and **Models**. A repository still l
 
 | Parameter | Holds | Left out when |
 | --- | --- | --- |
-| `days` | 7, 30 or 90 | 30 |
+| `days` | 7, 30 or 90 | 30, or when dates are set |
+| `from`, `to` | The first and the last day, as `2026-12-01` | No dates are set |
 | `kinds` | The kinds that are on: `in,cacheRead,cacheWrite,out,reasoning` | All are on |
 | `view` | The tab under the chart | The first tab |
 | `q`, `sort`, `page` | The table's search, order and page | Their first value |
@@ -125,13 +142,26 @@ The same top, then 2 tabs: **Repositories** and **Models**. A repository still l
 - An unknown value reads as the first value. `kinds` with no known kind reads as all.
 - Another tab clears `q`, `sort` and `page`. A new search, order, period or set of kinds goes back to page 1.
 - A page number past the end shows the last page.
+- Links between the Usage pages carry the dates, as they carry `days`.
 
 ## The period
 
 `Last N days` becomes today and the N-1 full days before it, from midnight UTC. Today the period starts at the current clock time N days ago. That cuts the first day and can give N+1 days.
 
-- One helper gives the start for all 4 routes: the overview, a repository, a team and the CSV.
+- One helper gives the start and the end for all 4 routes: the overview, a repository, a team and the CSV.
 - `daily` always holds N days, oldest first. A day with no usage is all zeros. When the whole period has no usage, the page says `No usage in this period.`
+
+### Chosen dates
+
+The period menu gets a 4th choice, **Custom dates**. It shows two date fields, **From** and **To**, filled with the period that was on the page.
+
+- Both days count in full, from midnight to midnight UTC. One day is the same date twice.
+- At most 90 days at once. The dates themselves can be older: usage is never pruned.
+- The page loads the new period once both dates are right. Until then it keeps the old numbers and says what is wrong under the fields: `From must be on or before To.`, `To cannot be after today (UTC).` or `Choose at most 90 days.`
+- The header says `1 Dec to 15 Dec 2026` in place of `the last 30 days`.
+- `today so far` shows only when the last day is today.
+
+In the API, `from` and `to` are dates as `YYYY-MM-DD`. One without the other, a date that is not real, `days` next to them, or a broken rule above is a 400 with a message that says which. `days` in the answer is the number of days in the period. The CSV takes them too, and its file name is then `pergent-usage-2026-12-01-to-2026-12-15.csv`.
 
 ## Server changes
 
@@ -142,6 +172,9 @@ No migration and no new route.
   - `reviews`: the reviews in the period. Security scans do not count, as everywhere.
   - `webURL`: the repository on GitLab or GitHub, or empty. It is built from the instance's address, as the link to a repository skill is.
   - `moreMergeRequests`: true when the list was cut at 1,000.
+- `GET /api/repositories/{instance}/{project}` gains `webURL`, the same address as in the usage route.
+- `GET /api/admin/usage` gains `models`, busiest first, in the shape the team route has.
+- The 4 usage routes take `from` and `to`. Each usage query gets an end beside its start. The counts of reviews without a result read the creation time of a run, so the end applies there too.
 - The period and the zero days change in the usage routes as above.
 - `openapi.yaml` follows.
 
@@ -161,10 +194,13 @@ Token counts of 1,000 million and more show as `2.5B`, not `2500M`. This is the 
 ## Tests
 
 - **Period (Go):** the start at 00:00:00, 12:00 and 23:59:59 UTC for 7, 30 and 90 days. `daily` has exactly N days, zeros included.
+- **Dates (Go):** each 400. One day, 90 days and 91 days. A review at the last second of `to` counts, and one at midnight after it does not, in every list and in the CSV. A period older than 90 days works.
 - **Repository route (Go):** `reviews` leaves out security scans. `webURL` is right for GitLab, GitHub and GitHub Enterprise Server. `moreMergeRequests` at exactly 1,000 and at 1,001.
 - **Filter (web):** a kind turned off changes the total, the order, the columns and the chart. The last kind stays on. The `of 1.2B` text shows.
+- **Repository page (web):** an admin sees the Usage link, a maintainer and a viewer do not. The GitLab link is left out with no address.
 - **Links (web):** the period and the kinds survive opening a repository and going back. The title opens the review page.
-- **Tables (web):** search, sort, pages, a page past the end, no match, and 1,000 rows.
+- **Dates (web):** the fields start with the current period, a wrong pair keeps the old numbers, and the dates survive a reload and the links.
+- **Tables (web):** search, the sort buttons and heads, pages, a page past the end, no match, and 1,000 rows.
 - **Chart (web):** zero days, one day with usage, the arrow keys, the table view, and no `style` attribute in its markup.
 - **By eye:** the 3 pages with sample data, on a desktop and on a phone width.
 
