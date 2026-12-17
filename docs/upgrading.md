@@ -1,13 +1,5 @@
 # ⬆️ Upgrading
 
-## Unreleased
-
-- **No migration and no config change.** Rolling back is safe.
-- **A period starts at midnight UTC.** `Last N days` is now today and the N-1 full days before it. Before, it started at the current time N days ago, so the first day was cut. Totals can differ a little from the release before.
-- **`daily` holds every day.** The usage routes now return exactly N days, oldest first, and a day with no usage is all zeros. Before, a day with no usage was left out.
-- **The usage routes take `from` and `to`,** two dates as `YYYY-MM-DD`, for a period of up to 90 days. A wrong pair gets a 400. The CSV takes them too.
-- **The usage pages are new.** They have a button for each token kind, a chart, tabs, search, sort and pages, and the **Download CSV** button is now **Download result**. A repository's usage route also returns `platform`, `reviews`, `webURL` and `moreMergeRequests`, and lists up to 1,000 merge requests (it was 50). `GET /api/admin/usage` returns `models`. See [Usage](concepts/usage.md).
-
 ## Upgrading to 0.36.0
 
 - **Agent Substrate is an optional run backend. There is no new Helm value and no new config key.** An admin sets it up on the **Substrate** card of Global settings, then sets **Run on** for each repository and API client. Every run is still a Job until then. It has not run on a real Substrate install yet, so try it on one repository first. See [Run on Agent Substrate](concepts/substrate.md).
@@ -21,6 +13,11 @@
 - **Folded settings cards show only their title.** The text after a card's title, such as the model names or `approves clean reviews`, is gone on the repository, team and global pages. Open a card to see what it holds.
 - **The source badges are fewer and clearer.** A value set on the page's own level now shows `custom` (it was `set here`). A value from the global level shows no badge (it was `global`), because that is the normal case. `config file`, `team <name>` and `same as review models` stay. See [Dashboard](concepts/dashboard.md).
 - **A GitLab repository has no Linked repositories card.** Linked repositories work on GitHub only, so the card that said `GitHub only` is gone.
+- **The usage pages need no migration and no config change.** The points below are about them.
+- **A period starts at midnight UTC.** `Last N days` is now today and the N-1 full days before it. Before, it started at the current time N days ago, so the first day was cut. Totals can differ a little from the release before.
+- **`daily` holds every day.** The usage routes now return exactly N days, oldest first, and a day with no usage is all zeros. Before, a day with no usage was left out.
+- **The usage routes take `from` and `to`,** two dates as `YYYY-MM-DD`, for a period of up to 90 days. A wrong pair gets a 400. The CSV takes them too.
+- **The usage pages are new.** They have a button for each token kind, a chart, tabs, search, sort and pages, and the **Download CSV** button is now **Download result**. A repository's usage route also returns `platform`, `reviews`, `webURL` and `moreMergeRequests`, and lists up to 1,000 merge requests (it was 50). `GET /api/admin/usage` returns `models`. See [Usage](concepts/usage.md).
 
 ## Upgrading to 0.35.0
 
