@@ -555,13 +555,14 @@ func (e *Engine) CIChangedMR(instance, project string, iid int64) {
 	e.ciReported(ciEvent{instance: instance, project: project, iid: iid})
 }
 
-// ciReported queues ev, which a webhook has just reported. It gets all its tries,
-// also when an older event of the same head has used some.
+// ciReported queues ev, which a webhook has just reported. The count of failed
+// checks starts again, also when an older event of the same head has some. A check
+// of that head that runs now and fails still counts.
 func (e *Engine) ciReported(ev ciEvent) {
 	e.forgetCITries(ev)
 	if !e.queueCI(ev, ciEventQueue) {
 		e.log().Warn("CI event dropped: the queue is full; a waiting run is released by the sweep, a published review may stay as it is",
-			"instance", ev.instance, "project", ev.project)
+			"instance", ev.instance, "project", ev.project, "head", ev.head, "mr", ev.iid)
 	}
 }
 
