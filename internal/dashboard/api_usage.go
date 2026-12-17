@@ -21,8 +21,14 @@ const (
 	// makes as many as it likes.
 	usageTenantLimit = 100
 
-	msgBadUsageDays  = "days must be a number from 1 to 90"
-	msgTeamUsageRead = "only maintainers of this team see its usage"
+	msgBadUsageDays     = "days must be a number from 1 to 90"
+	msgUsageBothForms   = "give days, or from and to, not both"
+	msgUsageDatesPair   = "from and to go together: give both or neither"
+	msgUsageDateForm    = "from and to must be dates as YYYY-MM-DD"
+	msgUsageDatesOrder  = "from must be on or before to"
+	msgUsageDatesFuture = "to cannot be after today (UTC)"
+	msgUsageDatesLong   = "choose at most 90 days"
+	msgTeamUsageRead    = "only maintainers of this team see its usage"
 )
 
 // usageTokens is t as the views carry it.
@@ -31,10 +37,62 @@ func usageTokens(t store.TokenSum) UsageTokensView {
 		Reasoning: t.Reasoning, Unknown: t.Unknown, Prompt: t.Prompt(), Output: t.Output(), Total: t.Total()}
 }
 
-func usageDays(days []store.DayUsage) []UsageDayView {
-	out := make([]UsageDayView, 0, len(days))
-	for _, d := range days {
-		out = append(out, UsageDayView{Day: d.Day.UTC().Format(time.DateOnly), Tokens: usageTokens(d.Tokens)})
+// usageSince is midnight UTC of the day days-1 days before now's UTC day: the
+// first day of "the last days", which count today as the last one.
+func usageSince(now time.Time, days int) time.Time {
+	today := now.UTC().Truncate(day)
+	return today.Add(-time.Duration(days-1) * day)
+}
+
+// usagePeriod reads the period of a usage request: days (default 30), or from
+// and to, both days in full in UTC. days is the number of days in it.
+// problem is the text of the 400, empty when all is well. With days, the
+// period ends at the midnight after today, so it has no day in the future.
+func usagePeriod(r *http.Request, now time.Time) (p store.Period, days int, problem string) {
+	q := r.URL.Query()
+	hasFrom, hasTo := q.Has("from"), q.Has("to")
+	if !hasFrom && !hasTo {
+		n, ok := parseDays(r, defaultUsageDays, maxUsageDays)
+		if !ok {
+			return store.Period{}, 0, msgBadUsageDays
+		}
+		return store.Period{Since: usageSince(now, n), Until: now.UTC().Truncate(day).Add(day)}, n, ""
+	}
+	if q.Has("days") {
+		return store.Period{}, 0, msgUsageBothForms
+	}
+	if hasFrom != hasTo {
+		return store.Period{}, 0, msgUsageDatesPair
+	}
+	from, errFrom := time.Parse(time.DateOnly, q.Get("from"))
+	to, errTo := time.Parse(time.DateOnly, q.Get("to"))
+	if errFrom != nil || errTo != nil {
+		return store.Period{}, 0, msgUsageDateForm
+	}
+	if from.After(to) {
+		return store.Period{}, 0, msgUsageDatesOrder
+	}
+	if to.After(now.UTC().Truncate(day)) {
+		return store.Period{}, 0, msgUsageDatesFuture
+	}
+	n := int(to.Sub(from)/day) + 1
+	if n > maxUsageDays {
+		return store.Period{}, 0, msgUsageDatesLong
+	}
+	return store.Period{Since: from, Until: to.Add(day)}, n, ""
+}
+
+// usageDays is the days entries from since, oldest first. A day with no row
+// has no tokens, so a chart shows every day of its period.
+func usageDays(rows []store.DayUsage, since time.Time, days int) []UsageDayView {
+	byDay := make(map[string]store.TokenSum, len(rows))
+	for _, d := range rows {
+		byDay[d.Day.UTC().Format(time.DateOnly)] = d.Tokens
+	}
+	out := make([]UsageDayView, 0, days)
+	for i := range days {
+		name := since.UTC().Add(time.Duration(i) * day).Format(time.DateOnly)
+		out = append(out, UsageDayView{Day: name, Tokens: usageTokens(byDay[name])})
 	}
 	return out
 }
@@ -56,23 +114,22 @@ func usageNamed(rows []store.NamedUsage) []UsageNamedView {
 // adds up to.
 func (d *Dashboard) usageOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	days, ok := parseDays(r, defaultUsageDays, maxUsageDays)
-	if !ok {
-		writeError(w, http.StatusBadRequest, msgBadUsageDays)
+	period, days, problem := usagePeriod(r, d.now())
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
-	since := d.now().Add(-time.Duration(days) * day)
-	repos, err := d.Store.UsageByRepository(ctx, since)
+	repos, err := d.Store.UsageByRepository(ctx, period)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	clients, err := d.Store.UsageByAPIClient(ctx, since)
+	clients, err := d.Store.UsageByAPIClient(ctx, period)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	daily, err := d.Store.UsageDaily(ctx, since, "", 0)
+	daily, err := d.Store.UsageDaily(ctx, period, "", 0)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
@@ -84,7 +141,7 @@ func (d *Dashboard) usageOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	switchedOn := byProject(on)
 
-	out := UsageOverviewView{Days: days, Daily: usageDays(daily), Repositories: make([]UsageRepositoryRowView, 0, len(repos)),
+	out := UsageOverviewView{Days: days, Daily: usageDays(daily, period.Since, days), Repositories: make([]UsageRepositoryRowView, 0, len(repos)),
 		Clients: make([]UsageClientView, 0, len(clients))}
 	var total store.TokenSum
 	for _, u := range repos {
@@ -129,13 +186,12 @@ func (d *Dashboard) teamUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, msgTeamUsageRead)
 		return
 	}
-	days, ok := parseDays(r, defaultUsageDays, maxUsageDays)
-	if !ok {
-		writeError(w, http.StatusBadRequest, msgBadUsageDays)
+	period, days, problem := usagePeriod(r, d.now())
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
-	since := d.now().Add(-time.Duration(days) * day)
-	u, err := d.Store.TeamUsage(ctx, t.ID, since)
+	u, err := d.Store.TeamUsage(ctx, t.ID, period)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
@@ -145,9 +201,9 @@ func (d *Dashboard) teamUsage(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	out := TeamUsageView{Days: days, Tokens: usageTokens(u.Tokens), Reviews: u.Reviews, Daily: usageDays(u.Daily),
+	out := TeamUsageView{Days: days, Tokens: usageTokens(u.Tokens), Reviews: u.Reviews, Daily: usageDays(u.Daily, period.Since, days),
 		Repositories: make([]TeamUsageRepoView, 0, len(u.Repos)), Models: usageNamed(u.Models),
-		PartialRange: found && since.Before(start)}
+		PartialRange: found && period.Since.Before(start)}
 	for _, repo := range u.Repos {
 		out.Repositories = append(out.Repositories, TeamUsageRepoView{Instance: repo.Instance, Project: repo.ProjectPath,
 			Tokens: usageTokens(repo.Tokens), Reviews: repo.Reviews})
@@ -164,13 +220,13 @@ func (d *Dashboard) repositoryUsage(w http.ResponseWriter, r *http.Request, se S
 		notFound(w)
 		return
 	}
-	days, ok := parseDays(r, defaultUsageDays, maxUsageDays)
-	if !ok {
-		writeError(w, http.StatusBadRequest, msgBadUsageDays)
+	period, days, problem := usagePeriod(r, d.now())
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
 	ctx := r.Context()
-	out := UsageRepositoryView{Days: days, Daily: []UsageDayView{}, Skills: []UsageNamedView{}, Models: []UsageNamedView{},
+	out := UsageRepositoryView{Days: days, Daily: usageDays(nil, period.Since, days), Skills: []UsageNamedView{}, Models: []UsageNamedView{},
 		MergeRequests: []UsageMRView{}, Outliers: []UsageOutlierView{}}
 	// A repository the platform hasn't told us the ID of has no usage.
 	id, found, err := d.projectID(ctx, se, repo.Instance, repo.Project)
@@ -182,43 +238,42 @@ func (d *Dashboard) repositoryUsage(w http.ResponseWriter, r *http.Request, se S
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	since := d.now().Add(-time.Duration(days) * day)
-	daily, err := d.Store.UsageDaily(ctx, since, repo.Instance, id)
+	daily, err := d.Store.UsageDaily(ctx, period, repo.Instance, id)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	skills, err := d.Store.UsageBySkill(ctx, repo.Instance, id, since)
+	skills, err := d.Store.UsageBySkill(ctx, repo.Instance, id, period)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	models, err := d.Store.UsageByModel(ctx, repo.Instance, id, since)
+	models, err := d.Store.UsageByModel(ctx, repo.Instance, id, period)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	mrs, err := d.Store.UsageByMR(ctx, repo.Instance, id, since, usageMRLimit)
+	mrs, err := d.Store.UsageByMR(ctx, repo.Instance, id, period, usageMRLimit)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	wasted, err := d.Store.UsageWasted(ctx, repo.Instance, id, since)
+	wasted, err := d.Store.UsageWasted(ctx, repo.Instance, id, period)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	cost, err := d.Store.UsageCostPerReview(ctx, repo.Instance, id, since)
+	cost, err := d.Store.UsageCostPerReview(ctx, repo.Instance, id, period)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	if out.GlobalTokens, out.TeamTokens, err = d.Store.UsageBySource(ctx, repo.Instance, id, since); err != nil {
+	if out.GlobalTokens, out.TeamTokens, err = d.Store.UsageBySource(ctx, repo.Instance, id, period); err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
 
-	out.Daily, out.Skills, out.Models = usageDays(daily), usageNamed(skills), usageNamed(models)
+	out.Daily, out.Skills, out.Models = usageDays(daily, period.Since, days), usageNamed(skills), usageNamed(models)
 	for _, m := range mrs {
 		models := make([]UsageModelView, 0, len(m.Models))
 		for _, u := range m.Models {
@@ -286,9 +341,9 @@ func optionalCount(n *int64) string {
 // database sends them.
 func (d *Dashboard) usageCSV(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
-	days, ok := parseDays(r, defaultUsageDays, maxUsageDays)
-	if !ok {
-		writeError(w, http.StatusBadRequest, msgBadUsageDays)
+	period, days, problem := usagePeriod(r, d.now())
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
 	instance, project := r.URL.Query().Get("instance"), r.URL.Query().Get("project")
@@ -315,6 +370,10 @@ func (d *Dashboard) usageCSV(w http.ResponseWriter, r *http.Request) {
 		noUsage = !found
 	}
 
+	name := fmt.Sprintf("pergent-usage-%dd.csv", days)
+	if r.URL.Query().Has("from") {
+		name = fmt.Sprintf("pergent-usage-%s-to-%s.csv", period.Since.Format(time.DateOnly), period.Until.Add(-day).Format(time.DateOnly))
+	}
 	out := csv.NewWriter(w)
 	started := false
 	start := func() error {
@@ -323,11 +382,11 @@ func (d *Dashboard) usageCSV(w http.ResponseWriter, r *http.Request) {
 		}
 		started = true
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="pergent-usage-%dd.csv"`, days))
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
 		return out.Write(usageCSVHeader)
 	}
 	if !noUsage {
-		err := d.Store.UsageRows(ctx, d.now().Add(-time.Duration(days)*day), instance, projectID, maxUsageCSVRows, func(u store.UsageRow) error {
+		err := d.Store.UsageRows(ctx, period, instance, projectID, maxUsageCSVRows, func(u store.UsageRow) error {
 			if err := start(); err != nil {
 				return err
 			}

@@ -2125,8 +2125,8 @@ paths:
       summary: What a repository used
       description: |
         Admins only (404 for anyone else, as for an unknown repository), and
-        only for a repository that is switched on. Tokens used in the last
-        `days` days, counted as in `GET /api/admin/usage`: each day, each
+        only for a repository that is switched on. Tokens used in the period
+        (`days`, or `from` and `to`), counted as in `GET /api/admin/usage`: each day, each
         skill and each model busiest first, and the 50 busiest merge requests
         with the title and address of their latest review. `skills[].failed`
         counts the runs in which the skill failed; it is 0 for a model.
@@ -2148,6 +2148,8 @@ paths:
         - $ref: '#/components/parameters/InstanceName'
         - $ref: '#/components/parameters/ProjectPath'
         - $ref: '#/components/parameters/UsageDays'
+        - $ref: '#/components/parameters/UsageFrom'
+        - $ref: '#/components/parameters/UsageTo'
       responses:
         '200':
           description: The usage.
@@ -4358,11 +4360,11 @@ paths:
       description: |
         For the team's maintainers and admins: a viewer of the team gets 403
         (`only maintainers of this team see its usage`), anyone else 404.
-        Tokens used in the last `days` days by the repositories the team
+        Tokens used in the period (`days`, or `from` and `to`) by the repositories the team
         owned when the usage was written, so a repository that moved to
         another team leaves its earlier tokens with the old one. A multi
         review counts each reviewer and the judge on its own model, once.
-        `daily` is each UTC day with usage, oldest first; `repositories` and
+        `daily` is every UTC day of the period, zeros included, oldest first; `repositories` and
         `models` are busiest first. Totals and rankings add all tokens: input,
         cache read, cache write, output and reasoning. `reviews` counts a review once, however many skills it
         ran. `partialRange` is true when the range starts before the oldest
@@ -4374,6 +4376,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/NumericId'
         - $ref: '#/components/parameters/UsageDays'
+        - $ref: '#/components/parameters/UsageFrom'
+        - $ref: '#/components/parameters/UsageTo'
       responses:
         '200':
           description: The team's usage.
@@ -4961,8 +4965,9 @@ paths:
       tags: [Usage]
       summary: What every repository used
       description: |
-        Admins only. Tokens used in the last `days` days: the total, each UTC
-        day (a day with no usage is left out, oldest first) and the
+        Admins only. Tokens used in the period: the last `days` days (today and the full
+        days before it, from midnight UTC), or the days `from` to `to`. The total, every UTC
+        day (a day with no usage has zero tokens, oldest first) and the
         repositories and the API clients, busiest first (a client lists its
         tenants). `tokens` and `reviews` cover both, as `daily` does. Every
         total and ranking adds all tokens: input, cache read, cache write, output and reasoning;
@@ -4978,6 +4983,8 @@ paths:
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/UsageDays'
+        - $ref: '#/components/parameters/UsageFrom'
+        - $ref: '#/components/parameters/UsageTo'
       responses:
         '200':
           description: The usage.
@@ -4994,8 +5001,8 @@ paths:
       tags: [Usage]
       summary: Export usage as CSV
       description: |
-        Admins only. One row a run and skill, oldest first, in the last `days`
-        days, for every repository or, with `instance` and `project`, for one
+        Admins only. One row a run and skill, oldest first, in the period (`days`, or
+        `from` and `to`), for every repository or, with `instance` and `project`, for one
         (a repository that is not stored is the header alone). `instance` and
         `project` go together: one without the other is 400. Columns:
         `reported_at` (RFC 3339, UTC), `instance`, `repository` (the path the
@@ -5016,6 +5023,8 @@ paths:
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/UsageDays'
+        - $ref: '#/components/parameters/UsageFrom'
+        - $ref: '#/components/parameters/UsageTo'
         - name: instance
           in: query
           description: The instance of one repository; with `project`.
@@ -5026,7 +5035,7 @@ paths:
           schema: {type: string}
       responses:
         '200':
-          description: The CSV, with a header row. Sent as an attachment named `pergent-usage-<days>d.csv`.
+          description: The CSV, with a header row. Sent as an attachment named `pergent-usage-<days>d.csv`, or `pergent-usage-<from>-to-<to>.csv` with dates.
           content:
             text/csv:
               schema: {type: string}
@@ -6859,12 +6868,29 @@ components:
     UsageDays:
       name: days
       in: query
-      description: How many days back the usage counts. Any other value is 400.
+      description: |
+        How many days the usage counts: today and the days before it, each from
+        midnight UTC. Any other value is 400. Not with `from` and `to`.
       schema:
         type: integer
         minimum: 1
         maximum: 90
         default: 30
+    UsageFrom:
+      name: from
+      in: query
+      description: |
+        The first day of the period as `YYYY-MM-DD`, in full from midnight UTC.
+        With `to`, and instead of `days`. At most 90 days from `from` to `to`,
+        and `from` is not after `to`. Anything else is 400.
+      schema: {type: string, format: date}
+    UsageTo:
+      name: to
+      in: query
+      description: |
+        The last day of the period as `YYYY-MM-DD`, in full until midnight UTC
+        after it. With `from`. It is not after today (UTC).
+      schema: {type: string, format: date}
     AvailablePage:
       name: page
       in: query
