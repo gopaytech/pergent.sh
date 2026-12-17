@@ -37,7 +37,11 @@ export function UsageChart({ daily, kinds }: { daily: UsageDayView[]; kinds: rea
   const [asTable, setAsTable] = useState(false);
   const on = KINDS.filter((k) => kinds.includes(k.key));
   const totals = daily.map((d) => sumKinds(d.tokens, kinds));
-  const empty = totals.every((t) => t === 0);
+  // empty: the period has no usage at all. none: it has usage, but none of
+  // the kinds that are on, so the chart would be blank (the table still has
+  // its days, all zero).
+  const empty = daily.every((d) => d.tokens.total === 0);
+  const none = totals.every((t) => t === 0);
   const today = utcToday();
   // dayName marks the day that is still going on.
   const dayName = (day: string, form: "long" | "weekday") => dayText(day, form) + (day === today ? " (today so far)" : "");
@@ -88,6 +92,10 @@ export function UsageChart({ daily, kinds }: { daily: UsageDayView[]; kinds: rea
             </TableBody>
           </Table>
         </div>
+      ) : none ? (
+        <div className="border-t">
+          <EmptyRow>No tokens of the kinds that are on in this period.</EmptyRow>
+        </div>
       ) : (
         <Plot daily={daily} kinds={kinds} totals={totals} today={today} dayName={dayName} />
       )}
@@ -134,7 +142,7 @@ function Plot({
 
   return (
     <div className="border-t px-4 pt-2 pb-4">
-      <div aria-live="polite" className="flex min-h-10 flex-wrap items-center gap-x-4 gap-y-0.5 text-sm tabular-nums">
+      <div aria-live="polite" aria-atomic="true" className="flex min-h-10 flex-wrap items-center gap-x-4 gap-y-0.5 text-sm tabular-nums">
         {day ? (
           <>
             <b className="font-semibold">{dayName(day.day, "weekday")}</b>

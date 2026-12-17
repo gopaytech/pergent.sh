@@ -58,6 +58,8 @@ describe("UsageChart", () => {
   it("the line above shows the day under the pointer", () => {
     const { container } = setup(days, ["in", "out"]);
     expect(line()).toHaveTextContent("Point at a day to see its numbers.");
+    // The whole line is read on each change, so the kind names come with the numbers.
+    expect(line()).toHaveAttribute("aria-atomic", "true");
     fireEvent.pointerOver(container.querySelector('[data-day="2026-12-16"]') as Element);
     expect(line()).toHaveTextContent("Wed 16 Dec 2026");
     expect(line()).toHaveTextContent("15 tokens");
@@ -111,11 +113,27 @@ describe("UsageChart", () => {
     expect(chart()).toBeInTheDocument();
   });
 
-  it("all days zero: says so, with no chart", () => {
+  it("all days zero: says so, with no chart and no table button", () => {
     const { region, container } = setup(zeros);
     expect(region).toHaveTextContent("No usage in this period.");
+    expect(within(region).queryByRole("button", { name: "Show as table" })).toBeNull();
     expect(container.querySelector("svg")).toBeNull();
     expect(markup(region)).not.toContain("NaN");
+  });
+
+  it("usage, but none of the kinds that are on: says so, and keeps the table", () => {
+    // 16 Dec has 15 tokens, none of them reasoning.
+    const only = setup([days[1], days[2]], ["reasoning"]);
+    expect(only.region).toHaveTextContent("No tokens of the kinds that are on in this period.");
+    expect(only.region).not.toHaveTextContent("No usage in this period.");
+    expect(only.container.querySelector("svg")).toBeNull();
+    expect(markup(only.region)).not.toContain("NaN");
+    fireEvent.click(within(only.region).getByRole("button", { name: "Show as table" }));
+    expect(within(only.region).getAllByRole("row").map((r) => [...r.children].map((c) => c.textContent))).toEqual([
+      ["Day (UTC)", "Reasoning", "Total"],
+      ["17 Dec 2026 (today so far)", "0", "0"],
+      ["16 Dec 2026", "0", "0"],
+    ]);
   });
 
   it("has no style attribute, as a chart or as a table", () => {
