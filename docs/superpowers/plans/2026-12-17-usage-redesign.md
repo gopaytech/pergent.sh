@@ -117,7 +117,7 @@ func TestUsageSince(t *testing.T) {
   - In `TestUsageOfARepository`: `Platform == "gitlab"`, `Reviews == 2`, `WebURL` ends with `/acme/widgets`, `MoreMergeRequests == false`. In `TestUsageOfARepositoryWithNone`: `"reviews":0`.
 - [ ] **Step 2:** `go test ./internal/dashboard -run 'TestRepoWebURL$|TestCutMRs$'` gives FAIL (undefined).
 - [ ] **Step 3: Implement.** The handler asks `UsageByMR` for `usageMRLimit+1` rows and cuts them. The instance comes from `d.registry.Get(repo.Instance)`. `webURL` is set also when the repository has no stored project ID.
-- [ ] **Step 4:** Add the 4 fields to `UsageRepositoryView` `webURL` to `RepositoryDetailView` and `models` to `UsageOverviewView` in `openapi.yaml` (`required` too), and change "50 busiest" to "1,000 busiest" in both places.
+- [ ] **Step 4:** Add the 4 fields to `UsageRepositoryView`, `webURL` to `RepositoryDetailView` and `models` to `UsageOverviewView` in `openapi.yaml` (`required` too), and change "50 busiest" to "1,000 busiest" in both places.
 - [ ] **Step 5:** The command of step 2 gives PASS. So do `go test ./internal/dashboard -run 'TestOpenAPIRoutesMatchCode$|TestOpenAPISchemasMatchGoTypes$|TestOpenAPIEveryViewTypeHasASchema$|TestOpenAPIDocumentIsValid$'` and `go vet ./internal/dashboard ./internal/store`.
 - [ ] **Step 6:** Commit `feat(usage): models of all repositories, and more about one`.
 
