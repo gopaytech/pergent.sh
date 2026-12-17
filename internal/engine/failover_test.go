@@ -368,7 +368,7 @@ func changedTables(before, after map[string]string) []string {
 }
 
 // The lease goes to another pod after the Job of a review was created and before
-// the old leader stored it. The new leader finds that Job, and the review ends
+// the old leader stored it. The new leader removes that Job, and the review ends
 // with one Job and one comment, both its own.
 func TestFailoverInTheMiddleOfADispatch(t *testing.T) {
 	t.Parallel()
@@ -423,8 +423,8 @@ func TestFailoverInTheMiddleOfADispatch(t *testing.T) {
 			}
 
 			b.eng.StartTerm(b.ctx)
-			// The first pass finds the Job of a and removes it, the next one
-			// starts the review.
+			// The start of the term removed the Job of a. The first pass starts the
+			// review, and the next one must not start it again.
 			for range 2 {
 				if err := b.eng.DispatchOnce(b.ctx); err != nil {
 					t.Fatalf("DispatchOnce of b: %v", err)
@@ -706,7 +706,14 @@ func TestCleanupDeletesTheJobOfALostReviewer(t *testing.T) {
 	if _, err := env.Store.SupersedeMR(env.ctx, env.MRKey(1)); err != nil {
 		t.Fatal(err)
 	}
+	// The reviewers too, or StartTerm would delete the Job and not the cleanup.
+	if n, err := env.Store.SupersedeOrphanReviewMembers(env.ctx); err != nil || n != 2 {
+		t.Fatalf("SupersedeOrphanReviewMembers = %d, %v; want 2", n, err)
+	}
 	a.eng.StartTerm(a.ctx)
+	if n := len(env.Jobs()); n != 1 {
+		t.Fatalf("%d Jobs before the cleanup, want 1", n)
+	}
 
 	if err := a.eng.CleanupOnce(a.ctx); err != nil {
 		t.Fatalf("CleanupOnce: %v", err)

@@ -157,7 +157,7 @@ Scans on Kubernetes, removing an API client and switching off the code graph del
 Before its first pass, a new leader:
 
 1. clears what the engine kept in memory from an earlier term in the same process
-2. puts back every run and every review member that is `running` with no Job name
+2. puts back every run and every review member that is `running` with no Job name, after it deleted the Job that their launch may have left. When Kubernetes refuses that delete, the row stays as it is and holds its slot, until the 5-minute safety net of `WatchOnce` tries the delete once more and puts it back either way
 
 Step 2 needs no time limit and no generation column. The new term has claimed nothing yet, and the old leader can no longer write. So every such row is left over. Today's `RecoverUnlaunched(now)` compares times, which is wrong when two pods' clocks differ.
 
