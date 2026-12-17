@@ -44,7 +44,7 @@ export default function UsageRepository() {
   const [days, setDays] = useUrlParam<number>("days", 30, periods);
   const data = useQuery({
     queryKey: ["usage", instance, project, days],
-    queryFn: () => api.get<UsageRepositoryView>(paths.apiRepoUsage(instance, project, days)),
+    queryFn: () => api.get<UsageRepositoryView>(paths.apiRepoUsage(instance, project, { days: days as 7 | 30 | 90 })),
     enabled: project !== "",
   });
   // A repository that is not switched on has no page: the API answers 404.

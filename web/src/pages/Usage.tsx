@@ -28,7 +28,7 @@ export default function Usage() {
   const [days, setDays] = useUrlParam<number>("days", 30, periods);
   const data = useQuery({
     queryKey: ["usage", days],
-    queryFn: () => api.get<UsageOverviewView>(paths.apiUsage(days)),
+    queryFn: () => api.get<UsageOverviewView>(paths.apiUsage({ days: days as 7 | 30 | 90 })),
   });
   return (
     <>
@@ -90,7 +90,7 @@ function Body({ view, days }: { view: UsageOverviewView; days: number }) {
                           <Pill tone="grey">removed</Pill>
                         </span>
                         <div>
-                          <a className="text-primary text-xs hover:underline" href={paths.apiUsageCSV(days, r.instance, r.project)} download>
+                          <a className="text-primary text-xs hover:underline" href={paths.apiUsageCSV({ days: days as 7 | 30 | 90 }, r.instance, r.project)} download>
                             CSV
                           </a>
                         </div>

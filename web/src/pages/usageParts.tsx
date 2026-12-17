@@ -110,7 +110,7 @@ export function PeriodSelect({ days, onChange }: { days: number; onChange: (d: n
 export function CsvLink({ days, instance, project }: { days: number; instance?: string; project?: string }) {
   return (
     <Button asChild variant="outline">
-      <a href={paths.apiUsageCSV(days, instance, project)} download>
+      <a href={paths.apiUsageCSV({ days: days as 7 | 30 | 90 }, instance, project)} download>
         Download CSV
       </a>
     </Button>

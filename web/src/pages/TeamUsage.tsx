@@ -27,7 +27,7 @@ export default function TeamUsage({ team }: { team: number }) {
   const [days, setDays] = useState(30);
   const data = useQuery({
     queryKey: ["team-usage", team, days],
-    queryFn: () => api.get<TeamUsageView>(paths.apiTeamUsage(team, days)),
+    queryFn: () => api.get<TeamUsageView>(paths.apiTeamUsage(team, { days: days as 7 | 30 | 90 })),
   });
   return (
     <>
