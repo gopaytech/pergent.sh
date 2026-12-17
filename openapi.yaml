@@ -2139,7 +2139,9 @@ paths:
         a full review and of an incremental one, null with none of that kind
         (a re-run of only the failed skills is neither). `outliers` are the
         reviews above three times their kind's median, costliest first, 20 at
-        most. A repository with no stored project ID has empty lists.
+        most. `daily` is every UTC day of the period, zeros included, oldest first. A
+        repository with no stored project ID has empty lists and a `daily` of
+        zero days.
       x-pergent-access: session
       x-pergent-pattern: GET /api/repositories/{instance}/{rest...}
       security:

@@ -181,7 +181,8 @@ func TestUsageOfARepository(t *testing.T) {
 	if got.Days != 30 {
 		t.Errorf("days %d; want 30", got.Days)
 	}
-	wantDays(t, "repository", got.Daily, 30, 2)
+	// The run of !2 on the last day used no tokens.
+	wantDays(t, "repository", got.Daily, 30, 1)
 	if len(got.Skills) != 2 || got.Skills[0].Name != "security" || got.Skills[0].Tokens.In != 800 || got.Skills[0].Runs != 2 || got.Skills[0].Failed != 1 {
 		t.Errorf("skills = %+v; want security first with 2 runs, 1 failed", got.Skills)
 	}
@@ -406,8 +407,13 @@ func TestUsageCSVIsForAdmins(t *testing.T) {
 // records what it used, reported an hour before the clock.
 func (e *env) usageAPIReview(client, tenant, subject string, skills ...store.SkillUsage) string {
 	e.t.Helper()
+	return e.usageAPIReviewAt(e.clock.now().Add(-time.Hour), client, tenant, subject, skills...)
+}
+
+// usageAPIReviewAt is usageAPIReview with its usage reported at at.
+func (e *env) usageAPIReviewAt(at time.Time, client, tenant, subject string, skills ...store.SkillUsage) string {
+	e.t.Helper()
 	id := e.askAPIReview(client, tenant, subject)
-	at := e.clock.now().Add(-time.Hour)
 	e.exec(`UPDATE runs SET created_at = $2::timestamptz, reported_at = $2::timestamptz WHERE id = $1::uuid`, id, at)
 	if err := e.st.RecordUsage(ctx, id, skills); err != nil {
 		e.t.Fatalf("RecordUsage: %v", err)
@@ -579,14 +585,6 @@ func TestTeamUsageAccess(t *testing.T) {
 			}
 		})
 	}
-	t.Run("chosen dates end at midnight UTC", func(t *testing.T) {
-		// Payments' two rows are on 2026-10-21 and 2026-10-31: the last day chosen is the 30th.
-		v := decode[TeamUsageView](t, te.get(te.maintainer, usageURL+"?from=2026-10-21&to=2026-10-30"), "dates", http.StatusOK)
-		if v.Days != 10 || v.Tokens.In != 5 || v.Reviews != 1 || len(v.Models) != 1 {
-			t.Errorf("dates: %d days, %+v, %d reviews, models %+v; want 10 days and the older row only", v.Days, v.Tokens, v.Reviews, v.Models)
-		}
-		wantDays(t, "team dates", v.Daily, 10, 1)
-	})
 	t.Run("partial range", func(t *testing.T) {
 		// The oldest owned row is 10 days old.
 		if v := decode[TeamUsageView](t, te.get(te.maintainer, usageURL+"?days=90"), "days=90", http.StatusOK); !v.PartialRange || v.Days != 90 {
@@ -704,11 +702,21 @@ func TestUsagePeriodDates(t *testing.T) {
 	}
 }
 
-// usageAtTime stores a run of acme/widgets reported at at.
-func (e *env) usageAtTime(number int64, at time.Time) {
+// usageReportedAt stores a run of project whose usage is reported exactly at
+// at (addRun alone reports it 2 minutes and 10 seconds after at), with a
+// security skill that used in and out tokens, on the model m1. A team other
+// than 0 paid with its own key.
+func (e *env) usageReportedAt(project string, number int64, at time.Time, in, out, team int64) string {
 	e.t.Helper()
-	e.usageRun(runFix{project: "acme/widgets", number: number, head: head(byte('a' + number)), at: at, model: "m1"},
-		usageSkill("security", "no_blocking_issues", 10, 1))
+	id := e.addRun(runFix{project: project, number: number, head: head(byte('a' + number)), at: at, model: "m1"})
+	e.exec(`UPDATE runs SET reported_at = $2::timestamptz WHERE id = $1::uuid`, id, at)
+	if team != 0 {
+		e.exec(`UPDATE runs SET model_source = 'team', model_team_id = $2 WHERE id = $1::uuid`, id, team)
+	}
+	if err := e.st.RecordUsage(ctx, id, []store.SkillUsage{usageSkill("security", "no_blocking_issues", in, out)}); err != nil {
+		e.t.Fatalf("RecordUsage: %v", err)
+	}
+	return id
 }
 
 // A period starts at midnight UTC of its first day, so the whole first day is
@@ -716,8 +724,8 @@ func (e *env) usageAtTime(number int64, at time.Time) {
 func TestUsagePeriodKeepsTheWholeFirstDay(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
-	e.usageAtTime(1, time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC))
-	e.usageAtTime(2, time.Date(2026, 10, 24, 23, 59, 59, 0, time.UTC))
+	e.usageReportedAt("acme/widgets", 1, time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), 10, 1, 0)
+	e.usageReportedAt("acme/widgets", 2, time.Date(2026, 10, 24, 23, 59, 59, 0, time.UTC), 10, 1, 0)
 	c := e.operator()
 	if got := getJSON[UsageOverviewView](e, c, "/api/admin/usage?days=7"); got.Reviews != 1 || got.Tokens.In != 10 {
 		t.Errorf("overview: %d reviews, %+v; want the run at midnight only", got.Reviews, got.Tokens)
@@ -731,28 +739,92 @@ func TestUsagePeriodKeepsTheWholeFirstDay(t *testing.T) {
 	}
 }
 
-// A chosen last day ends at midnight UTC after it.
+// A chosen last day ends at midnight UTC after it, in every read the routes
+// use: the runs at 23:59:59 are in, those at 00:00:00 are out.
 func TestUsageDatesEnd(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
-	e.usageAtTime(1, time.Date(2026, 10, 15, 23, 59, 59, 0, time.UTC))
-	e.usageAtTime(2, time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC))
-	// A review with no result, created right at the end.
-	e.addRun(runFix{project: "acme/widgets", number: 3, head: head('9'), failure: "out of memory", outcome: OutcomeFailed,
-		at: time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)})
-	c := e.operator()
+	c := e.signInOperator()
+	e.addAPIClient(c, goodClient(nil))
+	team := e.team("Payments", nil)
+	end := time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)
+	last := end.Add(-time.Second)
+	// In: !1 is global (100 in, 10 out) and !2 is on a team's key (40 in, 4 out).
+	// Out: !3 (global, 5,000 in) and !4 (team, 700 in) are at the end.
+	e.usageReportedAt("acme/widgets", 1, last, 100, 10, 0)
+	e.usageReportedAt("acme/widgets", 2, time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC), 40, 4, team)
+	e.usageReportedAt("acme/widgets", 3, end, 5000, 0, 0)
+	e.usageReportedAt("acme/widgets", 4, end, 700, 0, team)
+	// A review with no result: one inside, one created at the end.
+	e.addRun(runFix{project: "acme/widgets", number: 5, head: head('5'), failure: "out of memory", outcome: OutcomeFailed, at: last.Add(-time.Hour)})
+	e.addRun(runFix{project: "acme/widgets", number: 6, head: head('6'), failure: "out of memory", outcome: OutcomeFailed, at: end})
+	// An API client's review on each side.
+	e.usageAPIReviewAt(last, "fastgateway", "acme", "in", usageSkill("gateway", "no_blocking_issues", 20, 0))
+	e.usageAPIReviewAt(end, "fastgateway", "acme", "out", usageSkill("gateway", "no_blocking_issues", 3000, 0))
 	q := "?from=2026-10-10&to=2026-10-15"
-	if got := getJSON[UsageOverviewView](e, c, "/api/admin/usage"+q); got.Reviews != 1 || got.Days != 6 {
-		t.Errorf("overview: %d reviews over %d days; want 1 over 6", got.Reviews, got.Days)
+
+	t.Run("overview", func(t *testing.T) {
+		got := getJSON[UsageOverviewView](e, c, "/api/admin/usage"+q)
+		// 2 repository reviews and 1 API review; 100+40+20 in, 10+4 out.
+		if got.Days != 6 || got.Reviews != 3 || got.Tokens.In != 160 || got.Tokens.Out != 14 {
+			t.Errorf("%d days, %d reviews, %+v; want 6, 3, 160 in, 14 out", got.Days, got.Reviews, got.Tokens)
+		}
+		if len(got.Repositories) != 1 || got.Repositories[0].Tokens.In != 140 || got.Repositories[0].Reviews != 2 ||
+			got.Repositories[0].GlobalTokens != 110 || got.Repositories[0].TeamTokens != 44 {
+			t.Errorf("repositories = %+v; want widgets with 2 reviews, 110 global and 44 team", got.Repositories)
+		}
+		if len(got.Clients) != 1 || got.Clients[0].Reviews != 1 || got.Clients[0].Tokens.In != 20 {
+			t.Errorf("clients = %+v; want 1 review of 20 in", got.Clients)
+		}
+		wantDays(t, "overview", got.Daily, 6, 2)
+	})
+	t.Run("repository", func(t *testing.T) {
+		got := getJSON[UsageRepositoryView](e, c, "/api/repositories/main/acme/widgets/usage"+q)
+		if len(got.Skills) != 1 || got.Skills[0].Runs != 2 || got.Skills[0].Tokens.In != 140 {
+			t.Errorf("skills = %+v; want 2 runs of 140 in", got.Skills)
+		}
+		if len(got.Models) != 1 || got.Models[0].Runs != 2 || got.Models[0].Tokens.In != 140 {
+			t.Errorf("models = %+v; want 2 runs of 140 in", got.Models)
+		}
+		if len(got.MergeRequests) != 2 || got.MergeRequests[0].IID != 1 || got.MergeRequests[1].IID != 2 ||
+			len(got.MergeRequests[0].Models) != 1 {
+			t.Errorf("mergeRequests = %+v; want !1 and !2 with one model each", got.MergeRequests)
+		}
+		if got.GlobalTokens != 110 || got.TeamTokens != 44 {
+			t.Errorf("split = %d global, %d team; want 110 and 44", got.GlobalTokens, got.TeamTokens)
+		}
+		// Two full reviews of 110 and 44 tokens: the median is 77. Either run at
+		// the end would move it. Neither is above 3 times it.
+		if got.FullMedian == nil || *got.FullMedian != 77 || got.IncrementalMedian != nil || len(got.Outliers) != 0 {
+			t.Errorf("medians = %v, %v, outliers %+v; want 77, none, none", got.FullMedian, got.IncrementalMedian, got.Outliers)
+		}
+		if got.Wasted.NoResult != 1 {
+			t.Errorf("noResult = %d; want the review before the end only", got.Wasted.NoResult)
+		}
+		wantDays(t, "repository", got.Daily, 6, 2)
+	})
+	t.Run("csv", func(t *testing.T) {
+		rec := e.get(c, "/api/admin/usage.csv"+q)
+		if rows := csvRows(t, rec); len(rows) != 3 || rows[1][3] != "2" || rows[2][3] != "1" {
+			t.Errorf("csv = %v; want the header, then !2 and !1", rows)
+		}
+		if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="pergent-usage-2026-10-10-to-2026-10-15.csv"` {
+			t.Errorf("Content-Disposition = %q; want it named by the dates", got)
+		}
+	})
+}
+
+// The team route ends a chosen period at midnight UTC after its last day too.
+func TestTeamUsageDatesEnd(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	end := time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)
+	te.usageReportedAt("acme/payments", 1, end.Add(-time.Second), 7, 1, 0)
+	te.usageReportedAt("acme/payments", 2, end, 900, 0, 0)
+	v := decode[TeamUsageView](t, te.get(te.maintainer, teamURL(te.payments, "/usage")+"?from=2026-10-10&to=2026-10-15"), "dates", http.StatusOK)
+	if v.Days != 6 || v.Tokens.In != 7 || v.Tokens.Out != 1 || v.Reviews != 1 || len(v.Models) != 1 || v.Models[0].Tokens.In != 7 ||
+		len(v.Repositories) != 1 || v.Repositories[0].Tokens.In != 7 {
+		t.Errorf("%d days, %+v, %d reviews, models %+v, repositories %+v; want the run before the end only", v.Days, v.Tokens, v.Reviews, v.Models, v.Repositories)
 	}
-	got := getJSON[UsageRepositoryView](e, c, "/api/repositories/main/acme/widgets/usage"+q)
-	if len(got.Skills) != 1 || got.Skills[0].Runs != 1 || len(got.Models) != 1 || got.Models[0].Runs != 1 ||
-		len(got.MergeRequests) != 1 || got.Wasted.NoResult != 0 {
-		t.Errorf("repository: %+v; want 1 run in each list and no result 0", got)
-	}
-	wantDays(t, "repository", got.Daily, 6, 1)
-	if rec := e.get(c, "/api/admin/usage.csv"+q); len(csvRows(t, rec)) != 2 ||
-		rec.Header().Get("Content-Disposition") != `attachment; filename="pergent-usage-2026-10-10-to-2026-10-15.csv"` {
-		t.Errorf("csv: %v, %q; want the header and 1 row, named by the dates", rec.Body, rec.Header().Get("Content-Disposition"))
-	}
+	wantDays(t, "team dates", v.Daily, 6, 1)
 }
