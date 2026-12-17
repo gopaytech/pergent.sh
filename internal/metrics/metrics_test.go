@@ -239,3 +239,24 @@ func TestSecurityMetricsDeclared(t *testing.T) {
 		}
 	}
 }
+
+// The missed-push counter is declared with its help and type, and the swept
+// runs of one instance add up to one series.
+func TestMetricsMissedPushes(t *testing.T) {
+	snap := New()
+	snap.Add(MissedPushesTotal, 1, Label{"platform_instance", "main"})
+	snap.Add(MissedPushesTotal, 1, Label{"platform_instance", "main"})
+	var buf bytes.Buffer
+	if err := Write(&buf, snap); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# HELP pergent_missed_pushes_total Reviews queued by the check for pushes that no webhook reported, by instance.\n",
+		"# TYPE pergent_missed_pushes_total counter\n",
+		"pergent_missed_pushes_total{platform_instance=\"main\"} 2\n",
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, buf.String())
+		}
+	}
+}

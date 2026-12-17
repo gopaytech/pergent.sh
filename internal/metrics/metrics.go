@@ -37,12 +37,15 @@ const (
 	// The security scan metrics: scans that ended, and open findings now.
 	SecurityScansTotal   = "pergent_security_scans_total"
 	SecurityFindingsOpen = "pergent_security_findings_open"
+	// MissedPushesTotal counts the reviews the sweep queued for pushes that
+	// no webhook reported.
+	MissedPushesTotal = "pergent_missed_pushes_total"
 )
 
 // names lists the metrics New declares, with their help text.
 var names = []string{TokensTotal, ReviewsTotal, ReviewsNoResultTotal, ReviewsSupersededTotal,
 	SkillRunsTotal, FindingsTotal, FindingsDismissed, APIReviewsTotal, APITokensTotal, APICallbacksTotal,
-	ModelFallbackTotal, ModelEntryExhausted, SecurityScansTotal, SecurityFindingsOpen}
+	ModelFallbackTotal, ModelEntryExhausted, SecurityScansTotal, SecurityFindingsOpen, MissedPushesTotal}
 
 var help = map[string]string{
 	TokensTotal:            "Tokens used by reviews, by kind: input, output, reasoning, cache_read or cache_write. The reasoning, cache_read and cache_write series are absent for a repository, skill and model when no review reported them, and count only the reviews that did when some did not.",
@@ -59,6 +62,7 @@ var help = map[string]string{
 	ModelEntryExhausted:    "Model entries skipped now because the provider said they are out of quota or credit, or rejected their key: 1 per entry, by name, source and class. A gauge: the series goes when the mark ends or is cleared.",
 	SecurityScansTotal:     "Security scans that ended, by status (complete, partial or failed) and scope (full or scoped).",
 	SecurityFindingsOpen:   "Open security findings, by severity: critical, high, medium or low.",
+	MissedPushesTotal:      "Reviews queued by the check for pushes that no webhook reported, by instance.",
 }
 
 // gauges lists the metrics that go down as well as up; every other metric is

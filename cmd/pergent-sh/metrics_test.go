@@ -590,3 +590,21 @@ func TestSnapshotSecurity(t *testing.T) {
 		t.Errorf("a switched-off repository is named:\n%s", out)
 	}
 }
+
+// The reviews the sweep queued are counted by instance only: the count names
+// no repository, so a switched-off one needs no label of its own.
+func TestSnapshotMissedPushes(t *testing.T) {
+	totals := store.MetricsTotals{MissedPushes: []store.MissedPushTotal{
+		{Instance: "main", Count: 2},
+		{Instance: "other", Count: 1},
+	}}
+	out := metricsText(t, snapshotOf(totals, nil, nil))
+	for _, want := range []string{
+		`pergent_missed_pushes_total{platform_instance="main"} 2` + "\n",
+		`pergent_missed_pushes_total{platform_instance="other"} 1` + "\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("metrics lack %q:\n%s", want, out)
+		}
+	}
+}
