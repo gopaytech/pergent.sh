@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
@@ -30,24 +31,74 @@ type termForgetter interface {
 //
 // The engine forgets what it remembered in an earlier term (forgetLastTerm).
 // Then every run and every reviewer that was claimed and has no Job goes back to
-// the queue, with no attempt counted. This term claimed nothing yet and the
-// leader before it can't write any more, so each of them is left over. Their
-// claim time is not looked at: it is from the clock of another pod. An error of
-// the database is logged and the term goes on, because WatchOnce puts them back
-// too, 5 minutes after their claim.
+// the queue (requeueUnlaunched), with no attempt counted. This term claimed
+// nothing yet and the leader before it can't write any more, so each of them is
+// left over. Their claim time is not looked at: it is from the clock of another
+// pod. An error of the database or of the cluster is logged and the term goes on,
+// because WatchOnce puts them back too, 5 minutes after their claim.
 func (e *Engine) StartTerm(ctx context.Context) {
 	e.forgetLastTerm()
-	log := e.log()
-	if n, err := e.Store.RecoverUnlaunched(ctx, time.Time{}); err != nil {
-		log.Error("couldn't requeue runs stranded before their job started", "error", e.redact(err.Error()))
-	} else if n > 0 {
-		log.Warn("requeued runs stranded before their job started", "runs", n)
+	for _, k := range e.unlaunchedKinds() {
+		if _, err := e.requeueUnlaunched(ctx, k, time.Time{}, true); err != nil {
+			e.log().Error("couldn't requeue "+k.name+" stranded before their job started", "error", e.redact(err.Error()))
+		}
 	}
-	if n, err := e.Store.RecoverUnlaunchedReviewMembers(ctx, time.Time{}); err != nil {
-		log.Error("couldn't requeue reviewers stranded before their job started", "error", e.redact(err.Error()))
-	} else if n > 0 {
-		log.Warn("requeued reviewers stranded before their job started", "members", n)
+}
+
+// unlaunchedKind is what requeueUnlaunched needs to know about the runs or the
+// reviewers. The two functions are of the store.
+type unlaunchedKind struct {
+	name, attr string
+	list       func(ctx context.Context, olderThan time.Time) ([]string, error)
+	requeue    func(ctx context.Context, olderThan time.Time, except ...string) (int, error)
+}
+
+func (e *Engine) unlaunchedKinds() []unlaunchedKind {
+	return []unlaunchedKind{
+		{"runs", "runs", e.Store.UnlaunchedRuns, e.Store.RecoverUnlaunched},
+		{"reviewers", "members", e.Store.UnlaunchedReviewMembers, e.Store.RecoverUnlaunchedReviewMembers},
 	}
+}
+
+// requeueUnlaunched puts the rows of k that were claimed before olderThan and
+// have no Job back in the queue, and returns how many. Their launch may have left
+// a Job that nothing else would delete: the next attempt can fail before its
+// launch, or go to Substrate. So that Job is deleted first. With keep, a row whose
+// Job can't be deleted stays as it is, for WatchOnce. WatchOnce itself puts it back
+// either way: a review must not wait for ever on a cluster that refuses.
+func (e *Engine) requeueUnlaunched(ctx context.Context, k unlaunchedKind, olderThan time.Time, keep bool) (int, error) {
+	ids, err := k.list(ctx, olderThan)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	failed := e.deleteLostJobs(ctx, ids)
+	if !keep {
+		failed = nil
+	}
+	n, err := k.requeue(ctx, olderThan, failed...)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		e.log().Warn("requeued "+k.name+" stranded before their job started", k.attr, n)
+	}
+	return n, nil
+}
+
+// deleteLostJobs deletes the Jobs that lost launches may have left for the runs
+// or the reviewers ids, and returns those it couldn't delete one for. One time
+// limit covers all of them, so a cluster that does not answer delays the engine
+// only once.
+func (e *Engine) deleteLostJobs(ctx context.Context, ids []string) (failed []string) {
+	dctx, cancel := context.WithTimeout(ctx, settleTimeout)
+	defer cancel()
+	for _, id := range ids {
+		if err := e.deleteUnrecorded(dctx, id, true); err != nil {
+			e.log().Warn("couldn't delete the job that a lost launch may have left", "job", kube.JobName(id), "error", e.redact(err.Error()))
+			failed = append(failed, id)
+		}
+	}
+	return failed
 }
 
 // EndTerm ends what the loops of a term left running. Call it after all of them

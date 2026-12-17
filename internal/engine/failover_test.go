@@ -25,6 +25,7 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/gitlab"
 	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/lease"
@@ -522,7 +523,8 @@ func TestFailoverInTheMiddleOfAPublish(t *testing.T) {
 }
 
 // loseLaunch lets a dispatch until its term ends right after the create of a Job.
-// Then a leads again, as the same process does after an outage of the database.
+// Then a has the lease again, as the same process does after an outage of the
+// database. Its new term has not started yet (StartTerm).
 func loseLaunch(t *testing.T, env *testEnv, a *pod) {
 	t.Helper()
 	a.mustLead(t, env)
@@ -537,11 +539,125 @@ func loseLaunch(t *testing.T, env *testEnv, a *pod) {
 		t.Fatal(err)
 	}
 	a.mustLead(t, env)
+}
+
+// The next term deletes the Job of a lost launch when it puts the run back. The
+// next attempt may never come to a launch, and then nothing else would delete it.
+func TestStartTermDeletesTheJobOfALostLaunch(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	a, _ := twoPods(env)
+	servePublish(env, 1, sha('a'))
+	id := env.Enqueue(1, sha('a'))
+	muchLater(env)
+	loseLaunch(t, env, a)
+
 	a.eng.StartTerm(a.ctx)
+
+	if n := len(env.Jobs()); n != 0 {
+		t.Errorf("%d Jobs left, want none\n%s", n, env.Logs())
+	}
+	if r := env.Run(id); r.State != store.Queued || r.Attempts != 0 {
+		t.Errorf("run = %s with %d attempts; want queued with 0", r.State, r.Attempts)
+	}
+}
+
+// The same for the reviewers of a multi review.
+func TestStartTermDeletesTheJobOfALostReviewer(t *testing.T) {
+	env := newMultiReviewE2E(t, []string{"team-a"}, [][]string{{"team-b"}}, []string{"team-b"}).env
+	a, _ := twoPods(env)
+	id := splitReview(t, env, 1, sha('a'))
+	loseLaunch(t, env, a)
+
+	a.eng.StartTerm(a.ctx)
+
+	if n := len(env.Jobs()); n != 0 {
+		t.Errorf("%d Jobs left, want none\n%s", n, env.Logs())
+	}
+	for _, n := range []int{1, 2} {
+		if m := memberOf(t, env, id, n); m.State != store.MemberQueued || m.Attempts != 0 {
+			t.Errorf("reviewer %d = %s with %d attempts; want queued with 0", n, m.State, m.Attempts)
+		}
+	}
+}
+
+// A run whose Job can't be deleted stays claimed, so that the watcher tries the
+// delete again 5 minutes after the claim. Then the run goes on either way.
+func TestALostJobThatStaysIsDeletedLater(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		recovers bool
+		left     int
+	}{
+		"the cluster answers again": {true, 0},
+		"it still refuses":          {false, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			a, _ := twoPods(env)
+			servePublish(env, 1, sha('a'))
+			id := env.Enqueue(1, sha('a'))
+			muchLater(env)
+			loseLaunch(t, env, a)
+			refuses := true
+			env.Kube.PrependReactor("delete", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return refuses, nil, errors.New("no answer")
+			})
+
+			a.eng.StartTerm(a.ctx)
+			wantRunning(t, env, id)
+			if err := a.eng.WatchOnce(a.ctx); err != nil {
+				t.Fatal(err)
+			}
+			wantRunning(t, env, id)
+
+			refuses = !tc.recovers
+			env.SetNow(env.Now().Add(unlaunchedAfter + time.Second))
+			if err := a.eng.WatchOnce(a.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if r := env.Run(id); r.State != store.Queued || r.Attempts != 0 {
+				t.Errorf("run = %s with %d attempts; want queued with 0\n%s", r.State, r.Attempts, env.Logs())
+			}
+			if n := len(env.Jobs()); n != tc.left {
+				t.Errorf("%d Jobs left, want %d", n, tc.left)
+			}
+		})
+	}
+}
+
+// deleteLostJobs goes on after a failure and returns what it couldn't delete.
+// [no database]
+func TestDeleteLostJobs(t *testing.T) {
+	t.Parallel()
+	cs, launcher := newFakeKube()
+	e := &Engine{Launcher: launcher, Config: &config.Config{}}
+	ctx := context.Background()
+	jobs := cs.BatchV1().Jobs(testNamespace)
+	const stays, goes, gone = "0b8f5a52-5d0c-4c8e-9a51-0d3f6f1c2a77", "1b8f5a52-5d0c-4c8e-9a51-0d3f6f1c2a77", "2b8f5a52-5d0c-4c8e-9a51-0d3f6f1c2a77"
+	for _, id := range []string{stays, goes} {
+		if _, err := jobs.Create(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: kube.JobName(id)}}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cs.PrependReactor("delete", "jobs", func(act k8stesting.Action) (bool, runtime.Object, error) {
+		return act.(k8stesting.DeleteAction).GetName() == kube.JobName(stays), nil, errors.New("no answer")
+	})
+
+	failed := e.deleteLostJobs(ctx, []string{stays, goes, gone})
+
+	if !slices.Equal(failed, []string{stays}) {
+		t.Errorf("failed = %q, want only %q", failed, stays)
+	}
+	list, err := jobs.List(ctx, metav1.ListOptions{})
+	if err != nil || len(list.Items) != 1 || list.Items[0].Name != kube.JobName(stays) {
+		t.Errorf("%d Jobs left, %v; want the one that could not be deleted", len(list.Items), err)
+	}
 }
 
 // The term ends between the create of a Job and its record, and a push
-// supersedes the run before it starts again. The cleanup deletes the Job, which
+// supersedes the run before the next term starts. The cleanup deletes the Job, which
 // is suspended and would stay for good. A run that was never claimed has none.
 func TestCleanupDeletesTheJobOfALostLaunch(t *testing.T) {
 	t.Parallel()
@@ -556,6 +672,7 @@ func TestCleanupDeletesTheJobOfALostLaunch(t *testing.T) {
 	if err := env.Store.Supersede(env.ctx, never); err != nil {
 		t.Fatal(err)
 	}
+	a.eng.StartTerm(a.ctx)
 
 	if err := a.eng.CleanupOnce(a.ctx); err != nil {
 		t.Fatalf("CleanupOnce: %v", err)
@@ -589,6 +706,7 @@ func TestCleanupDeletesTheJobOfALostReviewer(t *testing.T) {
 	if _, err := env.Store.SupersedeMR(env.ctx, env.MRKey(1)); err != nil {
 		t.Fatal(err)
 	}
+	a.eng.StartTerm(a.ctx)
 
 	if err := a.eng.CleanupOnce(a.ctx); err != nil {
 		t.Fatalf("CleanupOnce: %v", err)

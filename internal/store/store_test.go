@@ -1374,6 +1374,15 @@ func TestRecoverUnlaunchedWithNoTimeTakesEveryRow(t *testing.T) {
 		if n, err := s.RecoverUnlaunched(ctx, time.Now()); err != nil || n != 0 {
 			t.Fatalf("RecoverUnlaunched(now) = %d, %v; want 0, the claim is ahead of now", n, err)
 		}
+		if ids, err := s.UnlaunchedRuns(ctx, time.Now()); err != nil || len(ids) != 0 {
+			t.Errorf("UnlaunchedRuns(now) = %q, %v; want none", ids, err)
+		}
+		if ids, err := s.UnlaunchedRuns(ctx, time.Time{}); err != nil || !slices.Equal(ids, []string{claimed}) {
+			t.Errorf("UnlaunchedRuns with no time = %q, %v; want the claimed run", ids, err)
+		}
+		if n, err := s.RecoverUnlaunched(ctx, time.Time{}, claimed); err != nil || n != 0 {
+			t.Fatalf("RecoverUnlaunched without that run = %d, %v; want 0", n, err)
+		}
 
 		if n, err := s.RecoverUnlaunched(ctx, time.Time{}); err != nil || n != 1 {
 			t.Fatalf("RecoverUnlaunched with no time = %d, %v; want 1", n, err)
@@ -1398,6 +1407,15 @@ func TestRecoverUnlaunchedWithNoTimeTakesEveryRow(t *testing.T) {
 		}
 		if n, err := s.RecoverUnlaunchedReviewMembers(ctx, time.Now()); err != nil || n != 0 {
 			t.Fatalf("RecoverUnlaunchedReviewMembers(now) = %d, %v; want 0, the claim is ahead of now", n, err)
+		}
+		if ids, err := s.UnlaunchedReviewMembers(ctx, time.Now()); err != nil || len(ids) != 0 {
+			t.Errorf("UnlaunchedReviewMembers(now) = %q, %v; want none", ids, err)
+		}
+		if ids, err := s.UnlaunchedReviewMembers(ctx, time.Time{}); err != nil || !slices.Equal(ids, []string{claimed.ID}) {
+			t.Errorf("UnlaunchedReviewMembers with no time = %q, %v; want the claimed reviewer", ids, err)
+		}
+		if n, err := s.RecoverUnlaunchedReviewMembers(ctx, time.Time{}, claimed.ID); err != nil || n != 0 {
+			t.Fatalf("RecoverUnlaunchedReviewMembers without that reviewer = %d, %v; want 0", n, err)
 		}
 
 		if n, err := s.RecoverUnlaunchedReviewMembers(ctx, time.Time{}); err != nil || n != 1 {

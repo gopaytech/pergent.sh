@@ -125,7 +125,7 @@ A process can freeze between the check and the moment the request leaves, for lo
 
 | Late request | Effect |
 | --- | --- |
-| Create a Job or an actor | The new leader removes what it finds under that name before it starts its own. If nobody starts that run again, the watch or the Job's deadline ends it. Its result is refused. A Job that is still suspended has no deadline that runs. The cleanup of the superseded run deletes it by its name |
+| Create a Job or an actor | The new leader removes what it finds under that name before it starts its own. If nobody starts that run again, the watch or the Job's deadline ends it. Its result is refused. A Job that is still suspended has no deadline that runs. So the next term deletes it by its name before it puts the run back in the queue, and the cleanup does the same for a superseded run |
 | Delete a Job | The cleanup of a failed launch names the UID of the Job it created, so it cannot hit another one. Another late delete could remove the new leader's Job. That review then fails and can be run again. It never passes |
 | Comment | An old text could replace a newer one, or a second comment could appear |
 | Status or approval | Could approve a commit that a re-run blocked after the takeover. The process must freeze at that exact point, for as long as that whole re-run takes |

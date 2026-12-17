@@ -1050,13 +1050,20 @@ func (s *Store) RunningReviewMembers(ctx context.Context) ([]ReviewMember, error
 	return s.queryReviewMembers(ctx, `SELECT `+reviewMemberColumns+` FROM review_members WHERE state = 'running' ORDER BY created_at, id`)
 }
 
+// UnlaunchedReviewMembers returns the IDs of the members that
+// RecoverUnlaunchedReviewMembers would move, oldest first.
+func (s *Store) UnlaunchedReviewMembers(ctx context.Context, olderThan time.Time) ([]string, error) {
+	return s.queryIDs(ctx, `SELECT id::text FROM review_members WHERE `+unlaunched+` ORDER BY created_at, id`, olderThan, olderThan.IsZero())
+}
+
 // RecoverUnlaunchedReviewMembers puts running members that never got a Job
 // back in the queue, due now and without counting an attempt: those claimed
 // before olderThan (or with no claim recorded). A zero olderThan means every
-// one of them, as in RecoverUnlaunched. It returns how many it moved.
-func (s *Store) RecoverUnlaunchedReviewMembers(ctx context.Context, olderThan time.Time) (int, error) {
+// one of them, as in RecoverUnlaunched. The members in except stay as they are.
+// It returns how many it moved.
+func (s *Store) RecoverUnlaunchedReviewMembers(ctx context.Context, olderThan time.Time, except ...string) (int, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE review_members SET state = 'queued', not_before = now()
-		WHERE state = 'running' AND job_name = '' AND ($2::boolean OR claimed_at IS NULL OR claimed_at < $1)`, olderThan, olderThan.IsZero())
+		WHERE `+unlaunched+` AND id <> ALL(COALESCE($3::uuid[], '{}'))`, olderThan, olderThan.IsZero(), except)
 	if err != nil {
 		return 0, err
 	}

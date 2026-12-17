@@ -774,17 +774,36 @@ func sortRuns(runs []Run) {
 	})
 }
 
+// unlaunched is the condition of a running row that never got a Job: one claimed
+// before $1, or with no claim recorded, or every one when $2 is true.
+const unlaunched = `state = 'running' AND job_name = '' AND ($2::boolean OR claimed_at IS NULL OR claimed_at < $1)`
+
+// UnlaunchedRuns returns the IDs of the runs that RecoverUnlaunched would move,
+// oldest first.
+func (s *Store) UnlaunchedRuns(ctx context.Context, olderThan time.Time) ([]string, error) {
+	return s.queryIDs(ctx, `SELECT id::text FROM runs WHERE `+unlaunched+` ORDER BY created_at, id`, olderThan, olderThan.IsZero())
+}
+
+// queryIDs returns the one text column of the query.
+func (s *Store) queryIDs(ctx context.Context, sql string, args ...any) ([]string, error) {
+	rows, err := s.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // RecoverUnlaunched puts running runs that never got a Job back in the queue,
 // due now and without counting an attempt: those claimed before olderThan
 // (or before claims were recorded). A zero olderThan means every one of them,
 // whenever it was claimed. Only a new leader may ask for that, before it claims
 // anything (Engine.StartTerm). Such a run was stranded when pergent.sh
 // stopped between ClaimQueued and MarkDispatched; left alone it would stay
-// running for ever and hold a jobs.max_running slot. It returns how many runs
-// it moved.
-func (s *Store) RecoverUnlaunched(ctx context.Context, olderThan time.Time) (int, error) {
+// running for ever and hold a jobs.max_running slot. The runs in except stay as
+// they are. It returns how many runs it moved.
+func (s *Store) RecoverUnlaunched(ctx context.Context, olderThan time.Time, except ...string) (int, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE runs SET state = 'queued', not_before = now()
-		WHERE state = 'running' AND job_name = '' AND ($2::boolean OR claimed_at IS NULL OR claimed_at < $1)`, olderThan, olderThan.IsZero())
+		WHERE `+unlaunched+` AND id <> ALL(COALESCE($3::uuid[], '{}'))`, olderThan, olderThan.IsZero(), except)
 	if err != nil {
 		return 0, err
 	}
