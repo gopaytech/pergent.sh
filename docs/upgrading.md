@@ -8,6 +8,7 @@
 - **The pod gets 60 seconds to stop** (`terminationGracePeriodSeconds`, it was the Kubernetes default of 30), so the engine can finish the step it is in and release the lease. Most stops take a few seconds.
 - **The pod opens one more database connection,** for the lease only. It can be two for up to 30 minutes, after the first one stopped answering. They come on top of `pool_max_conns` in `DATABASE_URL`.
 - **When Postgres does not answer for about 10 seconds, the engine stops.** It starts again by itself when Postgres is back. The pod does not restart. Reviews that run in the cluster go on, and the engine publishes them when it runs again. A review that ends while Postgres is down can fail, as before, because its Job tries to send the result for a short time only.
+- **Work that was just starting when the engine stopped can be late or fail,** as after a restart before. A command in a comment that was being answered can wait up to 5 minutes. A readiness scan, a security scan or a code graph build that was starting can fail: run it again.
 - **The engine checks its lease with each database statement.** So a pod with nothing to do makes several small transactions per second. On a normal Postgres you should not notice this.
 
 ## Upgrading to 0.36.0
