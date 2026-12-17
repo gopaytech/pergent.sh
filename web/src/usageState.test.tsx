@@ -113,6 +113,13 @@ describe("useUsageState writing", () => {
     expect(url()).toBe("tab=usage");
   });
 
+  it("setView with the view already shown changes nothing", () => {
+    setup("/?page=3&q=pay&sort=name&view=models");
+    act(() => api.setView("models"));
+    expect(url()).toBe("page=3&q=pay&sort=name&view=models");
+    expect(screen.getByTestId("nav")).toHaveTextContent("POP");
+  });
+
   it("setQ removes page", () => {
     setup("/?page=3");
     act(() => api.setQ("pay"));

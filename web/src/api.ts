@@ -2051,7 +2051,6 @@ const seg = encodeURIComponent;
 // A project path keeps its slashes; each part is encoded on its own.
 const proj = (project: string) => project.split("/").map(seg).join("/");
 
-// query builds "?a=1&b=2" from the set values, in order.
 // periodPairs is a usage period as address parameters, always spelled out.
 function periodPairs(p: UsagePeriod): [string, string | number][] {
   return "days" in p ? [["days", p.days]] : [["from", p.from], ["to", p.to]];
@@ -2061,6 +2060,7 @@ function periodQuery(p: UsagePeriod): string {
   return query(periodPairs(p));
 }
 
+// query builds "?a=1&b=2" from the set values, in order.
 export function query(params: [string, string | number | undefined][]): string {
   const q = new URLSearchParams();
   for (const [k, v] of params) {

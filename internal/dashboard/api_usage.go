@@ -66,7 +66,9 @@ func usagePeriod(r *http.Request, now time.Time) (p store.Period, days int, prob
 	}
 	from, errFrom := time.Parse(time.DateOnly, q.Get("from"))
 	to, errTo := time.Parse(time.DateOnly, q.Get("to"))
-	if errFrom != nil || errTo != nil {
+	// A year before 1970 is no usage date, and to=0000-12-31 would end the
+	// period at the zero time, which store.Period reads as no end.
+	if errFrom != nil || errTo != nil || from.Year() < 1970 || to.Year() < 1970 {
 		return store.Period{}, 0, msgUsageDateForm
 	}
 	if from.After(to) {

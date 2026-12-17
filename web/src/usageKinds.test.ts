@@ -42,4 +42,10 @@ describe("token kinds", () => {
     expect(count(2_500_000_000)).toBe("2.5B");
     expect(count(48_200)).toBe("48.2k");
   });
+
+  it("rolls a count that rounds up to 1000k into M, and 1000M into B", () => {
+    expect(count(999_949)).toBe("999.9k");
+    expect(count(999_950)).toBe("1M");
+    expect(count(999_999_999)).toBe("1B");
+  });
 });

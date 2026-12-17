@@ -18,12 +18,12 @@ export const total = (t: UsageTokensView) => t.total;
 export const prompt = (t: UsageTokensView) => t.prompt;
 export const output = (t: UsageTokensView) => t.output;
 
-// reviews says "1 review" or "3 reviews".
-export const reviewsText = (n: number) => `${n} ${n === 1 ? "review" : "reviews"}`;
+// reviewsText says "1 review" or "7,282 reviews", with commas in English.
+export const reviewsText = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? "review" : "reviews"}`;
 
-// skillRunsText says "1 skill run" or "3 skill runs": what unknown counts is
+// skillRunsText says "1 skill run" or "1,200 skill runs": what unknown counts is
 // the runs of a skill, so a review of two skills is two of them.
-export const skillRunsText = (n: number) => `${n} ${n === 1 ? "skill run" : "skill runs"}`;
+export const skillRunsText = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? "skill run" : "skill runs"}`;
 
 // cachedPercent is the share of the prompt read from the cache, as a whole
 // percent. It is a dash when there is no prompt, or when unknown skill runs

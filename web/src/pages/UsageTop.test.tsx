@@ -12,7 +12,7 @@ function setup({ tokens = fiveParts, kinds = all }: { tokens?: UsageTokensView; 
   const onToggle = vi.fn();
   const onAll = vi.fn();
   const view = render(
-    <UsageTop tokens={tokens} reviews={420} daily={[{ day: "2026-12-10", tokens }]} kinds={kinds} onToggle={onToggle} onAll={onAll}>
+    <UsageTop tokens={tokens} reviews={7282} daily={[{ day: "2026-12-10", tokens }]} kinds={kinds} onToggle={onToggle} onAll={onAll}>
       <p>under the total</p>
     </UsageTop>,
   );
@@ -25,7 +25,7 @@ describe("UsageTop", () => {
   it("shows the total, the reviews and 5 kind buttons, all on", () => {
     const { region, kind } = setup();
     expect(region).toHaveTextContent("604.5k");
-    expect(region).toHaveTextContent("tokens · 420 reviews");
+    expect(region).toHaveTextContent("tokens · 7,282 reviews");
     expect(region).not.toHaveTextContent("of 5 kinds");
     expect(within(region).queryByRole("button", { name: "Show all" })).toBeNull();
     expect(within(region).getByText("under the total")).toBeInTheDocument();

@@ -64,7 +64,7 @@ function periodParams(p: UsagePeriod): [string, string | undefined][] {
   return [["from", p.from], ["to", p.to]];
 }
 
-// KeepFilters is what a link to another Usage page carries.
+// UsageKeep is what a link to another Usage page carries.
 export type UsageKeep = { period: UsagePeriod; kinds: readonly Kind[] };
 
 // usageKeepQuery is the address query of a link that keeps the filters.
@@ -173,13 +173,16 @@ export function useUsageState<V extends string>(
     setKinds(KINDS.map((x) => x.key).filter((x) => (x === k ? !turnedOff : kinds.includes(x))));
   };
 
-  const setView = (v: V) =>
+  // The view already shown changes nothing: no reset, no history entry.
+  const setView = (v: V) => {
+    if (v === view) return;
     write((next) => {
       setOrDrop(next, "view", v === views[0] ? null : v);
       next.delete("q");
       next.delete("sort");
       next.delete("page");
     }, true);
+  };
 
   const setQ = (text: string) =>
     write((next) => {
