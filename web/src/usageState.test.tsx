@@ -10,7 +10,7 @@ type Api = ReturnType<typeof useUsageState<(typeof views)[number]>>;
 let api: Api;
 
 function Probe() {
-  api = useUsageState(views, ["total", "name", "reviews"]);
+  api = useUsageState(views, ["total", "name", "reviews", "cacheRead"]);
   const [params] = useSearchParams();
   const nav = useNavigationType();
   const go = useNavigate();
@@ -163,7 +163,7 @@ describe("sort keys and history", () => {
 
   it("falls back when the sorted kind is turned off with toggleKind", () => {
     setup("/?sort=cacheRead-desc");
-    expect(state().sort.key).toBe("total");
+    expect(state().sort).toEqual({ key: "cacheRead", desc: true });
     act(() => api.toggleKind("cacheRead"));
     expect(state().sort).toEqual({ key: "total", desc: true });
   });
