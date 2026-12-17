@@ -737,6 +737,26 @@ func (s *Store) UsageByModel(ctx context.Context, instance string, projectID int
 		instance, projectID, period.Since, period.until())
 }
 
+// UsageByModelAll is UsageByModel for every repository and every API client:
+// what each model used in the period. It has no repository filter, so an API
+// client's reviews, which have no instance, are in it.
+func (s *Store) UsageByModelAll(ctx context.Context, period Period) ([]NamedUsage, error) {
+	return s.namedUsage(ctx, `SELECT provider, model, `+tokenSumColumns+`, count(DISTINCT run_id), 0::bigint
+		FROM `+splitUsageSQL+` WHERE reported_at >= $1::timestamptz AND ($2::timestamptz IS NULL OR reported_at < $2::timestamptz)
+		GROUP BY provider, model ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, model, provider`,
+		period.Since, period.until())
+}
+
+// UsageReviews counts the runs of a repository that left usage in the period,
+// once each however many skills they ran. A security scan is no review.
+func (s *Store) UsageReviews(ctx context.Context, instance string, projectID int64, period Period) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, `SELECT count(DISTINCT run_id) FROM run_usage
+		WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND `+notScanSQL,
+		instance, projectID, period.Since, period.until()).Scan(&n)
+	return n, err
+}
+
 func (s *Store) namedUsage(ctx context.Context, query string, args ...any) ([]NamedUsage, error) {
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {

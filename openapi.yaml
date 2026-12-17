@@ -2127,8 +2127,11 @@ paths:
         Admins only (404 for anyone else, as for an unknown repository), and
         only for a repository that is switched on. Tokens used in the period
         (`days`, or `from` and `to`), counted as in `GET /api/admin/usage`: each day, each
-        skill and each model busiest first, and the 50 busiest merge requests
-        with the title and address of their latest review. `skills[].failed`
+        skill and each model busiest first, and the 1,000 busiest merge requests
+        with the title and address of their latest review (`moreMergeRequests`
+        is true when more used tokens). `platform`, `webURL` ("" when the
+        instance's address is unknown) and `reviews` (runs that left usage, a
+        security scan left out) come with it. `skills[].failed`
         counts the runs in which the skill failed; it is 0 for a model.
         `wasted.failed` is the tokens of skills that failed. `wasted.reruns`
         is the tokens of re-runs someone asked for (a rerun or a rerun of the
@@ -9600,9 +9603,12 @@ components:
     RepositoryDetailView:
       description: A repository with its effective settings.
       type: object
-      required: [repo, settings, substrateAvailable, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams, teamSkills, canSetTeamSkills]
+      required: [repo, webURL, settings, substrateAvailable, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams, teamSkills, canSetTeamSkills]
       properties:
         repo: {$ref: '#/components/schemas/RepositoryView'}
+        webURL:
+          type: string
+          description: The repository's page on the platform; "" when the instance's address is unknown.
         settings:
           type: object
           additionalProperties: {$ref: '#/components/schemas/SettingView'}
@@ -11225,8 +11231,12 @@ components:
     UsageOverviewView:
       description: Body of `GET /api/admin/usage`.
       type: object
-      required: [days, tokens, reviews, daily, repositories, clients]
+      required: [days, tokens, reviews, daily, repositories, clients, models]
       properties:
+        models:
+          type: array
+          description: What each model used, busiest first, over every review of the period, the API clients' too.
+          items: {$ref: '#/components/schemas/UsageNamedView'}
         days: {type: integer}
         tokens: {$ref: '#/components/schemas/UsageTokensView'}
         reviews: {type: integer, format: int64}
@@ -11356,8 +11366,21 @@ components:
     UsageRepositoryView:
       description: Body of `GET /api/repositories/{instance}/{project}/usage`.
       type: object
-      required: [days, daily, skills, models, mergeRequests, wasted, fullMedian, incrementalMedian, outliers, globalTokens, teamTokens]
+      required: [days, daily, skills, models, mergeRequests, moreMergeRequests, wasted, fullMedian, incrementalMedian, outliers, globalTokens, teamTokens, platform, reviews, webURL]
       properties:
+        platform:
+          type: string
+          enum: [gitlab, github]
+        reviews:
+          type: integer
+          format: int64
+          description: The runs that left usage in the period, once each, a security scan left out.
+        webURL:
+          type: string
+          description: The repository's page on the platform; "" when the instance's address is unknown.
+        moreMergeRequests:
+          type: boolean
+          description: True when more merge requests used tokens than `mergeRequests` lists.
         globalTokens:
           type: integer
           format: int64
@@ -11380,7 +11403,7 @@ components:
           items: {$ref: '#/components/schemas/UsageNamedView'}
         mergeRequests:
           type: array
-          description: The 50 busiest, busiest first.
+          description: The 1,000 busiest, busiest first.
           items: {$ref: '#/components/schemas/UsageMRView'}
         wasted: {$ref: '#/components/schemas/UsageWastedView'}
         fullMedian:

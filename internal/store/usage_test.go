@@ -921,3 +921,48 @@ func TestUsageReadsStopAtUntil(t *testing.T) {
 		t.Errorf("UsageByMR = %+v, %v; want !1 with 10 in and the model m-in only", mrs, err)
 	}
 }
+
+// UsageReviews counts runs, not skills, and leaves out a security scan, but
+// every model count keeps the scan's tokens. Both stop at Until.
+func TestUsageReviewsAndModelsOfAll(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	// Project 7: run A has 2 skills (10 + 20 in) on m1, run B has 2 skills (5 + 5)
+	// on m2, and a scan (1,000) on m1.
+	seedUsage(t, s, usageMR(7, 1), usageAt(5, 10, 0), TriggerPush, false, "m1",
+		skillRow("security", "no_blocking_issues", 10, 0), skillRow("style", "no_blocking_issues", 20, 0))
+	seedUsage(t, s, usageMR(7, 2), usageAt(6, 10, 0), TriggerPush, false, "m2",
+		skillRow("security", "no_blocking_issues", 5, 0), skillRow("style", "no_blocking_issues", 5, 0))
+	scan := seedUsage(t, s, usageMR(7, 3), usageAt(6, 11, 0), TriggerPush, false, "m1", skillRow("security-scan", "security", 1000, 0))
+	if _, err := s.pool.Exec(ctx, `UPDATE run_usage SET trigger = 'security_scan' WHERE run_id = $1::uuid`, scan); err != nil {
+		t.Fatal(err)
+	}
+	// At Until and before Since: out. Another repository's (300 in): in the models only.
+	seedUsage(t, s, usageMR(7, 4), usageAt(10, 0, 0), TriggerPush, false, "m1", skillRow("security", "no_blocking_issues", 7000, 0))
+	seedUsage(t, s, usageMR(7, 5), usageSince.Add(-time.Second), TriggerPush, false, "m1", skillRow("security", "no_blocking_issues", 9000, 0))
+	seedUsage(t, s, usageMR(8, 1), usageAt(5, 10, 0), TriggerPush, false, "m3", skillRow("security", "no_blocking_issues", 300, 0))
+	p := Period{Since: usageSince, Until: usageAt(10, 0, 0)}
+
+	if n, err := s.UsageReviews(ctx, mr1.Instance, 7, p); err != nil || n != 2 {
+		t.Errorf("UsageReviews = %d, %v; want 2: runs A and B, not their 4 skills, the scan or the run at Until", n, err)
+	}
+	// With no end, the run at Until is a third review: the end is what leaves it out.
+	if n, err := s.UsageReviews(ctx, mr1.Instance, 7, Period{Since: usageSince}); err != nil || n != 3 {
+		t.Errorf("UsageReviews with no end = %d, %v; want 3", n, err)
+	}
+
+	got, err := s.UsageByModelAll(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// m1: 10 + 20 + the scan's 1,000 in 2 runs; m3: 300; m2: 5 + 5.
+	if len(got) != 3 || got[0].Name != "m1" || got[1].Name != "m3" || got[2].Name != "m2" {
+		t.Fatalf("UsageByModelAll = %+v; want m1, m3, m2", got)
+	}
+	wantTokens(t, "m1", got[0].Tokens, TokenSum{In: 1030})
+	wantTokens(t, "m3", got[1].Tokens, TokenSum{In: 300})
+	wantTokens(t, "m2", got[2].Tokens, TokenSum{In: 10})
+	if got[0].Runs != 2 || got[2].Runs != 1 {
+		t.Errorf("runs = %d for m1, %d for m2; want 2 and 1", got[0].Runs, got[2].Runs)
+	}
+}

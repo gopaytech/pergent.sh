@@ -89,6 +89,19 @@ func wantDays(t *testing.T, what string, daily []UsageDayView, days, used int) {
 	}
 }
 
+// wantModelsAddUp checks the tokens of models add up to total: no model is left
+// out or counted twice.
+func wantModelsAddUp(t *testing.T, what string, models []UsageNamedView, total UsageTokensView) {
+	t.Helper()
+	var sum int64
+	for _, m := range models {
+		sum += m.Tokens.Total
+	}
+	if sum != total.Total {
+		t.Errorf("%s: the models add up to %d tokens, the total is %d", what, sum, total.Total)
+	}
+}
+
 // With nothing used, every list is an empty array.
 func TestUsageOverviewIsEmptyWithNoUsage(t *testing.T) {
 	t.Parallel()
@@ -97,7 +110,7 @@ func TestUsageOverviewIsEmptyWithNoUsage(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/admin/usage = %d %s", rec.Code, rec.Body)
 	}
-	if !strings.Contains(rec.Body.String(), `"repositories":[]`) {
+	if !strings.Contains(rec.Body.String(), `"repositories":[]`) || !strings.Contains(rec.Body.String(), `"models":[]`) {
 		t.Errorf("body %s lacks an empty repositories list", rec.Body)
 	}
 	wantDays(t, "overview", decode[UsageOverviewView](t, rec, "overview", http.StatusOK).Daily, 30, 0)
@@ -183,6 +196,11 @@ func TestUsageOfARepository(t *testing.T) {
 	}
 	// The run of !2 on the last day used no tokens.
 	wantDays(t, "repository", got.Daily, 30, 1)
+	// acme/widgets: !1 has 2 skills and !2 has 1 (of 0 tokens): 2 runs.
+	if got.Platform != "gitlab" || got.Reviews != 2 || !strings.HasSuffix(got.WebURL, "/acme/widgets") || got.MoreMergeRequests {
+		t.Errorf("platform %q, reviews %d, webURL %q, more %v; want gitlab, 2, an address of acme/widgets, false",
+			got.Platform, got.Reviews, got.WebURL, got.MoreMergeRequests)
+	}
 	if len(got.Skills) != 2 || got.Skills[0].Name != "security" || got.Skills[0].Tokens.In != 800 || got.Skills[0].Runs != 2 || got.Skills[0].Failed != 1 {
 		t.Errorf("skills = %+v; want security first with 2 runs, 1 failed", got.Skills)
 	}
@@ -247,7 +265,7 @@ func TestUsageOfARepositoryWithNone(t *testing.T) {
 		t.Fatalf("GET usage of gh/acme/widgets = %d %s", rec.Code, rec.Body)
 	}
 	wantDays(t, "no project", decode[UsageRepositoryView](t, rec, "no project", http.StatusOK).Daily, 30, 0)
-	for _, want := range []string{`"skills":[]`, `"models":[]`, `"mergeRequests":[]`, `"outliers":[]`, `"fullMedian":null`, `"incrementalMedian":null`} {
+	for _, want := range []string{`"skills":[]`, `"models":[]`, `"mergeRequests":[]`, `"outliers":[]`, `"fullMedian":null`, `"incrementalMedian":null`, `"reviews":0`, `"platform":"github"`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("body %s lacks %s", rec.Body, want)
 		}
@@ -459,6 +477,14 @@ func TestUsageOverviewAddsClients(t *testing.T) {
 	if len(fg.Tenants) != 2 || fg.Tenants[0].Tenant != "acme" || fg.Tenants[0].Reviews != 2 || fg.Tenants[0].Tokens.In != 540 ||
 		fg.Tenants[1].Tenant != "beta" || fg.Tenants[1].Reviews != 1 || fg.Tenants[1].Tokens.In != 10 {
 		t.Errorf("tenants = %+v, want acme (2 reviews, 540 in) then beta (1 review, 10 in)", fg.Tenants)
+	}
+
+	// The models: (anthropic, m1) is !1 of widgets, 800+100+200+60 = 1,160; the
+	// rest is old's !3 (200), !2 (0) and the API reviews with no model
+	// (500+60 + 40 + 10 = 610). All: 1,970 = 1,700 in + 270 out.
+	wantModelsAddUp(t, "overview", got.Models, got.Tokens)
+	if len(got.Models) == 0 || got.Models[0].Provider != "anthropic" || got.Models[0].Name != "m1" || got.Models[0].Tokens.Total != 1160 {
+		t.Errorf("models = %+v; want anthropic's m1 first, with 1,160", got.Models)
 	}
 
 	var in, out int64
@@ -783,6 +809,8 @@ func TestUsageDatesEnd(t *testing.T) {
 			t.Errorf("clients = %+v; want 1 review of 20 in", got.Clients)
 		}
 		wantDays(t, "overview", got.Daily, 6, 2)
+		// The models read with no repository: lost ends would add the runs at the end.
+		wantModelsAddUp(t, "overview", got.Models, got.Tokens)
 	})
 	t.Run("repository", func(t *testing.T) {
 		got := getJSON[UsageRepositoryView](e, c, "/api/repositories/main/acme/widgets/usage"+q)
@@ -809,6 +837,10 @@ func TestUsageDatesEnd(t *testing.T) {
 		}
 		if got.Wasted.NoResult != 1 {
 			t.Errorf("noResult = %d; want the review before the end only", got.Wasted.NoResult)
+		}
+		// !1 and !2: the 2 runs at the end are not counted.
+		if got.Reviews != 2 {
+			t.Errorf("reviews = %d; want 2, not the runs at the end", got.Reviews)
 		}
 		wantDays(t, "repository", got.Daily, 6, 2)
 	})

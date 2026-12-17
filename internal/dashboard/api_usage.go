@@ -16,7 +16,7 @@ const (
 	defaultUsageDays = 30
 	maxUsageDays     = 90
 	// usageMRLimit is how many merge requests a repository's usage lists.
-	usageMRLimit = 50
+	usageMRLimit = 1000
 	// usageTenantLimit is how many tenants a client's usage lists: a caller
 	// makes as many as it likes.
 	usageTenantLimit = 100
@@ -105,6 +105,14 @@ func usageNamed(rows []store.NamedUsage) []UsageNamedView {
 	return out
 }
 
+// cutMRs is the first limit of mrs, and whether there were more.
+func cutMRs(mrs []store.MRUsage, limit int) ([]store.MRUsage, bool) {
+	if len(mrs) > limit {
+		return mrs[:limit], true
+	}
+	return mrs, false
+}
+
 // --- GET /api/admin/usage ---
 
 // usageOverview serves what every repository used in the last days: the
@@ -129,6 +137,11 @@ func (d *Dashboard) usageOverview(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
+	models, err := d.Store.UsageByModelAll(ctx, period)
+	if err != nil {
+		d.failed(w, r, "reading usage", err)
+		return
+	}
 	daily, err := d.Store.UsageDaily(ctx, period, "", 0)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
@@ -142,7 +155,7 @@ func (d *Dashboard) usageOverview(w http.ResponseWriter, r *http.Request) {
 	switchedOn := byProject(on)
 
 	out := UsageOverviewView{Days: days, Daily: usageDays(daily, period.Since, days), Repositories: make([]UsageRepositoryRowView, 0, len(repos)),
-		Clients: make([]UsageClientView, 0, len(clients))}
+		Clients: make([]UsageClientView, 0, len(clients)), Models: usageNamed(models)}
 	var total store.TokenSum
 	for _, u := range repos {
 		e, there := switchedOn[repoKey(u.Instance, u.ProjectPath)]
@@ -226,7 +239,9 @@ func (d *Dashboard) repositoryUsage(w http.ResponseWriter, r *http.Request, se S
 		return
 	}
 	ctx := r.Context()
-	out := UsageRepositoryView{Days: days, Daily: usageDays(nil, period.Since, days), Skills: []UsageNamedView{}, Models: []UsageNamedView{},
+	// The platform and the address are known without usage.
+	inst, _ := d.registry.Get(repo.Instance)
+	out := UsageRepositoryView{Platform: repo.Platform, WebURL: repoWebURL(inst, repo.Project), Days: days, Daily: usageDays(nil, period.Since, days), Skills: []UsageNamedView{}, Models: []UsageNamedView{},
 		MergeRequests: []UsageMRView{}, Outliers: []UsageOutlierView{}}
 	// A repository the platform hasn't told us the ID of has no usage.
 	id, found, err := d.projectID(ctx, se, repo.Instance, repo.Project)
@@ -253,8 +268,14 @@ func (d *Dashboard) repositoryUsage(w http.ResponseWriter, r *http.Request, se S
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	mrs, err := d.Store.UsageByMR(ctx, repo.Instance, id, period, usageMRLimit)
+	// One more than the limit tells whether the list was cut.
+	mrs, err := d.Store.UsageByMR(ctx, repo.Instance, id, period, usageMRLimit+1)
 	if err != nil {
+		d.failed(w, r, "reading usage", err)
+		return
+	}
+	mrs, out.MoreMergeRequests = cutMRs(mrs, usageMRLimit)
+	if out.Reviews, err = d.Store.UsageReviews(ctx, repo.Instance, id, period); err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
