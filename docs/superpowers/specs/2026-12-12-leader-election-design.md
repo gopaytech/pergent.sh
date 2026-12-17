@@ -117,7 +117,7 @@ FROM engine_lease WHERE id = 1 AND holder = $1 AND generation = $2 AND expires_a
 
 This also covers cleanup that runs after its caller was cancelled. A pod that lost the lease deletes nothing.
 
-Two calls may go on after the term ended, both for the same deploy token. The create of a token is checked before it starts and then always finishes, also in a shutdown. If it were cut off, pergent.sh would not learn the ID of a token that GitLab just made. The store then refuses the token, and the revoke of that token is allowed too. Without both, a live token would stay on GitLab until it expires.
+Three calls may go on after the term ended, all for a deploy token. The create of a token is checked before it starts and then always finishes, also in a shutdown. If it were cut off, pergent.sh would not learn the ID of a token that GitLab just made. The store then refuses the token, and the revoke of that token is allowed too. Without both, a live token would stay on GitLab until it expires. The third is the revoke of the old token, right after the store replaced it. The store has forgotten that token, so no other pod would revoke it.
 
 ## What can still go wrong
 

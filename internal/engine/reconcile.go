@@ -316,12 +316,8 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 		p.DeployTokenExpiresAt = now.Add(deployTokenLife)
 	}
 	if err := e.Store.UpsertProject(ctx, p); err != nil {
-		// The new token is unknown to the store: revoke it, keep the old. The
-		// revoke also runs after the term has ended. The store refuses the token
-		// then, and no other pod knows it.
-		sctx, cancel := settleCtx(lease.Without(ctx))
-		defer cancel()
-		if derr := gl.DeleteDeployToken(sctx, gp.ID, dt.ID); derr != nil {
+		// The new token is unknown to the store: revoke it, keep the old.
+		if derr := revokeUnknownToken(ctx, gl, gp.ID, dt.ID); derr != nil {
 			e.log().Warn("couldn't revoke the deploy token that wasn't stored", "instance", instance,
 				"project", repo.Project, "deploy_token_id", dt.ID, "error", e.redact(derr.Error()))
 		}
@@ -330,11 +326,21 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 	e.log().Info("deploy token created", "instance", instance, "project", repo.Project,
 		"deploy_token_id", dt.ID, "expires_at", p.DeployTokenExpiresAt, "replaced", old)
 	if old != 0 && old != dt.ID {
-		if err := gl.DeleteDeployToken(ctx, gp.ID, old); err != nil {
+		if err := revokeUnknownToken(ctx, gl, gp.ID, old); err != nil {
 			return 0, fmt.Errorf("revoke the replaced deploy token %d: %w", old, err)
 		}
 	}
 	return gp.ID, nil
+}
+
+// revokeUnknownToken revokes a deploy token that the store does not name: one it
+// refused, or one it has just replaced. It also runs after the term has ended and
+// in a shutdown. No other pod knows the token, so nobody would revoke it later,
+// and it would stay valid until it expires.
+func revokeUnknownToken(ctx context.Context, gl *gitlab.Client, projectID, tokenID int64) error {
+	sctx, cancel := settleCtx(lease.Without(ctx))
+	defer cancel()
+	return gl.DeleteDeployToken(sctx, projectID, tokenID)
 }
 
 // removeProject deletes a project's webhook and deploy token from GitLab,

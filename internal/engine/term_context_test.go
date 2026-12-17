@@ -6,14 +6,17 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/gitlab"
 	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -196,6 +199,86 @@ func TestAnUnstoredDeployTokenIsRevokedAfterTheTerm(t *testing.T) {
 			}
 			if strings.Contains(env.Logs(), newDeployToken) {
 				t.Errorf("the token reached the log:\n%s", env.Logs())
+			}
+		})
+	}
+}
+
+// onLog runs do when a line with this message is logged.
+type onLog struct {
+	slog.Handler
+	message string
+	do      func()
+}
+
+func (h onLog) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.message {
+		h.do()
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+// A token that the store has just replaced is revoked, also when the pod may do
+// nothing else any more: the store has forgotten it.
+func TestAReplacedDeployTokenIsRevokedAfterTheTerm(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"term", "shutdown"} {
+		t.Run(how, func(t *testing.T) {
+			env := newTestEnv(t)
+			env.SeedProject(func(p *store.Project) { p.DeployTokenExpiresAt = env.Now().Add(24 * time.Hour) })
+			serveProject(env, testProjectID, testProjectPath)
+			env.GitLab.Reply(http.MethodDelete, "/projects/7/deploy_tokens/12", http.StatusNoContent, nil)
+			ctx, cancel := context.WithCancel(env.ctx)
+			defer cancel()
+			stop := func() { cancel() }
+			if how == "term" {
+				var term *lease.Term
+				ctx, term = env.lead(t)
+				stop = term.End
+			}
+			stopped := false
+			// The line comes between the store of the new token and the revoke.
+			env.Engine.Log = slog.New(onLog{env.Engine.Log.Handler(), "deploy token created", func() { stopped = true; stop() }})
+
+			_ = env.Engine.Reconcile(ctx) // what comes after the end is cut off
+
+			if !stopped {
+				t.Fatalf("no deploy token was created, so the test proves nothing:\n%s", env.Logs())
+			}
+			if p, _ := project(t, env, testProjectID); p.DeployTokenID != newDeployTokenID {
+				t.Fatalf("project token id = %d, want the new one", p.DeployTokenID)
+			}
+			if n := len(env.GitLab.Requests(http.MethodDelete, "/projects/7/deploy_tokens/12")); n != 1 {
+				t.Errorf("the old token was revoked %d times, want once", n)
+			}
+		})
+	}
+}
+
+// The revoke of such a token is sent after the term and in a shutdown.
+// [no database]
+func TestRevokeUnknownTokenGoesOnAfterTheTerm(t *testing.T) {
+	t.Parallel()
+	for name, end := range endings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			revoked := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/projects/7/deploy_tokens/12") {
+					revoked++
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer srv.Close()
+			gl := gitlab.New(srv.URL, "t", srv.Client())
+			ctx, term, cancel := testTerm(t)
+			end(term, cancel)
+			if err := gl.DeleteDeployToken(ctx, 7, 12); err == nil || revoked != 0 {
+				t.Fatalf("the plain delete: %v, sent %d times; want it refused, or the test proves nothing", err, revoked)
+			}
+
+			if err := revokeUnknownToken(ctx, gl, 7, 12); err != nil || revoked != 1 {
+				t.Errorf("revoke = %v, sent %d times; want it sent once", err, revoked)
 			}
 		})
 	}
