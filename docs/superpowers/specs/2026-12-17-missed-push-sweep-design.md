@@ -68,7 +68,7 @@ A new store method, `QueueMissedPush(mr, path, head, target, draft, createdAt, l
 
 The run is a normal push run (`TriggerPush`). So the trust check, the quota and the CI wait apply as for a webhook. It also has `found_by_sweep = true`, a new column of `runs`. The engine wakes the dispatcher and logs `queued a review of a push that no webhook reported` with the instance, project, change and head. The republish case logs its own line.
 
-The metrics package computes every value from the database at each scrape, so the counter is `pergent_missed_pushes_total{instance}`: the runs with `found_by_sweep`. It survives restarts and does not depend on which pod leads.
+The metrics package computes every value from the database at each scrape, so the counter is `pergent_missed_pushes_total{platform_instance}`: the runs with `found_by_sweep`. It survives restarts and does not depend on which pod leads.
 
 The third case is stricter than a webhook. A webhook for a push to an old change with no review queues one today. The sweep can't tell a push from a comment on such a change, because the list does not say what changed. So a lost push to an old, never-reviewed change waits for the next push. This is the price of the anti-goal against a burst.
 
