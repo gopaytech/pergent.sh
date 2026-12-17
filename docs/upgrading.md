@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Lost pushes get a review.** Every 10 minutes the engine lists the open changes that were updated lately. It queues a review for each push that no webhook reported, for example when a delivery failed or pergent.sh was down. An open change with a lost push gets its review within about 10 minutes. The count is in the new metric `pergent_missed_pushes_total` ([Metrics](concepts/metrics.md)).
-- **An older change that was never reviewed stays without a review until its next push.** The list can not tell a push from a comment, so the check does not start a first review for such a change.
-- **A push made while a repository was paused is not reviewed after you resume it.** No webhook came for it either.
+- **A change created before the upgrade that was never reviewed stays without a review until its next push.** The list cannot tell a push from a comment, so the check does not start a first review for such a change.
+- **A push made while a repository was paused is not reviewed when you resume it.** No webhook came for it either. A change that had a review before the pause gets one at its next push or update after the resume. A comment or an edit counts too, because the list cannot tell a push from a comment. A change opened during the pause waits for its next push.
 - **GitLab webhooks that GitLab switched off show on the dashboard** as a `webhook_disabled` item under the repository's **Setup** tab ([Dashboard](concepts/dashboard.md#logs-and-needs-attention)).
 - **One migration, `0065`, only adds columns.** The previous release does not read them, so rolling back is safe. There is no new config key and no new Helm value.
 - **The engine runs under a lease in Postgres.** The engine is the part that starts Jobs, posts reviews and answers commands. The pod takes the lease when it starts, renews it while it runs, and releases it when it stops. There is nothing to set up: no new Helm value and no new config key. Keep one replica, as before.
