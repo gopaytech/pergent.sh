@@ -131,6 +131,15 @@ func connect(ctx context.Context, cfg *pgxpool.Config, schema string) (*Store, e
 // Close releases the connection pool.
 func (s *Store) Close() { s.pool.Close() }
 
+// Now returns the database's clock at the call (clock_timestamp, not the start
+// of a transaction). The runs' created_at comes from this clock, so a time that
+// is compared with it must come from here too, not from the pod's clock.
+func (s *Store) Now(ctx context.Context) (time.Time, error) {
+	var now time.Time
+	err := s.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now)
+	return now, err
+}
+
 // DropSchema drops the schema a store was opened with by OpenInSchema, and
 // everything in it. It refuses on a store opened with Open.
 func (s *Store) DropSchema(ctx context.Context) error {

@@ -244,3 +244,26 @@ func TestMetricsTotalsMissedPushes(t *testing.T) {
 		t.Errorf("MissedPushes = %+v; want 2 for %s", got.MissedPushes, mr1.Instance)
 	}
 }
+
+// Now is the database's clock at the call, not the start of a transaction: a
+// run created after it is never older, and a second read is never earlier.
+// The missed-push check compares runs' created_at with it.
+func TestNowIsTheDatabaseClock(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	before, err := s.Now(ctx)
+	if err != nil {
+		t.Fatalf("Now: %v", err)
+	}
+	created := getRun(t, s, enqueue(t, s, mr1, "A")).CreatedAt
+	later, err := s.Now(ctx)
+	if err != nil {
+		t.Fatalf("Now: %v", err)
+	}
+	if created.Before(before) || later.Before(created) {
+		t.Errorf("Now = %v, then a run created at %v, then Now = %v; want them in that order", before, created, later)
+	}
+	if d := time.Since(before); d < -time.Minute || d > time.Minute {
+		t.Errorf("Now = %v, %v away from the test's clock; want the time of the call", before, d)
+	}
+}
