@@ -216,6 +216,7 @@ func newElector(f *fakeStore) (*Elector, *logBuffer) {
 		tryEvery:    2 * time.Millisecond,
 		callTimeout: time.Minute,
 		waitWarn:    time.Hour,
+		returnWarn:  time.Hour,
 	}, logs
 }
 
@@ -911,6 +912,53 @@ func TestElectorLogsALostLeaseOnce(t *testing.T) {
 			}
 			if n := logs.count("the lease is lost"); n != total {
 				t.Errorf("%d lines about a lost lease, want %d", n, total)
+			}
+		})
+	}
+}
+
+// The work of a lost term that does not return blocks this pod for ever, and no
+// other line of the log says so. One that returns in time gives no warning.
+func TestElectorWarnsOfWorkThatDoesNotReturn(t *testing.T) {
+	t.Parallel()
+	const stuck = `level=WARN msg="the work of the lost term has not ended`
+	for name, tc := range map[string]struct {
+		after time.Duration
+		want  int
+	}{
+		"it hangs":        {time.Millisecond, 1},
+		"it ends in time": {time.Hour, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFakeStore(t)
+			e, logs := newElector(f)
+			e.returnWarn = tc.after
+			finish := make(chan struct{})
+			stop := start(t, f, e, context.Background(), func(ctx context.Context) {
+				<-ctx.Done()
+				if From(ctx).Generation() == 1 {
+					<-finish
+				}
+			})
+			f.wait("renew 1", 1)
+			if n := logs.count(stuck); n != 0 {
+				t.Errorf("%d warnings while this pod leads, want none", n)
+			}
+			f.steal()
+			for limit := time.Now().Add(patience); logs.count(stuck) < tc.want; time.Sleep(time.Millisecond) {
+				if time.Now().After(limit) {
+					t.Error("no warning")
+					break
+				}
+			}
+			// Many more warnings would fit in this time.
+			time.Sleep(20 * time.Millisecond)
+			close(finish)
+			f.wait("lead 3", 1) // the pod goes on as before
+			stop()
+			if n := logs.count(stuck); n != tc.want {
+				t.Errorf("%d warnings, want %d", n, tc.want)
 			}
 		})
 	}

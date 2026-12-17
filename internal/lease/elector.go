@@ -27,6 +27,9 @@ const (
 	// old lease runs out much sooner. With several replicas a long wait is normal
 	// too, so the warning must change before they are allowed.
 	leaseWaitWarn = time.Minute
+	// leaseReturnWarn is how long the work of a lost term may take to end. Its
+	// context is cancelled, so it ends in seconds.
+	leaseReturnWarn = time.Minute
 )
 
 // Store is the lease row.
@@ -43,7 +46,7 @@ type Elector struct {
 	Log    *slog.Logger
 
 	// The tests set shorter times. Zero means the constant.
-	ttl, stopAfter, renewEvery, tryEvery, callTimeout, waitWarn time.Duration
+	ttl, stopAfter, renewEvery, tryEvery, callTimeout, waitWarn, returnWarn time.Duration
 
 	// Only the goroutine of Run uses the fields below.
 
@@ -138,11 +141,29 @@ func (e *Elector) runTerm(ctx context.Context, term *Term, sentAt time.Time, lea
 	}()
 
 	lost = e.renew(ctx, term, sentAt, returned)
-	<-returned
+	e.awaitReturn(term, returned)
 	if ctx.Err() == nil && term.Err() == nil {
 		e.Log.Warn("the leader's work ended by itself; giving the lease back", "generation", term.Generation())
 	}
 	return lost
+}
+
+// awaitReturn waits until lead has returned. Work that hangs after its term is
+// lost keeps this pod from leading again, so the log gets one warning about it.
+func (e *Elector) awaitReturn(term *Term, returned <-chan struct{}) {
+	if term.Err() != nil {
+		after := cmp.Or(e.returnWarn, leaseReturnWarn)
+		timer := time.NewTimer(after)
+		defer timer.Stop()
+		select {
+		case <-returned:
+			return
+		case <-timer.C:
+		}
+		e.Log.Warn("the work of the lost term has not ended, so this pod can't lead again: restart it if this goes on",
+			"generation", term.Generation(), "waited", after)
+	}
+	<-returned
 }
 
 // renew keeps the lease until lead has returned or the term has ended. It does
