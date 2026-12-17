@@ -941,6 +941,8 @@ export type UsageOverviewView = {
   daily: UsageDayView[];
   repositories: UsageRepositoryRowView[];
   clients: UsageClientView[];
+  // models is what each model used over every review, busiest first.
+  models: UsageNamedView[];
 };
 
 // UsageNamedView is one skill or model of a repository's usage. failed is
@@ -987,6 +989,13 @@ export type UsageRepositoryView = {
   fullMedian: number | null;
   incrementalMedian: number | null;
   outliers: UsageOutlierView[];
+  platform: Platform;
+  // reviews counts the runs that left usage in the period.
+  reviews: number;
+  // webURL is the repository's page on the platform; "" when unknown.
+  webURL: string;
+  // moreMergeRequests is true when more merge requests used tokens than mergeRequests lists.
+  moreMergeRequests: boolean;
   // globalTokens and teamTokens split its tokens (all parts) by whose key
   // paid, as on the overview's row.
   globalTokens: number;

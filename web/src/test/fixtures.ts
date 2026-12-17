@@ -891,6 +891,10 @@ export const usageOverview: UsageOverviewView = {
     },
     { name: "docs-bot", tokens: tok(5_000, 1_000), reviews: 2, tenants: [{ tenant: "beta", tokens: tok(5_000, 1_000), reviews: 2 }], moreTenants: 7 },
   ],
+  models: [
+    { provider: "anthropic", name: "claude-sonnet", tokens: tok(900_000, 200_000), runs: 30, failed: 0 },
+    { provider: "", name: "local", tokens: tok(300_000, 100_000), runs: 10, failed: 0 },
+  ],
 };
 
 // One repository's usage: the apart counts of the first skill are unknown for
@@ -916,6 +920,10 @@ export const usageRepository: UsageRepositoryView = {
   outliers: [{ runID: "run-9", iid: 77, incremental: false, total: 450_000, at: "2026-11-06T10:15:00Z" }],
   globalTokens: 800_000,
   teamTokens: 300_000,
+  platform: "gitlab",
+  reviews: 6,
+  webURL: "https://gitlab.example.com/acme/payments",
+  moreMergeRequests: false,
 };
 
 // What the Skill results tab reads for admins: tokens per skill on the same changes.
