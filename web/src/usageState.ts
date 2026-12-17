@@ -112,8 +112,14 @@ const DEFAULT_SORT: SortState<string> = { key: "total", desc: true };
 // and one that changes the rows also resets the page in that write (two
 // setSearchParams calls in one event lose the first). It leaves other
 // parameters, such as a team page's tab, alone. With sortKeys, a sort key
-// not in the list reads as the default sort.
-export function useUsageState<V extends string>(views: readonly V[], sortKeys?: readonly string[]): UsageState<V> {
+// not in the list reads as the default sort. textKeys are the columns of text
+// (usageTextKeys gives them): their first click sorts A to Z, where Total, a
+// kind or a number column puts the biggest first.
+export function useUsageState<V extends string>(
+  views: readonly V[],
+  sortKeys?: readonly string[],
+  textKeys: readonly string[] = ["name"],
+): UsageState<V> {
   const [params, setParams] = useSearchParams();
 
   const period = readPeriod(params);
@@ -181,9 +187,9 @@ export function useUsageState<V extends string>(views: readonly V[], sortKeys?: 
       next.delete("page");
     }, false);
 
-  // A number column starts with the biggest first; name starts A to Z.
+  // A number column starts with the biggest first; a text column A to Z.
   const onSort = (key: string) => {
-    const nextDesc = key === sort.key ? !sort.desc : key !== "name";
+    const nextDesc = key === sort.key ? !sort.desc : !textKeys.includes(key);
     write((next) => {
       if (key === DEFAULT_SORT.key && nextDesc === DEFAULT_SORT.desc) next.delete("sort");
       else next.set("sort", nextDesc ? key + DESC : key);

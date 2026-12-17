@@ -17,7 +17,7 @@ import { type Kind, sumKinds } from "../usageKinds";
 import { type UsageState, useUsageState } from "../usageState";
 import { periodText, UsagePeriodSelect } from "./UsagePeriodSelect";
 import { dash, DownloadLink, EmptyRow, num, UsageCard, usageTable } from "./usageParts";
-import { KindCells, KindHeads, type UsageColumn, UsageTable, usageSortKeys } from "./UsageTable";
+import { KindCells, KindHeads, type UsageColumn, UsageTable, usageSortKeys, usageTextKeys } from "./UsageTable";
 import { UsageTop } from "./UsageTop";
 
 type View = "repositories" | "models" | "clients";
@@ -46,8 +46,10 @@ const modelColumns: UsageColumn<UsageNamedView>[] = [
   { key: "runs", label: "Runs", value: (m) => m.runs, num: true },
 ];
 
-// sortKeys are the keys the tables of this page can sort by.
+// sortKeys are the keys the tables of this page can sort by; textKeys are
+// those of text, which sort A to Z first.
 const sortKeys = [...new Set([...usageSortKeys(repoColumns), ...usageSortKeys(modelColumns)])];
+const textKeys = [...new Set([...usageTextKeys(repoColumns), ...usageTextKeys(modelColumns)])];
 
 // Usage is where the model tokens went across every repository and API client,
 // for admins: the total and the token kinds, the tokens per day, then a tab
@@ -55,7 +57,7 @@ const sortKeys = [...new Set([...usageSortKeys(repoColumns), ...usageSortKeys(mo
 // kinds, the tab and the table's search, sort and page are in the address.
 // The numbers are text only.
 export default function Usage() {
-  const state = useUsageState(VIEWS, sortKeys);
+  const state = useUsageState(VIEWS, sortKeys, textKeys);
   const { period } = state;
   const data = useQuery({
     queryKey: ["usage", period],
@@ -98,6 +100,7 @@ function Body({ view, state }: { view: UsageOverviewView; state: UsageState<View
               columns={columns}
               state={state}
               search={{ label: "Search repositories", placeholder: "Search repositories", text: repoName }}
+              empty="No repository used tokens in this period."
             />
           )}
           {state.view === "models" && (

@@ -110,7 +110,8 @@ export function PeriodSelect({ days, onChange }: { days: number; onChange: (d: n
 // repository when instance and project are set: a GET on the same origin
 // sends the session cookie, and it needs no CSRF token. The file always
 // holds all 5 kinds, whatever kinds are on. inline is a small text link, for
-// a table row.
+// a table row: its name says whose result it is, so two rows do not share
+// one name.
 export function DownloadLink({
   period,
   instance,
@@ -125,7 +126,12 @@ export function DownloadLink({
   const href = paths.apiUsageCSV(period, instance, project);
   if (inline) {
     return (
-      <a className="text-primary text-xs hover:underline" href={href} download>
+      <a
+        className="text-primary text-xs hover:underline"
+        href={href}
+        download
+        aria-label={instance && project ? `Download result of ${instance}/${project}` : undefined}
+      >
         Download result
       </a>
     );

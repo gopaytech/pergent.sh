@@ -35,6 +35,13 @@ export function usageSortKeys<T>(columns: readonly UsageColumn<T>[]): string[] {
   return ["total", ...KINDS.map((k) => k.key), ...columns.filter(canSort).map((c) => c.key)];
 }
 
+// usageTextKeys are the sort keys of the columns of text: each column that
+// can be sorted and is not a number. A page gives them to useUsageState, so
+// their first click sorts A to Z.
+export function usageTextKeys<T>(columns: readonly UsageColumn<T>[]): string[] {
+  return columns.filter((c) => canSort(c) && !c.num).map((c) => c.key);
+}
+
 const headCell = "bg-muted/40 text-muted-foreground h-10 px-3 text-left align-middle font-medium whitespace-nowrap";
 
 // KindHeads are the heads of the kinds that are on, then Total. With sort
@@ -87,7 +94,8 @@ const sortHeads =
 // that are on and Total. It has a search, a "Sort by" row, sortable heads and
 // 25 rows a page. The search, sort and page live in state (the address). The
 // typed text lives here and goes to state a moment after typing stops, so a
-// page gives each table key={state.view} and another tab starts empty.
+// page gives each table key={state.view} and another tab starts empty. empty
+// is what it says with no rows at all.
 export function UsageTable<T extends { tokens: UsageTokensView }>({
   label,
   rows,
@@ -96,6 +104,7 @@ export function UsageTable<T extends { tokens: UsageTokensView }>({
   state,
   search,
   note,
+  empty = "No usage in this period.",
 }: {
   label: string;
   rows: readonly T[];
@@ -104,6 +113,7 @@ export function UsageTable<T extends { tokens: UsageTokensView }>({
   state: TableState;
   search?: { label: string; placeholder: string; text: (row: T) => string };
   note?: ReactNode;
+  empty?: string;
 }): ReactElement {
   const { kinds, sort, onSort, q, setQ } = state;
   const [typed, setTyped] = useState(q);
@@ -152,7 +162,7 @@ export function UsageTable<T extends { tokens: UsageTokensView }>({
   return (
     <UsageCard label={label}>
       {rows.length === 0 ? (
-        <EmptyRow>No usage in this period.</EmptyRow>
+        <EmptyRow>{empty}</EmptyRow>
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">

@@ -77,6 +77,22 @@ describe("Usage", () => {
     expect(screen.queryByRole("region", { name: "Repositories" })).toBeNull();
   });
 
+  it("sorts the Provider column A to Z first, as text", async () => {
+    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
+    renderApp("/admin/usage?view=models");
+    const models = await screen.findByRole("region", { name: "Models" });
+    await userEvent.click(within(models).getByRole("button", { name: "Provider" }));
+    expect(location().get("sort")).toBe("provider");
+    expect(within(models).getByRole("columnheader", { name: /Provider/ })).toHaveAttribute("aria-sort", "ascending");
+  });
+
+  it("says no repository used tokens when the list is empty", async () => {
+    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: { ...usageOverview, repositories: [] } } });
+    renderApp("/admin/usage");
+    const repos = await screen.findByRole("region", { name: "Repositories" });
+    expect(within(repos).getByText("No repository used tokens in this period.")).toBeInTheDocument();
+  });
+
   it("lists the API clients with their tenants under each, with no search or sort buttons", async () => {
     fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
     renderApp("/admin/usage?view=clients");
@@ -130,10 +146,11 @@ describe("Usage", () => {
     const off = within(repos).getByText("main/acme/old").closest("tr") as HTMLElement;
     expect(within(off).getByText("removed")).toBeInTheDocument();
     expect(within(off).queryByRole("link", { name: "main/acme/old" })).not.toBeInTheDocument();
-    expect(within(off).getByRole("link", { name: "Download result" })).toHaveAttribute("href", "/api/admin/usage.csv?days=30&instance=main&project=acme%2Fold");
+    // Its name says whose result it is, so two removed rows do not share one name.
+    expect(within(off).getByRole("link", { name: "Download result of main/acme/old" })).toHaveAttribute("href", "/api/admin/usage.csv?days=30&instance=main&project=acme%2Fold");
     // An active repository has its page, so no download on its row.
     const on = within(repos).getByRole("link", { name: "main/acme/payments" }).closest("tr") as HTMLElement;
-    expect(within(on).queryByRole("link", { name: "Download result" })).not.toBeInTheDocument();
+    expect(within(on).queryByRole("link", { name: /Download result/ })).not.toBeInTheDocument();
   });
 
   it("says paused, linked to its page, for a paused repository", async () => {

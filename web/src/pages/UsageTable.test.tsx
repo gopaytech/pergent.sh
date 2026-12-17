@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { tok } from "../test/fixtures";
 import { useUsageState } from "../usageState";
-import { type UsageColumn, UsageTable, usageSortKeys } from "./UsageTable";
+import { type UsageColumn, UsageTable, usageSortKeys, usageTextKeys } from "./UsageTable";
 
 type Row = { name: string; reviews: number; tokens: ReturnType<typeof tok> };
 
@@ -20,7 +20,7 @@ const row = (name: string, reviews: number, cacheRead: number, inn = 0): Row => 
   tokens: tok(inn, 0, { cacheRead, cacheWrite: 0, reasoning: 0, unknown: 0 }),
 });
 
-function Table({ rows }: { rows: Row[] }) {
+function Table({ rows, empty }: { rows: Row[]; empty?: string }) {
   const state = useUsageState(["a"], keys);
   return (
     <UsageTable
@@ -31,6 +31,7 @@ function Table({ rows }: { rows: Row[] }) {
       state={state}
       search={{ label: "Search repositories", placeholder: "Search", text: (r) => r.name }}
       note="a note"
+      empty={empty}
     />
   );
 }
@@ -171,7 +172,22 @@ describe("UsageTable", () => {
     expect(screen.getByText("No usage in this period.")).toBeInTheDocument();
   });
 
+  it("says the page's own text when there are no rows", () => {
+    render(
+      <MemoryRouter>
+        <Table rows={[]} empty="No repository used tokens in this period." />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("No repository used tokens in this period.")).toBeInTheDocument();
+    expect(screen.queryByText("No usage in this period.")).toBeNull();
+  });
+
   it("lists the sort keys of the columns", () => {
     expect(keys).toEqual(["total", "in", "cacheRead", "cacheWrite", "out", "reasoning", "name", "reviews"]);
+  });
+
+  it("lists the text keys: the sortable columns that are not numbers", () => {
+    const more: UsageColumn<Row>[] = [...columns, { key: "provider", label: "Provider", value: (r) => r.name }, { key: "models", label: "Models", value: (r) => r.name, sortable: false }];
+    expect(usageTextKeys(more)).toEqual(["name", "provider"]);
   });
 });

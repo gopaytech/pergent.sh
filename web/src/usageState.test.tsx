@@ -10,7 +10,7 @@ type Api = ReturnType<typeof useUsageState<(typeof views)[number]>>;
 let api: Api;
 
 function Probe() {
-  api = useUsageState(views, ["total", "name", "reviews", "cacheRead"]);
+  api = useUsageState(views, ["total", "name", "provider", "reviews", "cacheRead"], ["name", "provider"]);
   const [params] = useSearchParams();
   const nav = useNavigationType();
   const go = useNavigate();
@@ -139,6 +139,14 @@ describe("useUsageState writing", () => {
     expect(state().sort).toEqual({ key: "name", desc: false });
     act(() => api.onSort("name"));
     expect(state().sort).toEqual({ key: "name", desc: true });
+  });
+
+  it("starts every text key A to Z, not only name", () => {
+    setup();
+    act(() => api.onSort("provider"));
+    expect(state().sort).toEqual({ key: "provider", desc: false });
+    act(() => api.onSort("provider"));
+    expect(state().sort).toEqual({ key: "provider", desc: true });
   });
 
   it("setPage writes the page once and drops page 1", () => {
