@@ -2143,8 +2143,8 @@ paths:
         (a re-run of only the failed skills is neither). `outliers` are the
         reviews above three times their kind's median, costliest first, 20 at
         most. `daily` is every UTC day of the period, zeros included, oldest first. A
-        repository with no stored project ID has empty lists and a `daily` of
-        zero days.
+        repository with no stored project ID has empty lists, and its `daily`
+        is still every day of the period, each with zero tokens.
       x-pergent-access: session
       x-pergent-pattern: GET /api/repositories/{instance}/{rest...}
       security:
@@ -6887,7 +6887,8 @@ components:
       description: |
         The first day of the period as `YYYY-MM-DD`, in full from midnight UTC.
         With `to`, and instead of `days`. At most 90 days from `from` to `to`,
-        and `from` is not after `to`. Anything else is 400.
+        and `from` is not after `to`. A year before 1970 and anything else is
+        400.
       schema: {type: string, format: date}
     UsageTo:
       name: to

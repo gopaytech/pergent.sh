@@ -41,13 +41,12 @@ A click on a kind button turns it on or off. All are on at first. The last kind 
 - The first order is Total, biggest first. Turning off the kind a table is sorted by goes back to Total.
 - A table with more than 25 rows has pages of 25, with **Previous**, **Next** and `1-25 of 1,000`.
 - The Repositories and Merge requests tables have a search. It matches part of the path, or of the number or title, and ignores case. With no match it says `Nothing matches "<text>".`
-- Hover the **Total** cell, or put keyboard focus on it, to see the 5 parts.
 
 ## The period
 
 The menu has **Last 7 days**, **Last 30 days**, **Last 90 days** and **Custom dates**. `Last N days` is today and the N-1 full days before it, from midnight UTC. The chart always has N days, and a day with no usage is zero. The last day is marked `today so far`.
 
-**Custom dates** shows two fields, **From** and **To**, filled with the period that was on the page. Both days count in full, in UTC. One day is the same date twice. You can choose at most 90 days at once, but the dates can be old, because usage is never pruned. The page loads the new period when both dates are right. Until then it keeps the old numbers and says what is wrong: `From must be on or before To.`, `To cannot be after today (UTC).` or `Choose at most 90 days.`
+**Custom dates** shows two fields, **From** and **To**, filled with the period that was on the page. Both days count in full, in UTC. One day is the same date twice. You can choose at most 90 days at once, but the dates can be old, because usage is never pruned. A date field changes with each part you type, so the page waits until you are done: you leave the field, press Enter, or stop typing for a moment. Then it loads the new period if both dates are right. If they are not, it keeps the old numbers and says what is wrong: `From must be on or before To.`, `To cannot be after today (UTC).` or `Choose at most 90 days.`
 
 The period, the kinds, the tab, the search, the sort and the page are in the address, so a link keeps them. Links between the usage pages keep the period and the kinds. In the API, `from` and `to` are dates as `YYYY-MM-DD`. A wrong pair, or `days` next to them, gets a 400 that says why.
 
