@@ -42,7 +42,7 @@ Every 10 minutes, on the leader, in the engine loop. It also runs once right aft
 
 For each repository switched on and not paused (its `review_from` is set), oldest `pushes_checked_at` first, until 30 seconds have passed:
 
-1. List its open changes updated since `pushes_checked_at` minus 5 minutes:
+1. List its open changes updated since `since = max(pushes_checked_at - 5 min, review_from, list time - 7 days)`. The window never starts before `review_from`. Each list call has a 15 s timeout, with all its pages and tries:
    - GitLab: `GET /projects/:id/merge_requests?state=opened&updated_after=…&order_by=updated_at&sort=asc&per_page=100`, oldest first.
    - GitHub: `GET /repos/:owner/:repo/pulls?state=open&sort=updated&direction=desc&per_page=100`, read until a change is older than the window. GitHub has no `since` filter. The first page is sent with the last `ETag` of that repository, and a `304` ends the repository at once. GitHub does not count a `304` against the rate limit.
    - At most 5 pages. On GitLab the next sweep goes on from the last change read. On GitHub, where the list is newest first, a warning is logged.
@@ -52,7 +52,11 @@ For each repository switched on and not paused (its `review_from` is set), oldes
    - otherwise ask the store to queue a missed push (below).
 3. Move `pushes_checked_at` only as far as the list was read and handled. On GitLab that is the time the list was read, or the `updated_at` of the last change read when the 5 pages ran out. On GitHub, the `ETag` is saved only when every change on the page was handled: a change left by the 1-minute grace, or a store error, must not hide behind a later `304`.
 
-A repository whose instance is not connected, or whose request fails, is logged once per sweep and tried again next time. Its `pushes_checked_at` stays, so nothing in between is skipped.
+A repository whose instance is not connected, or whose request fails, is logged and tried again next time. Its `pushes_checked_at` stays, so nothing in between is skipped.
+
+A list that times out, can't connect, or gets a 5xx or 429 says the instance is in trouble. The sweep then skips the rest of that instance's repositories for this sweep. A 403 or 404 is about that repository only and skips nothing else.
+
+The order is round-robin. A repository whose list failed is ordered by the time of that try (or by `pushes_checked_at`, if that is later). So it waits until the other repositories were checked after its failure, then comes first again. No repository is starved, even when the others fill the 30 seconds every time. A list that works removes the memory of the failure. The memory is in the process only, and a new term empties it.
 
 ### Queue a missed push
 

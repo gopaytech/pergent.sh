@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -54,9 +56,9 @@ var missedListTimeout = 15 * time.Second
 //
 // A list that times out, can't connect, or gets a 5xx or 429 says the instance
 // is in trouble: the check skips the rest of that instance's repositories, and
-// the next check tries that repository last (missedOrder). A 403 or 404 is the
+// the check orders that repository by the time of its failed try (missedTried), so it waits one round and then comes first again (missedOrder). A 403 or 404 is the
 // repository's own trouble and skips nothing else. Call it from the engine loop
-// only: it alone touches pullETags and missedSlow.
+// only: it alone touches pullETags and missedTried.
 func (e *Engine) sweepMissedPushes(ctx context.Context) {
 	if termOver(ctx) {
 		return
@@ -87,25 +89,56 @@ func (e *Engine) sweepMissedPushes(ctx context.Context) {
 	}
 }
 
-// missedOrder puts last the repositories whose list said their instance was
-// in trouble in an earlier check (missedSlow). A failed list keeps
-// pushes_checked_at, so without this a repository whose list always times out
-// would stay first, and the other repositories of its instance would never be
-// checked.
+// missedOrder sorts the repositories by the later of the time of their last
+// failed list (missedTried) and the time of their last check
+// (pushes_checked_at, or review_from when it was never checked), oldest first.
+// The sort is stable, so equal times keep the order of the store. A failed
+// list keeps pushes_checked_at, so without missedTried a repository whose list
+// always fails would stay first, and the others of its instance would never be
+// checked. With it, a repository that failed waits until the others were
+// checked after its try, and then comes first again: no repository waits
+// forever, even when the healthy ones fill the whole budget.
+//
+// pushes_checked_at is the time of the database, and missedTried is the time of
+// this process. A small difference between the two clocks only changes the
+// order, never what is checked. pushes_checked_at can also be a little in the
+// future: it can be the updated_at of the last change read, or that time plus
+// 1 s when GitLab shows many changes with the same updated_at. That is fine for
+// the order.
+//
+// It also drops the entries of repositories that are not in the list any more
+// (removed or paused), so the map can't grow without end.
 func (e *Engine) missedOrder(projects []store.Project) []store.Project {
-	if len(e.missedSlow) == 0 {
+	if len(e.missedTried) == 0 {
 		return projects
 	}
-	out := make([]store.Project, 0, len(projects))
-	var slow []store.Project
+	listed := make(map[repoKey]bool, len(projects))
+	at := make(map[repoKey]time.Time, len(projects))
 	for _, p := range projects {
-		if e.missedSlow[keyOf(p.Instance, p.Path)] {
-			slow = append(slow, p)
-		} else {
-			out = append(out, p)
+		k := keyOf(p.Instance, p.Path)
+		listed[k] = true
+		var t time.Time
+		switch {
+		case p.PushesCheckedAt != nil:
+			t = *p.PushesCheckedAt
+		case p.ReviewFrom != nil:
+			t = *p.ReviewFrom
+		}
+		if tried, ok := e.missedTried[k]; ok && tried.After(t) {
+			t = tried
+		}
+		at[k] = t
+	}
+	for k := range e.missedTried {
+		if !listed[k] {
+			delete(e.missedTried, k)
 		}
 	}
-	return append(out, slow...)
+	out := slices.Clone(projects)
+	sort.SliceStable(out, func(i, j int) bool {
+		return at[keyOf(out[i].Instance, out[i].Path)].Before(at[keyOf(out[j].Instance, out[j].Path)])
+	})
+	return out
 }
 
 // sweepProjectPushes is the check of one repository. It reports whether the
@@ -159,20 +192,20 @@ func (e *Engine) listChanges(ctx context.Context, p store.Project, warn func(str
 	cancel()
 	k := keyOf(p.Instance, p.Path)
 	if err == nil {
-		delete(e.missedSlow, k)
+		delete(e.missedTried, k)
 		return true, false
 	}
 	if termOver(ctx) {
 		return false, false // the end of the term, not the repository's trouble
 	}
+	if e.missedTried == nil {
+		e.missedTried = map[repoKey]time.Time{}
+	}
+	e.missedTried[k] = e.now()
 	if !missedInstanceDown(timedOut, err) {
 		warn("couldn't list the open changes", err)
 		return false, false
 	}
-	if e.missedSlow == nil {
-		e.missedSlow = map[repoKey]bool{}
-	}
-	e.missedSlow[k] = true
 	msg := "missed-push check: couldn't list the open changes"
 	if timedOut {
 		msg = "missed-push check: the list of open changes took longer than " + missedListTimeout.String()

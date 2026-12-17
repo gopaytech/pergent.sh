@@ -155,7 +155,7 @@ func (e *Engine) forgetLastTerm() {
 	e.upgradeMu.Unlock()
 
 	// These have no mutex: only a loop touches them, and no loop runs now.
-	e.ciSweeps, e.actorSwept, e.securityHeld, e.pullETags = 0, time.Time{}, nil, nil
+	e.ciSweeps, e.actorSwept, e.securityHeld, e.pullETags, e.missedTried = 0, time.Time{}, nil, nil, nil
 
 	if r, ok := e.Substrate.(termForgetter); ok {
 		r.ForgetLastTerm()

@@ -845,3 +845,89 @@ func TestMissedPushPauseWithFailedCleanup(t *testing.T) {
 			p.ReviewFrom, p.PushesCheckedAt)
 	}
 }
+
+// missedOrder sorts by the later of the last failed try and the last check, so
+// a repository whose list failed waits one round and is never starved.
+// [no database]
+func TestMissedOrder(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	proj := func(path string, checked, from time.Time) store.Project {
+		p := store.Project{Instance: "gl", Path: path, ReviewFrom: &from}
+		if !checked.IsZero() {
+			p.PushesCheckedAt = &checked
+		}
+		return p
+	}
+	names := func(ps []store.Project) string {
+		var out []string
+		for _, p := range ps {
+			out = append(out, p.Path)
+		}
+		return strings.Join(out, ",")
+	}
+	key := func(path string) repoKey { return keyOf("gl", path) }
+	from := at(-600)
+
+	t.Run("no tries keep the order of the store", func(t *testing.T) {
+		e := &Engine{}
+		in := []store.Project{proj("c", at(5), from), proj("a", at(1), from), proj("b", at(3), from)}
+		if got := names(e.missedOrder(in)); got != "c,a,b" {
+			t.Errorf("order = %s; want c,a,b", got)
+		}
+	})
+
+	t.Run("a try goes after the earlier checks and before the later ones", func(t *testing.T) {
+		e := &Engine{missedTried: map[repoKey]time.Time{key("s"): at(10)}}
+		in := []store.Project{
+			proj("s", at(1), from), proj("early", at(5), from),
+			proj("late", at(20), from), proj("never", time.Time{}, from),
+		}
+		// never is checked at review_from, long ago, so it is first.
+		if got := names(e.missedOrder(in)); got != "never,early,s,late" {
+			t.Errorf("order = %s; want never,early,s,late", got)
+		}
+	})
+
+	t.Run("a tied time keeps the order of the store", func(t *testing.T) {
+		e := &Engine{missedTried: map[repoKey]time.Time{key("x"): at(5)}}
+		in := []store.Project{proj("a", at(5), from), proj("x", at(1), from), proj("b", at(5), from)}
+		if got := names(e.missedOrder(in)); got != "a,x,b" {
+			t.Errorf("order = %s; want a,x,b", got)
+		}
+	})
+
+	t.Run("a repository that failed is first again after one round", func(t *testing.T) {
+		e := &Engine{missedTried: map[repoKey]time.Time{key("s"): at(10)}}
+		// S failed at 10. A and B were checked before it, S is behind them.
+		in := []store.Project{proj("s", at(1), from), proj("a", at(2), from), proj("b", at(3), from)}
+		got := e.missedOrder(in)
+		if names(got) != "a,b,s" {
+			t.Fatalf("round 1 = %s; want a,b,s", names(got))
+		}
+		// The budget ends after A and B: both are checked after the try of S.
+		in = []store.Project{proj("s", at(1), from), proj("a", at(11), from), proj("b", at(12), from)}
+		if got := names(e.missedOrder(in)); got != "s,a,b" {
+			t.Errorf("round 2 = %s; want s,a,b: S would be starved", got)
+		}
+		// S fails again at 13, so it waits behind A and B once more.
+		e.missedTried[key("s")] = at(13)
+		if got := names(e.missedOrder(in)); got != "a,b,s" {
+			t.Errorf("round 3 = %s; want a,b,s", got)
+		}
+	})
+
+	t.Run("entries of repositories not in the list are dropped", func(t *testing.T) {
+		e := &Engine{missedTried: map[repoKey]time.Time{
+			key("a"): at(10), key("gone"): at(10), keyOf("other", "a"): at(10),
+		}}
+		e.missedOrder([]store.Project{proj("a", at(1), from)})
+		if len(e.missedTried) != 1 {
+			t.Errorf("missedTried = %v; want only a", e.missedTried)
+		}
+		if _, ok := e.missedTried[key("a")]; !ok {
+			t.Error("the entry of a listed repository was dropped")
+		}
+	})
+}
