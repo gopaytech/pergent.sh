@@ -357,8 +357,9 @@ func TestMissedPushBudget(t *testing.T) {
 	}
 }
 
-// More than 5 pages of changes: 5 are read, and the check goes on next time
-// from the last change it read.
+// More than 5 pages of changes, all inside one 5-minute span: 5 pages are
+// read, and the next check goes on from the last change read. Before, the
+// next check went back by the overlap to the same 500 changes, every time.
 func TestMissedPushGitLabPages(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -366,14 +367,19 @@ func TestMissedPushGitLabPages(t *testing.T) {
 	env.Engine.Config.Repositories[0].ReviewDrafts = &no
 	reviewFrom(t, env, 4*time.Hour)
 	// Drafts, so that no change needs the store: only the pages matter here.
+	// 600 changes 400 ms apart span 4 minutes.
 	base := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
 	mrs := make([]gitlab.MergeRequest, 600)
 	for i := range mrs {
 		mrs[i] = openMR(int64(i+1), sha('b'))
 		mrs[i].Draft = true
 		mrs[i].CreatedAt = base.Add(-time.Hour)
-		mrs[i].UpdatedAt = base.Add(time.Duration(i) * time.Second)
+		mrs[i].UpdatedAt = base.Add(time.Duration(i) * 400 * time.Millisecond)
 	}
+	// One change past the 5 pages is not a draft and was opened after
+	// review_from, so the check queues it when it comes to it.
+	mrs[550].Draft = false
+	mrs[550].CreatedAt = base.Add(-10 * time.Minute)
 	serveMissed(env, testProjectID, mrs...)
 
 	env.Engine.sweepMissedPushes(env.ctx)
@@ -385,8 +391,56 @@ func TestMissedPushGitLabPages(t *testing.T) {
 	if slices.ContainsFunc(reqs, func(r gitlabRequest) bool { return r.Query.Get("page") == "6" }) {
 		t.Error("page 6 was read")
 	}
-	if at := checkedAt(t, env, testInstance, testProjectID); at == nil || !at.Equal(mrs[499].UpdatedAt) {
-		t.Errorf("pushes_checked_at = %v, want the 500th change's updated_at %v", at, mrs[499].UpdatedAt)
+	// The next check subtracts the overlap, so it starts at the 500th change.
+	if at, want := checkedAt(t, env, testInstance, testProjectID), mrs[499].UpdatedAt.Add(missedOverlap); at == nil || !at.Equal(want) {
+		t.Fatalf("pushes_checked_at = %v, want the 500th change's updated_at plus the overlap, %v", at, want)
+	}
+	if runs := sweptRuns(t, env, env.MRKey(551)); len(runs) != 0 {
+		t.Fatalf("runs = %+v of a change past the 5 pages", runs)
+	}
+
+	env.Engine.sweepMissedPushes(env.ctx)
+
+	reqs = env.GitLab.Requests(http.MethodGet, mrListPath(testProjectID))
+	if len(reqs) != 7 {
+		t.Fatalf("%d pages read in all, want 5 and then 2", len(reqs))
+	}
+	if got, want := reqs[5].Query.Get("updated_after"), mrs[499].UpdatedAt.Format(time.RFC3339); got != want {
+		t.Errorf("the next check listed from %s, want the 500th change's %s", got, want)
+	}
+	if runs := sweptRuns(t, env, env.MRKey(551)); len(runs) != 1 || runs[0].state != store.Queued || !runs[0].bySweep {
+		t.Fatalf("runs = %+v; want the change past the 5 pages queued by the next check\n%s", runs, env.Logs())
+	}
+	if at := checkedAt(t, env, testInstance, testProjectID); at == nil || time.Since(*at) > time.Minute {
+		t.Errorf("pushes_checked_at = %v; want the time of the list, which read to the end", at)
+	}
+}
+
+// Where the next GitLab list starts when the pages ran out: the last change
+// read, or an earlier one left by the grace, and always a later second than
+// the list before, which GitLab reads to the second.
+func TestMissedPushResume(t *testing.T) {
+	t.Parallel()
+	listedAt := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	since := listedAt.Add(-time.Hour).Add(200 * time.Millisecond)
+	at := func(d time.Duration) time.Time { return since.Add(d) }
+	for _, tc := range []struct {
+		name      string
+		updated   []time.Time
+		want      time.Time
+		wantStuck bool
+	}{
+		{"the last change read", []time.Time{at(time.Minute), at(2 * time.Minute)}, at(2 * time.Minute), false},
+		{"a change left by the grace", []time.Time{at(time.Minute), listedAt.Add(-30 * time.Second), listedAt.Add(-10 * time.Second)},
+			listedAt.Add(-30 * time.Second), false},
+		{"all in the second of since", []time.Time{at(100 * time.Millisecond), at(700 * time.Millisecond)},
+			since.Truncate(time.Second).Add(time.Second), true},
+		{"in the next second", []time.Time{at(100 * time.Millisecond), at(800 * time.Millisecond)}, at(800 * time.Millisecond), false},
+	} {
+		next, stuck := missedResume(since, listedAt, tc.updated)
+		if !next.Equal(tc.want) || stuck != tc.wantStuck {
+			t.Errorf("%s: missedResume = %v, %v; want %v, %v", tc.name, next, stuck, tc.want, tc.wantStuck)
+		}
 	}
 }
 
@@ -668,5 +722,126 @@ func TestMissedPushPauseAndResume(t *testing.T) {
 	runs := sweptRuns(t, env, mr(2))
 	if len(runs) != 1 || runs[0].head != sha('d') || runs[0].state != store.Queued || !runs[0].bySweep {
 		t.Fatalf("runs of the push after the resume = %+v; want one queued by the sweep\n%s", runs, env.Logs())
+	}
+}
+
+// A GitLab instance that does not answer holds the check only for
+// missedListTimeout. The other repository of that instance waits for the next
+// check, and a GitHub repository is still listed in the same check. The next
+// check tries the repository that did not answer last, so the other one is
+// listed then.
+// Not parallel: it changes a package variable.
+func TestMissedPushInstanceDown(t *testing.T) {
+	old := missedListTimeout
+	missedListTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { missedListTimeout = old })
+	env := newTestEnv(t)
+	f := addGitHub(t, env, true)
+	const gizmosID, gizmosPath = int64(8), "acme/gizmos"
+	cfg := env.Engine.Config
+	cfg.Repositories = append(cfg.Repositories, config.Repository{
+		GitLab: testInstance, Project: gizmosPath, FailureStatus: config.FailureStatusFailed, BlockingStatus: config.BlockingStatusFailed,
+	})
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	env.SeedProject(func(p *store.Project) {
+		p.ProjectID, p.Path, p.HTTPURLToRepo, p.HookID, p.DeployTokenID = gizmosID, gizmosPath, "https://gitlab.example.com/acme/gizmos.git", 21, 22
+	})
+	reviewFrom(t, env, time.Hour)
+	// The one that does not answer goes first, then the other GitLab one,
+	// then the GitHub one.
+	rawExec(t, env, `UPDATE projects SET review_from = now() - interval '3 hours' WHERE project_id = 7`)
+	rawExec(t, env, `UPDATE projects SET review_from = now() - interval '2 hours' WHERE project_id = 8`)
+	env.GitLab.Handle(http.MethodGet, mrListPath(testProjectID), func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done() // until the client gives up
+	})
+	serveMissed(env, gizmosID)
+	p := &ghPulls{page: []map[string]any{ghMissedPR(5, sha('b'), 10*time.Minute, 3*time.Minute)}}
+	serveGHPulls(f, p)
+	lists := func(id int64) int { return len(env.GitLab.Requests(http.MethodGet, mrListPath(id))) }
+
+	start := time.Now()
+	env.Engine.sweepMissedPushes(env.ctx)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the check took %v; want about the list timeout, %v", took, missedListTimeout)
+	}
+
+	if lists(testProjectID) != 1 || lists(gizmosID) != 0 {
+		t.Fatalf("lists = %d of the one that does not answer and %d of the other; want 1 and 0\n%s",
+			lists(testProjectID), lists(gizmosID), env.Logs())
+	}
+	if runs := sweptRuns(t, env, ghKey(5)); len(runs) != 1 || !runs[0].bySweep {
+		t.Fatalf("runs = %+v; want the GitHub push queued in the same check\n%s", runs, env.Logs())
+	}
+	if at := checkedAt(t, env, testInstance, testProjectID); at != nil {
+		t.Errorf("pushes_checked_at = %v of the one that does not answer; want none", at)
+	}
+	logs := env.Logs()
+	if !strings.Contains(logs, "took longer than "+missedListTimeout.String()) ||
+		!strings.Contains(logs, "instance="+testInstance) || !strings.Contains(logs, "project="+testProjectPath) {
+		t.Errorf("no warning about the list that did not end, with its instance and project:\n%s", logs)
+	}
+
+	env.Engine.sweepMissedPushes(env.ctx)
+	if lists(testProjectID) != 2 || lists(gizmosID) != 1 {
+		t.Errorf("lists = %d of the one that does not answer and %d of the other; want 2 and 1: it goes last now",
+			lists(testProjectID), lists(gizmosID))
+	}
+	if at := checkedAt(t, env, testInstance, gizmosID); at == nil {
+		t.Error("the other repository was not checked")
+	}
+}
+
+// The list never starts before review_from. After a resume, a change with a
+// run from before the pause, pushed 2 minutes before the resume, gets no run:
+// the overlap must not reach into the pause. A change pushed 2 minutes after
+// the resume is queued.
+func TestMissedPushWindowStartsAtReviewFrom(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	old := env.Enqueue(4, sha('a'))
+	// A resume 10 minutes ago sets both times then.
+	rawExec(t, env, `UPDATE projects SET review_from = now() - interval '10 minutes',
+		pushes_checked_at = now() - interval '10 minutes'`)
+	duringPause := missedMR(4, sha('c'), time.Hour, 12*time.Minute)
+	afterResume := missedMR(5, sha('d'), 9*time.Minute, 8*time.Minute)
+	serveMissed(env, testProjectID, duringPause, afterResume)
+
+	env.Engine.sweepMissedPushes(env.ctx)
+
+	if runs := sweptRuns(t, env, env.MRKey(4)); len(runs) != 1 || runs[0].id != old || runs[0].state != store.Queued {
+		t.Errorf("runs of the change pushed during the pause = %+v; want only the run from before the pause, as it was", runs)
+	}
+	runs := sweptRuns(t, env, env.MRKey(5))
+	if len(runs) != 1 || runs[0].head != sha('d') || runs[0].state != store.Queued || !runs[0].bySweep {
+		t.Fatalf("runs of the push after the resume = %+v; want one queued by the sweep\n%s", runs, env.Logs())
+	}
+}
+
+// A pause whose webhook can't be deleted still stops the check: review_from
+// is emptied before GitLab is asked.
+func TestMissedPushPauseWithFailedCleanup(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	const gadgets = int64(9)
+	serveProject(env, testProjectID, testProjectPath)
+	serveProject(env, gadgets, "acme/gadgets")
+	dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: "acme/gadgets", CreatedBy: "alice"})
+	reconcile(t, env)
+	if p, _ := project(t, env, gadgets); p.ReviewFrom == nil {
+		t.Fatal("no review_from before the pause, so the test proves nothing")
+	}
+
+	pause(t, env, "acme/gadgets", false)
+	env.GitLab.Reply(http.MethodDelete, "/projects/9/hooks/"+strconv.FormatInt(newHookID, 10), http.StatusForbidden,
+		`{"message":"403 Forbidden"}`)
+	if err := env.Engine.Reconcile(env.ctx); err == nil {
+		t.Fatal("Reconcile = nil; want the failed webhook delete")
+	}
+
+	if p, _ := project(t, env, gadgets); p.ReviewFrom != nil || p.PushesCheckedAt != nil {
+		t.Errorf("review_from = %v, pushes_checked_at = %v after a pause whose cleanup failed; want both empty",
+			p.ReviewFrom, p.PushesCheckedAt)
 	}
 }

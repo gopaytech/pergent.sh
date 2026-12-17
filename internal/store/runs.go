@@ -531,7 +531,9 @@ const (
 )
 
 // QueueMissedPush checks one change the sweep listed against its runs, in one
-// transaction under the merge request's lock. The first case that fits wins:
+// transaction under the merge request's lock. It does not check drafts or
+// pauses: the caller leaves a draft its repository does not review, and lists
+// no paused repository. The first case that fits wins:
 //
 //   - the newest non-superseded run is for this head and target, it was
 //     published with the outcome draft, and the change is no longer a

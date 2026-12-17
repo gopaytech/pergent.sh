@@ -163,15 +163,17 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bo
 			continue
 		}
 		if paused[keyOf(p.Instance, p.Path)] {
+			// The missed-push check skips it until a resume. This first, as
+			// it only touches the database: a cleanup on the platform that
+			// fails must not leave the check running.
+			if err := e.Store.MarkSweepPaused(ctx, p.Instance, p.ProjectID); err != nil {
+				fail(fmt.Errorf("pause the missed-push check of %s (project %d) on %s: %w", p.Path, p.ProjectID, p.Instance, err),
+					"instance", p.Instance, "project", p.Path, "project_id", p.ProjectID)
+			}
 			if err := e.pauseProject(ctx, p); err != nil {
 				fail(fmt.Errorf("pause %s (project %d) on %s: %w", p.Path, p.ProjectID, p.Instance, err),
 					"instance", p.Instance, "project", p.Path, "project_id", p.ProjectID)
 				continue
-			}
-			// The missed-push check skips it until a resume.
-			if err := e.Store.MarkSweepPaused(ctx, p.Instance, p.ProjectID); err != nil {
-				fail(fmt.Errorf("pause the missed-push check of %s (project %d) on %s: %w", p.Path, p.ProjectID, p.Instance, err),
-					"instance", p.Instance, "project", p.Path, "project_id", p.ProjectID)
 			}
 			e.dropScans(ctx, p.Instance, p.Path)
 			e.dropAttention(ctx, p.Instance, p.Path)

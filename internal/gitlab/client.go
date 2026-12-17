@@ -223,6 +223,14 @@ type connError struct{ msg string }
 
 func (e *connError) Error() string { return e.msg }
 
+// ConnectionFailed reports whether err is a transport failure: no answer came
+// from GitLab, for example a refused connection or a request that ran out of
+// time. An answer with an error status is *APIError instead.
+func ConnectionFailed(err error) bool {
+	var ce *connError
+	return errors.As(err, &ce)
+}
+
 func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte, limit int) (*response, time.Duration, error) {
 	var rd io.Reader
 	if payload != nil {
@@ -1006,6 +1014,11 @@ func (c *Client) EnsureHook(ctx context.Context, projectID int64, hookURL, secre
 // changed after since, oldest change first. It reads at most maxPages pages
 // of 100. complete is false when it stopped at maxPages and GitLab names a
 // later page: the result then holds only the oldest changes.
+//
+// The pages go by offset. A change updated while the pages are read moves to
+// the end of the list, so the changes after it move one place up, and one of
+// them can fall between 2 pages and not be read. The next call's overlap does
+// not always bring it back.
 func (c *Client) MergeRequestsUpdatedSince(ctx context.Context, projectID int64, since time.Time, maxPages int) (mrs []MergeRequest, complete bool, err error) {
 	q := url.Values{
 		"state":         {"opened"},

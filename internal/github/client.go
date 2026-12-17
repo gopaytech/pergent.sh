@@ -293,6 +293,14 @@ type connError struct{ msg string }
 
 func (e *connError) Error() string { return e.msg }
 
+// ConnectionFailed reports whether err is a transport failure: no answer came
+// from GitHub, for example a refused connection or a request that ran out of
+// time. An answer with an error status is *APIError instead.
+func ConnectionFailed(err error) bool {
+	var ce *connError
+	return errors.As(err, &ce)
+}
+
 func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte, accept string, limit int, extra http.Header) (*response, retry, error) {
 	var tok string
 	if c.token != nil {

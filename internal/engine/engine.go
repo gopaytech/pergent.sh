@@ -141,6 +141,11 @@ type Engine struct {
 	// it. It is not in the database: a new term or a restart costs one full
 	// read.
 	pullETags map[repoKey]string
+	// missedSlow holds the repositories whose last list said their instance
+	// was in trouble (a timeout, no answer, a 5xx or a 429). The missed-push
+	// check tries them last, until a list of theirs works (missedOrder). Only
+	// the engine loop touches it. A new term keeps it: it only sets an order.
+	missedSlow map[repoKey]bool
 
 	// reconciledAt is when the last full Reconcile finished in this process.
 	// Only the engine loop touches it. A new term keeps it (forgetLastTerm).
