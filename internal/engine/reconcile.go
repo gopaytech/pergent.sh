@@ -281,10 +281,11 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 	n, err := gitLabRequiredApprovals(ctx, gl, gp.ID, gp.DefaultBranch)
 	e.checkRequiredApprovals(ctx, instance, repo.Project, gp.DefaultBranch, n, err)
 
-	hookID, err := gl.EnsureHook(ctx, gp.ID, HookURL(e.Config.PublicURL, instance), secret)
+	hook, err := gl.EnsureHook(ctx, gp.ID, HookURL(e.Config.PublicURL, instance), secret)
 	if err != nil {
 		return 0, fmt.Errorf("ensure webhook: %w", err)
 	}
+	hookID := hook.ID
 	if hookID != p.HookID {
 		p.HookID = hookID
 		if err := e.Store.UpsertProject(ctx, p); err != nil {

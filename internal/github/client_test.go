@@ -1663,3 +1663,70 @@ func TestAnEndedTermIsNoInstallationErrorAfterTheClientTimeout(t *testing.T) {
 		t.Errorf("err = %v; want it not to be about the installation", err)
 	}
 }
+
+func TestOpenPullsUpdatedSince(t *testing.T) {
+	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	var srvURL string
+	srv, rec := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = w.Write([]byte(`[{"number":3,"updated_at":"2026-12-17T01:00:00Z"},{"number":4,"updated_at":"2026-12-16T23:00:00Z"},{"number":5,"updated_at":"2026-12-16T22:00:00Z"}]`))
+			return
+		}
+		w.Header().Set("ETag", `W/"abc"`)
+		w.Header().Set("Link", `<`+srvURL+`/repos/o/r/pulls?page=2>; rel="next"`)
+		_, _ = w.Write([]byte(`[{"number":1,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-17T05:00:00Z"},{"number":2,"updated_at":"2026-12-17T02:00:00Z"}]`))
+	})
+	srvURL = srv.URL
+	c := NewTokenClient(srv.URL, testToken, srv.Client())
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+
+	prs, etag, notModified, complete, err := c.OpenPullsUpdatedSince(context.Background(), "o", "r", since, `W/"old"`, 5)
+	if err != nil || notModified || !complete || etag != `W/"abc"` {
+		t.Fatalf("etag=%q notModified=%v complete=%v err=%v", etag, notModified, complete, err)
+	}
+	// 4 is older than since: it and everything after it is dropped.
+	if len(prs) != 3 || prs[2].Number != 3 || prs[0].CreatedAt.IsZero() || prs[0].UpdatedAt.IsZero() {
+		t.Fatalf("prs = %+v", prs)
+	}
+	first := rec.get(0)
+	q, _ := url.ParseQuery(first.Query)
+	if first.Path != "/repos/o/r/pulls" || q.Get("state") != "open" || q.Get("sort") != "updated" || q.Get("direction") != "desc" || q.Get("per_page") != "100" {
+		t.Fatalf("first request = %s ?%s", first.Path, first.Query)
+	}
+	if got := first.Header.Get("If-None-Match"); got != `W/"old"` {
+		t.Fatalf("If-None-Match = %q", got)
+	}
+	if got := rec.get(1).Header.Get("If-None-Match"); got != "" {
+		t.Fatalf("page 2 If-None-Match = %q", got)
+	}
+}
+
+func TestOpenPullsUpdatedSinceNotModified(t *testing.T) {
+	c, rec := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `W/"same"`)
+		w.WriteHeader(http.StatusNotModified)
+	})
+	prs, etag, notModified, complete, err := c.OpenPullsUpdatedSince(context.Background(), "o", "r", time.Now(), `W/"same"`, 5)
+	if err != nil || !notModified || len(prs) != 0 || etag != `W/"same"` || !complete {
+		t.Fatalf("prs=%v etag=%q notModified=%v complete=%v err=%v", prs, etag, notModified, complete, err)
+	}
+	if n := len(rec.all()); n != 1 {
+		t.Fatalf("requests = %d, want 1 (a 304 is not retried)", n)
+	}
+}
+
+func TestOpenPullsUpdatedSinceMaxPages(t *testing.T) {
+	var srvURL string
+	srv, _ := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Link", `<`+srvURL+`/repos/o/r/pulls?page=2>; rel="next"`)
+		_, _ = w.Write([]byte(`[{"number":1,"updated_at":"2026-12-17T05:00:00Z"}]`))
+	})
+	srvURL = srv.URL
+	c := NewTokenClient(srv.URL, testToken, srv.Client())
+	prs, _, _, complete, err := c.OpenPullsUpdatedSince(context.Background(), "o", "r", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), "", 1)
+	if err != nil || complete || len(prs) != 1 {
+		t.Fatalf("prs=%v complete=%v err=%v", prs, complete, err)
+	}
+}

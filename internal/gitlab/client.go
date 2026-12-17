@@ -952,9 +952,11 @@ func (c *Client) Unapprove(ctx context.Context, projectID, iid int64) error {
 // EnsureHook makes sure the project has a webhook for url with the given
 // secret token, for merge request and note (comment) events: it edits the hook
 // with the same URL, which also switches note events on for a hook made
-// before commands existed, or creates one.
-func (c *Client) EnsureHook(ctx context.Context, projectID int64, hookURL, secret string) (int64, error) {
-	var existing int64
+// before commands existed, or creates one. It returns the hook as the list
+// showed it before the edit, so AlertStatus says if GitLab switched it off. A
+// hook it just created has an empty AlertStatus.
+func (c *Client) EnsureHook(ctx context.Context, projectID int64, hookURL, secret string) (Hook, error) {
+	var existing Hook
 	err := c.paginate(ctx, projPath(projectID)+"/hooks", nil, func(body []byte) (bool, error) {
 		var page []Hook
 		if err := decode(body, &page); err != nil {
@@ -962,14 +964,14 @@ func (c *Client) EnsureHook(ctx context.Context, projectID int64, hookURL, secre
 		}
 		for _, h := range page {
 			if h.URL == hookURL {
-				existing = h.ID
+				existing = h
 				return true, nil
 			}
 		}
 		return false, nil
 	})
 	if err != nil {
-		return 0, err
+		return Hook{}, err
 	}
 	cfg := map[string]any{
 		"url":                     hookURL,
@@ -981,21 +983,56 @@ func (c *Client) EnsureHook(ctx context.Context, projectID int64, hookURL, secre
 		"push_events":             false,
 		"enable_ssl_verification": true,
 	}
-	if existing != 0 {
-		if _, err := c.do(ctx, http.MethodPut, projPath(projectID)+"/hooks/"+strconv.FormatInt(existing, 10), nil, cfg); err != nil {
-			return 0, err
+	if existing.ID != 0 {
+		if _, err := c.do(ctx, http.MethodPut, projPath(projectID)+"/hooks/"+strconv.FormatInt(existing.ID, 10), nil, cfg); err != nil {
+			return Hook{}, err
 		}
 		return existing, nil
 	}
 	resp, err := c.do(ctx, http.MethodPost, projPath(projectID)+"/hooks", nil, cfg)
 	if err != nil {
-		return 0, err
+		return Hook{}, err
 	}
 	var h Hook
 	if err := decode(resp.body, &h); err != nil {
-		return 0, err
+		return Hook{}, err
 	}
-	return h.ID, nil
+	// A new hook is never switched off.
+	h.AlertStatus, h.DisabledUntil = "", nil
+	return h, nil
+}
+
+// MergeRequestsUpdatedSince returns the open merge requests of a project that
+// changed after since, oldest change first. It reads at most maxPages pages
+// of 100. complete is false when it stopped at maxPages and GitLab names a
+// later page: the result then holds only the oldest changes.
+func (c *Client) MergeRequestsUpdatedSince(ctx context.Context, projectID int64, since time.Time, maxPages int) (mrs []MergeRequest, complete bool, err error) {
+	q := url.Values{
+		"state":         {"opened"},
+		"updated_after": {since.UTC().Format(time.RFC3339)},
+		"order_by":      {"updated_at"},
+		"sort":          {"asc"},
+		"per_page":      {"100"},
+	}
+	for page := 1; ; page++ {
+		resp, err := c.do(ctx, http.MethodGet, projPath(projectID)+"/merge_requests", q, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		var got []MergeRequest
+		if err := decode(resp.body, &got); err != nil {
+			return nil, false, err
+		}
+		mrs = append(mrs, got...)
+		next := strings.TrimSpace(resp.header.Get("X-Next-Page"))
+		if next == "" {
+			return mrs, true, nil
+		}
+		if page >= maxPages {
+			return mrs, false, nil
+		}
+		q.Set("page", next)
+	}
 }
 
 // DeleteHook removes a webhook. A missing hook is not an error.

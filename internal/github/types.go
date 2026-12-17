@@ -3,6 +3,7 @@ package github
 import (
 	"errors"
 	"fmt"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gopaytech/pergent.sh/internal/forge"
@@ -70,6 +71,9 @@ type PullRequest struct {
 	User    User   `json:"user"`
 	Head    Ref    `json:"head"`
 	Base    Ref    `json:"base"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Comment is an issue (pull request conversation) comment.
