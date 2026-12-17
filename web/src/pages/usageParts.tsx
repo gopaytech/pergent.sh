@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 
 import { paths, type UsageDayView, type UsageTokensView } from "../api";
 import { count } from "../ui";
+import type { UsagePeriod } from "../usageState";
 
 export const periods = [7, 30, 90];
 
@@ -105,13 +106,34 @@ export function PeriodSelect({ days, onChange }: { days: number; onChange: (d: n
   );
 }
 
-// CsvLink is a plain download link: a GET on the same origin sends the
-// session cookie, and it needs no CSRF token.
-export function CsvLink({ days, instance, project }: { days: number; instance?: string; project?: string }) {
+// DownloadLink is a plain download link to the CSV of a period, of one
+// repository when instance and project are set: a GET on the same origin
+// sends the session cookie, and it needs no CSRF token. The file always
+// holds all 5 kinds, whatever kinds are on. inline is a small text link, for
+// a table row.
+export function DownloadLink({
+  period,
+  instance,
+  project,
+  inline,
+}: {
+  period: UsagePeriod;
+  instance?: string;
+  project?: string;
+  inline?: boolean;
+}) {
+  const href = paths.apiUsageCSV(period, instance, project);
+  if (inline) {
+    return (
+      <a className="text-primary text-xs hover:underline" href={href} download>
+        Download result
+      </a>
+    );
+  }
   return (
     <Button asChild variant="outline">
-      <a href={paths.apiUsageCSV({ days: days as 7 | 30 | 90 }, instance, project)} download>
-        Download CSV
+      <a href={href} download>
+        Download result
       </a>
     </Button>
   );

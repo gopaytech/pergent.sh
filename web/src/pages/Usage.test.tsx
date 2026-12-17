@@ -3,113 +3,137 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeApi } from "../test/fakeApi";
-import { fiveParts, operator, usageOverview, usageRepository, viewer } from "../test/fixtures";
+import { operator, tok, usageOverview, usageRepository, viewer } from "../test/fixtures";
 import { renderApp } from "../test/render";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const overviewPath = "/api/admin/usage?days=30";
 const repoPath = "/api/repositories/main/acme/payments/usage?days=30";
 
+// cells is the text of each cell of a row.
+const cells = (row: HTMLElement) => within(row).getAllByRole("cell").map((c) => c.textContent);
+// bodyRows are the rows of a region's table, without the heads.
+const bodyRows = (region: HTMLElement) => within(region).getAllByRole("row").slice(1);
+// heads are the column heads of a region's table, without the sort arrows.
+const heads = (region: HTMLElement) => within(region).getAllByRole("columnheader").map((h) => (h.textContent ?? "").replace(/[▼▲]/g, ""));
+// download is the Download result link of the page header.
+const download = () => within(screen.getByRole("heading", { level: 1, name: "Usage" }).closest(".top") as HTMLElement).getByRole("link", { name: "Download result" });
+const location = () => new URLSearchParams(screen.getByTestId("location").textContent?.split("?")[1] ?? "");
+
 describe("Usage", () => {
-  it("lists the repositories in the order the API gives, with the totals", async () => {
+  it("lists the repositories, biggest total first, with a column for each kind", async () => {
     fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
     renderApp("/admin/usage");
     expect(await screen.findByRole("heading", { name: "Usage" })).toBeInTheDocument();
-    const repos = (await screen.findByRole("region", { name: "Repositories" })) as HTMLElement;
-    const rows = within(repos).getAllByRole("row").slice(1);
-    expect(rows.map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual(["main/acme/payments", "main/acme/widgets", "main/acme/oldremovedCSV"]);
-    expect(within(rows[0]).getAllByRole("cell").slice(0, 6).map((c) => c.textContent)).toEqual(["main/acme/payments", "30", "900k", "200k", "1.1M", "0%"]);
+    const repos = await screen.findByRole("region", { name: "Repositories" });
+    const rows = bodyRows(repos);
+    expect(rows.map((r) => cells(r)[0])).toEqual(["main/acme/payments", "main/acme/widgets", "main/acme/oldremovedDownload result"]);
+    expect(cells(rows[0])).toEqual(["main/acme/payments", "30", "900k", "0", "0", "200k", "0", "1.1M"]);
+    // The old cards, Cached column and progress bars are gone; nothing has a style attribute.
+    expect(document.querySelector(".stat, progress")).toBeNull();
+    expect(document.querySelector("[style]")).toBeNull();
   });
 
-  it("shows prompt, output, total and cached, with what each holds", async () => {
-    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: { ...usageOverview, tokens: fiveParts, reviews: 7 } } });
-    renderApp("/admin/usage");
-    const totals = await screen.findByRole("region", { name: "Totals" });
-    const cards = [...totals.querySelectorAll(".stat")].map((c) => c.textContent);
-    expect(cards).toEqual(["Tokens604.5kall token kinds added", "Prompt600k87% from cache", "Output4.5kincl. reasoning", "Reviews7with usage recorded"]);
-    expect(screen.getByText("Prompt: input · cache read · cache write")).toBeInTheDocument();
-    expect(screen.getByText("Output: output · reasoning")).toBeInTheDocument();
-    expect(screen.getByText(/Totals count all tokens: input, cache read, cache write, output and reasoning\./)).toBeInTheDocument();
-    expect(screen.queryByText(/Reported apart/)).toBeNull();
-    expect(screen.queryByRole("columnheader", { name: "Cache and reasoning" })).toBeNull();
-  });
-
-  it("orders the heads Reviews, Prompt, Output, Tokens, Cached, and names the parts on the total", async () => {
+  it("heads the table Repository, Reviews, the 5 kinds and Total, with no split by key", async () => {
     fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
     renderApp("/admin/usage");
-    const repos = (await screen.findByRole("region", { name: "Repositories" })) as HTMLElement;
-    expect(within(repos).getAllByRole("columnheader").map((h) => h.textContent).slice(1, 6)).toEqual(["Reviews", "Prompt", "Output", "Tokens", "Cached"]);
-    // Tokens in the first row: 900k + 200k, no cache: input 900k, output 200k.
-    const parts = within(repos).getAllByRole("group", { name: "1.1M total: input 900k · cache read 0 · cache write 0 · output 200k · reasoning 0" })[0];
-    expect(parts).toHaveAttribute("tabindex", "0");
-    expect(parts).toHaveAttribute("title", "input 900k · cache read 0 · cache write 0 · output 200k · reasoning 0");
-    expect(parts).toHaveTextContent("1.1M");
+    const repos = await screen.findByRole("region", { name: "Repositories" });
+    expect(heads(repos)).toEqual(["Repository", "Reviews", "Input", "Cache read", "Cache write", "Output", "Reasoning", "Total"]);
+    expect(screen.queryByText(/On global keys|On team keys/)).toBeNull();
   });
 
-  it("names Prompt and Output on a daily bar", async () => {
+  it("puts the tabs Repositories, Models and API clients under the chart, Repositories first", async () => {
     fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
     renderApp("/admin/usage");
-    const daily = await screen.findByRole("region", { name: "Daily" });
-    expect(within(daily).getByLabelText("2026-11-05 share of the busiest day")).toHaveAttribute("title", "Prompt 200k · Output 50k");
-  });
-
-  it("splits each repository's tokens by global and team keys", async () => {
-    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
-    renderApp("/admin/usage");
-    const repos = (await screen.findByRole("region", { name: "Repositories" })) as HTMLElement;
-    const heads = within(repos).getAllByRole("columnheader").map((h) => h.textContent);
-    expect(heads.slice(-2)).toEqual(["On global keys", "On team keys"]);
-    const rows = within(repos).getAllByRole("row").slice(1);
-    expect(within(rows[0]).getAllByRole("cell").slice(-2).map((c) => c.textContent)).toEqual(["800k", "300k"]);
-    expect(within(rows[1]).getAllByRole("cell").slice(-2).map((c) => c.textContent)).toEqual(["280k", "0"]);
-    // An API client has no team: its table has no split.
-    const clients = screen.getByRole("region", { name: "API clients" });
-    expect(within(clients).queryByRole("columnheader", { name: "On team keys" })).toBeNull();
-  });
-
-  it("lists the API clients with their tenants under each", async () => {
-    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
-    renderApp("/admin/usage");
-    const clients = (await screen.findByRole("region", { name: "API clients" })) as HTMLElement;
-    const rows = within(clients).getAllByRole("row").slice(1);
-    // A client's row, then one row per tenant under it; "" is no tenant.
-    expect(rows.map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual([
-      "fastgateway",
-      "acme",
-      "<img src=x onerror=alert(1)>",
-      "(no tenant)",
-      "docs-bot",
-      "beta",
-      "and 7 more tenants",
+    const tabs = within(await screen.findByRole("tablist")).getAllByRole("tab");
+    expect(tabs.map((t) => [t.textContent, t.getAttribute("aria-selected")])).toEqual([
+      ["Repositories", "true"],
+      ["Models", "false"],
+      ["API clients", "false"],
     ]);
-    expect(within(rows[0]).getAllByRole("cell").slice(0, 6).map((c) => c.textContent)).toEqual(["fastgateway", "6", "50k", "10k", "60k", "0%"]);
-    expect(within(rows[1]).getAllByRole("cell").slice(0, 6).map((c) => c.textContent)).toEqual(["acme", "4", "40k", "8k", "48k", "0%"]);
+    expect(within(screen.getByRole("tabpanel")).getByRole("region", { name: "Repositories" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Models" })).toBeNull();
+    // The tabs come after the chart.
+    const chart = screen.getByRole("region", { name: "Tokens per day" });
+    expect(chart.compareDocumentPosition(screen.getByRole("tablist")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("lists each model with its provider and runs on the Models tab", async () => {
+    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
+    renderApp("/admin/usage");
+    await userEvent.click(await screen.findByRole("tab", { name: "Models" }));
+    expect(location().get("view")).toBe("models");
+    const models = await screen.findByRole("region", { name: "Models" });
+    expect(heads(models)).toEqual(["Model", "Provider", "Runs", "Input", "Cache read", "Cache write", "Output", "Reasoning", "Total"]);
+    // A model with no provider shows a dash.
+    expect(bodyRows(models).map((r) => cells(r).slice(0, 3))).toEqual([
+      ["claude-sonnet", "anthropic", "30"],
+      ["local", "—", "10"],
+    ]);
+    expect(screen.queryByRole("region", { name: "Repositories" })).toBeNull();
+  });
+
+  it("lists the API clients with their tenants under each, with no search or sort buttons", async () => {
+    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
+    renderApp("/admin/usage?view=clients");
+    const clients = await screen.findByRole("region", { name: "API clients" });
+    expect(heads(clients)).toEqual(["Client and tenants", "Reviews", "Input", "Cache read", "Cache write", "Output", "Reasoning", "Total"]);
+    const rows = bodyRows(clients);
+    // A client's row, then one row per tenant under it; "" is no tenant.
+    expect(rows.map((r) => cells(r)[0])).toEqual(["fastgateway", "acme", "<img src=x onerror=alert(1)>", "(no tenant)", "docs-bot", "beta", "and 7 more tenants"]);
+    expect(cells(rows[0])).toEqual(["fastgateway", "6", "50k", "0", "0", "10k", "0", "60k"]);
+    expect(cells(rows[1])).toEqual(["acme", "4", "40k", "0", "0", "8k", "0", "48k"]);
     expect(within(clients).getByRole("link", { name: "fastgateway" })).toHaveAttribute("href", "/api-clients/fastgateway");
     // A tenant is text the caller wrote: shown as text, never as markup.
     expect(clients.querySelector("img")).toBeNull();
+    expect(within(clients).queryByRole("group", { name: "Sort by" })).toBeNull();
+    expect(within(clients).queryByRole("searchbox")).toBeNull();
+  });
+
+  it("orders the API clients by the kinds that are on", async () => {
+    const clients = [usageOverview.clients[0], { ...usageOverview.clients[1], tokens: tok(5_000, 20_000) }];
+    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: { ...usageOverview, clients } } });
+    renderApp("/admin/usage?view=clients&kinds=out");
+    const region = await screen.findByRole("region", { name: "API clients" });
+    // All kinds: fastgateway 60k, docs-bot 25k. Output only: docs-bot 20k, fastgateway 10k.
+    expect(heads(region)).toEqual(["Client and tenants", "Reviews", "Output", "Total"]);
+    expect(bodyRows(region).map((r) => cells(r)[0])[0]).toBe("docs-bot");
+    expect(cells(bodyRows(region)[0])).toEqual(["docs-bot", "2", "20k", "20k"]);
   });
 
   it("says so when no API client used anything", async () => {
     fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: { ...usageOverview, clients: [] } } });
-    renderApp("/admin/usage");
+    renderApp("/admin/usage?view=clients");
     const clients = await screen.findByRole("region", { name: "API clients" });
     expect(within(clients).getByText("No usage in this period.")).toBeInTheDocument();
   });
 
-  it("links a repository to its page, and a removed one only to its CSV", async () => {
+  it("links a repository to its page with the period and the kinds", async () => {
+    fakeApi({ "GET /api/me": { body: operator }, "GET /api/admin/usage?days=90": { body: { ...usageOverview, days: 90 } } });
+    renderApp("/admin/usage?days=90&kinds=in,out");
+    const repos = await screen.findByRole("region", { name: "Repositories" });
+    expect(within(repos).getByRole("link", { name: "main/acme/payments" })).toHaveAttribute("href", "/admin/usage/main/acme/payments?days=90&kinds=in%2Cout");
+    expect(heads(repos)).toEqual(["Repository", "Reviews", "Input", "Output", "Total"]);
+    // The download follows the period, not the kinds.
+    expect(download()).toHaveAttribute("href", "/api/admin/usage.csv?days=90");
+    expect(download().tagName).toBe("A");
+  });
+
+  it("links a removed repository only to its own CSV", async () => {
     fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
     renderApp("/admin/usage");
     const repos = await screen.findByRole("region", { name: "Repositories" });
-    expect(within(repos).getByRole("link", { name: "main/acme/payments" })).toHaveAttribute("href", "/admin/usage/main/acme/payments");
     const off = within(repos).getByText("main/acme/old").closest("tr") as HTMLElement;
     expect(within(off).getByText("removed")).toBeInTheDocument();
-    expect(repos).not.toHaveTextContent("switched off");
     expect(within(off).queryByRole("link", { name: "main/acme/old" })).not.toBeInTheDocument();
-    expect(within(off).getByRole("link", { name: "CSV" })).toHaveAttribute("href", "/api/admin/usage.csv?days=30&instance=main&project=acme%2Fold");
-    // An active repository has its page, so no CSV link on its row.
+    expect(within(off).getByRole("link", { name: "Download result" })).toHaveAttribute("href", "/api/admin/usage.csv?days=30&instance=main&project=acme%2Fold");
+    // An active repository has its page, so no download on its row.
     const on = within(repos).getByRole("link", { name: "main/acme/payments" }).closest("tr") as HTMLElement;
-    expect(within(on).queryByRole("link", { name: "CSV" })).not.toBeInTheDocument();
+    expect(within(on).queryByRole("link", { name: "Download result" })).not.toBeInTheDocument();
   });
 
   it("says paused, linked to its page, for a paused repository", async () => {
@@ -127,45 +151,39 @@ describe("Usage", () => {
     expect(within(row).queryByText("removed")).not.toBeInTheDocument();
   });
 
-  it("reads another period when chosen", async () => {
+  it("reads another period when chosen, and keeps the kinds", async () => {
     const fake = fakeApi({
       "GET /api/me": { body: operator },
       [`GET ${overviewPath}`]: { body: usageOverview },
       "GET /api/admin/usage?days=7": { body: { ...usageOverview, days: 7, reviews: 5 } },
     });
-    renderApp("/admin/usage");
+    renderApp("/admin/usage?kinds=in,out");
     await screen.findByRole("region", { name: "Repositories" });
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Period" }), "Last 7 days");
     await vi.waitFor(() => expect(fake.find("GET", "/api/admin/usage?days=7")).toHaveLength(1));
-    // The CSV follows the period.
-    expect(await screen.findByRole("link", { name: "Download CSV" })).toHaveAttribute("href", "/api/admin/usage.csv?days=7");
+    expect(location().get("days")).toBe("7");
+    expect(location().get("kinds")).toBe("in,out");
+    // The download follows the period.
+    expect(download()).toHaveAttribute("href", "/api/admin/usage.csv?days=7");
   });
 
-  it("downloads the CSV with a plain link", async () => {
-    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
-    renderApp("/admin/usage");
-    const link = await screen.findByRole("link", { name: "Download CSV" });
-    expect(link.tagName).toBe("A");
-    expect(link).toHaveAttribute("href", "/api/admin/usage.csv?days=30");
+  it("reads chosen dates, and carries them to the download and the repositories", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-17T12:00:00Z"));
+    const datesPath = "/api/admin/usage?from=2026-11-01&to=2026-11-07";
+    const fake = fakeApi({ "GET /api/me": { body: operator }, [`GET ${datesPath}`]: { body: { ...usageOverview, days: 7 } } });
+    renderApp("/admin/usage?from=2026-11-01&to=2026-11-07");
+    const repos = await screen.findByRole("region", { name: "Repositories" });
+    expect(fake.find("GET", datesPath)).toHaveLength(1);
+    expect(screen.getByText(/1 Nov to 7 Nov 2026/)).toBeInTheDocument();
+    expect(download()).toHaveAttribute("href", "/api/admin/usage.csv?from=2026-11-01&to=2026-11-07");
+    expect(within(repos).getByRole("link", { name: "main/acme/payments" })).toHaveAttribute("href", "/admin/usage/main/acme/payments?from=2026-11-01&to=2026-11-07");
   });
 
-  it("draws a day's share as a progress element, against the busiest day", async () => {
+  it("says the period and that days start at midnight UTC", async () => {
     fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
     renderApp("/admin/usage");
-    const daily = await screen.findByRole("region", { name: "Daily" });
-    const bars = within(daily).getAllByRole("progressbar");
-    expect(bars.map((b) => [b.getAttribute("value"), b.getAttribute("max")])).toEqual([
-      ["250000", "750000"],
-      ["750000", "750000"],
-      ["566000", "750000"],
-    ]);
-    expect(document.querySelector("[style]")).toBeNull();
-  });
-
-  it("says days end at midnight UTC and totals count all tokens", async () => {
-    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
-    renderApp("/admin/usage");
-    expect(await screen.findByText(/midnight UTC/)).toHaveTextContent("Totals count all tokens: input, cache read, cache write, output and reasoning.");
+    expect(await screen.findByText("Where the model tokens went: the last 30 days. Days start at midnight UTC.")).toBeInTheDocument();
   });
 
   it("shows Not found to a user and never asks for the usage", async () => {
@@ -374,7 +392,7 @@ describe("Usage of a repository", () => {
       "GET /api/repositories/main/acme/payments/usage?days=7": { body: { ...usageRepository, days: 7 } },
     });
     renderApp("/admin/usage/main/acme/payments");
-    expect(await screen.findByRole("link", { name: "Download CSV" })).toHaveAttribute("href", "/api/admin/usage.csv?days=30&instance=main&project=acme%2Fpayments");
+    expect(await screen.findByRole("link", { name: "Download result" })).toHaveAttribute("href", "/api/admin/usage.csv?days=30&instance=main&project=acme%2Fpayments");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Period" }), "Last 7 days");
     await vi.waitFor(() => expect(fake.find("GET", "/api/repositories/main/acme/payments/usage?days=7")).toHaveLength(1));
   });

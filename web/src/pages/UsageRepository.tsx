@@ -7,9 +7,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { api, isStatus, paths, safeHref, type UsageNamedView, type UsageRepositoryView } from "../api";
 import { ErrorBox, ExternalLink, Loading, NotFound, PageHeader, count } from "../ui";
 import {
-  CsvLink,
   DailyTable,
   dash,
+  DownloadLink,
   EmptyRow,
   PeriodSelect,
   periods,
@@ -63,7 +63,7 @@ export default function UsageRepository() {
         actions={
           <>
             <PeriodSelect days={days} onChange={setDays} />
-            <CsvLink days={days} instance={instance} project={project} />
+            <DownloadLink period={{ days: days as 7 | 30 | 90 }} instance={instance} project={project} />
           </>
         }
       />
