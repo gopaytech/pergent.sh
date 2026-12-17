@@ -341,6 +341,7 @@ export const builtInLayout = ["summary:open", "findings:collapsed", "dismissed:c
 
 export const repoDetail = (repo: RepositoryView, role: Role = "admin"): RepositoryDetailView => ({
   repo,
+  webURL: `${repo.platform === "github" ? "https://github.com" : "https://gitlab.example.com"}/${repo.project}`,
   role,
   substrateAvailable: false,
   settings: {

@@ -468,6 +468,8 @@ export type RepoSettings = {
 
 export type RepositoryDetailView = {
   repo: RepositoryView;
+  // webURL is the repository's page on the platform; "" when unknown.
+  webURL: string;
   settings: RepoSettings;
   // substrateAvailable is whether an admin has turned Substrate on.
   substrateAvailable: boolean;

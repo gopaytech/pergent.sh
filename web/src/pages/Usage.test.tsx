@@ -231,176 +231,213 @@ describe("Usage", () => {
 });
 
 describe("Usage of a repository", () => {
-  const routes = () => ({ "GET /api/me": { body: operator }, [`GET ${repoPath}`]: { body: usageRepository } });
+  const page = "/admin/usage/main/acme/payments";
+  const routes = (body: object = usageRepository) => ({ "GET /api/me": { body: operator }, [`GET ${repoPath}`]: { body: { ...usageRepository, ...body } } });
+  // header is the page's header, where the links to the repository are.
+  const header = async () => (await screen.findByRole("heading", { level: 1, name: "acme/payments" })).closest(".top") as HTMLElement;
+  const mrs = () => screen.findByRole("region", { name: "Merge requests" });
+  const firstMR = usageRepository.mergeRequests[0];
 
-  it("has a section for skills, merge requests, models, days, waste and cost per review", async () => {
+  it("has the tabs Merge requests, Skills, Models and Waste and cost, Merge requests first", async () => {
     fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
-    expect(await screen.findByRole("heading", { name: "acme/payments" })).toBeInTheDocument();
-    for (const name of ["Skills", "Merge requests", "Models", "Daily", "Wasted", "Cost per review"]) {
-      expect(await screen.findByRole("heading", { level: 2, name })).toBeInTheDocument();
+    renderApp(page);
+    const tabs = within(await screen.findByRole("tablist")).getAllByRole("tab");
+    expect(tabs.map((t) => [t.textContent, t.getAttribute("aria-selected")])).toEqual([
+      ["Merge requests", "true"],
+      ["Skills", "false"],
+      ["Models", "false"],
+      ["Waste and cost", "false"],
+    ]);
+    expect(within(screen.getByRole("tabpanel")).getByRole("region", { name: "Merge requests" })).toBeInTheDocument();
+    for (const [name, view, region] of [
+      ["Skills", "skills", "Skills"],
+      ["Models", "models", "Models"],
+      ["Waste and cost", "cost", "Cost per review"],
+    ]) {
+      await userEvent.click(screen.getByRole("tab", { name }));
+      expect(location().get("view")).toBe(view);
+      expect(await within(screen.getByRole("tabpanel")).findByRole("region", { name: region })).toBeInTheDocument();
     }
+    expect(screen.getByRole("region", { name: "Wasted" })).toBeInTheDocument();
+    expect(document.querySelector("[style], progress, .stat")).toBeNull();
   });
 
-  it("splits the tokens by global and team keys", async () => {
+  it("links the header to the repository page and to GitLab", async () => {
     fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
-    expect(await screen.findByText("Tokens on global keys: 800k · on team keys: 300k")).toBeInTheDocument();
+    renderApp(page);
+    const top = await header();
+    expect(within(top).getByRole("link", { name: "Repository page" })).toHaveAttribute("href", "/repos/main/acme/payments");
+    expect(await within(top).findByRole("link", { name: "Open in GitLab ↗" })).toHaveAttribute("href", "https://gitlab.example.com/acme/payments");
   });
 
-  it("shows a merge request title as text and links to the merge request", async () => {
+  it("has no GitLab link when the address is unknown", async () => {
+    fakeApi(routes({ webURL: "" }));
+    renderApp(page);
+    await mrs();
+    const top = await header();
+    expect(within(top).getByRole("link", { name: "Repository page" })).toBeInTheDocument();
+    expect(within(top).queryByRole("link", { name: /Open in/ })).toBeNull();
+  });
+
+  it("says GitHub and #77 for a GitHub repository", async () => {
+    const mergeRequests = usageRepository.mergeRequests.map((m) => ({ ...m, webURL: `https://github.com/acme/payments/pull/${m.iid}` }));
+    fakeApi(routes({ platform: "github", webURL: "https://github.com/acme/payments", mergeRequests }));
+    renderApp(page);
+    const region = await mrs();
+    expect(within(await header()).getByRole("link", { name: "Open in GitHub ↗" })).toHaveAttribute("href", "https://github.com/acme/payments");
+    expect(within(region).getByRole("link", { name: "#77 Fix the ledger" })).toHaveAttribute("href", "/reviews/main/acme/payments/77");
+    expect(within(region).getByRole("link", { name: "Open #77 in GitHub" })).toHaveAttribute("href", "https://github.com/acme/payments/pull/77");
+  });
+
+  it("goes back to Usage with the period and the kinds", async () => {
+    fakeApi({ "GET /api/me": { body: operator }, "GET /api/repositories/main/acme/payments/usage?days=90": { body: { ...usageRepository, days: 90 } } });
+    renderApp(`${page}?days=90&kinds=in`);
+    const crumbs = await screen.findByRole("navigation", { name: "Breadcrumb" });
+    expect(within(crumbs).getByRole("link", { name: "Usage" })).toHaveAttribute("href", "/admin/usage?days=90&kinds=in");
+  });
+
+  it("adds up the days for the total, and says the split by key is of all token kinds", async () => {
+    const daily = [
+      { day: "2026-11-06", tokens: tok(600_000, 150_000) },
+      { day: "2026-11-07", tokens: tok(300_000, 50_000, { cacheRead: 0, cacheWrite: 0, reasoning: 0, unknown: 3 }) },
+    ];
+    fakeApi(routes({ daily }));
+    renderApp(`${page}?kinds=in`);
+    const totals = await screen.findByRole("region", { name: "Totals" });
+    // Input only: 900k of the 1.1M of all kinds.
+    expect(totals).toHaveTextContent("900kof 1.1M tokens · 1 of 5 kinds · 6 reviews");
+    expect(within(totals).getByText("cache and reasoning unknown for 3 skill runs")).toBeInTheDocument();
+    expect(within(totals).getByText("Tokens on global keys: 800k · on team keys: 300k (all token kinds)")).toBeInTheDocument();
+  });
+
+  it("links a merge request to its review page, and apart from it to GitLab", async () => {
     fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
-    const title = "<img src=x onerror=alert(1)>";
-    expect(await screen.findByText(title)).toBeInTheDocument();
+    renderApp(page);
+    const region = await mrs();
+    expect(within(region).getByRole("link", { name: "!77 Fix the ledger" })).toHaveAttribute("href", "/reviews/main/acme/payments/77");
+    expect(within(region).getByRole("link", { name: "Open !77 in GitLab" })).toHaveAttribute("href", firstMR.webURL);
+    // A title is text, never markup.
+    expect(within(region).getByRole("link", { name: "!78 <img src=x onerror=alert(1)>" })).toHaveAttribute("href", "/reviews/main/acme/payments/78");
     expect(document.querySelector("img")).toBeNull();
-    expect(screen.getByRole("link", { name: "Fix the ledger" })).toHaveAttribute("href", "https://gitlab.example.com/acme/payments/-/merge_requests/77");
   });
 
-  it("links a merge request's number to its review page", async () => {
+  it("links the number alone with no title, and has no outside link with no safe address", async () => {
+    fakeApi(routes({ mergeRequests: [{ ...firstMR, title: "", webURL: "javascript:alert(1)" }] }));
+    renderApp(page);
+    const region = await mrs();
+    expect(within(region).getByRole("link", { name: "!77" })).toHaveAttribute("href", "/reviews/main/acme/payments/77");
+    expect(within(region).getAllByRole("link")).toHaveLength(1);
+    expect(region.querySelector('a[href^="javascript"]')).toBeNull();
+  });
+
+  it("shows one model by name, none as a dash, and two as 2 models with the names in the hover text", async () => {
+    const two = [
+      { provider: "anthropic", model: "claude-sonnet" },
+      { provider: "openrouter", model: "claude-sonnet" },
+    ];
+    const mergeRequests = [firstMR, usageRepository.mergeRequests[1], { ...firstMR, iid: 79, title: "Two", models: two }];
+    fakeApi(routes({ mergeRequests }));
+    renderApp(page);
+    const region = await mrs();
+    const models = (name: string) => cells(within(region).getByRole("link", { name }).closest("tr") as HTMLElement)[1];
+    expect(models("!77 Fix the ledger")).toBe("anthropic / claude-sonnet");
+    expect(models("!78 <img src=x onerror=alert(1)>")).toBe("—");
+    const both = "anthropic / claude-sonnet, openrouter / claude-sonnet";
+    expect(within(region).getByTitle(both)).toHaveTextContent(/^2 models$/);
+    expect(within(region).getByRole("group", { name: `2 models: ${both}` })).toBe(within(region).getByTitle(both));
+  });
+
+  it("finds a merge request by its number and by its title", async () => {
     fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
-    const mrs = await screen.findByRole("region", { name: "Merge requests" });
-    expect(within(mrs).getByRole("link", { name: "77" })).toHaveAttribute("href", "/reviews/main/acme/payments/77");
-    expect(within(mrs).getByRole("link", { name: "78" })).toHaveAttribute("href", "/reviews/main/acme/payments/78");
+    const { unmount } = renderApp(`${page}?q=77`);
+    let region = await mrs();
+    expect(bodyRows(region).map((r) => cells(r)[0])).toEqual(["!77 Fix the ledger↗"]);
+    unmount();
+    fakeApi(routes());
+    renderApp(`${page}?q=LEDGER`);
+    region = await mrs();
+    expect(bodyRows(region).map((r) => cells(r)[0])).toEqual(["!77 Fix the ledger↗"]);
+    expect(within(region).getByRole("searchbox", { name: "Search merge requests" })).toHaveValue("LEDGER");
+  });
+
+  it("says when the list of merge requests was cut", async () => {
+    fakeApi(routes({ moreMergeRequests: true }));
+    renderApp(page);
+    expect(await within(await mrs()).findByText("Only the 1,000 merge requests with the most tokens are listed.")).toBeInTheDocument();
+  });
+
+  it("has no word of a cut list when it is whole", async () => {
+    fakeApi(routes());
+    renderApp(page);
+    await mrs();
+    expect(screen.queryByText(/Only the 1,000/)).toBeNull();
+  });
+
+  it("filters the Wasted table by kind, and keeps the cost per review whole", async () => {
+    fakeApi(routes());
+    renderApp(`${page}?view=cost&kinds=out`);
+    const wasted = await screen.findByRole("region", { name: "Wasted" });
+    expect(heads(wasted)).toEqual(["Kind", "Output", "Total"]);
+    expect(cells(bodyRows(wasted)[0])).toEqual(["Failed skills", "5k", "5k"]);
+    expect(cells(bodyRows(wasted)[1])).toEqual(["Re-runs someone asked for (2)", "10k", "10k"]);
+    expect(wasted).toHaveTextContent("in both");
+    expect(wasted).toHaveTextContent("1 review without a result");
+    expect(wasted).toHaveTextContent("3 superseded");
+    const cost = screen.getByRole("region", { name: "Cost per review" });
+    expect(within(cost).getByText("all token kinds")).toBeInTheDocument();
+    expect(within(cost).getByText("Full review median").nextElementSibling).toHaveTextContent("120k");
+    expect(within(cost).getByText("Incremental review median").nextElementSibling).toHaveTextContent("—");
+    expect(within(cost).getByRole("link", { name: "!77" })).toHaveAttribute("href", "/reviews/main/acme/payments/77");
+    expect(cost).toHaveTextContent("450k");
   });
 
   it("counts failed runs for skills only, since a model has none to count", async () => {
     fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
+    renderApp(`${page}?view=skills`);
     const skills = await screen.findByRole("region", { name: "Skills" });
-    const models = screen.getByRole("region", { name: "Models" });
-    expect(within(skills).getByRole("columnheader", { name: "Failed" })).toBeInTheDocument();
+    expect(heads(skills).slice(0, 3)).toEqual(["Skill", "Runs", "Failed"]);
+    expect(cells(bodyRows(skills)[0]).slice(0, 3)).toEqual(["security", "12", "1"]);
+    await userEvent.click(screen.getByRole("tab", { name: "Models" }));
+    const models = await screen.findByRole("region", { name: "Models" });
+    expect(heads(models).slice(0, 3)).toEqual(["Model", "Provider", "Runs"]);
     expect(within(models).queryByRole("columnheader", { name: "Failed" })).toBeNull();
-    // The model's row keeps its runs and tokens.
-    expect(within(models).getByText("claude-sonnet").closest("tr")).toHaveTextContent("21");
-  });
-
-  it("shows the models of each merge request as provider / model, the name alone without a provider", async () => {
-    fakeApi({
-      "GET /api/me": { body: operator },
-      [`GET ${repoPath}`]: {
-        body: {
-          ...usageRepository,
-          mergeRequests: [
-            {
-              ...usageRepository.mergeRequests[0],
-              models: [
-                { provider: "anthropic", model: "claude-sonnet" },
-                { provider: "openrouter", model: "claude-sonnet" },
-              ],
-            },
-            { ...usageRepository.mergeRequests[1], models: [{ provider: "", model: "old-model" }] },
-          ],
-        },
-      },
-    });
-    renderApp("/admin/usage/main/acme/payments");
-    const mrs = await screen.findByRole("region", { name: "Merge requests" });
-    const first = within(mrs).getByRole("link", { name: "77" }).closest("tr") as HTMLElement;
-    expect(first).toHaveTextContent("anthropic / claude-sonnet");
-    expect(first).toHaveTextContent("openrouter / claude-sonnet");
-    const second = within(mrs).getByRole("link", { name: "78" }).closest("tr") as HTMLElement;
-    expect(second).toHaveTextContent("old-model");
-    expect(second).not.toHaveTextContent(" / old-model");
-  });
-
-  it("shows a merge request that ran on no recorded model with no models", async () => {
-    fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
-    const mrs = await screen.findByRole("region", { name: "Merge requests" });
-    expect(within(mrs).getByRole("link", { name: "78" }).closest("tr")).not.toHaveTextContent("claude");
   });
 
   it("shows a provider or model as text, never as HTML", async () => {
-    fakeApi({
-      "GET /api/me": { body: operator },
-      [`GET ${repoPath}`]: {
-        body: {
-          ...usageRepository,
-          mergeRequests: [{ ...usageRepository.mergeRequests[0], models: [{ provider: "<img src=x onerror=alert(1)>", model: "<b>m</b>" }] }],
-          models: [{ ...usageRepository.models[0], provider: "<img src=y onerror=alert(2)>", name: "<i>n</i>" }],
-        },
-      },
-    });
-    renderApp("/admin/usage/main/acme/payments");
-    expect(await screen.findByText(/<img src=x onerror=alert\(1\)> \/ <b>m<\/b>/)).toBeInTheDocument();
-    expect(screen.getByText("<img src=y onerror=alert(2)>")).toBeInTheDocument();
-    expect(document.querySelector("img, i")).toBeNull();
+    fakeApi(
+      routes({
+        mergeRequests: [{ ...firstMR, models: [{ provider: "<img src=x onerror=alert(1)>", model: "<b>m</b>" }] }],
+        models: [{ ...usageRepository.models[0], provider: "<img src=y onerror=alert(2)>", name: "<i>n</i>" }],
+      }),
+    );
+    renderApp(page);
+    expect(await screen.findByText("<img src=x onerror=alert(1)> / <b>m</b>")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "Models" }));
+    expect(await screen.findByText("<img src=y onerror=alert(2)>")).toBeInTheDocument();
+    expect(screen.getByText("<i>n</i>")).toBeInTheDocument();
+    expect(document.querySelector("img, b")).toBeNull();
+    expect([...document.querySelectorAll("i")].filter((el) => el.textContent !== "")).toEqual([]);
   });
 
   it("lists one model name under two providers as two rows, each with its provider", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fakeApi({
-      "GET /api/me": { body: operator },
-      [`GET ${repoPath}`]: {
-        body: {
-          ...usageRepository,
-          models: [
-            { provider: "anthropic", name: "claude-sonnet", tokens: { ...usageRepository.models[0].tokens }, runs: 21, failed: 0 },
-            { provider: "openrouter", name: "claude-sonnet", tokens: { ...usageRepository.models[0].tokens, in: 5_000, out: 1_000 }, runs: 4, failed: 0 },
-          ],
-        },
-      },
-    });
-    renderApp("/admin/usage/main/acme/payments");
+    fakeApi(
+      routes({
+        models: [
+          { provider: "anthropic", name: "claude-sonnet", tokens: { ...usageRepository.models[0].tokens }, runs: 21, failed: 0 },
+          { provider: "openrouter", name: "claude-sonnet", tokens: { ...usageRepository.models[0].tokens, in: 5_000, out: 1_000 }, runs: 4, failed: 0 },
+        ],
+      }),
+    );
+    renderApp(`${page}?view=models`);
     const models = await screen.findByRole("region", { name: "Models" });
-    expect(within(models).getByRole("columnheader", { name: "Provider" })).toBeInTheDocument();
-    const rows = within(models).getAllByRole("row").slice(1);
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toHaveTextContent("anthropic");
-    expect(rows[0]).toHaveTextContent("claude-sonnet");
-    expect(rows[0]).toHaveTextContent("21");
-    expect(rows[1]).toHaveTextContent("openrouter");
-    expect(rows[1]).toHaveTextContent("claude-sonnet");
-    expect(rows[1]).toHaveTextContent("4");
+    expect(bodyRows(models).map((r) => cells(r).slice(0, 3))).toEqual([
+      ["claude-sonnet", "anthropic", "21"],
+      ["claude-sonnet", "openrouter", "4"],
+    ]);
     // Two rows with one key would make React warn.
     expect(error).not.toHaveBeenCalled();
     error.mockRestore();
-  });
-
-  it("says unknown cache counts are unknown for the skill runs, and shows no percent for them", async () => {
-    fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
-    const security = (await screen.findByText("security")).closest("tr") as HTMLElement;
-    expect(within(security).getByRole("group", { name: /unknown for 3 skill runs/ })).toBeInTheDocument();
-    expect(within(security).getAllByRole("cell").at(-1)).toHaveTextContent("—");
-    // Reported counts show as they are: 7k of 408k is 2%.
-    const style = screen.getByText("style").closest("tr") as HTMLElement;
-    expect(within(style).getByRole("group", { name: /510k total: input 400k · cache read 7k · cache write 1k · output 100k · reasoning 2k/ })).toBeInTheDocument();
-    expect(within(style).queryByRole("group", { name: /unknown/ })).toBeNull();
-    expect(within(style).getAllByRole("cell").at(-1)).toHaveTextContent("2%");
-  });
-
-  it("shows failed and re-run tokens as separate lines, never added", async () => {
-    fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
-    const wasted = await screen.findByRole("region", { name: "Wasted" });
-    const failed = within(wasted).getByText("Failed skills").closest("tr") as HTMLElement;
-    const reruns = within(wasted).getByText(/Re-runs someone asked for/).closest("tr") as HTMLElement;
-    expect(failed).toHaveTextContent("45k");
-    expect(reruns).toHaveTextContent("100k");
-    expect(reruns).toHaveTextContent("2");
-    expect(wasted).not.toHaveTextContent("145k");
-    expect(wasted).toHaveTextContent("in both");
-    expect(wasted).toHaveTextContent("1 review without a result");
-    expect(wasted).toHaveTextContent("3 superseded");
-  });
-
-  it("shows a dash for a median with no reviews of that kind", async () => {
-    fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
-    const cost = await screen.findByRole("region", { name: "Cost per review" });
-    expect(within(cost).getByText("Full review median").nextElementSibling).toHaveTextContent("120k");
-    expect(within(cost).getByText("Incremental review median").nextElementSibling).toHaveTextContent("—");
-  });
-
-  it("links an outlier to its review page", async () => {
-    fakeApi(routes());
-    renderApp("/admin/usage/main/acme/payments");
-    const cost = await screen.findByRole("region", { name: "Cost per review" });
-    expect(within(cost).getByRole("link", { name: /77/ })).toHaveAttribute("href", "/reviews/main/acme/payments/77");
-    expect(cost).toHaveTextContent("450k");
   });
 
   it("reads another period, and offers this repository's CSV", async () => {
@@ -408,10 +445,13 @@ describe("Usage of a repository", () => {
       ...routes(),
       "GET /api/repositories/main/acme/payments/usage?days=7": { body: { ...usageRepository, days: 7 } },
     });
-    renderApp("/admin/usage/main/acme/payments");
-    expect(await screen.findByRole("link", { name: "Download result" })).toHaveAttribute("href", "/api/admin/usage.csv?days=30&instance=main&project=acme%2Fpayments");
+    renderApp(`${page}?kinds=in`);
+    const csv = within(await header()).getByRole("link", { name: "Download result" });
+    expect(csv).toHaveAttribute("href", "/api/admin/usage.csv?days=30&instance=main&project=acme%2Fpayments");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Period" }), "Last 7 days");
     await vi.waitFor(() => expect(fake.find("GET", "/api/repositories/main/acme/payments/usage?days=7")).toHaveLength(1));
+    expect(location().get("kinds")).toBe("in");
+    expect(csv).toHaveAttribute("href", "/api/admin/usage.csv?days=7&instance=main&project=acme%2Fpayments");
   });
 
   it("shows Not found for a repository without usage pages", async () => {
@@ -422,14 +462,14 @@ describe("Usage of a repository", () => {
 
   it("shows Not found to a user and never asks for the usage", async () => {
     const fake = fakeApi({ "GET /api/me": { body: viewer }, [`GET ${repoPath}`]: { body: usageRepository } });
-    renderApp("/admin/usage/main/acme/payments");
+    renderApp(page);
     expect(await screen.findByRole("heading", { name: "Not found" })).toBeInTheDocument();
     expect(fake.calls.filter((c) => c.url.includes("/usage"))).toHaveLength(0);
   });
 
   it("shows the error when the usage can't be read", async () => {
     fakeApi({ "GET /api/me": { body: operator }, [`GET ${repoPath}`]: { status: 500, body: { error: "could not read the usage" } } });
-    renderApp("/admin/usage/main/acme/payments");
+    renderApp(page);
     expect(await screen.findByRole("alert")).toHaveTextContent("could not read the usage");
   });
 });

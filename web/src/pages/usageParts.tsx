@@ -10,7 +10,8 @@ import { paths, type UsageDayView, type UsageTokensView } from "../api";
 import { count } from "../ui";
 import type { UsagePeriod } from "../usageState";
 
-export const periods = [7, 30, 90];
+// periods are the choices of PeriodSelect.
+const periods = [7, 30, 90];
 
 // dash stands for a number that doesn't exist, such as the median of no reviews.
 export const dash = "—";
@@ -145,17 +146,8 @@ export function DownloadLink({
   );
 }
 
-// usageIntro says what a total counts; the Usage pages and the team tab share it.
+// usageIntro says what a total counts, on the team tab.
 export const usageIntro = "Totals count all tokens: input, cache read, cache write, output and reasoning.";
-
-// UsageNotes is the line both pages carry about how the numbers are made.
-export function UsageNotes() {
-  return (
-    <p className="text-muted-foreground mb-4 text-sm">
-      Days are cut at midnight UTC. {usageIntro}
-    </p>
-  );
-}
 
 // UsageStats is the 4 cards on top of a Usage page, and the lines that say
 // what Prompt and Output hold.

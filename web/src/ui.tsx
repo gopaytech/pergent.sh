@@ -261,12 +261,23 @@ export function count(n: number): string {
 }
 
 // ExternalLink links to a page on GitLab or GitHub. Anything but an http(s)
-// address is shown as no link at all.
-export function ExternalLink({ href, children }: { href: string | undefined; children: ReactNode }) {
+// address is shown as no link at all. label names a link whose text alone
+// says too little, such as an arrow; it is the hover text too.
+export function ExternalLink({
+  href,
+  children,
+  className,
+  label,
+}: {
+  href: string | undefined;
+  children: ReactNode;
+  className?: string;
+  label?: string;
+}) {
   const safe = safeHref(href);
   if (!safe) return null;
   return (
-    <a href={safe} target="_blank" rel="noopener noreferrer">
+    <a href={safe} target="_blank" rel="noopener noreferrer" className={className} aria-label={label} title={label}>
       {children}
     </a>
   );
