@@ -2,16 +2,11 @@ import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
-import { NativeSelect } from "@/components/ui/native-select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
-import { paths, type UsageDayView, type UsageTokensView } from "../api";
+import { paths, type UsageTokensView } from "../api";
 import { count } from "../ui";
 import type { UsagePeriod } from "../usageState";
-
-// periods are the choices of PeriodSelect.
-const periods = [7, 30, 90];
 
 // dash stands for a number that doesn't exist, such as the median of no reviews.
 export const dash = "—";
@@ -94,36 +89,13 @@ export function TokenTable({ tokens }: { tokens: UsageTokensView }) {
   );
 }
 
-// PeriodSelect is the period menu of the Usage pages.
-export function PeriodSelect({ days, onChange }: { days: number; onChange: (d: number) => void }) {
-  return (
-    <NativeSelect aria-label="Period" className="w-40" value={days} onChange={(e) => onChange(Number(e.target.value))}>
-      {periods.map((d) => (
-        <option key={d} value={d}>
-          Last {d} days
-        </option>
-      ))}
-    </NativeSelect>
-  );
-}
-
 // DownloadLink is a plain download link to the CSV of a period, of one
 // repository when instance and project are set: a GET on the same origin
 // sends the session cookie, and it needs no CSRF token. The file always
 // holds all 5 kinds, whatever kinds are on. inline is a small text link, for
 // a table row: its name says whose result it is, so two rows do not share
 // one name.
-export function DownloadLink({
-  period,
-  instance,
-  project,
-  inline,
-}: {
-  period: UsagePeriod;
-  instance?: string;
-  project?: string;
-  inline?: boolean;
-}) {
+export function DownloadLink({ period, instance, project, inline }: { period: UsagePeriod; instance?: string; project?: string; inline?: boolean }) {
   const href = paths.apiUsageCSV(period, instance, project);
   if (inline) {
     return (
@@ -143,40 +115,6 @@ export function DownloadLink({
         Download result
       </a>
     </Button>
-  );
-}
-
-// usageIntro says what a total counts, on the team tab.
-export const usageIntro = "Totals count all tokens: input, cache read, cache write, output and reasoning.";
-
-// UsageStats is the 4 cards on top of a Usage page, and the lines that say
-// what Prompt and Output hold.
-export function UsageStats({ tokens, reviews }: { tokens: UsageTokensView; reviews: number }) {
-  const cached = cachedPercent(tokens);
-  return (
-    <div className="flex flex-col gap-2">
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Totals">
-        <Stat k="Tokens" v={count(total(tokens))} d="all token kinds added" />
-        <Stat k="Prompt" v={count(prompt(tokens))} d={cached === dash ? "cache share unknown" : `${cached} from cache`} />
-        <Stat k="Output" v={count(output(tokens))} d="incl. reasoning" />
-        <Stat k="Reviews" v={String(reviews)} d="with usage recorded" />
-      </section>
-      <div className="text-muted-foreground mt-1 text-sm">
-        <p>Prompt: input · cache read · cache write</p>
-        <p>Output: output · reasoning</p>
-      </div>
-    </div>
-  );
-}
-
-function Stat({ k, v, d }: { k: string; v: string; d: string }) {
-  return (
-    // "stat" stays as a class name: the tests read the cards by it.
-    <Card className="stat gap-1 px-4 py-4">
-      <div className="text-muted-foreground text-sm">{k}</div>
-      <div className="text-3xl font-semibold tracking-tight tabular-nums">{v}</div>
-      <div className="text-muted-foreground text-xs">{d}</div>
-    </Card>
   );
 }
 
@@ -201,22 +139,6 @@ export function UsageCard({ label, title, children }: { label: string; title?: s
   );
 }
 
-// UsageHead is the column heads UsageCells fills; first is the head of the
-// column before them, children the heads between, after those after them.
-export function UsageHead({ first, children, after }: { first: string; children?: ReactNode; after?: ReactNode }) {
-  return (
-    <TableRow className="hover:bg-transparent">
-      <TableHead>{first}</TableHead>
-      {children}
-      <TableHead className={num}>Prompt</TableHead>
-      <TableHead className={num}>Output</TableHead>
-      <TableHead className={num}>Tokens</TableHead>
-      <TableHead className={num}>Cached</TableHead>
-      {after}
-    </TableRow>
-  );
-}
-
 // sourceText is a usage's tokens split by whose key paid.
 export const sourceText = (global: number, team: number) => `Tokens on global keys: ${count(global)} · on team keys: ${count(team)}`;
 
@@ -237,59 +159,6 @@ export function TokensTotal({ tokens }: { tokens: UsageTokensView }) {
   );
 }
 
-// UsageCells is one usage as the cells under UsageHead. The total can be
-// reached with Tab: its title and name list the 5 parts.
-export function UsageCells({ tokens }: { tokens: UsageTokensView }) {
-  return (
-    <>
-      <TableCell className={num}>{count(prompt(tokens))}</TableCell>
-      <TableCell className={num}>{count(output(tokens))}</TableCell>
-      <TableCell className={num}>
-        <TokensTotal tokens={tokens} />
-      </TableCell>
-      <TableCell className={cn(num, "text-muted-foreground")}>{cachedPercent(tokens)}</TableCell>
-    </>
-  );
-}
-
 export function EmptyRow({ children }: { children: ReactNode }) {
   return <div className="text-muted-foreground px-4 py-6 text-sm">{children}</div>;
-}
-
-// DailyTable is the days, each with its share of the busiest day as a
-// progress bar (the CSP allows no inline style to draw one).
-export function DailyTable({ daily }: { daily: UsageDayView[] }) {
-  const peak = Math.max(1, ...daily.map((d) => total(d.tokens)));
-  return (
-    <UsageCard label="Daily">
-      {daily.length === 0 ? (
-        <EmptyRow>No usage in this period.</EmptyRow>
-      ) : (
-        <Table className={usageTable}>
-          <TableHeader className="bg-muted/40">
-            <UsageHead first="Day (UTC)">
-              <TableHead>Share of the busiest day</TableHead>
-            </UsageHead>
-          </TableHeader>
-          <TableBody>
-            {daily.map((d) => (
-              <TableRow key={d.day}>
-                <TableCell>{d.day}</TableCell>
-                <TableCell>
-                  <progress
-                    className="accent-primary w-full min-w-24"
-                    aria-label={`${d.day} share of the busiest day`}
-                    title={`Prompt ${count(prompt(d.tokens))} · Output ${count(output(d.tokens))}`}
-                    value={total(d.tokens)}
-                    max={peak}
-                  />
-                </TableCell>
-                <UsageCells tokens={d.tokens} />
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
-    </UsageCard>
-  );
 }
