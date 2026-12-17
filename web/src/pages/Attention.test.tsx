@@ -37,6 +37,14 @@ describe("AttentionRows", () => {
     expect(screen.getByText("Failing")).toHaveClass("pill", "bad");
   });
 
+  it("shows a GitLab webhook that is off as Setup, with the engine's message", () => {
+    const message =
+      "GitLab has switched the webhook off after failed deliveries. Reviews start from the 10-minute check until it is on again. Open the webhook in GitLab and send a test event to turn it on.";
+    show([row("webhook_disabled", message)]);
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByText("Setup")).toHaveClass("pill", "warn");
+  });
+
   it("shows a kind it does not know as Setup", () => {
     show([row("something_new", "text")]);
     expect(screen.getByText("Setup")).toHaveClass("pill", "warn");
@@ -60,7 +68,7 @@ describe("howItClears", () => {
     expect(howItClears(kind, false)).toBe(line);
   });
 
-  it.each(["token_expiry", "callback_failing", "something_new"])("gives %s no line", (kind) => {
+  it.each(["token_expiry", "callback_failing", "webhook_disabled", "something_new"])("gives %s no line", (kind) => {
     expect(howItClears(kind, false)).toBeNull();
     expect(howItClears(kind, true)).toBeNull();
   });

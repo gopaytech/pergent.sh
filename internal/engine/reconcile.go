@@ -44,7 +44,10 @@ func HookURL(publicURL, instance string) string {
 // repository has nothing to delete but its row. A dashboard repository that
 // is paused keeps its row, with its dismissals, commands, inline threads and
 // finding fates: only its webhook and deploy token go (pauseProject). Its
-// readiness scans and setup problems go either way. One repository's failure is
+// review_from is emptied, so the missed-push check skips it, and a resume sets
+// it to now (markResumed). Its readiness scans and setup problems go either
+// way. A GitLab webhook that GitLab switched off is shown on the dashboard
+// (checkWebhookState). One repository's failure is
 // logged and the rest continue; the returned error joins them all. At the
 // end, an instance being removed in the dashboard whose projects are all gone
 // is deleted (finishRemovals). When the
@@ -138,6 +141,10 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bo
 			continue
 		}
 		resolved[keyOf(repo.Instance, repo.Project)] = id
+		if err := e.markResumed(ctx, repo.Instance, repo.Project, id); err != nil {
+			fail(fmt.Errorf("resume %s on %s: %w", repo.Project, repo.Instance, err),
+				"instance", repo.Instance, "project", repo.Project, "project_id", id)
+		}
 		e.queueSwitchOnScan(ctx, repo.Instance, repo.Project)
 	}
 
@@ -160,6 +167,11 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bo
 				fail(fmt.Errorf("pause %s (project %d) on %s: %w", p.Path, p.ProjectID, p.Instance, err),
 					"instance", p.Instance, "project", p.Path, "project_id", p.ProjectID)
 				continue
+			}
+			// The missed-push check skips it until a resume.
+			if err := e.Store.MarkSweepPaused(ctx, p.Instance, p.ProjectID); err != nil {
+				fail(fmt.Errorf("pause the missed-push check of %s (project %d) on %s: %w", p.Path, p.ProjectID, p.Instance, err),
+					"instance", p.Instance, "project", p.Path, "project_id", p.ProjectID)
 			}
 			e.dropScans(ctx, p.Instance, p.Path)
 			e.dropAttention(ctx, p.Instance, p.Path)
@@ -285,6 +297,7 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 	if err != nil {
 		return 0, fmt.Errorf("ensure webhook: %w", err)
 	}
+	e.checkWebhookState(ctx, instance, repo.Project, hook, now)
 	hookID := hook.ID
 	if hookID != p.HookID {
 		p.HookID = hookID
@@ -332,6 +345,42 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 		}
 	}
 	return gp.ID, nil
+}
+
+// checkWebhookState records webhook_disabled when the hook list showed that
+// GitLab switched the webhook off: a status other than executable, or a
+// disabled_until still to come. It clears the item when the list showed the
+// hook executable. An older GitLab sends neither field, and a hook just
+// created has neither: the item stays as it was.
+func (e *Engine) checkWebhookState(ctx context.Context, instance, project string, hook gitlab.Hook, now time.Time) {
+	switch {
+	case hook.AlertStatus != "" && hook.AlertStatus != "executable",
+		hook.DisabledUntil != nil && hook.DisabledUntil.After(now):
+		e.setAttention(ctx, instance, project, attWebhookDisabled, webhookDisabledNote)
+	case hook.AlertStatus == "executable":
+		e.clearAttention(ctx, instance, project, attWebhookDisabled)
+	}
+}
+
+// markResumed starts the missed-push check again for a repository switched on
+// whose check was paused, from the database's now: the check compares that
+// time with times the database set. A push made during the pause is not
+// reviewed, as no webhook came for it either. A repository whose check was
+// not paused is left alone. On an error the next reconcile tries again.
+func (e *Engine) markResumed(ctx context.Context, instance, project string, projectID int64) error {
+	now, err := e.Store.Now(ctx)
+	if err != nil {
+		return fmt.Errorf("read the database's clock: %w", err)
+	}
+	resumed, err := e.Store.MarkSweepResumed(ctx, instance, projectID, now)
+	if err != nil {
+		return fmt.Errorf("start the missed-push check again: %w", err)
+	}
+	if resumed {
+		e.log().Info("repository resumed: the missed-push check starts from now",
+			"instance", instance, "project", project, "project_id", projectID)
+	}
+	return nil
 }
 
 // revokeUnknownToken revokes a deploy token that the store does not name: one it

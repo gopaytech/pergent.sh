@@ -25,6 +25,9 @@ const (
 	attTokenExpiry         = "token_expiry"
 	attSkillMissing        = "skill_missing"
 	attNoSkills            = "no_skills"
+	// attWebhookDisabled is a GitLab webhook that GitLab switched off after
+	// failed deliveries, as the hourly reconcile saw it.
+	attWebhookDisabled = "webhook_disabled"
 	// attCallbackFailing is an API client's (instance "", its name as the
 	// project), shown to admins only.
 	attCallbackFailing = store.AttentionCallbackFailing
@@ -41,6 +44,10 @@ const (
 	approveAppNote     = "The pergent approve App isn't installed on this repository or lacks Pull requests: write, so nothing is approved."
 	reviewAppNote      = "The pergent review App lacks Pull requests: write on this repository, so nothing is approved."
 	approveBotNote     = "The pergent approve bot can't reach this repository, so nothing is approved."
+
+	webhookDisabledNote = "GitLab has switched the webhook off after failed deliveries. " +
+		"Reviews start from the 10-minute check until it is on again. " +
+		"Open the webhook in GitLab and send a test event to turn it on."
 
 	noSkillCoverageNote  = "No skill this repository uses matches its files, so its reviews check nothing useful. The Setup tab suggests skills that fit."
 	noProjectContextNote = "The repository has no AGENTS.md, CLAUDE.md or README, so reviews don't know what the project is. Add one."

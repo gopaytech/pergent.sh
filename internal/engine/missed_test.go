@@ -585,3 +585,88 @@ func TestRunSweepsMissedPushesEveryTerm(t *testing.T) {
 		t.Errorf("review started at request %d, changes listed at %d; want the review first", started, listed)
 	}
 }
+
+// resumedLine is the line the reconcile logs when a pause ends.
+const resumedLine = `msg="repository resumed: the missed-push check starts from now"`
+
+// A paused repository leaves the check: review_from is empty and its changes
+// are not listed. A resume starts the check from that moment: a change pushed
+// during the pause gets no run, and a push after the resume does.
+func TestMissedPushPauseAndResume(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	const gadgets = int64(9)
+	serveProject(env, testProjectID, testProjectPath)
+	serveProject(env, gadgets, "acme/gadgets")
+	dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: "acme/gadgets", CreatedBy: "alice"})
+	reconcile(t, env)
+	// Both repositories were on for an hour, so a check from before the
+	// pause would reach the change made during it.
+	reviewFrom(t, env, time.Hour)
+	serveMissed(env, testProjectID)
+	duringPause := missedMR(1, sha('c'), 30*time.Minute, 20*time.Minute)
+	l := serveMissed(env, gadgets, duringPause)
+	mr := func(iid int64) store.MRKey { return store.MRKey{Instance: testInstance, ProjectID: gadgets, IID: iid} }
+	sweepOf := func() *store.Project {
+		t.Helper()
+		p, ok, err := env.Store.Project(env.ctx, testInstance, gadgets)
+		if err != nil || !ok {
+			t.Fatalf("Project(%d) = %v, %v", gadgets, ok, err)
+		}
+		return &p
+	}
+
+	pause(t, env, "acme/gadgets", false)
+	env.GitLab.Reply(http.MethodDelete, "/projects/9/hooks/31", http.StatusNoContent, nil)
+	env.GitLab.Reply(http.MethodDelete, "/projects/9/deploy_tokens/42", http.StatusNoContent, nil)
+	reconcile(t, env)
+	if p := sweepOf(); p.ReviewFrom != nil || p.PushesCheckedAt != nil {
+		t.Fatalf("paused: review_from = %v, pushes_checked_at = %v; want both empty", p.ReviewFrom, p.PushesCheckedAt)
+	}
+	if p, _ := project(t, env, testProjectID); p.ReviewFrom == nil {
+		t.Error("the pause emptied review_from of another repository")
+	}
+	env.Engine.sweepMissedPushes(env.ctx)
+	if n := len(env.GitLab.Requests(http.MethodGet, mrListPath(gadgets))); n != 0 {
+		t.Errorf("the check listed the paused repository %d times", n)
+	}
+	if runs := sweptRuns(t, env, mr(1)); len(runs) != 0 {
+		t.Fatalf("runs during the pause = %+v; want none", runs)
+	}
+
+	pause(t, env, "acme/gadgets", true)
+	reconcile(t, env)
+	p := sweepOf()
+	if p.ReviewFrom == nil || time.Since(*p.ReviewFrom).Abs() > time.Minute ||
+		p.PushesCheckedAt == nil || !p.PushesCheckedAt.Equal(*p.ReviewFrom) {
+		t.Fatalf("resumed: review_from = %v, pushes_checked_at = %v; want both now", p.ReviewFrom, p.PushesCheckedAt)
+	}
+	logs := env.Logs()
+	if !strings.Contains(logs, resumedLine) || !strings.Contains(logs, "project=acme/gadgets") {
+		t.Errorf("no line about the resume:\n%s", logs)
+	}
+	// The next reconcile finds it on already, and leaves the time.
+	from := *p.ReviewFrom
+	reconcile(t, env)
+	if p := sweepOf(); p.ReviewFrom == nil || !p.ReviewFrom.Equal(from) {
+		t.Errorf("a second reconcile moved review_from from %v to %v", from, p.ReviewFrom)
+	}
+	if n := strings.Count(env.Logs(), resumedLine); n != 1 {
+		t.Errorf("the resume was logged %d times, want once", n)
+	}
+
+	tenMinutesLater(t, env, l)
+	afterResume := missedMR(2, sha('d'), 4*time.Minute, 2*time.Minute)
+	l.mu.Lock()
+	l.mrs = append(l.mrs, afterResume)
+	l.mu.Unlock()
+	env.Engine.sweepMissedPushes(env.ctx)
+
+	if runs := sweptRuns(t, env, mr(1)); len(runs) != 0 {
+		t.Errorf("runs of the change pushed during the pause = %+v; want none", runs)
+	}
+	runs := sweptRuns(t, env, mr(2))
+	if len(runs) != 1 || runs[0].head != sha('d') || runs[0].state != store.Queued || !runs[0].bySweep {
+		t.Fatalf("runs of the push after the resume = %+v; want one queued by the sweep\n%s", runs, env.Logs())
+	}
+}

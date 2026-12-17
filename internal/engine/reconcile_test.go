@@ -612,3 +612,52 @@ func TestReconcileReposTouchesOnlyThose(t *testing.T) {
 		}
 	}
 }
+
+// wantWebhookDisabled is the webhook_disabled item, word for word.
+const wantWebhookDisabled = "GitLab has switched the webhook off after failed deliveries. " +
+	"Reviews start from the 10-minute check until it is on again. " +
+	"Open the webhook in GitLab and send a test event to turn it on."
+
+// The hook list shows whether GitLab switched the webhook off: a status other
+// than executable, or a disabled_until still to come, sets webhook_disabled;
+// executable clears it; an older GitLab that sends neither field leaves it as
+// it was.
+func TestReconcileWebhookDisabled(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	serveProject(env, testProjectID, testProjectPath)
+	env.GitLab.Reply(http.MethodPut, "/projects/7/hooks/11", http.StatusOK, map[string]any{"id": 11, "url": testHookURL})
+	key := testInstance + "|" + testProjectPath + "|webhook_disabled"
+	later := env.Now().Add(time.Hour).Format(time.RFC3339)
+	hooks := func(fields map[string]any) {
+		h := map[string]any{"id": 11, "url": testHookURL}
+		for k, v := range fields {
+			h[k] = v
+		}
+		env.GitLab.Reply(http.MethodGet, "/projects/7/hooks", http.StatusOK, []map[string]any{h})
+	}
+
+	steps := []struct {
+		name   string
+		fields map[string]any
+		want   bool
+	}{
+		{"temporarily_disabled", map[string]any{"alert_status": "temporarily_disabled", "disabled_until": later}, true},
+		{"neither field after it was set", nil, true},
+		{"executable", map[string]any{"alert_status": "executable"}, false},
+		{"neither field after it was cleared", nil, false},
+		{"only a disabled_until still to come", map[string]any{"disabled_until": later}, true},
+		{"disabled", map[string]any{"alert_status": "disabled"}, true},
+	}
+	for _, s := range steps {
+		hooks(s.fields)
+		reconcile(t, env)
+		got, set := attention(t, env)[key]
+		if set != s.want || (set && got != wantWebhookDisabled) {
+			t.Fatalf("%s: webhook_disabled = %q, %v; want set %v with the fixed text", s.name, got, set, s.want)
+		}
+	}
+	if n := len(env.GitLab.Requests(http.MethodPost, "/projects/7/hooks")); n != 0 {
+		t.Errorf("created %d hooks although one exists", n)
+	}
+}
