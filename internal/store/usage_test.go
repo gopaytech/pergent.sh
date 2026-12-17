@@ -891,3 +891,33 @@ func TestUsageOnDecidedChangesAllParts(t *testing.T) {
 		t.Errorf("UsageOnDecidedChanges = %+v, %v; want security with 604542 tokens", got, err)
 	}
 }
+
+// No read gives a row at Until, and the days it makes are those before it. The
+// routes cannot show two of these: a day at Until is left out of a chart by
+// its days, and a model of a merge request is not a total.
+func TestUsageReadsStopAtUntil(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	team := newTeam(t, s, "Until")
+	if err := setOwner(t, s, team, TeamRepo{Instance: mr1.Instance, Project: "acme/p40", Owner: true}); err != nil {
+		t.Fatal(err)
+	}
+	until := usageAt(10, 0, 0)
+	p := Period{Since: usageSince, Until: until}
+	// !1 is reviewed on m-in the last second before Until and on m-end at Until.
+	seedUsage(t, s, usageMR(40, 1), until.Add(-time.Second), TriggerPush, false, "m-in", skillRow("security", "no_blocking_issues", 10, 0))
+	seedUsage(t, s, usageMR(40, 1), until, TriggerPush, false, "m-end", skillRow("security", "no_blocking_issues", 500, 0))
+
+	days, err := s.UsageDaily(ctx, p, "", 0)
+	if err != nil || len(days) != 1 || !days[0].Day.Equal(usageAt(9, 0, 0)) || days[0].Tokens.In != 10 {
+		t.Errorf("UsageDaily = %+v, %v; want only 9 March, with 10 in", days, err)
+	}
+	got, err := s.TeamUsage(ctx, team, p)
+	if err != nil || len(got.Daily) != 1 || !got.Daily[0].Day.Equal(usageAt(9, 0, 0)) || got.Tokens.In != 10 || len(got.Models) != 1 {
+		t.Errorf("TeamUsage = %+v, %v; want only 9 March, 10 in, 1 model", got, err)
+	}
+	mrs, err := s.UsageByMR(ctx, mr1.Instance, 40, p, 10)
+	if err != nil || len(mrs) != 1 || mrs[0].IID != 1 || mrs[0].Tokens.In != 10 || len(mrs[0].Models) != 1 || mrs[0].Models[0].Model != "m-in" {
+		t.Errorf("UsageByMR = %+v, %v; want !1 with 10 in and the model m-in only", mrs, err)
+	}
+}

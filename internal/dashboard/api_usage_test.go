@@ -753,7 +753,13 @@ func TestUsageDatesEnd(t *testing.T) {
 	// Out: !3 (global, 5,000 in) and !4 (team, 700 in) are at the end.
 	e.usageReportedAt("acme/widgets", 1, last, 100, 10, 0)
 	e.usageReportedAt("acme/widgets", 2, time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC), 40, 4, team)
-	e.usageReportedAt("acme/widgets", 3, end, 5000, 0, 0)
+	// !3 is a failed re-run: a read that lost its end would count its tokens as
+	// failed and as a re-run.
+	rerun := e.addRun(runFix{project: "acme/widgets", number: 3, head: head('3'), at: end, model: "m1"})
+	e.exec(`UPDATE runs SET reported_at = $2::timestamptz, trigger = $3 WHERE id = $1::uuid`, rerun, end, store.TriggerRerun)
+	if err := e.st.RecordUsage(ctx, rerun, []store.SkillUsage{usageSkill("security", "failed", 5000, 0)}); err != nil {
+		t.Fatalf("RecordUsage: %v", err)
+	}
 	e.usageReportedAt("acme/widgets", 4, end, 700, 0, team)
 	// A review with no result: one inside, one created at the end.
 	e.addRun(runFix{project: "acme/widgets", number: 5, head: head('5'), failure: "out of memory", outcome: OutcomeFailed, at: last.Add(-time.Hour)})
@@ -797,6 +803,9 @@ func TestUsageDatesEnd(t *testing.T) {
 		// the end would move it. Neither is above 3 times it.
 		if got.FullMedian == nil || *got.FullMedian != 77 || got.IncrementalMedian != nil || len(got.Outliers) != 0 {
 			t.Errorf("medians = %v, %v, outliers %+v; want 77, none, none", got.FullMedian, got.IncrementalMedian, got.Outliers)
+		}
+		if got.Wasted.Failed.In != 0 || got.Wasted.Reruns.In != 0 || got.Wasted.RerunCount != 0 {
+			t.Errorf("wasted = %+v; want no failed or re-run tokens: the failed re-run is at the end", got.Wasted)
 		}
 		if got.Wasted.NoResult != 1 {
 			t.Errorf("noResult = %d; want the review before the end only", got.Wasted.NoResult)
