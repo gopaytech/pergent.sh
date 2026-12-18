@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -702,6 +703,8 @@ func TestRunModelTestMemberPort(t *testing.T) {
 	if tr, ok := d.memberClient.Transport.(*http.Transport); !ok || tr.Proxy != nil || tr.DialContext == nil {
 		t.Fatalf("memberClient transport = %#v, want the public-only one", d.memberClient.Transport)
 	}
+	// Nothing may be sent: a broken port check fails here, offline.
+	d.memberClient = &http.Client{Transport: failRoundTrip{t}}
 	r := httptest.NewRequest("POST", modelTestURL, nil)
 	r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, Session{AccountID: 7, Username: "maintainer@example.com"}))
 	rec := httptest.NewRecorder()
@@ -712,4 +715,13 @@ func TestRunModelTestMemberPort(t *testing.T) {
 	if len(d.modelTests) != 0 {
 		t.Errorf("modelTests = %v, want none", d.modelTests)
 	}
+}
+
+// failRoundTrip stops the test when a request is sent through it. The
+// client calls it on the test's goroutine, so Fatalf may stop the test here.
+type failRoundTrip struct{ t *testing.T }
+
+func (f failRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.t.Fatalf("a request was sent to %s, want none", r.URL)
+	return nil, errors.New("no request may be sent")
 }

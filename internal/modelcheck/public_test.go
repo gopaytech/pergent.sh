@@ -2,6 +2,7 @@ package modelcheck
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,8 @@ func TestIsPublic(t *testing.T) {
 		"64:ff9b::7f00:1", "64:ff9b::808:808", "64:ff9b:1::1", // NAT64
 		"2002:7f00:1::1", "2002:808:808::1", // 6to4
 		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::ffff:100.64.0.1", // IPv4-mapped
-		"::127.0.0.1", // IPv4-compatible (::/96)
+		"::127.0.0.1",        // IPv4-compatible (::/96)
+		"fec0::1", "feff::1", // site-local (fec0::/10)
 	}
 	for _, s := range refused {
 		if IsPublic(netip.MustParseAddr(s)) {
@@ -116,6 +118,10 @@ func TestPublicOnlyControl(t *testing.T) {
 		"169.254.169.254:80":    errNotPublic,
 		"not-an-address":        errNotPublic,
 		"llm.example.com:443":   errNotPublic,
+		"8.8.8.8:80":            nil,
+		"8.8.8.8:8080":          errNotPort,
+		"[2606:4700::1111]:22":  errNotPort,
+		"127.0.0.1:8080":        errNotPublic,
 	} {
 		if got := publicControl("tcp", addr, nil); !errors.Is(got, want) || (want == nil && got != nil) {
 			t.Errorf("publicControl(%s) = %v, want %v", addr, got, want)
@@ -158,6 +164,34 @@ func TestPublicOnlyNoProxy(t *testing.T) {
 	})})
 	if tr, ok := other.Transport.(*http.Transport); !ok || tr == http.DefaultTransport || tr.Proxy != nil {
 		t.Fatalf("transport = %#v", other.Transport)
+	}
+}
+
+// The dial check also refuses a port other than 80 or 443, behind CheckPort.
+// It runs before the socket connects, so nothing is sent to the address.
+func TestPublicOnlyRefusesPort(t *testing.T) {
+	req, err := NewRequest(context.Background(), "custom", "m", "http://192.0.2.1:8080", "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Run(context.Background(), PublicOnly(http.DefaultClient), req, "k")
+	if r.OK || r.Status != 0 || r.Reason != "not port 80 or 443" || r.Body != "" {
+		t.Fatalf("%+v, want status 0, reason %q and no body", r, "not port 80 or 443")
+	}
+}
+
+// The limited client never shares the HTTP/2 connections of a base transport
+// that x/net/http2 set up: its TLSNextProto is not the base's.
+func TestPublicOnlyOwnHTTP2(t *testing.T) {
+	base := &http.Transport{TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{
+		"h2": func(string, *tls.Conn) http.RoundTripper { return nil },
+	}}
+	tr := PublicOnly(&http.Client{Transport: base}).Transport.(*http.Transport)
+	if tr.TLSNextProto != nil {
+		t.Fatalf("TLSNextProto = %v, want nil", tr.TLSNextProto)
+	}
+	if len(base.TLSNextProto) != 1 {
+		t.Fatal("base changed")
 	}
 }
 

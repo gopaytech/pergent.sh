@@ -4278,9 +4278,9 @@ paths:
         with no port uses its scheme's): any other port is `400 a team
         maintainer can test only ports 80 and 443`, nothing is sent and
         nothing is audited. It also goes only to public addresses, checked on
-        each IP the name resolves to when it connects, and never through a
-        proxy: any other address answers status 0 with reason `not a public
-        address`, nothing connects, and the test is audited. Admins have
+        each address it connects to, and never through a proxy: any other
+        address answers status 0 with reason `not a public address`, nothing
+        connects, and the test is audited. Admins have
         neither limit. A test changes nothing: no mark, no usage, nothing
         stored.
         Audited as `model_tested` (the entry, or the provider and model, and
@@ -8991,7 +8991,7 @@ components:
         reason:
           type: string
           description: Set only when `status` is 0.
-          enum: ['', cannot reach the host, no answer in 30 seconds, not a public address]
+          enum: ['', cannot reach the host, no answer in 30 seconds, not a public address, not port 80 or 443]
     TestModelRequest:
       type: object
       additionalProperties: false

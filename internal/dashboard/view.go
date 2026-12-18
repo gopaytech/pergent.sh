@@ -1709,7 +1709,7 @@ type SignInTestView struct {
 // /api/teams/{id}/models/test and /api/teams/{id}/models/{model}/test). OK is
 // true for a 2xx status. Status is 0 when no answer came, and then Reason is
 // "cannot reach the host", "no answer in 30 seconds" or, for a team
-// maintainer's test, "not a public address". Body is at most 4 KiB of the
+// maintainer's test, "not a public address" or "not port 80 or 443". Body is at most 4 KiB of the
 // answer, or the error text when Status is 0, with the key replaced by
 // [REDACTED]; it is always empty for anyone but an admin. MS is the time
 // taken.
