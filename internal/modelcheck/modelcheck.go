@@ -117,7 +117,7 @@ func Client(base *http.Client) *http.Client {
 }
 
 // forms lists the key and its URL-escaped forms, which show up in Go error
-// text, longest first.
+// text, without duplicates.
 func forms(key string) []string {
 	out := []string{key}
 	for _, f := range []string{url.QueryEscape(key), url.PathEscape(key)} {
@@ -134,6 +134,23 @@ func redact(text, key string) string {
 	}
 	for _, f := range forms(key) {
 		text = strings.ReplaceAll(text, f, "[REDACTED]")
+	}
+	return text
+}
+
+// dropKeyTail removes a tail that is a prefix (4 bytes or more) of any form of
+// the key. Such a tail is what is left of a copy of the key that the read limit
+// cut in half, and redact cannot see it.
+func dropKeyTail(text, key string) string {
+	if key == "" {
+		return text
+	}
+	for _, f := range forms(key) {
+		for n := len(f) - 1; n >= 4; n-- {
+			if strings.HasSuffix(text, f[:n]) {
+				return text[:len(text)-n]
+			}
+		}
 	}
 	return text
 }
@@ -182,6 +199,6 @@ func Run(ctx context.Context, client *http.Client, req *http.Request, key string
 		OK:     resp.StatusCode >= 200 && resp.StatusCode < 300,
 		Status: resp.StatusCode,
 		MS:     elapsed(),
-		Body:   cut(redact(string(data), key), maxBody),
+		Body:   dropKeyTail(cut(redact(string(data), key), maxBody), key),
 	}
 }

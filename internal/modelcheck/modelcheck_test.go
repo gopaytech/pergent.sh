@@ -289,3 +289,22 @@ func TestRunErrorTextEscapedKey(t *testing.T) {
 		t.Fatalf("body %q", r.Body)
 	}
 }
+
+func TestRunRepeatedKeyAtLimit(t *testing.T) {
+	const key = "ZQXW-secret-key-0123456789-abcdefghijklm" // 40 chars
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The read limit is 4096+40. The second copy starts 35 bytes before it.
+		body := key + strings.Repeat("a", 4136-35-len(key)) + key + strings.Repeat("b", 100)
+		io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	r := do(t, srv.URL, key, context.Background())
+	if len(r.Body) > 4096 {
+		t.Fatalf("len %d", len(r.Body))
+	}
+	for n := 4; n <= len(key); n++ {
+		if strings.Contains(r.Body, key[:n]) {
+			t.Fatalf("key prefix %q in body", key[:n])
+		}
+	}
+}
