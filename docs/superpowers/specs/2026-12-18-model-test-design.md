@@ -1,0 +1,95 @@
+# Test a model entry
+
+## Why
+
+A model entry holds a provider, a model, an optional base URL and a key. Nothing checks them when they are saved. The first check is a real review: when the provider rejects the key, the entry is marked and reviews fall back or fail. A key rotation that goes wrong is found by failed reviews.
+
+The owner wants a **Test** button that proves the key, the model and the URL work together, before a new key is saved and on a saved entry.
+
+## Goals
+
+- A **Test** button in the add and edit forms. It tests the values in the form, before **Save**.
+- A **Test** button on each saved entry.
+- The result shows the HTTP status and the time. Admins also see the response body.
+
+## Non-goals
+
+- No parsing of the response body. The HTTP status decides pass or fail.
+- No test of the Job's network path. The server sends the request.
+- No change to how reviews call the model.
+
+## Anti-goals
+
+- A test must not be a way to send any request. Method, path, headers and body are fixed by pergent.
+- A test must not let a team maintainer read an internal service.
+- The key must never reach the browser, the audit log or the shown body.
+
+## Approaches
+
+| | Approach | Trade-off |
+| --- | --- | --- |
+| **Picked** | The pergent.sh server sends the request | Answers in a second or two. Proves key, model and URL, but from the server's network, not the Job's. |
+| | A short Kubernetes Job with the pergent image | Tests the real review path, but takes 20 to 60 seconds and fails for reasons that are not about the key. |
+| | The browser calls the provider | The key would reach the browser. Ruled out. |
+
+## The request
+
+Only 3 values come from the entry: the base URL, the model and the key. Nobody can change anything else.
+
+| Entry | Request |
+| --- | --- |
+| Has a base URL, any provider | `POST <base URL>/chat/completions` with `Authorization: Bearer <key>` |
+| `anthropic`, no base URL | `POST https://api.anthropic.com/v1/messages` with `x-api-key: <key>` and `anthropic-version: 2023-06-01` |
+| A provider of the table below, no base URL | `POST <table URL>/chat/completions` with `Authorization: Bearer <key>` |
+| Any other provider, no base URL | Nothing is sent. The answer says `pergent cannot test this provider without a base URL`. |
+
+The OpenAI-compatible body is `{"model": "<model>", "messages": [{"role": "user", "content": "Reply with OK"}]}`, with no token limit, because newer OpenAI models reject `max_tokens`. The Anthropic body has the same message and `"max_tokens": 16`.
+
+| Provider | URL |
+| --- | --- |
+| `openai` | `https://api.openai.com/v1` |
+| `google` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `deepseek` | `https://api.deepseek.com/v1` |
+| `openrouter` | `https://openrouter.ai/api/v1` |
+| `groq` | `https://api.groq.com/openai/v1` |
+| `mistral` | `https://api.mistral.ai/v1` |
+| `xai` | `https://api.x.ai/v1` |
+
+A base URL that ends in `/` loses it before `/chat/completions` is added.
+
+## The answer
+
+`200 {"ok": bool, "status": int, "ms": int, "body": string}`. `ok` is true for a 2xx status. `status` is 0 when no answer came, and then `body` is the reason, such as `cannot reach the host` or `no answer in 30 seconds`.
+
+- The time limit is 30 seconds. Redirects are not followed: a 3xx is shown as it is.
+- `body` is at most 4 KiB of the response, as text, with every copy of the key replaced by `[REDACTED]`.
+- For a team maintainer `body` is always empty. A maintainer sees the status and the time only. The no-answer reason stays, because it says nothing about a service.
+
+## Routes
+
+| Route | Who | Tests |
+| --- | --- | --- |
+| `POST /api/admin/models/test` | Admins | The values sent: `provider`, `model`, `baseURL`, `apiKey`, and `id` of the entry being edited |
+| `POST /api/admin/models/{id}/test` | Admins | A saved global entry, also the config file's entry |
+| `POST /api/teams/{id}/models/test` | Admins and the team's maintainers | The values sent, as above, for a team entry |
+| `POST /api/teams/{id}/models/{model}/test` | Admins and the team's maintainers | A saved team entry |
+
+- In a form, an empty `apiKey` with an `id` means "keep the current key": the test uses the stored key. An empty `apiKey` with no `id` is `400 apiKey is required`.
+- The form test checks the fields with the rules of add and edit and answers with the same 400 texts.
+- One test at a time per person: a second one while the first runs gets `429 a test is already running`.
+- Each test is in the audit log as `model.test`, with the entry or the provider and model, and the status. Never the key or the body.
+- Test tokens are not counted in usage or in any limit.
+- A pass does not clear an entry's "rejected key" mark. Saving a new key already clears it.
+
+## The page
+
+- The add and edit forms of the **Model list** and of a team's **Models** tab get **Test** next to **Save**.
+- A saved entry gets **Test** next to **Edit**, for admins and for maintainers of a team entry. Viewers have no button.
+- The result is a line under the buttons: `Passed · 200 · 1.2 s` or `Failed · 401 · 0.3 s`, then the body in a box for admins.
+- Under the result, one line: `Sent from the pergent.sh server. Review Jobs may reach the provider by another network path.`
+
+## Left to the builder
+
+- The HTTP client and its transport. Reuse what the sign-in test uses.
+- Where the provider table lives, as long as one place holds it.
+- How the "one test at a time" lock is kept, as long as a crash cannot hold it forever.
