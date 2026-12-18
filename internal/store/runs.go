@@ -492,9 +492,17 @@ func enqueuePush(ctx context.Context, tx pgx.Tx, mr MRKey, projectPath, headSHA,
 		mr.Instance, mr.ProjectID, mr.IID, headSHA, targetBranch); err != nil {
 		return "", false, err
 	}
-	err = tx.QueryRow(ctx, `INSERT INTO runs (instance, project_id, mr_iid, project_path, head_sha, target_branch, found_by_sweep)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id::text`,
-		mr.Instance, mr.ProjectID, mr.IID, projectPath, headSHA, targetBranch, foundBySweep).Scan(&id)
+	// Only a run the missed-push check queues names found_by_sweep. A
+	// webhook run takes the column default, so its insert also works on a
+	// schema from before migration 0065 (TestMigrationKeepsPreviousReleaseTrusted).
+	insert := `INSERT INTO runs (instance, project_id, mr_iid, project_path, head_sha, target_branch)
+		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`
+	if foundBySweep {
+		insert = `INSERT INTO runs (instance, project_id, mr_iid, project_path, head_sha, target_branch, found_by_sweep)
+		VALUES ($1, $2, $3, $4, $5, $6, true) RETURNING id::text`
+	}
+	err = tx.QueryRow(ctx, insert,
+		mr.Instance, mr.ProjectID, mr.IID, projectPath, headSHA, targetBranch).Scan(&id)
 	if err != nil {
 		return "", false, err
 	}
