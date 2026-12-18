@@ -14,11 +14,11 @@ func TestUpdateModelNewURLNeedsKey(t *testing.T) {
 	e := newEnv(t, nil)
 	m := e.addModel("openai", "gpt-x", "https://llm.example.com/v1", llmKeyOne)
 	url := modelsURL + "/" + m.ID
+	op := e.operator()
 	stored := func() string {
 		t.Helper()
-		return modelNamed(t, getJSON[ModelsAdminView](e, e.operator(), modelsURL), m.ID).BaseURL
+		return modelNamed(t, getJSON[ModelsAdminView](e, op, modelsURL), m.ID).BaseURL
 	}
-	op := e.operator()
 
 	for name, body := range map[string]map[string]any{
 		"a new URL":          {"baseURL": "https://other.example.com/v1"},
