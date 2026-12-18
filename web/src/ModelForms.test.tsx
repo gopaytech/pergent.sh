@@ -47,12 +47,22 @@ const opus: EditableModel = {
 
 function renderForm(ui: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
-  return render(
+  const r = render(
     <QueryClientProvider client={client}>
       <MeContext.Provider value={ssoAdmin}>{ui}</MeContext.Provider>
     </QueryClientProvider>,
   );
+  return { ...r, client };
 }
+
+// holds lists the mutations still in the cache whose variables hold text.
+const holds = (client: QueryClient, text: string) =>
+  client
+    .getMutationCache()
+    .getAll()
+    .filter((m) => JSON.stringify(m.state.variables ?? null).includes(text));
+
+const resultNote = "Sent from the pergent.sh server.";
 
 describe("EditModelForm Test", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -98,9 +108,13 @@ describe("EditModelForm Test", () => {
     await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
     expect(await within(form()).findByText("Type the key again to test with a new base URL.")).toBeInTheDocument();
     expect(within(form()).getByLabelText("New API key")).toHaveValue("");
+    // The cursor waits in the key's input.
+    expect(within(form()).getByLabelText("New API key")).toHaveFocus();
     expect(fake.calls).toHaveLength(0);
-    // With the key typed, the test sends it.
-    await userEvent.type(within(form()).getByLabelText("New API key"), "sk-new");
+    // The text goes with the first letter of the key; with the key typed, the test sends it.
+    await userEvent.keyboard("s");
+    expect(within(form()).queryByText("Type the key again to test with a new base URL.")).not.toBeInTheDocument();
+    await userEvent.keyboard("k-new");
     await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
     expect(await within(form()).findByRole("status")).toHaveTextContent("Passed");
     expect(fake.find("POST", "/api/admin/models/test")[0].body).toEqual({ id: "m-opus", baseURL: "https://other.example.com/v1", apiKey: "sk-new" });
@@ -115,12 +129,43 @@ describe("EditModelForm Test", () => {
     await userEvent.type(url, "https://other.example.com/v1");
     await userEvent.click(within(form()).getByRole("button", { name: "Save" }));
     expect(await within(form()).findByText("Type the key again to use a new base URL.")).toBeInTheDocument();
-    expect(within(form()).getByLabelText("New API key")).toBeInTheDocument();
+    expect(within(form()).getByLabelText("New API key")).toHaveFocus();
     expect(fake.calls).toHaveLength(0);
-    await userEvent.type(within(form()).getByLabelText("New API key"), "sk-new");
+    await userEvent.keyboard("s");
+    expect(within(form()).queryByText("Type the key again to use a new base URL.")).not.toBeInTheDocument();
+    await userEvent.keyboard("k-new");
     await userEvent.click(within(form()).getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/models/m-opus")).toHaveLength(1));
     expect(fake.find("PUT", "/api/admin/models/m-opus")[0].body).toEqual({ name: "Claude Opus", baseURL: "https://other.example.com/v1", apiKey: "sk-new" });
+  });
+
+  it("says a new base URL needs the key typed again, in the key's hint", async () => {
+    fakeApi(routes);
+    edit();
+    expect(form()).not.toHaveTextContent("a new base URL needs the key");
+    await userEvent.type(within(form()).getByLabelText("Base URL"), "2");
+    expect(form()).toHaveTextContent("Set · a new base URL needs the key typed again");
+    // Back to the stored one, with a trailing /: the usual hint.
+    await userEvent.clear(within(form()).getByLabelText("Base URL"));
+    await userEvent.type(within(form()).getByLabelText("Base URL"), "https://llm.example.com/v1/");
+    expect(form()).not.toHaveTextContent("a new base URL needs the key");
+  });
+
+  it("drops a result when the base URL changes: it was for the old one", async () => {
+    fakeApi(routes);
+    edit();
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByRole("status")).toHaveTextContent("Passed");
+    await userEvent.type(within(form()).getByLabelText("Base URL"), "2");
+    expect(within(form()).queryByRole("status")).not.toBeInTheDocument();
+    expect(form()).not.toHaveTextContent(resultNote);
+  });
+
+  it("puts the cursor in the key's input when Replace opens it", async () => {
+    fakeApi(routes);
+    edit();
+    await userEvent.click(within(form()).getByRole("button", { name: "Replace" }));
+    expect(within(form()).getByLabelText("New API key")).toHaveFocus();
   });
 
   it("counts an emptied base URL as a new one too", async () => {
@@ -181,5 +226,28 @@ describe("AddModelForm Test", () => {
     await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
     expect(await within(form()).findByText("Type the API key to test.")).toBeInTheDocument();
     expect(fake.calls).toHaveLength(0);
+    await userEvent.type(within(form()).getByLabelText("API key"), "s");
+    expect(within(form()).queryByText("Type the API key to test.")).not.toBeInTheDocument();
+  });
+
+  it("drops the test's result and its key after an add", async () => {
+    const fake = fakeApi({
+      "POST /api/teams/2/models/test": { body: reply },
+      "POST /api/teams/2/models": { status: 201, body: { name: "Fast" } },
+    });
+    const { client } = add();
+    await userEvent.type(within(form()).getByLabelText("Name"), "Fast");
+    await userEvent.selectOptions(within(form()).getByLabelText("Provider"), "openai");
+    await userEvent.type(within(form()).getByLabelText("Model"), "fast-model");
+    await userEvent.type(within(form()).getByLabelText("API key"), "sk-typed");
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByText(/Passed/)).toBeInTheDocument();
+    await userEvent.click(within(form()).getByRole("button", { name: "Add model" }));
+    expect(await within(form()).findByText("Added Fast.")).toBeInTheDocument();
+    expect(fake.find("POST", "/api/teams/2/models")).toHaveLength(1);
+    expect(within(form()).queryByText(/Passed/)).not.toBeInTheDocument();
+    expect(form()).not.toHaveTextContent(resultNote);
+    // No mutation holds the key once the add is done.
+    await vi.waitFor(() => expect(holds(client, "sk-typed")).toHaveLength(0));
   });
 });

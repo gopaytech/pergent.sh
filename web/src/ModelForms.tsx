@@ -2,7 +2,7 @@
 // models and a team's own. Keys are write-only: a key is sent when typed,
 // the input is emptied after, and no key is ever shown.
 import { useMutation } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -166,6 +166,9 @@ export function AddModelForm<T extends { name: string }>({
   const [key, setKey] = useState("");
   const [forTeams, setForTeams] = useState(false);
   const [note, setNote] = useState("");
+  // testRound starts the Test button again (no text, no result, no key held)
+  // when the key changes and after an add.
+  const [testRound, setTestRound] = useState(0);
   const add = useMutation({
     mutationFn: (body: Record<string, string | boolean | number | null>) => write<T>("POST", path, body),
     // The closure holds the key: drop it with the input, not after 5 minutes.
@@ -180,9 +183,12 @@ export function AddModelForm<T extends { name: string }>({
       setContextWindow("");
       setMaxOutput("");
       setKey("");
+      setTestRound((n) => n + 1);
       setForTeams(false);
       setNote(`Added ${added.name}.`);
       onAdded(added);
+      // Let go of the finished add too: its variables hold the key.
+      add.reset();
     },
   });
   // testBody is what Test sends: a new entry needs its key.
@@ -299,7 +305,10 @@ export function AddModelForm<T extends { name: string }>({
           {...secretFill}
           spellCheck={false}
           value={key}
-          onChange={(e) => setKey(e.target.value)}
+          onChange={(e) => {
+            setKey(e.target.value);
+            setTestRound((n) => n + 1);
+          }}
           required
         />
       </div>
@@ -317,7 +326,7 @@ export function AddModelForm<T extends { name: string }>({
   // Cancel and Add model on the right. A test's result goes under the bar.
   const foot = (
     <div className="bg-muted/40 flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3">
-      <ModelTestButton className="mr-auto" path={testPath} body={testBody} />
+      <ModelTestButton key={testRound} className="mr-auto" path={testPath} body={testBody} />
       {note && (
         <span className="text-muted-foreground min-w-0 flex-1 text-sm" role="status">
           {note}
@@ -354,6 +363,11 @@ export function AddModelForm<T extends { name: string }>({
     </form>
   );
 }
+
+// testKeyText and saveKeyText ask for the key again before the stored key
+// would go to a new base URL.
+const testKeyText = "Type the key again to test with a new base URL.";
+const saveKeyText = "Type the key again to use a new base URL.";
 
 // EditableModel is what EditModelForm changes of an entry.
 export type EditableModel = {
@@ -395,6 +409,10 @@ export function EditModelForm({
   // With a key stored, its input waits for Replace; with none, it is offered.
   const [replacing, setReplacing] = useState(false);
   const askKey = !m.key.set || replacing;
+  const keyInput = useRef<HTMLInputElement>(null);
+  // testRound starts the Test button again (no text, no old result, no key
+  // held) when the key or the base URL changes: a result was for the old ones.
+  const [testRound, setTestRound] = useState(0);
   const save = useMutation({
     mutationFn: (body: Record<string, string | number | null>) => write<unknown>("PUT", path, body),
     // The closure holds the key: drop it with the input, not after 5 minutes.
@@ -408,11 +426,18 @@ export function EditModelForm({
   const typedKey = askKey && key !== "";
   // newURL says the stored key would go to a new base URL: it needs the key
   // typed again. The key's input opens, as Replace opens it.
-  const newURL = () => !typedKey && !sameBaseURL(baseURL, m.baseURL);
+  const urlChanged = !sameBaseURL(baseURL, m.baseURL);
+  const newURL = () => !typedKey && urlChanged;
+  // askAgain opens the key's input and puts the cursor in it. An input that
+  // opens now takes the focus itself (autoFocus); one already open gets it here.
+  const askAgain = () => {
+    setReplacing(true);
+    keyInput.current?.focus();
+  };
   const testBody = () => {
     if (newURL()) {
-      setReplacing(true);
-      return "Type the key again to test with a new base URL.";
+      askAgain();
+      return testKeyText;
     }
     return { id: m.id, baseURL: baseURL.trim(), ...(typedKey ? { apiKey: key } : {}) };
   };
@@ -422,8 +447,8 @@ export function EditModelForm({
     setRefusal(typeof w === "string" ? w : "");
     if (typeof w === "string") return;
     if (newURL()) {
-      setReplacing(true);
-      setRefusal("Type the key again to use a new base URL.");
+      askAgain();
+      setRefusal(saveKeyText);
       return;
     }
     // An empty base URL clears it; a key goes only when one was typed. A
@@ -462,7 +487,10 @@ export function EditModelForm({
           spellCheck={false}
           placeholder="the provider's own"
           value={baseURL}
-          onChange={(e) => setBaseURL(e.target.value)}
+          onChange={(e) => {
+            setBaseURL(e.target.value);
+            setTestRound((n) => n + 1);
+          }}
         />
         <div className={hint}>{baseURLHelp}</div>
       </div>
@@ -476,15 +504,22 @@ export function EditModelForm({
       />
       <div className="grid justify-items-start gap-2">
         <div className="text-sm font-medium">API key</div>
-        <div className={hint}>{secretText(m.key)}</div>
+        <div className={hint}>{m.key.set && urlChanged ? "Set · a new base URL needs the key typed again" : secretText(m.key)}</div>
         {askKey ? (
           <Input
             type="password"
             aria-label="New API key"
+            ref={keyInput}
+            // Opened by Replace or by a new base URL: the key is typed next.
+            autoFocus={replacing}
             {...secretFill}
             spellCheck={false}
             value={key}
-            onChange={(e) => setKey(e.target.value)}
+            onChange={(e) => {
+              setKey(e.target.value);
+              setTestRound((n) => n + 1);
+              if (refusal === saveKeyText) setRefusal("");
+            }}
           />
         ) : (
           <Button type="button" variant="outline" size="sm" onClick={() => setReplacing(true)}>
@@ -496,7 +531,7 @@ export function EditModelForm({
       {save.isError && <ErrorBox error={save.error} />}
       {/* Test on the left, Cancel and Save on the right; a test's result goes under them. */}
       <div className="flex flex-wrap justify-end gap-2">
-        <ModelTestButton className="mr-auto" path={testPath} body={testBody} />
+        <ModelTestButton key={testRound} className="mr-auto" path={testPath} body={testBody} />
         <Button type="button" variant="outline" size="sm" disabled={save.isPending} onClick={onDone}>
           Cancel
         </Button>

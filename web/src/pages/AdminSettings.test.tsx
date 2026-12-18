@@ -1138,7 +1138,7 @@ describe("AdminSettings models", () => {
     expect(await within(form).findByRole("alert")).toHaveTextContent("an entry with this name exists already");
   });
 
-  it("changes the name, base URL and key of an entry: provider and model can't be edited", async () => {
+  it("changes the name of an entry and sends no key when none is typed: provider and model can't be edited", async () => {
     const fake = fakeApi({ ...listed(), "PUT /api/admin/models/m-opus": { body: modelOpus } });
     await openSettings();
     const row = await entry("Claude Opus");
