@@ -1801,10 +1801,11 @@ export type TeamModelView = {
 };
 
 // ModelTestView is the answer of a model test: the HTTP status (0 when no
-// answer came, with reason "cannot reach the host" or "no answer in 30
-// seconds"), the time in milliseconds, and for an admin at most 4 KiB of the
-// body with the key redacted (the error text when status is 0). A team
-// maintainer always gets body "".
+// answer came, with reason "cannot reach the host", "no answer in 30
+// seconds" or, for a team maintainer, "not a public address"), the time in
+// milliseconds, and for an admin at most 4 KiB of the body with the key
+// redacted (the error text when status is 0). A team maintainer always gets
+// body "".
 export type ModelTestView = { ok: boolean; status: number; ms: number; body: string; reason: string };
 
 // TeamModelsView is GET /api/teams/{id}/models. canEdit says the session may

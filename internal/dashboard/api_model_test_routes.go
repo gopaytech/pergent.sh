@@ -169,12 +169,22 @@ func newModelRequest(w http.ResponseWriter, r *http.Request, tg modelTarget) (*h
 
 // runModelTest sends the test of tg and answers with ModelTestView. Only a
 // test that was sent is audited (model_tested, with prefix and the entry, and
-// the status). Anyone but an admin gets no body.
+// the status). Anyone but an admin gets no body, and is limited: a port other
+// than 80 or 443 is 400 and sends nothing, and an address that is not public
+// is refused before it connects (status 0, reason "not a public address").
 func (d *Dashboard) runModelTest(w http.ResponseWriter, r *http.Request, tg modelTarget, prefix string) {
 	ctx, se := r.Context(), session(r)
 	req, ok := newModelRequest(w, r, tg)
 	if !ok {
 		return
+	}
+	client := d.modelClient
+	if !se.Admin {
+		if err := d.memberPort(req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		client = d.memberClient
 	}
 	release, ok := d.startModelTest(se.AccountID)
 	if !ok {
@@ -182,7 +192,7 @@ func (d *Dashboard) runModelTest(w http.ResponseWriter, r *http.Request, tg mode
 		return
 	}
 	defer release()
-	res := modelcheck.Run(ctx, d.modelClient, req, tg.key)
+	res := modelcheck.Run(ctx, client, req, tg.key)
 	label := prefix + tg.label
 	d.Log.Info("dashboard: model tested", "model", label, "status", res.Status, "by", se.Username)
 	d.audit(ctx, se, "model_tested", "", "", label+", status="+strconv.Itoa(res.Status))

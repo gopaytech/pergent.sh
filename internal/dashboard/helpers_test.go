@@ -217,6 +217,10 @@ func newEnv(t *testing.T, mutate func(*config.Config)) *env {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// The test servers listen on 127.0.0.1 at random ports: a team
+	// maintainer's model test is not limited here (memberLimits turns the
+	// limits on).
+	d.memberClient, d.memberPort = d.modelClient, func(*http.Request) error { return nil }
 	e.d = d
 	mux := http.NewServeMux()
 	mux.Handle("/", d.Handler())

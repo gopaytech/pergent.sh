@@ -1708,8 +1708,9 @@ type SignInTestView struct {
 // /api/admin/models/test, /api/admin/models/{id}/test,
 // /api/teams/{id}/models/test and /api/teams/{id}/models/{model}/test). OK is
 // true for a 2xx status. Status is 0 when no answer came, and then Reason is
-// "cannot reach the host" or "no answer in 30 seconds". Body is at most 4 KiB
-// of the answer, or the error text when Status is 0, with the key replaced by
+// "cannot reach the host", "no answer in 30 seconds" or, for a team
+// maintainer's test, "not a public address". Body is at most 4 KiB of the
+// answer, or the error text when Status is 0, with the key replaced by
 // [REDACTED]; it is always empty for anyone but an admin. MS is the time
 // taken.
 type ModelTestView struct {

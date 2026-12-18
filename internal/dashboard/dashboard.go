@@ -252,6 +252,13 @@ type Dashboard struct {
 	// Options.HTTPClient, as the sign-in test uses, with the test's time
 	// limit and no redirects (modelcheck.Client).
 	modelClient *http.Client
+	// memberClient sends the model tests of anyone but an admin (a team
+	// maintainer): modelClient that connects only to public addresses and
+	// never through a proxy (modelcheck.PublicOnly). memberPort refuses their
+	// tests to ports other than 80 and 443 (modelcheck.CheckPort). Tests set
+	// both, as their servers listen on 127.0.0.1 at random ports.
+	memberClient *http.Client
+	memberPort   func(*http.Request) error
 	// modelTests holds the accounts that have a model test running: one at a
 	// time per person. A handler adds its account and removes it with defer,
 	// so a crash or a request that ends early cannot hold it.
@@ -306,6 +313,7 @@ func New(o Options) (*Dashboard, error) {
 		availableBudget: AvailableBudget, listBudget: listBudget, listLimit: listLimit,
 		idp: idpClient(o.HTTPClient), oidc: &oidcCache{},
 		modelClient: modelcheck.Client(o.HTTPClient), modelTests: map[int64]bool{},
+		memberClient: modelcheck.PublicOnly(o.HTTPClient), memberPort: modelcheck.CheckPort,
 		inputs:       &inputsCache{entries: map[string]inputsEntry{}, flights: map[string]*inputsFlight{}},
 		builtInRules: rule.Builtin,
 		catalog:      &catalogCache{entries: map[string]catalogEntry{}, flights: map[string]*catalogFlight{}}}

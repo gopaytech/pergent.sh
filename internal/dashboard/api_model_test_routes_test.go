@@ -1,8 +1,10 @@
 package dashboard
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/instances"
+	"github.com/gopaytech/pergent.sh/internal/modelcheck"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
@@ -306,6 +309,72 @@ func TestModelTestReasonForMaintainer(t *testing.T) {
 	}
 	if strings.Contains(v.Body, teamKeyOne) {
 		t.Errorf("the error text holds the key: %s", v.Body)
+	}
+}
+
+// memberLimits turns on the limits of a team maintainer's test. newEnv turns
+// them off, as its test servers listen on 127.0.0.1 at random ports.
+func (e *env) memberLimits() {
+	e.d.memberClient = modelcheck.PublicOnly(&http.Client{})
+	e.d.memberPort = modelcheck.CheckPort
+}
+
+// A team maintainer's test goes only to ports 80 and 443: any other port is
+// 400, nothing is sent and nothing is audited. It goes only to public
+// addresses: any other is refused before it connects, with status 0 and the
+// bare reason, and is audited. An admin on the same routes has no limit.
+func TestModelTestMemberLimits(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	te.memberLimits()
+	f := newFakeLLM(t, http.StatusOK, fakeLLMAnswer)
+	own := decode[TeamModelView](t, te.sendJSON(te.maintainer, "POST", teamURL(te.payments, "/models"),
+		map[string]any{"name": "own", "provider": "openai", "model": "gpt-own", "baseURL": f.srv.URL, "apiKey": teamKeyOne}), "POST team model", http.StatusCreated)
+	saved := teamURL(te.payments, "/models/"+own.ID+"/test")
+	form := teamURL(te.payments, "/models/test")
+	entry := func(baseURL string) map[string]any {
+		return map[string]any{"provider": "openai", "model": "gpt-new", "baseURL": baseURL, "apiKey": typedTestKey}
+	}
+
+	for what, rec := range map[string]*httptest.ResponseRecorder{
+		"saved, random port": te.send(te.maintainer, "POST", saved, ""),
+		"form, random port":  te.sendJSON(te.maintainer, "POST", form, entry(f.srv.URL)),
+		"form, port 8080":    te.sendJSON(te.maintainer, "POST", form, entry("http://llm.example.com:8080/v1")),
+	} {
+		if rec.Code != http.StatusBadRequest || errorOf(t, rec) != "a team maintainer can test only ports 80 and 443" {
+			t.Errorf("%s = %d %s, want 400 %q", what, rec.Code, rec.Body, modelcheck.ErrPort)
+		}
+	}
+	if got := f.hits.Load(); got != 0 {
+		t.Errorf("refused ports sent %d requests", got)
+	}
+	if got := auditDetails(te.env, "model_tested"); len(got) != 0 {
+		t.Errorf("refused ports were audited: %q", got)
+	}
+
+	// Port 443 is allowed; 127.0.0.1 is not public, so nothing connects.
+	local := "http://127.0.0.1:443/v1"
+	v := decode[ModelTestView](t, te.sendJSON(te.maintainer, "POST", form, entry(local)), "maintainer, local address", http.StatusOK)
+	if v.OK || v.Status != 0 || v.Reason != "not a public address" || v.Body != "" {
+		t.Errorf("maintainer answer = %+v, want status 0, reason %q and no body", v, "not a public address")
+	}
+
+	v = decode[ModelTestView](t, te.send(te.admin, "POST", saved, ""), "admin saved", http.StatusOK)
+	if !v.OK || v.Body != fakeLLMAnswer {
+		t.Errorf("admin saved answer = %+v, want status 200 and the body", v)
+	}
+	adminLocal := decode[ModelTestView](t, te.sendJSON(te.admin, "POST", form, entry(local)), "admin, local address", http.StatusOK)
+	if adminLocal.Reason == "not a public address" {
+		t.Errorf("admin answer = %+v, want no address limit", adminLocal)
+	}
+	if got := f.hits.Load(); got != 1 {
+		t.Errorf("the provider got %d requests, want 1", got)
+	}
+	got := auditDetails(te.env, "model_tested")
+	want := []string{"Payments: openai / gpt-new, status=0", "Payments: own, status=200",
+		"Payments: openai / gpt-new, status=" + strconv.Itoa(adminLocal.Status)}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("model_tested = %q, want %q", got, want)
 	}
 }
 
@@ -620,5 +689,27 @@ func TestStartModelTest(t *testing.T) {
 	other()
 	if len(d.modelTests) != 0 {
 		t.Errorf("modelTests = %v after every release", d.modelTests)
+	}
+}
+
+// New limits a team maintainer's test: the public-only client, with no
+// proxy, and the port check, which answers 400 before the test starts.
+func TestRunModelTestMemberPort(t *testing.T) {
+	d, err := New(Options{Config: &config.Config{Dashboard: config.Dashboard{URL: dashboardURL}}, SecretKey: testKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr, ok := d.memberClient.Transport.(*http.Transport); !ok || tr.Proxy != nil || tr.DialContext == nil {
+		t.Fatalf("memberClient transport = %#v, want the public-only one", d.memberClient.Transport)
+	}
+	r := httptest.NewRequest("POST", modelTestURL, nil)
+	r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, Session{AccountID: 7, Username: "maintainer@example.com"}))
+	rec := httptest.NewRecorder()
+	d.runModelTest(rec, r, modelTarget{provider: "openai", model: "gpt-x", baseURL: "http://llm.example.com:8080/v1", key: typedTestKey, label: "x"}, "Payments: ")
+	if rec.Code != http.StatusBadRequest || errorOf(t, rec) != "a team maintainer can test only ports 80 and 443" {
+		t.Errorf("port 8080 = %d %s, want 400 %q", rec.Code, rec.Body, modelcheck.ErrPort)
+	}
+	if len(d.modelTests) != 0 {
+		t.Errorf("modelTests = %v, want none", d.modelTests)
 	}
 }

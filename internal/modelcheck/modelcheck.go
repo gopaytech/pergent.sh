@@ -115,7 +115,8 @@ func NewRequest(ctx context.Context, provider, model, baseURL, key string) (*htt
 }
 
 // Result is the answer of one test. Reason is set only when Status is 0, and
-// then Body holds the redacted error text.
+// then Body holds the redacted error text, but for reasonNotPublic: Body is
+// then empty.
 type Result struct {
 	OK     bool
 	Status int
@@ -224,6 +225,9 @@ func Run(ctx context.Context, client *http.Client, req *http.Request, key string
 	}
 	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {
+		if errors.Is(err, errNotPublic) {
+			return Result{MS: elapsed(), Reason: reasonNotPublic}
+		}
 		reason := reasonNoReach
 		var ne net.Error
 		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {

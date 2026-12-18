@@ -4274,7 +4274,15 @@ paths:
         sent. A stored key that is missing or cannot be opened is 409. A
         provider with no known URL and no base URL is `400 pergent cannot test
         this provider without a base URL`. A team maintainer never gets the
-        body. A test changes nothing: no mark, no usage, nothing stored.
+        body. A team maintainer's test goes only to ports 80 and 443 (a URL
+        with no port uses its scheme's): any other port is `400 a team
+        maintainer can test only ports 80 and 443`, nothing is sent and
+        nothing is audited. It also goes only to public addresses, checked on
+        each IP the name resolves to when it connects, and never through a
+        proxy: any other address answers status 0 with reason `not a public
+        address`, nothing connects, and the test is audited. Admins have
+        neither limit. A test changes nothing: no mark, no usage, nothing
+        stored.
         Audited as `model_tested` (the entry, or the provider and model, and
         the status; never the key or the body).
       x-pergent-access: session
@@ -8983,7 +8991,7 @@ components:
         reason:
           type: string
           description: Set only when `status` is 0.
-          enum: ['', cannot reach the host, no answer in 30 seconds]
+          enum: ['', cannot reach the host, no answer in 30 seconds, not a public address]
     TestModelRequest:
       type: object
       additionalProperties: false
