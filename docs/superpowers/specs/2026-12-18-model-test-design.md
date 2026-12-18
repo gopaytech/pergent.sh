@@ -60,7 +60,7 @@ A base URL that ends in `/` loses it before `/chat/completions` is added.
 
 ## The answer
 
-`200 {"ok": bool, "status": int, "ms": int, "body": string, "reason": string}`. `ok` is true for a 2xx status. `status` is 0 when no answer came, and then `reason` is `cannot reach the host` or `no answer in 30 seconds`, and `body` holds the error text (for admins only).
+`200 {"ok": bool, "status": int, "ms": int, "body": string, "reason": string}`. `ok` is true for a 2xx status. `status` is 0 when no answer came, and then `reason` is `cannot reach the host`, `no answer in 30 seconds` or `not a public address` (see [Limits for team maintainers](#limits-for-team-maintainers)), and `body` holds the error text (for admins only).
 
 The page reads the result from the status alone, never from the body:
 
@@ -99,6 +99,15 @@ A gateway that answers 2xx with an error inside shows **Passed**. Admins see the
 - Test tokens are not counted in usage or in any limit.
 - A test changes nothing. A failed test does not mark the entry, and a pass does not clear a mark. Only reviews and **Save** do.
 - Nothing about a test is stored but its audit line. The result lives on the page until it is left.
+
+## Limits for team maintainers
+
+The server Pod sends the test, and the review Jobs' egress policy does not apply to it. So a maintainer could use Test to reach any host and port that the Pod reaches. A test by anyone but an admin is limited. Admins have no limit on any route.
+
+- **Port.** Only 80 and 443. A URL with no port uses its scheme's: 80 for `http`, 443 for `https`. The check is on the final request URL. Any other port is `400 a team maintainer can test only ports 80 and 443`. Nothing is sent and nothing is audited.
+- **Address.** The check runs when the test connects, on each IP the dialer tries, so a name that resolves to a new address cannot get around it. Refused: loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7), link-local (169.254/16, fe80::/10), unspecified, multicast (all scopes), broadcast, 0.0.0.0/8, 100.64.0.0/10, 192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4, ::/96, 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64), and 2002::/16 (6to4). An IPv4-mapped IPv6 address is judged by its IPv4 address. A refused address answers status 0 with reason `not a public address` and an empty `body`. It is audited as `model_tested` with status 0, because the test started.
+- **No proxy.** A proxy would connect for the test, and the check would see only the proxy. So the maintainer's client never uses one. Redirects stay off and the time limit stays 30 seconds.
+- Nothing else changes: the answer, the key redaction, the one-test lock and the texts.
 
 ## Save gets the same key rule
 

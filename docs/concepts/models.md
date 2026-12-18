@@ -39,6 +39,7 @@ The **Test** button on an entry checks that its key and base URL work. It is on 
 - **`anthropic` with a base URL.** It gets the OpenAI-compatible request, with `Authorization: Bearer <key>`, as reviews do.
 - **A base URL with a query or a fragment.** It can't be tested, because a `?` or a `#` would change the path that is sent. Test says `a base URL with a query or a fragment cannot be tested`.
 - **Where it is sent from.** The pergent.sh server Pod sends the test to the host and port in the entry. The review Jobs' egress policy (`jobEgress`) does not apply to it, so a test can reach places that a review Job cannot.
+- **Limits for a maintainer.** A team maintainer's test goes only to ports 80 and 443. A base URL with no port uses 80 for `http` and 443 for `https`. Any other port is refused with `a team maintainer can test only ports 80 and 443`, and nothing is sent. The test also goes only to public addresses. pergent checks each address that the host name resolves to, when it connects. A private, loopback or link-local address, and other addresses that are not public, gets the reason `not a public address`. The test never uses an HTTP proxy. To test a model server on an internal address, ask an admin. An admin's test has no limit.
 - **Providers with no base URL.** `openai`, `google`, `deepseek`, `openrouter`, `groq`, `mistral` and `xai` have a known address, so they can be tested with no base URL. For any other provider with no base URL, Test says `pergent cannot test this provider without a base URL`.
 - **Time and redirects.** A test waits 30 seconds at most. It does not follow a redirect, so you see the status of the first answer. Only one test runs at a time for each person.
 - **A form with a new base URL.** The stored key is never sent to a new place. Type the key again to test or save with a new base URL.
@@ -50,7 +51,7 @@ The **Test** button on an entry checks that its key and base URL work. It is on 
 | Key rejected | 401 or 403 |
 | Model or URL not found | 404 |
 | Provider error, try again later | 500 to 599 |
-| The reason (`cannot reach the host` or `no answer in 30 seconds`) | no answer |
+| The reason (`cannot reach the host`, `no answer in 30 seconds` or `not a public address`) | no answer |
 | Failed | any other status |
 
 Admins also see the first 4 KiB of the answer, with the key replaced by `[REDACTED]`. When no answer came, admins see the error text in its place. Maintainers see the result, the status and the time, and never the answer. When no answer came, they see the reason and the time only. The page says that the message is sent from the pergent.sh server, and that Review Jobs may reach the provider by another network path. A host that works here can still fail in a Job, and the other way round.
