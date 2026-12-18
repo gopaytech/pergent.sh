@@ -122,6 +122,28 @@ func TestNewRequestNoAddress(t *testing.T) {
 	}
 }
 
+// A query or a fragment in the base URL would let the caller pick the path
+// that is sent: "/admin/purge#" sends POST /admin/purge. Nothing is built.
+func TestNewRequestQueryOrFragment(t *testing.T) {
+	for _, base := range []string{
+		"http://llm.example.com/admin/purge?x=",
+		"http://llm.example.com/v1?",
+		"http://llm.example.com/v1?/",
+		"http://llm.example.com/admin/purge#",
+		"http://llm.example.com/v1#part",
+	} {
+		for _, provider := range []string{"custom", "anthropic"} {
+			req, err := NewRequest(context.Background(), provider, "m", base, "k")
+			if err != ErrQueryOrFragment {
+				t.Errorf("%s %q: req %v, err %v", provider, base, req, err)
+			}
+		}
+	}
+	if ErrQueryOrFragment.Error() != "a base URL with a query or a fragment cannot be tested" {
+		t.Fatal(ErrQueryOrFragment.Error())
+	}
+}
+
 func do(t *testing.T, url, key string, ctx context.Context) Result {
 	t.Helper()
 	req, err := NewRequest(ctx, "custom", "m", url, key)
@@ -206,7 +228,11 @@ func TestRunErrorTextRedacted(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	l.Close()
-	req, _ := NewRequest(context.Background(), "custom", "m", "http://"+addr+"/v1?key=topsecret", "topsecret")
+	// NewRequest refuses a query; a request built by hand still has the key in its URL.
+	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/v1?key=topsecret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := Run(context.Background(), Client(http.DefaultClient), req, "topsecret")
 	if r.Status != 0 || strings.Contains(r.Body, "topsecret") || !strings.Contains(r.Body, "[REDACTED]") {
 		t.Fatalf("%+v", r)
@@ -305,6 +331,68 @@ func TestRunRepeatedKeyAtLimit(t *testing.T) {
 	for n := 4; n <= len(key); n++ {
 		if strings.Contains(r.Body, key[:n]) {
 			t.Fatalf("key prefix %q in body", key[:n])
+		}
+	}
+}
+
+// Go trims a header value when it sends it, so the provider sees the key
+// without its spaces and may echo it so.
+func TestRunRedactsPaddedKey(t *testing.T) {
+	const key = "  sk-padded-secret-9 "
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		io.WriteString(w, "bad header: "+r.Header.Get("Authorization")+".")
+	}))
+	defer srv.Close()
+	r := do(t, srv.URL, key, context.Background())
+	if strings.Contains(r.Body, "sk-padded-secret-9") || !strings.Contains(r.Body, "[REDACTED]") {
+		t.Fatalf("body %q", r.Body)
+	}
+}
+
+// A provider may echo the key inside a JSON string: escaped as Go writes it
+// (<, > and & as \u003c ...) or with "/" as "\/".
+func TestRunRedactsJSONEscapedKey(t *testing.T) {
+	const key = "sk/ab+cd<ef&gh"
+	echoes := []string{
+		`sk\/ab+cd<ef&gh`,
+		`sk/ab+cd\u003cef\u0026gh`,
+		`sk\/ab+cd\u003cef\u0026gh`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		io.WriteString(w, `{"error":"bad key `+strings.Join(echoes, " ")+`"}`)
+	}))
+	defer srv.Close()
+	r := do(t, srv.URL, key, context.Background())
+	for _, bad := range append(echoes, "ab+cd") {
+		if strings.Contains(r.Body, bad) {
+			t.Fatalf("%q in %q", bad, r.Body)
+		}
+	}
+	if strings.Count(r.Body, "[REDACTED]") != len(echoes) {
+		t.Fatalf("body %q", r.Body)
+	}
+}
+
+// A JSON-escaped copy that the read limit cut in half is dropped too. The
+// first copy shrinks to [REDACTED], so the half copy falls inside 4096 bytes.
+func TestRunJSONEscapedKeyAcrossCut(t *testing.T) {
+	const key = "sk/ab+cd/ef-secret-77"
+	echo := strings.ReplaceAll(key, "/", `\/`) // 24 bytes, the longest form
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The read limit is 4096+24. The second copy starts 20 bytes before it.
+		body := echo + strings.Repeat("a", 4120-20-len(echo)) + echo + strings.Repeat("b", 100)
+		io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	r := do(t, srv.URL, key, context.Background())
+	if len(r.Body) > 4096 {
+		t.Fatalf("len %d", len(r.Body))
+	}
+	for n := 4; n <= len(echo); n++ {
+		if strings.Contains(r.Body, echo[:n]) {
+			t.Fatalf("key prefix %q in body", echo[:n])
 		}
 	}
 }

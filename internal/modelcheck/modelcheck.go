@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,6 +21,11 @@ import (
 
 // ErrNoAddress means the provider has no known URL and the entry has no base URL.
 var ErrNoAddress = errors.New("pergent cannot test this provider without a base URL")
+
+// ErrQueryOrFragment means the base URL has a query or a fragment. The path
+// is added after the base URL, so either one would let the base URL choose
+// the path that is sent.
+var ErrQueryOrFragment = errors.New("a base URL with a query or a fragment cannot be tested")
 
 const (
 	timeout       = 30 * time.Second
@@ -62,6 +68,16 @@ type anthropicBody struct {
 func NewRequest(ctx context.Context, provider, model, baseURL, key string) (*http.Request, error) {
 	msgs := []message{{Role: "user", Content: prompt}}
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL != "" {
+		u, err := url.Parse(baseURL)
+		if err != nil {
+			return nil, err
+		}
+		// url.Parse keeps no mark of an empty fragment ("/purge#"): look for the "#".
+		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(baseURL, "#") {
+			return nil, ErrQueryOrFragment
+		}
+	}
 
 	if baseURL == "" && provider == "anthropic" {
 		body, err := json.Marshal(anthropicBody{Model: model, Messages: msgs, MaxTokens: 16})
@@ -116,16 +132,43 @@ func Client(base *http.Client) *http.Client {
 	return &c
 }
 
-// forms lists the key and its URL-escaped forms, which show up in Go error
-// text, without duplicates.
+// forms lists the forms a copy of the key may take, longest first and without
+// duplicates: the key and the key without its outer spaces (Go trims a header
+// value when it sends it), each also URL-escaped (as in Go error text) and
+// JSON-escaped (as a provider may echo it): as Go writes it, with <, > and &
+// as \u003c and so on, or without those, and either one with "/" as "\/".
 func forms(key string) []string {
-	out := []string{key}
-	for _, f := range []string{url.QueryEscape(key), url.PathEscape(key)} {
-		if f != key && f != out[len(out)-1] {
+	var out []string
+	seen := map[string]bool{"": true}
+	add := func(f string) {
+		if !seen[f] {
+			seen[f] = true
 			out = append(out, f)
 		}
 	}
+	for _, k := range []string{key, strings.TrimSpace(key)} {
+		add(k)
+		add(url.QueryEscape(k))
+		add(url.PathEscape(k))
+		for _, f := range []string{jsonText(k, true), jsonText(k, false)} {
+			add(f)
+			add(strings.ReplaceAll(f, "/", `\/`))
+		}
+	}
+	// A form inside a longer one must not break that one up before it is replaced.
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
 	return out
+}
+
+// jsonText is s as encoding/json writes it inside a JSON string, without the
+// quotes; html says whether <, > and & are escaped too.
+func jsonText(s string, html bool) string {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(html)
+	_ = enc.Encode(s) // a string always encodes
+	t := strings.TrimSuffix(b.String(), "\n")
+	return t[1 : len(t)-1]
 }
 
 func redact(text, key string) string {
@@ -138,21 +181,23 @@ func redact(text, key string) string {
 	return text
 }
 
-// dropKeyTail removes a tail that is a prefix (4 bytes or more) of any form of
-// the key. Such a tail is what is left of a copy of the key that the read limit
-// cut in half, and redact cannot see it.
+// dropKeyTail removes the longest tail that is a prefix (4 bytes or more) of
+// any form of the key. Such a tail is what is left of a copy of the key that
+// the read limit cut in half, and redact cannot see it.
 func dropKeyTail(text, key string) string {
 	if key == "" {
 		return text
 	}
+	drop := 0
 	for _, f := range forms(key) {
-		for n := len(f) - 1; n >= 4; n-- {
+		for n := len(f) - 1; n >= 4 && n > drop; n-- {
 			if strings.HasSuffix(text, f[:n]) {
-				return text[:len(text)-n]
+				drop = n
+				break
 			}
 		}
 	}
-	return text
+	return text[:len(text)-drop]
 }
 
 // cut shortens text to at most n bytes, never inside a UTF-8 character.

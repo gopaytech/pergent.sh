@@ -347,6 +347,27 @@ func TestModelTestNoAddress(t *testing.T) {
 	}
 }
 
+// A base URL with a query or a fragment would choose the path that is sent:
+// 400, nothing sent, nothing audited.
+func TestModelTestQueryOrFragment(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	c := e.operator()
+	f := newFakeLLM(t, http.StatusOK, fakeLLMAnswer)
+	for _, base := range []string{f.srv.URL + "/admin/purge?x=", f.srv.URL + "/admin/purge#", f.srv.URL + "/v1?"} {
+		rec := e.sendJSON(c, "POST", modelTestURL, map[string]any{"provider": "custom", "model": "m", "baseURL": base, "apiKey": typedTestKey})
+		if rec.Code != http.StatusBadRequest || errorOf(t, rec) != "a base URL with a query or a fragment cannot be tested" {
+			t.Errorf("%s: form = %d %s, want 400", base, rec.Code, rec.Body)
+		}
+	}
+	if n := f.hits.Load(); n != 0 {
+		t.Errorf("the provider got %d requests; want none", n)
+	}
+	if got := auditDetails(e, "model_tested"); len(got) != 0 {
+		t.Errorf("model_tested = %q; nothing was sent", got)
+	}
+}
+
 // One test at a time per person: a second one while the first runs is 429,
 // and the first still finishes. After it, a test works again.
 func TestModelTestOneAtATime(t *testing.T) {
@@ -542,6 +563,35 @@ func TestFormTarget(t *testing.T) {
 		}
 		if tc.msg != "" && errorOf(t, rec) != tc.msg {
 			t.Errorf("%s: error %q, want %q", tc.name, errorOf(t, rec), tc.msg)
+		}
+	}
+}
+
+// newModelRequest builds the test request without a database, or answers
+// 400: no address, a query or a fragment in the base URL, a bad base URL.
+func TestNewModelRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, baseURL string
+		msg                     string
+	}{
+		{"ok", "openai", "https://llm.example.com/v1/", ""},
+		{"no address", "custom", "", "pergent cannot test this provider without a base URL"},
+		{"query", "custom", "https://llm.example.com/admin/purge?x=", "a base URL with a query or a fragment cannot be tested"},
+		{"bare ?", "openai", "https://llm.example.com/v1?", "a base URL with a query or a fragment cannot be tested"},
+		{"fragment", "anthropic", "https://llm.example.com/admin/purge#", "a base URL with a query or a fragment cannot be tested"},
+		{"bad URL", "custom", "https://llm.example.com/%zz", msgBadBaseURL},
+	} {
+		rec := httptest.NewRecorder()
+		req, ok := newModelRequest(rec, httptest.NewRequest("POST", modelTestURL, nil),
+			modelTarget{provider: tc.provider, model: "m", baseURL: tc.baseURL, key: "k"})
+		if tc.msg == "" {
+			if !ok || req == nil || req.URL.String() != "https://llm.example.com/v1/chat/completions" {
+				t.Errorf("%s: = %v, %v (%d %s)", tc.name, req, ok, rec.Code, rec.Body)
+			}
+			continue
+		}
+		if ok || req != nil || rec.Code != http.StatusBadRequest || errorOf(t, rec) != tc.msg {
+			t.Errorf("%s: = %v, %v, %d %s; want 400 %q", tc.name, req, ok, rec.Code, rec.Body, tc.msg)
 		}
 	}
 }

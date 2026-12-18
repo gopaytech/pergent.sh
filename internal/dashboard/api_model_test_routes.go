@@ -149,20 +149,31 @@ func (d *Dashboard) startModelTest(account int64) (release func(), ok bool) {
 	}, true
 }
 
-// runModelTest sends the test of tg and answers with ModelTestView. Only a
-// test that was sent is audited (model_tested, with prefix and the entry, and
-// the status). Anyone but an admin gets no body.
-func (d *Dashboard) runModelTest(w http.ResponseWriter, r *http.Request, tg modelTarget, prefix string) {
-	ctx, se := r.Context(), session(r)
-	req, err := modelcheck.NewRequest(ctx, tg.provider, tg.model, tg.baseURL, tg.key)
-	if errors.Is(err, modelcheck.ErrNoAddress) {
-		writeError(w, http.StatusBadRequest, modelcheck.ErrNoAddress.Error())
-		return
+// newModelRequest builds the test request of tg. ok is false when it
+// answered 400: no address for the provider, a base URL with a query or a
+// fragment (either one would choose the path that is sent), or a bad one.
+func newModelRequest(w http.ResponseWriter, r *http.Request, tg modelTarget) (*http.Request, bool) {
+	req, err := modelcheck.NewRequest(r.Context(), tg.provider, tg.model, tg.baseURL, tg.key)
+	if errors.Is(err, modelcheck.ErrNoAddress) || errors.Is(err, modelcheck.ErrQueryOrFragment) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return nil, false
 	}
 	if err != nil {
 		// A base URL that passed checkBaseURL builds; a stored one of the
 		// config file may not.
 		writeError(w, http.StatusBadRequest, msgBadBaseURL)
+		return nil, false
+	}
+	return req, true
+}
+
+// runModelTest sends the test of tg and answers with ModelTestView. Only a
+// test that was sent is audited (model_tested, with prefix and the entry, and
+// the status). Anyone but an admin gets no body.
+func (d *Dashboard) runModelTest(w http.ResponseWriter, r *http.Request, tg modelTarget, prefix string) {
+	ctx, se := r.Context(), session(r)
+	req, ok := newModelRequest(w, r, tg)
+	if !ok {
 		return
 	}
 	release, ok := d.startModelTest(se.AccountID)
