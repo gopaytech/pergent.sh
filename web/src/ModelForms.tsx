@@ -167,8 +167,10 @@ export function AddModelForm<T extends { name: string }>({
   const [forTeams, setForTeams] = useState(false);
   const [note, setNote] = useState("");
   // testRound starts the Test button again (no text, no result, no key held)
-  // when the key changes and after an add.
+  // when a value Test sends changes, and after an add: a result was for the
+  // old values.
   const [testRound, setTestRound] = useState(0);
+  const retest = () => setTestRound((n) => n + 1);
   const add = useMutation({
     mutationFn: (body: Record<string, string | boolean | number | null>) => write<T>("POST", path, body),
     // The closure holds the key: drop it with the input, not after 5 minutes.
@@ -183,7 +185,7 @@ export function AddModelForm<T extends { name: string }>({
       setContextWindow("");
       setMaxOutput("");
       setKey("");
-      setTestRound((n) => n + 1);
+      retest();
       setForTeams(false);
       setNote(`Added ${added.name}.`);
       onAdded(added);
@@ -236,7 +238,15 @@ export function AddModelForm<T extends { name: string }>({
       </div>
       <div className="grid gap-2">
         <Label htmlFor="llm-provider">Provider</Label>
-        <NativeSelect id="llm-provider" value={choice} onChange={(e) => setChoice(e.target.value)} required>
+        <NativeSelect
+          id="llm-provider"
+          value={choice}
+          onChange={(e) => {
+            setChoice(e.target.value);
+            retest();
+          }}
+          required
+        >
           <option value="" disabled>
             Choose a provider
           </option>
@@ -257,7 +267,10 @@ export function AddModelForm<T extends { name: string }>({
             {...noFill}
             spellCheck={false}
             value={otherID}
-            onChange={(e) => setOtherID(e.target.value)}
+            onChange={(e) => {
+              setOtherID(e.target.value);
+              retest();
+            }}
             required
           />
           <div className={hint}>The provider's ID in opencode. With a Base URL, it is any OpenAI-compatible server.</div>
@@ -271,7 +284,10 @@ export function AddModelForm<T extends { name: string }>({
           {...noFill}
           spellCheck={false}
           value={model}
-          onChange={(e) => setModel(e.target.value)}
+          onChange={(e) => {
+            setModel(e.target.value);
+            retest();
+          }}
           required
         />
         <div className={hint}>The model's ID as the provider names it.</div>
@@ -285,7 +301,10 @@ export function AddModelForm<T extends { name: string }>({
           spellCheck={false}
           placeholder="the provider's own"
           value={baseURL}
-          onChange={(e) => setBaseURL(e.target.value)}
+          onChange={(e) => {
+            setBaseURL(e.target.value);
+            retest();
+          }}
         />
         <div className={hint}>{baseURLHelp}</div>
       </div>
@@ -307,7 +326,7 @@ export function AddModelForm<T extends { name: string }>({
           value={key}
           onChange={(e) => {
             setKey(e.target.value);
-            setTestRound((n) => n + 1);
+            retest();
           }}
           required
         />
@@ -504,7 +523,7 @@ export function EditModelForm({
       />
       <div className="grid justify-items-start gap-2">
         <div className="text-sm font-medium">API key</div>
-        <div className={hint}>{m.key.set && urlChanged ? "Set · a new base URL needs the key typed again" : secretText(m.key)}</div>
+        <div className={hint}>{m.key.set && urlChanged && !typedKey ? "Set · a new base URL needs the key typed again" : secretText(m.key)}</div>
         {askKey ? (
           <Input
             type="password"

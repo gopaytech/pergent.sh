@@ -151,6 +151,17 @@ describe("EditModelForm Test", () => {
     expect(form()).not.toHaveTextContent("a new base URL needs the key");
   });
 
+  it("drops that hint once a key is typed, and brings it back when the key is cleared", async () => {
+    fakeApi(routes);
+    edit();
+    await userEvent.type(within(form()).getByLabelText("Base URL"), "2");
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    await userEvent.keyboard("sk-new");
+    expect(form()).not.toHaveTextContent("a new base URL needs the key");
+    await userEvent.clear(within(form()).getByLabelText("New API key"));
+    expect(form()).toHaveTextContent("Set · a new base URL needs the key typed again");
+  });
+
   it("drops a result when the base URL changes: it was for the old one", async () => {
     fakeApi(routes);
     edit();
@@ -228,6 +239,37 @@ describe("AddModelForm Test", () => {
     expect(fake.calls).toHaveLength(0);
     await userEvent.type(within(form()).getByLabelText("API key"), "s");
     expect(within(form()).queryByText("Type the API key to test.")).not.toBeInTheDocument();
+  });
+
+  it.each<[string, (f: HTMLElement) => Promise<void>]>([
+    ["the provider", (f) => userEvent.selectOptions(within(f).getByLabelText("Provider"), "groq")],
+    ["the model", (f) => userEvent.type(within(f).getByLabelText("Model"), "-2")],
+    ["the base URL", (f) => userEvent.type(within(f).getByLabelText("Base URL"), "https://llm.example.com/v2")],
+  ])("drops a result when %s changes: it was for the old values", async (_, change) => {
+    fakeApi({ "POST /api/teams/2/models/test": { body: reply } });
+    add();
+    await userEvent.selectOptions(within(form()).getByLabelText("Provider"), "openai");
+    await userEvent.type(within(form()).getByLabelText("Model"), "fast-model");
+    await userEvent.type(within(form()).getByLabelText("API key"), "sk-typed");
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByRole("status")).toHaveTextContent("Passed");
+    await change(form());
+    expect(within(form()).queryByRole("status")).not.toBeInTheDocument();
+    expect(form()).not.toHaveTextContent(resultNote);
+  });
+
+  it("drops a result when the other provider's ID changes", async () => {
+    fakeApi({ "POST /api/teams/2/models/test": { body: reply } });
+    add();
+    await userEvent.selectOptions(within(form()).getByLabelText("Provider"), "other");
+    await userEvent.type(within(form()).getByLabelText("Provider ID"), "gateway");
+    await userEvent.type(within(form()).getByLabelText("Model"), "fast-model");
+    await userEvent.type(within(form()).getByLabelText("Base URL"), "https://llm.example.com/v1");
+    await userEvent.type(within(form()).getByLabelText("API key"), "sk-typed");
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByRole("status")).toHaveTextContent("Passed");
+    await userEvent.type(within(form()).getByLabelText("Provider ID"), "-2");
+    expect(within(form()).queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("drops the test's result and its key after an add", async () => {
