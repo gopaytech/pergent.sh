@@ -54,11 +54,13 @@ var missedListTimeout = 15 * time.Second
 // list was read and handled. A repository whose list or store call fails keeps
 // its pushes_checked_at, so the next check sees the same changes again.
 //
-// A list that times out, can't connect, or gets a 5xx or 429 says the instance
-// is in trouble: the check skips the rest of that instance's repositories, and
-// the check orders that repository by the time of its failed try (missedTried), so it waits one round and then comes first again (missedOrder). A 403 or 404 is the
-// repository's own trouble and skips nothing else. Call it from the engine loop
-// only: it alone touches pullETags and missedTried.
+// Any failed list (a 403 or 404 too) records the time of the try in
+// missedTried, so the repository waits one round and then comes first again
+// (missedOrder). Only a list that times out, can't connect, or gets a 5xx or a
+// rate limit says the instance is in trouble: the check then skips the rest of
+// that instance's repositories. A 403 or 404 is the repository's own trouble
+// and skips nothing else. Call it from the engine loop only: it alone touches
+// pullETags and missedTried.
 func (e *Engine) sweepMissedPushes(ctx context.Context) {
 	if termOver(ctx) {
 		return
@@ -99,12 +101,10 @@ func (e *Engine) sweepMissedPushes(ctx context.Context) {
 // checked after its try, and then comes first again: no repository waits
 // forever, even when the healthy ones fill the whole budget.
 //
-// pushes_checked_at is the time of the database, and missedTried is the time of
-// this process. A small difference between the two clocks only changes the
-// order, never what is checked. pushes_checked_at can also be a little in the
-// future: it can be the updated_at of the last change read, or that time plus
-// 1 s when GitLab shows many changes with the same updated_at. That is fine for
-// the order.
+// pushes_checked_at and missedTried both come from the clock of the database.
+// pushes_checked_at can be a little in the future: it can be the updated_at of
+// the last change read, or that time plus 1 s when GitLab shows many changes
+// with the same updated_at. That is fine for the order.
 //
 // It also drops the entries of repositories that are not in the list any more
 // (removed or paused), so the map can't grow without end.
@@ -182,10 +182,11 @@ func (e *Engine) sweepProjectPushes(ctx context.Context, p store.Project) (down 
 // listChanges runs list, one list call with all its pages and tries, under
 // its own missedListTimeout. The timeout comes from ctx, so the end of the
 // term still ends the list. The store calls before and after stay on ctx, so
-// the timeout never cuts a transaction. ok is false when the list failed:
-// then down reports whether the instance is in trouble (missedInstanceDown).
+// the timeout never cuts a transaction. listedAt is the time of the database
+// (missedWindow); a failed list stores it in missedTried. ok is false when the
+// list failed: then down reports whether the instance is in trouble (missedInstanceDown).
 func (e *Engine) listChanges(ctx context.Context, p store.Project, warn func(string, error),
-	list func(context.Context) error) (ok, down bool) {
+	listedAt time.Time, list func(context.Context) error) (ok, down bool) {
 	listCtx, cancel := context.WithTimeout(ctx, missedListTimeout)
 	err := list(listCtx)
 	timedOut := errors.Is(listCtx.Err(), context.DeadlineExceeded)
@@ -201,7 +202,7 @@ func (e *Engine) listChanges(ctx context.Context, p store.Project, warn func(str
 	if e.missedTried == nil {
 		e.missedTried = map[repoKey]time.Time{}
 	}
-	e.missedTried[k] = e.now()
+	e.missedTried[k] = listedAt
 	if !missedInstanceDown(timedOut, err) {
 		warn("couldn't list the open changes", err)
 		return false, false
@@ -218,7 +219,8 @@ func (e *Engine) listChanges(ctx context.Context, p store.Project, warn func(str
 
 // missedInstanceDown reports whether a failed list says its instance is in
 // trouble: the list timed out, no answer came, or the answer was a 5xx or a
-// rate limit. A 403, a 404 or another 4xx is about the repository alone.
+// rate limit (a 429, or a GitHub 403 that GitHub sends as a rate limit). A
+// 403, a 404 or another 4xx is about the repository alone.
 func missedInstanceDown(timedOut bool, err error) bool {
 	if timedOut {
 		return true
@@ -321,7 +323,7 @@ func (e *Engine) sweepGitLabPushes(ctx context.Context, plat Platform, repo sett
 	}
 	var mrs []gitlab.MergeRequest
 	var complete bool
-	ok, down := e.listChanges(ctx, p, warn, func(ctx context.Context) (err error) {
+	ok, down := e.listChanges(ctx, p, warn, listedAt, func(ctx context.Context) (err error) {
 		mrs, complete, err = plat.GitLab.MergeRequestsUpdatedSince(ctx, p.ProjectID, since, missedPages)
 		return err
 	})
@@ -403,7 +405,7 @@ func (e *Engine) sweepGitHubPushes(ctx context.Context, plat Platform, repo sett
 	var prs []github.PullRequest
 	var etag string
 	var notModified, complete bool
-	ok, down = e.listChanges(ctx, p, warn, func(ctx context.Context) (err error) {
+	ok, down = e.listChanges(ctx, p, warn, listedAt, func(ctx context.Context) (err error) {
 		prs, etag, notModified, complete, err = plat.GitHub.App.Client(p.InstallationID).
 			OpenPullsUpdatedSince(ctx, owner, name, since, e.pullETags[k], missedPages)
 		return err
