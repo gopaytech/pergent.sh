@@ -992,7 +992,7 @@ func TestModelsAddAndChange(t *testing.T) {
 		}
 	}
 	slices.Reverse(details)
-	if !slices.Equal(details, []string{"first (anthropic / claude-sonnet-4) (base_url)", "first (anthropic / claude-sonnet-4) (api_key)"}) {
+	if !slices.Equal(details, []string{"first (anthropic / claude-sonnet-4) (base_url, api_key)"}) {
 		t.Errorf("model_updated details = %q", details)
 	}
 
