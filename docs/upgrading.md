@@ -1,5 +1,11 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+- **Model entries have a Test button.** It sends one fixed message to the entry from the pergent.sh server, and shows the status and the time. Admins also see the answer. No migration and no config change. See [Test](concepts/models.md#test).
+- **A new base URL needs the key again.** `PUT /api/admin/models/{id}` and `PUT /api/teams/{id}/models/{model}` with a `baseURL` that differs from the stored one and no `apiKey` now answer 400 (`type the key again to use a new base URL`) and store nothing. A script that changes only the base URL must send the key too. The same base URL, and a team call with no `baseURL`, work as before.
+- **New audit action `model_tested`.** See [Audit log](concepts/dashboard.md#audit-log).
+
 ## Upgrading to 0.36.0
 
 - **Agent Substrate is an optional run backend. There is no new Helm value and no new config key.** An admin sets it up on the **Substrate** card of Global settings, then sets **Run on** for each repository and API client. Every run is still a Job until then. It has not run on a real Substrate install yet, so try it on one repository first. See [Run on Agent Substrate](concepts/substrate.md).

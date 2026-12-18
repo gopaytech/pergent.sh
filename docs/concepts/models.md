@@ -12,7 +12,7 @@ An entry has a **name**, a provider, a model, a base URL (optional), a context w
 - The same model can be added more than once, each time with its own key. The names tell them apart.
 - The key is write-only. A page shows whether one is set, never the key. A Job gets only the key of the entry it runs.
 - The provider and model can't be changed. Add another entry instead. The name, the base URL, the context window, the max output and the key can be changed, and the change applies from the next Job.
-- Nothing is tested when you add an entry. A review that can't use it fails and says why.
+- A new base URL needs the key typed again. A saved key goes only to the base URL it was saved with, so Save refuses a changed base URL with no key (`type the key again to use a new base URL`) and stores nothing. The same base URL, with or without a trailing `/`, needs no key.
 
 There are 2 kinds of entries:
 
@@ -30,6 +30,29 @@ There are 2 kinds of entries:
 | A global entry | Allowed while review models name it. The confirm lists them. They keep naming it, show it as `removed` and skip it. The default can't be removed: `this is the default model: make another one the default first`. |
 | A team entry | The confirm lists the review models it is in. It is taken out of them, and its key is deleted. |
 | A team | Its entries, its keys and its review models are deleted. Its repositories use the next review models in [Which review models a review uses](#which-chain-a-review-uses). |
+
+### Test
+
+The **Test** button on an entry checks that its key and base URL work. It is on the add and edit forms and on each row of the list. An admin tests any entry. A maintainer tests the entries of the team.
+
+- **What is sent.** One fixed message, `Reply with OK`, to the model of the entry. It goes to `<base URL>/chat/completions`. For `anthropic` with no base URL it goes to `https://api.anthropic.com/v1/messages`. Only the base URL, the model and the key come from the entry.
+- **Providers with no base URL.** `openai`, `google`, `deepseek`, `openrouter`, `groq`, `mistral` and `xai` have a known address, so they can be tested with no base URL. For any other provider with no base URL, Test says `pergent cannot test this provider without a base URL`.
+- **Time and redirects.** A test waits 30 seconds at most. It does not follow a redirect, so you see the status of the first answer. Only one test runs at a time for each person.
+- **A form with a new base URL.** The stored key is never sent to a new place. Type the key again to test or save with a new base URL.
+
+| Result | Status |
+| --- | --- |
+| Passed | 200 to 299 |
+| Key accepted, rate-limited | 429 |
+| Key rejected | 401 or 403 |
+| Model or URL not found | 404 |
+| Provider error, try again later | 500 to 599 |
+| The reason (`cannot reach the host` or `no answer in 30 seconds`) | no answer |
+| Failed | any other status |
+
+Admins also see the first 4 KiB of the answer, with the key replaced by `[REDACTED]`. Maintainers see the result and the status only. The page says that the message is sent from the pergent.sh server, and that Review Jobs may reach the provider by another network path. A host that works here can still fail in a Job, and the other way round.
+
+A test changes nothing. It sets or clears no mark, counts no usage and stores nothing. Each test that was sent is in the audit log as `model_tested`, with the entry and the status, and never the key or the answer.
 
 ### Context window and max output
 
