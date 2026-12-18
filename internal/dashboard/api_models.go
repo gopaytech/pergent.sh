@@ -22,6 +22,7 @@ const (
 	msgLLMRequired    = "provider and model are required, each at most 256 characters"
 	msgBadBaseURL     = "baseURL must be empty or an absolute http or https URL"
 	msgKeyRequired    = "apiKey is required"
+	msgSaveNewBaseURL = "type the key again to use a new base URL"
 	msgBadKey         = "apiKey must not be empty, and at most 16 KiB"
 	msgConfigLLM      = "the config file has an llm: block, which is the default; change it there"
 	msgConfigModel    = "this model is set in the config file; change it there"
@@ -244,6 +245,34 @@ func (d *Dashboard) getModels(w http.ResponseWriter, r *http.Request) {
 
 // --- POST /api/admin/models ---
 
+// checkEntryFields checks the fields of a new entry, already trimmed, in the
+// order of the add form: the provider and model, the base URL, then the key
+// (nil is missing). On a problem it has answered 400 and ok is false.
+func checkEntryFields(w http.ResponseWriter, provider, model, baseURL string, apiKey *string) bool {
+	if provider == "" || model == "" || len(provider) > maxLLMField || len(model) > maxLLMField {
+		writeError(w, http.StatusBadRequest, msgLLMRequired)
+		return false
+	}
+	if !checkBaseURL(baseURL) {
+		writeError(w, http.StatusBadRequest, msgBadBaseURL)
+		return false
+	}
+	if apiKey == nil {
+		writeError(w, http.StatusBadRequest, msgKeyRequired)
+		return false
+	}
+	return checkKeyText(w, *apiKey)
+}
+
+// checkKeyText answers 400 for a key that is blank or too long.
+func checkKeyText(w http.ResponseWriter, key string) bool {
+	if strings.TrimSpace(key) == "" || len(key) > maxSecretBytes {
+		writeError(w, http.StatusBadRequest, msgBadKey)
+		return false
+	}
+	return true
+}
+
 func (d *Dashboard) createModel(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
 	var in struct {
@@ -271,20 +300,7 @@ func (d *Dashboard) createModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Provider, in.Model, in.BaseURL = strings.TrimSpace(in.Provider), strings.TrimSpace(in.Model), strings.TrimSpace(in.BaseURL)
-	if in.Provider == "" || in.Model == "" || len(in.Provider) > maxLLMField || len(in.Model) > maxLLMField {
-		writeError(w, http.StatusBadRequest, msgLLMRequired)
-		return
-	}
-	if !checkBaseURL(in.BaseURL) {
-		writeError(w, http.StatusBadRequest, msgBadBaseURL)
-		return
-	}
-	if in.APIKey == nil {
-		writeError(w, http.StatusBadRequest, msgKeyRequired)
-		return
-	}
-	if strings.TrimSpace(*in.APIKey) == "" || len(*in.APIKey) > maxSecretBytes {
-		writeError(w, http.StatusBadRequest, msgBadKey)
+	if !checkEntryFields(w, in.Provider, in.Model, in.BaseURL, in.APIKey) {
 		return
 	}
 	contextWindow, maxOutput, ok := windowBody(w, in.ContextWindow, in.MaxOutput, 0, 0)
@@ -367,6 +383,11 @@ func (d *Dashboard) updateModel(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		notFound(w)
+		return
+	}
+	// A stored key goes only to the base URL it was saved with.
+	if in.APIKey == nil && !sameBaseURL(baseURL, before.BaseURL) {
+		writeError(w, http.StatusBadRequest, msgSaveNewBaseURL)
 		return
 	}
 	contextWindow, maxOutput, ok := windowBody(w, in.ContextWindow, in.MaxOutput, before.ContextWindow, before.MaxOutput)

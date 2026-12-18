@@ -19,6 +19,7 @@ import (
 const (
 	msgTestRunning      = "a test is already running"
 	msgTestNewBaseURL   = "type the key again to test with a new base URL"
+	msgTeamTest         = "only maintainers of this team test its models"
 	msgTestNoKey        = "this model's key is missing or cannot be opened"
 	msgBadModelTestBody = `the body must be {"id": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ...}`
 )
@@ -76,27 +77,28 @@ func formTarget(w http.ResponseWriter, r *http.Request, find func(id string) (in
 	}
 	id := strings.TrimSpace(in.ID)
 	provider, model, baseURL := strings.TrimSpace(in.Provider), strings.TrimSpace(in.Model), strings.TrimSpace(in.BaseURL)
-	if id == "" && (provider == "" || model == "" || len(provider) > maxLLMField || len(model) > maxLLMField) {
-		writeError(w, http.StatusBadRequest, msgLLMRequired)
+	// An empty apiKey counts as none here, and a missing key is "apiKey is required".
+	var typed *string
+	if in.APIKey != nil && *in.APIKey != "" {
+		typed = in.APIKey
+	}
+	if id == "" && !checkEntryFields(w, provider, model, baseURL, typed) {
 		return modelTarget{}, false
 	}
-	if !checkBaseURL(baseURL) {
-		writeError(w, http.StatusBadRequest, msgBadBaseURL)
-		return modelTarget{}, false
+	if id != "" {
+		if !checkBaseURL(baseURL) {
+			writeError(w, http.StatusBadRequest, msgBadBaseURL)
+			return modelTarget{}, false
+		}
+		if typed != nil && !checkKeyText(w, *typed) {
+			return modelTarget{}, false
+		}
 	}
 	key := ""
-	if in.APIKey != nil && *in.APIKey != "" {
-		if strings.TrimSpace(*in.APIKey) == "" || len(*in.APIKey) > maxSecretBytes {
-			writeError(w, http.StatusBadRequest, msgBadKey)
-			return modelTarget{}, false
-		}
-		key = *in.APIKey
+	if typed != nil {
+		key = *typed
 	}
 	if id == "" {
-		if key == "" {
-			writeError(w, http.StatusBadRequest, msgKeyRequired)
-			return modelTarget{}, false
-		}
 		return modelTarget{provider: provider, model: model, baseURL: baseURL, key: key, label: modelLabel(provider, model)}, true
 	}
 	m, found := find(id)
@@ -214,7 +216,7 @@ func (d *Dashboard) testGlobalModel(w http.ResponseWriter, r *http.Request) {
 // testTeamModelForm tests the values of the add or edit form of a team
 // entry (the team's maintainers and admins).
 func (d *Dashboard) testTeamModelForm(w http.ResponseWriter, r *http.Request) {
-	t, _, ok := d.teamFor(w, r, RoleMaintainer)
+	t, _, ok := d.teamForMsg(w, r, RoleMaintainer, msgTeamTest)
 	if !ok {
 		return
 	}
@@ -230,7 +232,7 @@ func (d *Dashboard) testTeamModelForm(w http.ResponseWriter, r *http.Request) {
 // testTeamModel tests a saved entry of the team (the team's maintainers and
 // admins). A global entry is not the team's: 404.
 func (d *Dashboard) testTeamModel(w http.ResponseWriter, r *http.Request) {
-	t, _, ok := d.teamFor(w, r, RoleMaintainer)
+	t, _, ok := d.teamForMsg(w, r, RoleMaintainer, msgTeamTest)
 	if !ok {
 		return
 	}

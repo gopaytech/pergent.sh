@@ -423,6 +423,11 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
+	// A stored key goes only to the base URL it was saved with.
+	if baseURL != nil && in.APIKey == nil && !sameBaseURL(*baseURL, before.BaseURL) {
+		writeError(w, http.StatusBadRequest, msgSaveNewBaseURL)
+		return
+	}
 	contextWindow, maxOutput, ok := windowBody(w, in.ContextWindow, in.MaxOutput, before.ContextWindow, before.MaxOutput)
 	if !ok {
 		return

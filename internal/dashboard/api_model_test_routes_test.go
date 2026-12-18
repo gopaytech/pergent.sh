@@ -234,8 +234,11 @@ func TestModelTestTeam(t *testing.T) {
 
 	hits := f.hits.Load()
 	for name, c := range map[string]*http.Cookie{"viewer": te.viewer, "other maintainer": te.otherMaintainer} {
-		wantCode(t, te.send(c, "POST", saved, ""), "saved as "+name, http.StatusForbidden)
-		wantCode(t, te.sendJSON(c, "POST", form, newEntry), "form as "+name, http.StatusForbidden)
+		for what, rec := range map[string]*httptest.ResponseRecorder{"saved": te.send(c, "POST", saved, ""), "form": te.sendJSON(c, "POST", form, newEntry)} {
+			if rec.Code != http.StatusForbidden || (name == "viewer" && errorOf(t, rec) != msgTeamTest) {
+				t.Errorf("%s as %s = %d %s, want 403 %q", what, name, rec.Code, rec.Body, msgTeamTest)
+			}
+		}
 	}
 	wantCode(t, te.send(te.other, "POST", saved, ""), "saved as a non-member", http.StatusNotFound)
 	wantCode(t, te.sendJSON(te.other, "POST", form, newEntry), "form as a non-member", http.StatusNotFound)

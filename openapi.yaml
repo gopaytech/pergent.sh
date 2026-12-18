@@ -4203,7 +4203,9 @@ paths:
       tags: [Organization]
       summary: Change a team entry's name, base URL or key
       description: |
-        As adding one. A new key clears the entry's auth mark. Audited as
+        As adding one. A new key clears the entry's auth mark. A `baseURL`
+        that differs from the stored one with no `apiKey` is 400 `type the key
+        again to use a new base URL`, and nothing is stored. Audited as
         `team_model_updated`.
       x-pergent-access: session
       security:
@@ -5441,8 +5443,11 @@ paths:
       description: |
         Admins only. Only the base URL and the key change: a `provider` or
         `model` in the body is 400, as a different one is a new entry. The key
-        is replaced only when `apiKey` is sent. The entry the config file
-        supplies (`config`) is 409. The change applies from the next review.
+        is replaced only when `apiKey` is sent. A `baseURL` that differs from
+        the stored one (after trimming spaces and one trailing `/`) with no
+        `apiKey` is 400 `type the key again to use a new base URL`, and nothing
+        is stored. The entry the config file supplies (`config`) is 409. The
+        change applies from the next review.
       x-pergent-access: admin
       security:
         - sessionCookie: []
