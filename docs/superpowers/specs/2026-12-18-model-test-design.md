@@ -61,7 +61,21 @@ A base URL that ends in `/` loses it before `/chat/completions` is added.
 
 `200 {"ok": bool, "status": int, "ms": int, "body": string}`. `ok` is true for a 2xx status. `status` is 0 when no answer came, and then `body` is the reason, such as `cannot reach the host` or `no answer in 30 seconds`.
 
-- The time limit is 30 seconds. Redirects are not followed: a 3xx is shown as it is.
+The page reads the result from the status alone, never from the body:
+
+| Status | Result |
+| --- | --- |
+| 2xx | **Passed** |
+| 429 | **Key accepted, rate-limited** |
+| 401, 403 | **Key rejected** |
+| 404 | **Model or URL not found** |
+| 5xx | **Provider error, try again later** |
+| 0 | The reason, such as **Cannot reach the host** |
+| Any other | **Failed** |
+
+A gateway that answers 2xx with an error inside shows **Passed**. Admins see the body and can tell. This is accepted: the body is never parsed.
+
+- The time limit is 30 seconds. A model that cannot answer "Reply with OK" in 30 seconds is worth knowing about. Redirects are not followed: a 3xx is shown as it is.
 - `body` is at most 4 KiB of the response, as text, with every copy of the key replaced by `[REDACTED]`.
 - For a team maintainer `body` is always empty. A maintainer sees the status and the time only. The no-answer reason stays, because it says nothing about a service.
 
@@ -75,21 +89,30 @@ A base URL that ends in `/` loses it before `/chat/completions` is added.
 | `POST /api/teams/{id}/models/{model}/test` | Admins and the team's maintainers | A saved team entry |
 
 - In a form, an empty `apiKey` with an `id` means "keep the current key": the test uses the stored key. An empty `apiKey` with no `id` is `400 apiKey is required`.
+- A stored key is never sent to a new place. When `baseURL` differs from the stored entry's, an empty `apiKey` is `400 type the key again to test with a new base URL`.
+- A global entry is tested by admins only, also when **Teams may use it** is on. Its key and base URL are the admins'.
+- Every config file entry can be tested: `config` and `config-1` to `config-4`, each with its env key.
 - The form test checks the fields with the rules of add and edit and answers with the same 400 texts.
 - One test at a time per person: a second one while the first runs gets `429 a test is already running`.
 - Each test is in the audit log as `model.test`, with the entry or the provider and model, and the status. Never the key or the body.
 - Test tokens are not counted in usage or in any limit.
-- A pass does not clear an entry's "rejected key" mark. Saving a new key already clears it.
+- A test changes nothing. A failed test does not mark the entry, and a pass does not clear a mark. Only reviews and **Save** do.
+- Nothing about a test is stored but its audit line. The result lives on the page until it is left.
+
+## Save gets the same key rule
+
+**Save** on an edited entry, global or team, with a new `baseURL` and an empty `apiKey` gets `400 type the key again to use a new base URL`. Before, the stored key went to the new URL at the next Job, so a maintainer could change a team entry's URL, wait for one review, and change it back. This changes an existing API, so it goes in `docs/upgrading.md`. `docs/concepts/models.md` loses "Nothing is tested when you add an entry".
 
 ## The page
 
 - The add and edit forms of the **Model list** and of a team's **Models** tab get **Test** next to **Save**.
 - A saved entry gets **Test** next to **Edit**, for admins and for maintainers of a team entry. Viewers have no button.
-- The result is a line under the buttons: `Passed · 200 · 1.2 s` or `Failed · 401 · 0.3 s`, then the body in a box for admins.
+- The result is a line under the buttons, such as `Passed · 200 · 1.2 s` or `Key rejected · 401 · 0.3 s`, then the body in a box for admins.
+- **Save** never waits for a test, and no warning asks for one. A provider outage, or a model server the pergent.sh server cannot reach, must not block a key change.
 - Under the result, one line: `Sent from the pergent.sh server. Review Jobs may reach the provider by another network path.`
 
 ## Left to the builder
 
 - The HTTP client and its transport. Reuse what the sign-in test uses.
-- Where the provider table lives, as long as one place holds it.
+- Where the provider table lives, as long as one place holds it. `internal/substrate/egress.go` has its own host table (only `anthropic` and `openai`, since Substrate needs a base URL for the rest). Do not change Substrate's rule here.
 - How the "one test at a time" lock is kept, as long as a crash cannot hold it forever.
