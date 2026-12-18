@@ -59,7 +59,7 @@ A base URL that ends in `/` loses it before `/chat/completions` is added.
 
 ## The answer
 
-`200 {"ok": bool, "status": int, "ms": int, "body": string}`. `ok` is true for a 2xx status. `status` is 0 when no answer came, and then `body` is the reason, such as `cannot reach the host` or `no answer in 30 seconds`.
+`200 {"ok": bool, "status": int, "ms": int, "body": string, "reason": string}`. `ok` is true for a 2xx status. `status` is 0 when no answer came, and then `reason` is `cannot reach the host` or `no answer in 30 seconds`, and `body` holds the error text (for admins only).
 
 The page reads the result from the status alone, never from the body:
 
@@ -77,7 +77,7 @@ A gateway that answers 2xx with an error inside shows **Passed**. Admins see the
 
 - The time limit is 30 seconds. A model that cannot answer "Reply with OK" in 30 seconds is worth knowing about. Redirects are not followed: a 3xx is shown as it is.
 - `body` is at most 4 KiB of the response, as text, with every copy of the key replaced by `[REDACTED]`.
-- For a team maintainer `body` is always empty. A maintainer sees the status and the time only. The no-answer reason stays, because it says nothing about a service.
+- For a team maintainer `body` is always empty. A maintainer sees the status, the time and the bare no-answer reason, never the error text, which could tell a closed port from a filtered one.
 
 ## Routes
 
@@ -94,7 +94,7 @@ A gateway that answers 2xx with an error inside shows **Passed**. Admins see the
 - Every config file entry can be tested: `config` and `config-1` to `config-4`, each with its env key.
 - The form test checks the fields with the rules of add and edit and answers with the same 400 texts.
 - One test at a time per person: a second one while the first runs gets `429 a test is already running`.
-- Each test is in the audit log as `model.test`, with the entry or the provider and model, and the status. Never the key or the body.
+- Each test is in the audit log as `model_tested` (the same form as `sign_in_tested`), with the entry or the provider and model, and the status. Never the key or the body.
 - Test tokens are not counted in usage or in any limit.
 - A test changes nothing. A failed test does not mark the entry, and a pass does not clear a mark. Only reviews and **Save** do.
 - Nothing about a test is stored but its audit line. The result lives on the page until it is left.
