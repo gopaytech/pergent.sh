@@ -20,6 +20,8 @@ func TestUpdateModelNewURLNeedsKey(t *testing.T) {
 		return modelNamed(t, getJSON[ModelsAdminView](e, op, modelsURL), m.ID).BaseURL
 	}
 
+	// An unnamed entry is shown by provider/model.
+	nameBefore := modelNamed(t, getJSON[ModelsAdminView](e, op, modelsURL), m.ID).Name
 	for name, body := range map[string]map[string]any{
 		"a new URL":          {"baseURL": "https://other.example.com/v1"},
 		"a new URL and name": {"baseURL": "https://other.example.com/v1", "name": "renamed"},
@@ -33,7 +35,7 @@ func TestUpdateModelNewURLNeedsKey(t *testing.T) {
 	if got := stored(); got != "https://llm.example.com/v1" {
 		t.Errorf("base URL after the refusals = %q, want it unchanged", got)
 	}
-	if got := modelNamed(t, getJSON[ModelsAdminView](e, op, modelsURL), m.ID).Name; got != "" {
+	if got := modelNamed(t, getJSON[ModelsAdminView](e, op, modelsURL), m.ID).Name; got != nameBefore {
 		t.Errorf("name after the refusals = %q, want it unchanged", got)
 	}
 
