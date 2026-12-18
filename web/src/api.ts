@@ -1800,6 +1800,14 @@ export type TeamModelView = {
   mark: MarkView | null;
 };
 
+// ModelTestView is the answer of a model test: the HTTP status (0 when no
+// answer came, with reason "cannot reach the host", "no answer in 30
+// seconds" or, for a team maintainer, "not a public address"), the time in
+// milliseconds, and for an admin at most 4 KiB of the body with the key
+// redacted (the error text when status is 0). A team maintainer always gets
+// body "".
+export type ModelTestView = { ok: boolean; status: number; ms: number; body: string; reason: string };
+
 // TeamModelsView is GET /api/teams/{id}/models. canEdit says the session may
 // add, change and remove the entries (a maintainer of the team, or an admin).
 // windowOff is ModelsAdminView's.
@@ -2163,6 +2171,9 @@ export const paths = {
   apiTeamModels: (id: number) => `/api/teams/${seg(String(id))}/models`,
   apiTeamModel: (id: number, model: string) => `/api/teams/${seg(String(id))}/models/${seg(model)}`,
   apiTeamModelMark: (id: number, model: string) => `/api/teams/${seg(String(id))}/models/${seg(model)}/mark`,
+  // Test a team entry: the form's values (POST {id?, provider?, model?, baseURL, apiKey?}), or a saved one (no body).
+  apiTeamModelsTest: (id: number) => `/api/teams/${seg(String(id))}/models/test`,
+  apiTeamModelTest: (id: number, model: string) => `/api/teams/${seg(String(id))}/models/${seg(model)}/test`,
   apiTeamChain: (id: number) => `/api/teams/${seg(String(id))}/chain`,
   // A team's security scan models: GET, PUT {entries}; no entries clears them.
   apiTeamSecurityChain: (id: number) => `/api/teams/${seg(String(id))}/security/chain`,
@@ -2172,6 +2183,9 @@ export const paths = {
   // The admin's security scan models: GET, PUT {entries}; no entries clears them.
   apiAdminSecurityChain: () => "/api/admin/security/chain",
   apiAdminModelMark: (id: string) => `/api/admin/models/${seg(id)}/mark`,
+  // Test a global entry: the form's values (POST {id?, provider?, model?, baseURL, apiKey?}), or a saved one (no body).
+  apiModelsTest: "/api/admin/models/test",
+  apiModelTest: (id: string) => `/api/admin/models/${seg(id)}/test`,
   // A global entry's model limit, and a team's limit on it: PUT {monthlyTokens}, DELETE for none.
   apiAdminModelLimit: (id: string) => `/api/admin/models/${seg(id)}/limit`,
   apiAdminModelTeamLimit: (id: string, team: number) => `/api/admin/models/${seg(id)}/team-limits/${seg(String(team))}`,

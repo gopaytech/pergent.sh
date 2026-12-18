@@ -77,6 +77,8 @@ func (d *Dashboard) operatorRoutes(mux *http.ServeMux) {
 	d.adminRoute(mux, "POST /api/admin/sign-in/test", d.testSignIn)
 	d.adminRoute(mux, "GET /api/admin/models", d.getModels)
 	d.adminRoute(mux, "POST /api/admin/models", d.createModel)
+	d.adminRoute(mux, "POST /api/admin/models/test", d.testGlobalModelForm)
+	d.adminRoute(mux, "POST /api/admin/models/{id}/test", d.testGlobalModel)
 	d.adminRoute(mux, "PUT /api/admin/models/{id}", d.updateModel)
 	d.adminRoute(mux, "POST /api/admin/models/{id}/default", d.setDefaultModel)
 	d.adminRoute(mux, "DELETE /api/admin/models/{id}", d.deleteModel)

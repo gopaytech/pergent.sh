@@ -43,6 +43,7 @@ import { useWrite } from "../layout/write";
 import RuleSetPicker from "../RuleSetPicker";
 import MarkBanner, { markText } from "../MarkBanner";
 import { AddModelForm, EditModelForm, windowText } from "../ModelForms";
+import { ModelTestButton } from "../ModelTest";
 import { QuotaLine, parseQuota, quotaMax } from "../quota";
 import SaveBar from "../SaveBar";
 import SecurityScanCard from "../SecurityScanCard";
@@ -1226,6 +1227,7 @@ function Models({ v }: { v: ModelsAdminView }) {
         {adding && (
           <AddModelForm<ModelAdminView>
             path="/api/admin/models"
+            testPath={paths.apiModelsTest}
             teamsMayUse
             windowOff={v.windowOff}
             onCancel={() => setAdding(false)}
@@ -1364,12 +1366,16 @@ function ModelRow({
             <span>Teams may use it</span>
           </Label>
         )}
-        {!fromConfig && !editing && (
+        {/* Test comes first, and is there for the config file's entries too. */}
+        {!editing && (
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" aria-label={`Edit ${m.name}`} disabled={busy} onClick={() => setEditing(true)}>
-              Edit
-            </Button>
-            {canSetDefault && !m.default && (
+            <ModelTestButton path={paths.apiModelTest(m.id)} label={`Test ${m.name}`} />
+            {!fromConfig && (
+              <Button type="button" variant="outline" size="sm" aria-label={`Edit ${m.name}`} disabled={busy} onClick={() => setEditing(true)}>
+                Edit
+              </Button>
+            )}
+            {!fromConfig && canSetDefault && !m.default && (
               <Button
                 type="button"
                 variant="outline"
@@ -1387,7 +1393,7 @@ function ModelRow({
                 Set as default
               </Button>
             )}
-            {!m.default && (
+            {!fromConfig && !m.default && (
               <Button type="button" variant="destructive-outline" size="sm" aria-label={`Remove ${m.name}`} disabled={busy} onClick={confirmRemove}>
                 Remove
               </Button>
@@ -1396,7 +1402,14 @@ function ModelRow({
         )}
         {!fromConfig && m.default && !editing && <div className={hint}>Make another model the default to remove this one.</div>}
         {editing && (
-          <EditModelForm m={m} path={`/api/admin/models/${encodeURIComponent(m.id)}`} windowOff={windowOff} onDone={() => setEditing(false)} onSaved={changed} />
+          <EditModelForm
+            m={m}
+            path={`/api/admin/models/${encodeURIComponent(m.id)}`}
+            testPath={paths.apiModelsTest}
+            windowOff={windowOff}
+            onDone={() => setEditing(false)}
+            onSaved={changed}
+          />
         )}
         {makeDefault.isError && <ErrorBox error={makeDefault.error} />}
         {remove.isError && <ErrorBox error={remove.error} />}

@@ -969,8 +969,9 @@ func TestModelsAddAndChange(t *testing.T) {
 	put := func(id string, body map[string]any) *httptest.ResponseRecorder {
 		return e.sendJSON(c, "PUT", "/api/admin/models/"+id, body)
 	}
-	upd := decode[ModelAdminView](t, put(first.ID, map[string]any{"baseURL": ""}), "PUT", http.StatusOK)
-	if upd.BaseURL != "" || !upd.Key.Set || upd.Provider != "anthropic" || upd.Model != "claude-sonnet-4" {
+	// Without a key the base URL must stay: a new one needs the key again.
+	upd := decode[ModelAdminView](t, put(first.ID, map[string]any{"baseURL": "https://llm.example.com/v1"}), "PUT", http.StatusOK)
+	if upd.BaseURL != "https://llm.example.com/v1" || !upd.Key.Set || upd.Provider != "anthropic" || upd.Model != "claude-sonnet-4" {
 		t.Errorf("after PUT without a key = %+v", upd)
 	}
 	if _, key, _, _ := e.reg.LLM(); key != llmKeyOne {
@@ -991,7 +992,7 @@ func TestModelsAddAndChange(t *testing.T) {
 		}
 	}
 	slices.Reverse(details)
-	if !slices.Equal(details, []string{"first (anthropic / claude-sonnet-4) (base_url)", "first (anthropic / claude-sonnet-4) (api_key)"}) {
+	if !slices.Equal(details, []string{"first (anthropic / claude-sonnet-4) (base_url, api_key)"}) {
 		t.Errorf("model_updated details = %q", details)
 	}
 
