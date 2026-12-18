@@ -16,6 +16,7 @@ The owner wants a **Test** button that proves the key, the model and the URL wor
 
 - No parsing of the response body. The HTTP status decides pass or fail.
 - No test of the Job's network path. The server sends the request.
+- The test goes out from the pergent.sh server Pod, outside the review Jobs' egress policy (`jobEgress`).
 - No change to how reviews call the model.
 
 ## Anti-goals
@@ -77,7 +78,7 @@ A gateway that answers 2xx with an error inside shows **Passed**. Admins see the
 
 - The time limit is 30 seconds. A model that cannot answer "Reply with OK" in 30 seconds is worth knowing about. Redirects are not followed: a 3xx is shown as it is.
 - `body` is at most 4 KiB of the response, as text, with every copy of the key replaced by `[REDACTED]`.
-- For a team maintainer `body` is always empty. A maintainer sees the status, the time and the bare no-answer reason, never the error text, which could tell a closed port from a filtered one.
+- For a team maintainer `body` is always empty. A maintainer sees the status, the time and the bare no-answer reason, never the error text. The reason is that the error text holds details of the server's network, such as resolved addresses.
 
 ## Routes
 

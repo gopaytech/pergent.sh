@@ -36,6 +36,9 @@ There are 2 kinds of entries:
 The **Test** button on an entry checks that its key and base URL work. It is on the add and edit forms and on each row of the list. An admin tests any entry. A maintainer tests the entries of the team.
 
 - **What is sent.** One fixed message, `Reply with OK`, to the model of the entry. It goes to `<base URL>/chat/completions`. For `anthropic` with no base URL it goes to `https://api.anthropic.com/v1/messages`. Only the base URL, the model and the key come from the entry.
+- **`anthropic` with a base URL.** It gets the OpenAI-compatible request, with `Authorization: Bearer <key>`, as reviews do.
+- **A base URL with a query or a fragment.** It can't be tested, because a `?` or a `#` would change the path that is sent. Test says `a base URL with a query or a fragment cannot be tested`.
+- **Where it is sent from.** The pergent.sh server Pod sends the test to the host and port in the entry. The review Jobs' egress policy (`jobEgress`) does not apply to it, so a test can reach places that a review Job cannot.
 - **Providers with no base URL.** `openai`, `google`, `deepseek`, `openrouter`, `groq`, `mistral` and `xai` have a known address, so they can be tested with no base URL. For any other provider with no base URL, Test says `pergent cannot test this provider without a base URL`.
 - **Time and redirects.** A test waits 30 seconds at most. It does not follow a redirect, so you see the status of the first answer. Only one test runs at a time for each person.
 - **A form with a new base URL.** The stored key is never sent to a new place. Type the key again to test or save with a new base URL.
@@ -50,7 +53,7 @@ The **Test** button on an entry checks that its key and base URL work. It is on 
 | The reason (`cannot reach the host` or `no answer in 30 seconds`) | no answer |
 | Failed | any other status |
 
-Admins also see the first 4 KiB of the answer, with the key replaced by `[REDACTED]`. Maintainers see the result and the status only. The page says that the message is sent from the pergent.sh server, and that Review Jobs may reach the provider by another network path. A host that works here can still fail in a Job, and the other way round.
+Admins also see the first 4 KiB of the answer, with the key replaced by `[REDACTED]`. When no answer came, admins see the error text in its place. Maintainers see the result, the status and the time, and never the answer. When no answer came, they see the reason and the time only. The page says that the message is sent from the pergent.sh server, and that Review Jobs may reach the provider by another network path. A host that works here can still fail in a Job, and the other way round.
 
 A test changes nothing. It sets or clears no mark, counts no usage and stores nothing. Each test that was sent is in the audit log as `model_tested`, with the entry and the status, and never the key or the answer.
 
