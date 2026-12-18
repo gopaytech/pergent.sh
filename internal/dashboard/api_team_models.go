@@ -32,6 +32,8 @@ func (d *Dashboard) teamAPIRoutes(mux *http.ServeMux) {
 	route("POST /api/teams/{id}/models", d.createTeamModel)
 	route("PUT /api/teams/{id}/models/{model}", d.updateTeamModel)
 	route("DELETE /api/teams/{id}/models/{model}", d.deleteTeamModel)
+	route("POST /api/teams/{id}/models/test", d.testTeamModelForm)
+	route("POST /api/teams/{id}/models/{model}/test", d.testTeamModel)
 	route("DELETE /api/teams/{id}/models/{model}/mark", d.clearTeamMark)
 	route("PUT /api/teams/{id}/models/{model}/limit", d.putTeamModelLimit)
 	route("DELETE /api/teams/{id}/models/{model}/limit", d.deleteTeamModelLimit)
