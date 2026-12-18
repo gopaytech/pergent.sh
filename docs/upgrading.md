@@ -1,11 +1,13 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.37.0
 
 - **Model entries have a Test button.** It sends one fixed message to the entry from the pergent.sh server, and shows the status and the time. Admins also see the answer. No migration and no config change. See [Test](concepts/models.md#test).
 - **A new base URL needs the key again.** `PUT /api/admin/models/{id}` and `PUT /api/teams/{id}/models/{model}` with a `baseURL` that differs from the stored one and no `apiKey` now answer 400 (`type the key again to use a new base URL`) and store nothing. A script that changes only the base URL must send the key too. The same base URL, and a team call with no `baseURL`, work as before.
 - **New audit action `model_tested`.** See [Audit log](concepts/dashboard.md#audit-log).
 - **A team maintainer's model test goes only to public addresses on ports 80 and 443.** Any other port is `400 a team maintainer can test only ports 80 and 443`. Any other address answers with the reason `not a public address`. Admins have no limit. See [Test](concepts/models.md#test).
+- **No migration and no new config key.** Rolling back to 0.36.0 is safe.
+- **The default Job images do not change:** pergent v0.16.0, with a digest.
 
 ## Upgrading to 0.36.0
 
