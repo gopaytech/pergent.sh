@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ChainView, TeamModelsView } from "../api";
+import { paths, type ChainView, type TeamModelsView } from "../api";
 import { fakeApi } from "../test/fakeApi";
 import {
   chainGlobal,
@@ -145,6 +145,7 @@ describe("TeamModels", () => {
     expect(qwen).toHaveTextContent("Used in: team Payments, main/acme/payments");
     expect(qwen).not.toHaveTextContent("Base URL");
     expect(within(qwen).queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Test/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("form", { name: "Add a model" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add model" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Set team models" })).not.toBeInTheDocument();
@@ -214,6 +215,46 @@ describe("TeamModels", () => {
     await userEvent.type(within(form).getByLabelText("Name"), "qwen main");
     await userEvent.click(within(form).getByRole("button", { name: "Save" }));
     expect(fake.find("PUT", "/api/teams/2/models/t-qwen")[0].body).toEqual({ name: "qwen main", baseURL: "https://router.example.com/v1" });
+  });
+
+  it.each([
+    ["a maintainer", maintainer, teamModelsPayments],
+    ["an admin", ssoAdmin, { ...teamModelsPayments, role: "admin" as const }],
+  ])("lets %s test a team entry, with Test before Edit", async (_, me, models) => {
+    const fake = fakeApi({
+      ...routes(me, models),
+      [`POST ${paths.apiTeamModelTest(2, "t-qwen")}`]: { body: { ok: false, status: 429, ms: 420, body: "", reason: "" } },
+    });
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const qwen = await entry("qwen3.5");
+    expect(within(qwen).getAllByRole("button").map((e) => e.getAttribute("aria-label"))).toEqual(["Test qwen3.5", "Edit qwen3.5", "Remove qwen3.5"]);
+    await userEvent.click(within(qwen).getByRole("button", { name: "Test qwen3.5" }));
+    expect(await within(qwen).findByRole("status")).toHaveTextContent("Key accepted, rate-limited · 429 · 0.4 s");
+    // A maintainer is sent no body, so no box shows one.
+    expect(qwen.querySelector("pre")).toBeNull();
+    expect(fake.find("POST", paths.apiTeamModelTest(2, "t-qwen"))).toHaveLength(1);
+  });
+
+  it("tests the team's edit and add forms with the team's form route", async () => {
+    const fake = fakeApi({
+      ...routes(),
+      [`POST ${paths.apiTeamModelsTest(2)}`]: { body: { ok: false, status: 404, ms: 290, body: "", reason: "" } },
+    });
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    await userEvent.click(within(await entry("qwen3.5")).getByRole("button", { name: "Edit qwen3.5" }));
+    const form = screen.getByRole("form", { name: "Edit qwen3.5" });
+    await userEvent.click(within(form).getByRole("button", { name: "Test" }));
+    expect(await within(form).findByRole("status")).toHaveTextContent("Model or URL not found · 404 · 0.3 s");
+    expect(fake.find("POST", paths.apiTeamModelsTest(2))[0].body).toEqual({ id: "t-qwen", baseURL: "https://router.example.com/v1" });
+    await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add model" }));
+    const addForm = screen.getByRole("form", { name: "Add a model" });
+    await userEvent.selectOptions(within(addForm).getByLabelText("Provider"), "mistral");
+    await userEvent.type(within(addForm).getByLabelText("Model"), "small");
+    await userEvent.type(within(addForm).getByLabelText("API key"), "sk-m");
+    await userEvent.click(within(addForm).getByRole("button", { name: "Test" }));
+    await within(addForm).findByRole("status");
+    expect(fake.find("POST", paths.apiTeamModelsTest(2))[1].body).toEqual({ provider: "mistral", model: "small", baseURL: "", apiKey: "sk-m" });
   });
 
   it("asks before a removal, naming the models it is removed from", async () => {

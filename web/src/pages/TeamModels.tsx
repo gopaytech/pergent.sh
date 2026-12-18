@@ -13,6 +13,7 @@ import { chainSource, modelHelp } from "../modelSummary";
 import { useWrite } from "../layout/write";
 import MarkBanner, { markText } from "../MarkBanner";
 import { AddModelForm, EditModelForm, windowText } from "../ModelForms";
+import { ModelTestButton } from "../ModelTest";
 import { ErrorBox, Loading, secretText } from "../ui";
 
 // muted is a small grey line under a model's name.
@@ -83,7 +84,13 @@ function ModelList({ team, v }: { team: number; v: TeamModelsView }) {
         <TeamModelRow key={m.id} team={team} m={m} canEdit={v.canEdit} windowOff={v.windowOff} />
       ))}
       {v.canEdit && adding && (
-        <AddModelForm<TeamModelView> path={paths.apiTeamModels(team)} windowOff={v.windowOff} onCancel={() => setAdding(false)} onAdded={changed} />
+        <AddModelForm<TeamModelView>
+          path={paths.apiTeamModels(team)}
+          testPath={paths.apiTeamModelsTest(team)}
+          windowOff={v.windowOff}
+          onCancel={() => setAdding(false)}
+          onAdded={changed}
+        />
       )}
     </FoldCard>
   );
@@ -141,6 +148,7 @@ function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamMo
       )}
       {canEdit && !editing && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
+          <ModelTestButton path={paths.apiTeamModelTest(team, m.id)} label={`Test ${m.name}`} />
           <Button type="button" variant="outline" size="sm" aria-label={`Edit ${m.name}`} disabled={remove.isPending} onClick={() => setEditing(true)}>
             Edit
           </Button>
@@ -149,7 +157,16 @@ function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamMo
           </Button>
         </div>
       )}
-      {editing && <EditModelForm m={m} path={paths.apiTeamModel(team, m.id)} windowOff={windowOff} onDone={() => setEditing(false)} onSaved={changed} />}
+      {editing && (
+        <EditModelForm
+          m={m}
+          path={paths.apiTeamModel(team, m.id)}
+          testPath={paths.apiTeamModelsTest(team)}
+          windowOff={windowOff}
+          onDone={() => setEditing(false)}
+          onSaved={changed}
+        />
+      )}
       {remove.isError && <ErrorBox error={remove.error} />}
       {clear.isError && <ErrorBox error={clear.error} />}
     </div>

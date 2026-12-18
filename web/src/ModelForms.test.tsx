@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { parseTokens, windowText } from "./ModelForms";
+import type { ModelTestView } from "./api";
+import { MeContext } from "./layout/me";
+import { AddModelForm, EditModelForm, parseTokens, windowText, type EditableModel } from "./ModelForms";
+import { fakeApi } from "./test/fakeApi";
+import { ssoAdmin } from "./test/fixtures";
 
 describe("parseTokens", () => {
   it.each<[string, number | null | undefined]>([
@@ -25,5 +32,154 @@ describe("windowText", () => {
     [null, null, ""],
   ])("shows %j and %j as %j", (contextWindow, maxOutput, want) => {
     expect(windowText(contextWindow, maxOutput)).toBe(want);
+  });
+});
+
+const reply: ModelTestView = { ok: true, status: 200, ms: 1180, body: "", reason: "" };
+const opus: EditableModel = {
+  id: "m-opus",
+  name: "Claude Opus",
+  baseURL: "https://llm.example.com/v1",
+  contextWindow: null,
+  maxOutput: null,
+  key: { set: true, updatedAt: "2026-12-01T00:00:00Z" },
+};
+
+function renderForm(ui: React.ReactNode) {
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MeContext.Provider value={ssoAdmin}>{ui}</MeContext.Provider>
+    </QueryClientProvider>,
+  );
+}
+
+describe("EditModelForm Test", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const routes = { "POST /api/admin/models/test": { body: reply }, "PUT /api/admin/models/m-opus": { body: {} } };
+  const edit = () =>
+    renderForm(
+      <EditModelForm m={opus} path="/api/admin/models/m-opus" testPath="/api/admin/models/test" windowOff="" onDone={() => {}} onSaved={() => {}} />,
+    );
+  const form = () => screen.getByRole("form", { name: "Edit Claude Opus" });
+
+  it("puts Test on the left of the buttons, Cancel and Save on the right", () => {
+    fakeApi(routes);
+    edit();
+    const buttons = within(form()).getAllByRole("button").map((b) => b.textContent);
+    expect(buttons.slice(-3)).toEqual(["Test", "Cancel", "Save"]);
+  });
+
+  it("tests the stored key with the entry's id and the base URL, and sends no key", async () => {
+    const fake = fakeApi(routes);
+    edit();
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByRole("status")).toHaveTextContent("Passed · 200 · 1.2 s");
+    expect(fake.find("POST", "/api/admin/models/test").map((c) => c.body)).toEqual([{ id: "m-opus", baseURL: "https://llm.example.com/v1" }]);
+  });
+
+  it("counts a trailing / or spaces as the same base URL", async () => {
+    const fake = fakeApi(routes);
+    edit();
+    const url = within(form()).getByLabelText("Base URL");
+    await userEvent.type(url, "/ ");
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    await within(form()).findByRole("status");
+    expect(fake.find("POST", "/api/admin/models/test")[0].body).toEqual({ id: "m-opus", baseURL: "https://llm.example.com/v1/" });
+  });
+
+  it("asks for the key again before it tests a new base URL, and sends nothing", async () => {
+    const fake = fakeApi(routes);
+    edit();
+    const url = within(form()).getByLabelText("Base URL");
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://other.example.com/v1");
+    expect(within(form()).queryByLabelText("New API key")).not.toBeInTheDocument();
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByText("Type the key again to test with a new base URL.")).toBeInTheDocument();
+    expect(within(form()).getByLabelText("New API key")).toHaveValue("");
+    expect(fake.calls).toHaveLength(0);
+    // With the key typed, the test sends it.
+    await userEvent.type(within(form()).getByLabelText("New API key"), "sk-new");
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByRole("status")).toHaveTextContent("Passed");
+    expect(fake.find("POST", "/api/admin/models/test")[0].body).toEqual({ id: "m-opus", baseURL: "https://other.example.com/v1", apiKey: "sk-new" });
+    expect(document.body.textContent).not.toContain("sk-new");
+  });
+
+  it("asks for the key again before it saves a new base URL, and puts nothing", async () => {
+    const fake = fakeApi(routes);
+    edit();
+    const url = within(form()).getByLabelText("Base URL");
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://other.example.com/v1");
+    await userEvent.click(within(form()).getByRole("button", { name: "Save" }));
+    expect(await within(form()).findByText("Type the key again to use a new base URL.")).toBeInTheDocument();
+    expect(within(form()).getByLabelText("New API key")).toBeInTheDocument();
+    expect(fake.calls).toHaveLength(0);
+    await userEvent.type(within(form()).getByLabelText("New API key"), "sk-new");
+    await userEvent.click(within(form()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/models/m-opus")).toHaveLength(1));
+    expect(fake.find("PUT", "/api/admin/models/m-opus")[0].body).toEqual({ name: "Claude Opus", baseURL: "https://other.example.com/v1", apiKey: "sk-new" });
+  });
+
+  it("counts an emptied base URL as a new one too", async () => {
+    const fake = fakeApi(routes);
+    edit();
+    await userEvent.clear(within(form()).getByLabelText("Base URL"));
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByText("Type the key again to test with a new base URL.")).toBeInTheDocument();
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("tests a replacement key at the stored base URL", async () => {
+    const fake = fakeApi(routes);
+    edit();
+    await userEvent.click(within(form()).getByRole("button", { name: "Replace" }));
+    await userEvent.type(within(form()).getByLabelText("New API key"), "sk-rotated");
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    await within(form()).findByRole("status");
+    expect(fake.find("POST", "/api/admin/models/test")[0].body).toEqual({ id: "m-opus", baseURL: "https://llm.example.com/v1", apiKey: "sk-rotated" });
+  });
+});
+
+describe("AddModelForm Test", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const add = () =>
+    renderForm(<AddModelForm path="/api/teams/2/models" testPath="/api/teams/2/models/test" windowOff="" onAdded={() => {}} onCancel={() => {}} />);
+  const form = () => screen.getByRole("form", { name: "Add a model" });
+
+  it("puts Test on the left of the buttons, Cancel and Add model on the right", () => {
+    fakeApi({});
+    add();
+    const buttons = within(form()).getAllByRole("button").map((b) => b.textContent);
+    expect(buttons.slice(-3)).toEqual(["Test", "Cancel", "Add model"]);
+  });
+
+  it("tests the provider, model, base URL and key typed, and adds nothing", async () => {
+    const fake = fakeApi({ "POST /api/teams/2/models/test": { body: { ...reply, status: 401, ok: false, ms: 310 } } });
+    add();
+    await userEvent.type(within(form()).getByLabelText("Name"), "Fast");
+    await userEvent.selectOptions(within(form()).getByLabelText("Provider"), "openai");
+    await userEvent.type(within(form()).getByLabelText("Model"), " fast-model ");
+    await userEvent.type(within(form()).getByLabelText("Base URL"), "https://llm.example.com/v1 ");
+    await userEvent.type(within(form()).getByLabelText("API key"), "sk-typed");
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByRole("status")).toHaveTextContent("Key rejected · 401 · 0.3 s");
+    expect(fake.calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["POST", "/api/teams/2/models/test", { provider: "openai", model: "fast-model", baseURL: "https://llm.example.com/v1", apiKey: "sk-typed" }],
+    ]);
+    // The key stays in its input for Add model.
+    expect(within(form()).getByLabelText("API key")).toHaveValue("sk-typed");
+  });
+
+  it("asks for the key and sends nothing when none is typed", async () => {
+    const fake = fakeApi({});
+    add();
+    await userEvent.selectOptions(within(form()).getByLabelText("Provider"), "openai");
+    await userEvent.type(within(form()).getByLabelText("Model"), "fast-model");
+    await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+    expect(await within(form()).findByText("Type the API key to test.")).toBeInTheDocument();
+    expect(fake.calls).toHaveLength(0);
   });
 });

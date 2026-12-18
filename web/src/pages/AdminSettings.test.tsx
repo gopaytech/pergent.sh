@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ChainView, ModelAdminView, ModelsAdminView } from "../api";
+import { paths, type ChainView, type ModelAdminView, type ModelsAdminView } from "../api";
 import { fakeApi } from "../test/fakeApi";
 import {
   chainGlobal,
@@ -1151,13 +1151,27 @@ describe("AdminSettings models", () => {
     expect(within(form).queryByLabelText("New API key")).not.toBeInTheDocument();
     await userEvent.clear(within(form).getByLabelText("Name"));
     await userEvent.type(within(form).getByLabelText("Name"), "Opus backup ");
-    await userEvent.clear(within(form).getByLabelText("Base URL"));
     await userEvent.click(within(form).getByRole("button", { name: "Save" }));
-    // An empty base URL clears it; no key was typed, so none is sent.
+    // No key was typed, so none is sent.
     const [put] = fake.find("PUT", "/api/admin/models/m-opus");
     expect(put.headers.get("X-CSRF-Token")).toBe("csrf-123");
-    expect(put.body).toEqual({ name: "Opus backup", baseURL: "" });
+    expect(put.body).toEqual({ name: "Opus backup", baseURL: "https://llm.example.com/v1" });
     await vi.waitFor(() => expect(screen.queryByRole("form", { name: "Edit Claude Opus" })).not.toBeInTheDocument());
+  });
+
+  it("clears a base URL only with the key typed again: the stored key never goes to a new place", async () => {
+    const fake = fakeApi({ ...listed(), "PUT /api/admin/models/m-opus": { body: modelOpus } });
+    await openSettings();
+    await userEvent.click(within(await entry("Claude Opus")).getByRole("button", { name: "Edit Claude Opus" }));
+    const form = screen.getByRole("form", { name: "Edit Claude Opus" });
+    await userEvent.clear(within(form).getByLabelText("Base URL"));
+    await userEvent.click(within(form).getByRole("button", { name: "Save" }));
+    expect(await within(form).findByText("Type the key again to use a new base URL.")).toBeInTheDocument();
+    expect(fake.find("PUT", "/api/admin/models/m-opus")).toHaveLength(0);
+    await userEvent.type(within(form).getByLabelText("New API key"), "sk-again");
+    await userEvent.click(within(form).getByRole("button", { name: "Save" }));
+    // An empty base URL clears it.
+    expect(fake.find("PUT", "/api/admin/models/m-opus")[0].body).toEqual({ name: "Claude Opus", baseURL: "", apiKey: "sk-again" });
   });
 
   it("adds a model with its context window and max output, under the help lines", async () => {
@@ -1396,6 +1410,7 @@ describe("AdminSettings models", () => {
     expect(controls.map((e) => e.getAttribute("aria-label") ?? e.textContent)).toEqual([
       "Save the model limit of anthropic/claude-sonnet",
       "Team limits (0)",
+      "Test anthropic/claude-sonnet",
     ]);
     expect(within(row).queryByRole("switch")).not.toBeInTheDocument();
     // The config's llm: block is the default, but entries can still be
@@ -1406,6 +1421,57 @@ describe("AdminSettings models", () => {
     expect(within(other).getByRole("button", { name: "Edit Claude Opus" })).toBeInTheDocument();
     expect(within(other).getByRole("button", { name: "Remove Claude Opus" })).toBeInTheDocument();
     expect(await openAddModel()).toBeInTheDocument();
+  });
+
+  it("tests each saved entry, the config file's too, with Test before Edit", async () => {
+    const config: ModelAdminView = { ...modelSonnet, id: "config", source: "config", default: true, name: "anthropic/claude-sonnet" };
+    const fake = fakeApi({
+      ...listed({ canSetDefault: false, models: [config, modelOpus] }),
+      [`POST ${paths.apiModelTest("config")}`]: { body: { ok: true, status: 200, ms: 1180, body: '{"ok":1}', reason: "" } },
+      [`POST ${paths.apiModelTest("m-opus")}`]: { body: { ok: false, status: 0, ms: 30000, body: "", reason: "no answer in 30 seconds" } },
+    });
+    await openSettings();
+    const cfg = await entry("anthropic/claude-sonnet");
+    await userEvent.click(within(cfg).getByRole("button", { name: "Test anthropic/claude-sonnet" }));
+    expect(await within(cfg).findByRole("status")).toHaveTextContent("Passed · 200 · 1.2 s");
+    expect(within(cfg).getByText('{"ok":1}')).toBeInTheDocument();
+    expect(cfg).toHaveTextContent("Sent from the pergent.sh server. Review Jobs may reach the provider by another network path.");
+    const opus = await entry("Claude Opus");
+    const buttons = within(opus)
+      .getAllByRole("button")
+      .filter((e) => !e.hasAttribute("data-fold"))
+      .map((e) => e.getAttribute("aria-label") ?? e.textContent);
+    expect(buttons.indexOf("Test Claude Opus")).toBe(buttons.indexOf("Edit Claude Opus") - 1);
+    await userEvent.click(within(opus).getByRole("button", { name: "Test Claude Opus" }));
+    expect(await within(opus).findByRole("status")).toHaveTextContent("No answer in 30 seconds · no answer · 30.0 s");
+    expect(fake.find("POST", paths.apiModelTest("config"))[0].body).toBeUndefined();
+    expect(fake.find("POST", paths.apiModelTest("m-opus"))).toHaveLength(1);
+    // The result goes with the row's buttons: Edit closes it.
+    await userEvent.click(within(opus).getByRole("button", { name: "Edit Claude Opus" }));
+    expect(within(opus).queryByText(/no answer · 30\.0 s/)).not.toBeInTheDocument();
+  });
+
+  it("tests the edit form's values with the admin's form route", async () => {
+    const fake = fakeApi({ ...listed(), [`POST ${paths.apiModelsTest}`]: { body: { ok: true, status: 200, ms: 500, body: "", reason: "" } } });
+    await openSettings();
+    await userEvent.click(within(await entry("Claude Opus")).getByRole("button", { name: "Edit Claude Opus" }));
+    const form = screen.getByRole("form", { name: "Edit Claude Opus" });
+    await userEvent.click(within(form).getByRole("button", { name: "Test" }));
+    expect(await within(form).findByRole("status")).toHaveTextContent("Passed · 200 · 0.5 s");
+    expect(fake.find("POST", paths.apiModelsTest)[0].body).toEqual({ id: "m-opus", baseURL: "https://llm.example.com/v1" });
+  });
+
+  it("tests the add form's values with the admin's form route", async () => {
+    const fake = fakeApi({ ...listed(), [`POST ${paths.apiModelsTest}`]: { body: { ok: true, status: 200, ms: 500, body: "", reason: "" } } });
+    await openSettings();
+    const form = await openAddModel();
+    await userEvent.selectOptions(within(form).getByLabelText("Provider"), "deepseek");
+    await userEvent.type(within(form).getByLabelText("Model"), "deepseek-chat");
+    await userEvent.type(within(form).getByLabelText("API key"), "sk-try");
+    await userEvent.click(within(form).getByRole("button", { name: "Test" }));
+    expect(await within(form).findByRole("status")).toHaveTextContent("Passed · 200 · 0.5 s");
+    expect(fake.find("POST", paths.apiModelsTest)[0].body).toEqual({ provider: "deepseek", model: "deepseek-chat", baseURL: "", apiKey: "sk-try" });
+    expect(fake.find("POST", "/api/admin/models")).toHaveLength(0);
   });
 
   it("shows a banner and the mark while an entry has one, and clears it", async () => {
