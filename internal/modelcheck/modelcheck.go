@@ -12,8 +12,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrNoAddress means the provider has no known URL and the entry has no base URL.
@@ -114,11 +116,37 @@ func Client(base *http.Client) *http.Client {
 	return &c
 }
 
+// forms lists the key and its URL-escaped forms, which show up in Go error
+// text, longest first.
+func forms(key string) []string {
+	out := []string{key}
+	for _, f := range []string{url.QueryEscape(key), url.PathEscape(key)} {
+		if f != key && f != out[len(out)-1] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func redact(text, key string) string {
 	if key == "" {
 		return text
 	}
-	return strings.ReplaceAll(text, key, "[REDACTED]")
+	for _, f := range forms(key) {
+		text = strings.ReplaceAll(text, f, "[REDACTED]")
+	}
+	return text
+}
+
+// cut shortens text to at most n bytes, never inside a UTF-8 character.
+func cut(text string, n int) string {
+	if len(text) <= n {
+		return text
+	}
+	for n > 0 && !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:n]
 }
 
 // Run sends req and reports the answer. Every copy of key is replaced by
@@ -142,11 +170,18 @@ func Run(ctx context.Context, client *http.Client, req *http.Request, key string
 		return Result{MS: elapsed(), Body: redact(err.Error(), key), Reason: reason}
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	// Read extra bytes so a key that crosses the cut is whole when redacted.
+	extra := 0
+	for _, f := range forms(key) {
+		if len(f) > extra {
+			extra = len(f)
+		}
+	}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, int64(maxBody+extra)))
 	return Result{
 		OK:     resp.StatusCode >= 200 && resp.StatusCode < 300,
 		Status: resp.StatusCode,
 		MS:     elapsed(),
-		Body:   redact(string(data), key),
+		Body:   cut(redact(string(data), key), maxBody),
 	}
 }

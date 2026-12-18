@@ -6,10 +6,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func bodyOf(t *testing.T, r *http.Request) string {
@@ -234,5 +236,56 @@ func TestRunClientCopy(t *testing.T) {
 	c := Client(base)
 	if c.Timeout != 30*time.Second || c.CheckRedirect == nil || base.Timeout != 0 {
 		t.Fatalf("%+v %+v", c, base)
+	}
+}
+
+func TestRunKeyAcrossCut(t *testing.T) {
+	const key = "ZQXW-secret-key-12345"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strings.Repeat("a", 4090)+key+strings.Repeat("b", 500))
+	}))
+	defer srv.Close()
+	r := do(t, srv.URL, key, context.Background())
+	if len(r.Body) > 4096 {
+		t.Fatalf("len %d", len(r.Body))
+	}
+	for n := 4; n <= len(key); n++ {
+		if strings.Contains(r.Body, key[:n]) {
+			t.Fatalf("key prefix %q in body", key[:n])
+		}
+	}
+}
+
+func TestRunCutKeepsUTF8(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "a"+strings.Repeat("é", 3000))
+	}))
+	defer srv.Close()
+	r := do(t, srv.URL, "k", context.Background())
+	if !utf8.ValidString(r.Body) || len(r.Body) != 4095 {
+		t.Fatalf("valid=%v len=%d", utf8.ValidString(r.Body), len(r.Body))
+	}
+}
+
+func TestRunErrorTextEscapedKey(t *testing.T) {
+	const key = "a/b+c d&e"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	base := srv.URL
+	srv.Close()
+	req, err := http.NewRequest(http.MethodPost, base+"/v1?key="+url.QueryEscape(key)+"&k2="+url.PathEscape(key), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Run(context.Background(), Client(http.DefaultClient), req, key)
+	if r.Status != 0 {
+		t.Fatalf("%+v", r)
+	}
+	for _, bad := range []string{key, url.QueryEscape(key), url.PathEscape(key)} {
+		if strings.Contains(r.Body, bad) {
+			t.Fatalf("%q in %q", bad, r.Body)
+		}
+	}
+	if !strings.Contains(r.Body, "[REDACTED]") {
+		t.Fatalf("body %q", r.Body)
 	}
 }
