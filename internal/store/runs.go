@@ -424,25 +424,56 @@ func (s *Store) EnqueueRun(ctx context.Context, mr MRKey, projectPath, headSHA, 
 	if err := lockMR(ctx, tx, mr); err != nil {
 		return "", false, err
 	}
+	if id, created, err = enqueuePush(ctx, tx, mr, projectPath, headSHA, targetBranch, false); err != nil {
+		return "", false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", false, err
+	}
+	return id, created, nil
+}
+
+// newestRun is the merge request's newest run that is not superseded.
+type newestRun struct {
+	found                            bool
+	id, head, target, state, outcome string
+}
+
+// readNewestRun reads the merge request's newest non-superseded run in tx.
+// found is false when it has none.
+func readNewestRun(ctx context.Context, tx pgx.Tx, mr MRKey) (newestRun, error) {
+	var n newestRun
+	err := tx.QueryRow(ctx, `SELECT id::text, head_sha, target_branch, state, outcome FROM runs
+		WHERE instance = $1 AND project_id = $2 AND mr_iid = $3 AND state <> 'superseded'
+		ORDER BY created_at DESC, id DESC LIMIT 1`,
+		mr.Instance, mr.ProjectID, mr.IID).Scan(&n.id, &n.head, &n.target, &n.state, &n.outcome)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return newestRun{}, nil
+	}
+	if err != nil {
+		return newestRun{}, err
+	}
+	n.found = true
+	return n, nil
+}
+
+// enqueuePush is EnqueueRun's work once the caller holds the merge request's
+// lock (lockMR) in tx; the caller commits. QueueMissedPush shares it, so a
+// push the webhook reported and one the sweep found are queued the same way.
+// foundBySweep marks the new run as the sweep's.
+func enqueuePush(ctx context.Context, tx pgx.Tx, mr MRKey, projectPath, headSHA, targetBranch string, foundBySweep bool) (id string, created bool, err error) {
 	// The newest run is read before anything is superseded, so a live run
 	// of another target (not yet published) still counts as newer than an
 	// old published run of this head and target.
-	var newestID, newestHead, newestTarget string
-	err = tx.QueryRow(ctx, `SELECT id::text, head_sha, target_branch FROM runs
-		WHERE instance = $1 AND project_id = $2 AND mr_iid = $3 AND state <> 'superseded'
-		ORDER BY created_at DESC, id DESC LIMIT 1`,
-		mr.Instance, mr.ProjectID, mr.IID).Scan(&newestID, &newestHead, &newestTarget)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	newest, err := readNewestRun(ctx, tx, mr)
+	if err != nil {
 		return "", false, err
 	}
-	if err == nil && newestHead == headSHA && newestTarget == targetBranch {
+	if newest.found && newest.head == headSHA && newest.target == targetBranch {
 		// Only one non-superseded run per head and target exists (the
 		// partial unique index), so every other live run is older and has
 		// already been superseded by the enqueue that created this one.
-		if err := tx.Commit(ctx); err != nil {
-			return "", false, err
-		}
-		return newestID, false, nil
+		return newest.id, false, nil
 	}
 
 	if _, err := tx.Exec(ctx, `UPDATE runs SET state = 'superseded'
@@ -461,16 +492,126 @@ func (s *Store) EnqueueRun(ctx context.Context, mr MRKey, projectPath, headSHA, 
 		mr.Instance, mr.ProjectID, mr.IID, headSHA, targetBranch); err != nil {
 		return "", false, err
 	}
-	err = tx.QueryRow(ctx, `INSERT INTO runs (instance, project_id, mr_iid, project_path, head_sha, target_branch)
-		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`,
+	// Only a run the missed-push check queues names found_by_sweep. A
+	// webhook run takes the column default, so its insert also works on a
+	// schema from before migration 0065 (TestMigrationKeepsPreviousReleaseTrusted).
+	insert := `INSERT INTO runs (instance, project_id, mr_iid, project_path, head_sha, target_branch)
+		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`
+	if foundBySweep {
+		insert = `INSERT INTO runs (instance, project_id, mr_iid, project_path, head_sha, target_branch, found_by_sweep)
+		VALUES ($1, $2, $3, $4, $5, $6, true) RETURNING id::text`
+	}
+	err = tx.QueryRow(ctx, insert,
 		mr.Instance, mr.ProjectID, mr.IID, projectPath, headSHA, targetBranch).Scan(&id)
 	if err != nil {
 		return "", false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", false, err
-	}
 	return id, true, nil
+}
+
+// MissedPush is one open change as the sweep listed it, to be checked for a
+// push that no webhook reported.
+type MissedPush struct {
+	MR           MRKey
+	ProjectPath  string
+	Head, Target string
+	// Draft is whether the change is a draft now.
+	Draft bool
+	// CreatedAt is when the change was created; ListedAt is when the sweep
+	// read the list.
+	CreatedAt, ListedAt time.Time
+	// ReviewFrom is the project's review_from: a change created before it
+	// that has no run is not reviewed.
+	ReviewFrom time.Time
+}
+
+// MissedOutcome is what QueueMissedPush did.
+type MissedOutcome int
+
+const (
+	// MissedNone: nothing to do.
+	MissedNone MissedOutcome = iota
+	// MissedQueued: a run of the head was queued.
+	MissedQueued
+	// MissedRepublished: the published draft review of the head is decided
+	// again, as Republish does for a change marked ready.
+	MissedRepublished
+)
+
+// QueueMissedPush checks one change the sweep listed against its runs, in one
+// transaction under the merge request's lock. It does not check drafts or
+// pauses: the caller leaves a draft its repository does not review, and lists
+// no paused repository. The first case that fits wins:
+//
+//   - the newest non-superseded run is for this head and target, it was
+//     published with the outcome draft, and the change is no longer a
+//     draft: the run is republished with Republish's statement
+//     (MissedRepublished). A second call before the publish finds the run
+//     reported and does nothing;
+//   - the newest non-superseded run is for this head and target: the review
+//     is there (MissedNone);
+//   - the merge request has a run created at or after m.ListedAt: a webhook
+//     came while the sweep ran, and its run is newer than the list
+//     (MissedNone);
+//   - the merge request has no run at all and the change was created before
+//     m.ReviewFrom: an old change (MissedNone);
+//   - otherwise the head is queued as EnqueueRun queues a push, with
+//     found_by_sweep set (MissedQueued), and id is the new run's.
+func (s *Store) QueueMissedPush(ctx context.Context, m MissedPush) (MissedOutcome, string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return MissedNone, "", err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	if err := lockMR(ctx, tx, m.MR); err != nil {
+		return MissedNone, "", err
+	}
+	newest, err := readNewestRun(ctx, tx, m.MR)
+	if err != nil {
+		return MissedNone, "", err
+	}
+	if newest.found && newest.head == m.Head && newest.target == m.Target {
+		if newest.outcome != OutcomeDraft || RunState(newest.state) != Published || m.Draft {
+			return MissedNone, "", tx.Commit(ctx)
+		}
+		ok, err := republishLocked(ctx, tx, m.MR, m.Head, m.Target, false)
+		if err != nil {
+			return MissedNone, "", err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return MissedNone, "", err
+		}
+		if !ok {
+			return MissedNone, "", nil
+		}
+		return MissedRepublished, "", nil
+	}
+
+	// Every run counts here, superseded ones too: a run of any state that
+	// is newer than the list came from a webhook (or a command) during the
+	// sweep, and any run at all means the change was reviewed before.
+	var hasRun, newer bool
+	if err := tx.QueryRow(ctx, `SELECT count(*) > 0, COALESCE(bool_or(created_at >= $4), false) FROM runs
+		WHERE instance = $1 AND project_id = $2 AND mr_iid = $3`,
+		m.MR.Instance, m.MR.ProjectID, m.MR.IID, m.ListedAt).Scan(&hasRun, &newer); err != nil {
+		return MissedNone, "", err
+	}
+	if newer || (!hasRun && m.CreatedAt.Before(m.ReviewFrom)) {
+		return MissedNone, "", tx.Commit(ctx)
+	}
+
+	id, created, err := enqueuePush(ctx, tx, m.MR, m.ProjectPath, m.Head, m.Target, true)
+	if err != nil {
+		return MissedNone, "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return MissedNone, "", err
+	}
+	if !created {
+		return MissedNone, "", nil
+	}
+	return MissedQueued, id, nil
 }
 
 // EnqueueRerun queues a run of headSHA against targetBranch that was asked for
@@ -1554,6 +1695,20 @@ func (s *Store) republish(ctx context.Context, mr MRKey, headSHA, targetBranch s
 	if err := lockMR(ctx, tx, mr); err != nil {
 		return false, err
 	}
+	ok, err := republishLocked(ctx, tx, mr, headSHA, targetBranch, anyHead)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return ok, nil
+}
+
+// republishLocked is republish's update, run in tx while the caller holds the
+// merge request's lock (lockMR); the caller commits. QueueMissedPush shares
+// it. It reports whether a run was put back to reported.
+func republishLocked(ctx context.Context, tx pgx.Tx, mr MRKey, headSHA, targetBranch string, anyHead bool) (bool, error) {
 	// In SET, state is the row's state before the update.
 	tag, err := tx.Exec(ctx, `UPDATE runs SET
 			redecide = state = 'reported',
@@ -1568,9 +1723,6 @@ func (s *Store) republish(ctx context.Context, mr MRKey, headSHA, targetBranch s
 		  AND state IN ('published', 'reported') AND ($6 OR (head_sha = $4 AND target_branch = $5))`,
 		mr.Instance, mr.ProjectID, mr.IID, headSHA, targetBranch, anyHead)
 	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil

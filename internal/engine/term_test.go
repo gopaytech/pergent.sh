@@ -185,17 +185,21 @@ func TestForgetLastTerm(t *testing.T) {
 		note(len(f.Events("sweep")) > sweeps, "actors swept")
 		note(len(e.heldSecurityScans(now)) == 0, "security scan not held")
 		e.holdSecurityScan("scan-1", now.Add(time.Hour))
-		// These three need a platform or the store to be set the usual way.
+		// These need a platform or the store to be set the usual way.
 		note(len(e.blockRules) == 0, "block rule read")
 		e.blockRules = map[blockKey]blockRule{blocked: {block: true, at: now}}
 		note(len(e.blockUnread) == 0, "unread block rule logged")
 		e.blockUnread = map[repoKey]bool{keyOf(testInstance, testProjectPath): true}
 		note(!e.upgradeDone, "upgrade scans queued")
 		e.upgradeDone = true
+		note(len(e.pullETags) == 0, "pull request list read in full")
+		e.pullETags = map[repoKey]string{keyOf(ghInstance, ghRepoPath): `"pulls-page-1"`}
+		note(len(e.missedTried) == 0, "failed missed-push list remembered")
+		e.missedTried = map[repoKey]time.Time{keyOf(testInstance, testProjectPath): now}
 		return fresh
 	}
 	first := remember()
-	if len(first) != 11 {
+	if len(first) != 13 {
 		t.Fatalf("a new engine did only %q", first)
 	}
 	if again := remember(); len(again) != 0 {

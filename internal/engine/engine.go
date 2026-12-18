@@ -29,7 +29,8 @@ import (
 // approve, so they never reach a Job. GitLab is the review bot's own client on
 // a GitLab instance, for reconcile's webhooks and deploy tokens; GitHub is a
 // GitHub instance's review App and approve side, for reconcile and the
-// per-Job clone tokens. Reviewing, publishing, cleaning up and the approval
+// per-Job clone tokens. The missed-push check lists the open changes through
+// GitLab or the review App. Reviewing, publishing, cleaning up and the approval
 // sweep go through Forge and Approver alone.
 type Platform struct {
 	Kind     string
@@ -133,6 +134,20 @@ type Engine struct {
 	// ciLater holds the CI events whose check failed; the next CI sweep queues
 	// them again. Only the engine loop touches it, and a new term keeps it.
 	ciLater map[ciKey]ciEvent
+
+	// pullETags holds, per GitHub repository, the ETag of the first page of
+	// its open pull requests when the missed-push check last handled every
+	// change on the list (sweepGitHubPushes). Only the engine loop touches
+	// it. It is not in the database: a new term or a restart costs one full
+	// read.
+	pullETags map[repoKey]string
+	// missedTried holds, per repository, when a list of its open changes
+	// last failed (not at the end of a term). The missed-push check orders
+	// the repositories by the later of this time and pushes_checked_at, so a
+	// repository that failed waits one round and then comes first again
+	// (missedOrder). A list that works removes the entry. Only the engine
+	// loop touches it. A new term empties it (forgetLastTerm).
+	missedTried map[repoKey]time.Time
 
 	// reconciledAt is when the last full Reconcile finished in this process.
 	// Only the engine loop touches it. A new term keeps it (forgetLastTerm).
@@ -381,7 +396,8 @@ var (
 
 // Run runs the loops until ctx is done: dispatch, publish, cleanup and
 // comment commands every 2 s or on Wake, watch every 15 s, sweep the
-// approvals every 5 minutes, check the runs waiting for CI and the published
+// approvals every 5 minutes, look for pushes that no webhook reported every 10
+// minutes (sweepMissedPushes), check the runs waiting for CI and the published
 // reviews whose CI jobs didn't pass every 2 minutes (sweepCI), work out the
 // fates of the findings of changes that merged or closed every minute
 // (workFates, for at most 30 s a pass), and reconcile every hour (when it also prunes the review logs older than
@@ -400,7 +416,7 @@ var (
 // ago goes to the first pass without Reconcile, the pruning and the sweep of the
 // fates: the reviews must not wait for them after each lost lease. It does
 // SweepApprovals right after that pass. The next Reconcile then comes when that
-// hour is over.
+// hour is over. Every term looks for missed pushes once after its first pass.
 // Run does not put back the runs that an earlier stop stranded between
 // claim and dispatch: call StartTerm before it.
 // Only the pod that holds the lease calls Run, once per term and next to the
@@ -433,6 +449,8 @@ func (e *Engine) Run(ctx context.Context) {
 	defer watch.Stop()
 	sweep := time.NewTicker(sweepInterval)
 	defer sweep.Stop()
+	missed := time.NewTicker(missedInterval)
+	defer missed.Stop()
 	ciSweep := time.NewTicker(ciInterval)
 	defer ciSweep.Stop()
 	fate := time.NewTicker(fateInterval)
@@ -456,6 +474,10 @@ func (e *Engine) Run(ctx context.Context) {
 
 	e.pass(ctx)
 	if full {
+		// A restart and a Postgres outage are when webhooks are lost, and the
+		// ticker is 10 minutes off. After the first pass, so that the reviews
+		// do not wait for it, and before the fates, which can take long.
+		e.sweepMissedPushes(ctx)
 		// A rollout is when webhooks are missed, and the hourly tick is an hour
 		// off. After the first pass, which it would only delay.
 		e.sweepFates(ctx)
@@ -465,6 +487,8 @@ func (e *Engine) Run(ctx context.Context) {
 		// approval of the old commit for hours. After the pass, so that the
 		// reviews do not wait for it.
 		e.sweepApprovals(ctx)
+		// The same holds for the missed-push check and its 10-minute ticker.
+		e.sweepMissedPushes(ctx)
 	}
 	for {
 		select {
@@ -480,6 +504,8 @@ func (e *Engine) Run(ctx context.Context) {
 			}
 		case <-sweep.C:
 			e.sweepApprovals(ctx)
+		case <-missed.C:
+			e.sweepMissedPushes(ctx)
 		case <-ciSweep.C:
 			e.sweepCI(ctx)
 		case ev := <-e.ciCh():

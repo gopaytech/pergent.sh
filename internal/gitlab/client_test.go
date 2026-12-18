@@ -445,9 +445,9 @@ func TestEnsureHookCreates(t *testing.T) {
 		w.WriteHeader(201)
 		_, _ = w.Write([]byte(`{"id":55,"url":"https://pergent.example.com/webhook"}`))
 	})
-	id, err := c.EnsureHook(context.Background(), 7, "https://pergent.example.com/webhook", "s3cret")
-	if err != nil || id != 55 {
-		t.Fatalf("id=%d err=%v", id, err)
+	h, err := c.EnsureHook(context.Background(), 7, "https://pergent.example.com/webhook", "s3cret")
+	if err != nil || h.ID != 55 || h.AlertStatus != "" {
+		t.Fatalf("hook=%+v err=%v", h, err)
 	}
 	expect(t, (*reqs)[0], "GET", "/api/v4/projects/7/hooks", "per_page=100")
 	expect(t, (*reqs)[1], "POST", "/api/v4/projects/7/hooks", "")
@@ -467,9 +467,9 @@ func TestEnsureHookUpdatesExisting(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"id":9}`))
 	})
-	id, err := c.EnsureHook(context.Background(), 7, "https://pergent.example.com/webhook", "s3cret")
-	if err != nil || id != 9 {
-		t.Fatalf("id=%d err=%v", id, err)
+	h, err := c.EnsureHook(context.Background(), 7, "https://pergent.example.com/webhook", "s3cret")
+	if err != nil || h.ID != 9 {
+		t.Fatalf("hook=%+v err=%v", h, err)
 	}
 	if len(*reqs) != 2 {
 		t.Fatalf("requests = %d", len(*reqs))
@@ -2012,5 +2012,69 @@ func TestAnEndedTermIsNamedAfterTheClientTimeout(t *testing.T) {
 				return
 			}
 		})
+	}
+}
+
+func TestMergeRequestsUpdatedSince(t *testing.T) {
+	since := time.Date(2026, 12, 17, 3, 0, 0, 0, time.FixedZone("x", 7*3600)) // 2026-12-16T20:00:00Z
+	c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = w.Write([]byte(`[{"iid":3,"sha":"c3","updated_at":"2026-12-17T01:00:00Z"}]`))
+			return
+		}
+		w.Header().Set("X-Next-Page", "2")
+		_, _ = w.Write([]byte(`[{"iid":1,"sha":"c1","created_at":"2026-12-10T01:00:00Z","updated_at":"2026-12-16T21:00:00Z"},{"iid":2,"sha":"c2","updated_at":"2026-12-16T22:00:00Z"}]`))
+	})
+	mrs, complete, err := c.MergeRequestsUpdatedSince(context.Background(), 7, since, 5)
+	if err != nil || !complete || len(mrs) != 3 || mrs[2].IID != 3 {
+		t.Fatalf("mrs=%+v complete=%v err=%v", mrs, complete, err)
+	}
+	if !mrs[0].UpdatedAt.Equal(time.Date(2026, 12, 16, 21, 0, 0, 0, time.UTC)) || mrs[0].CreatedAt.IsZero() {
+		t.Fatalf("times = %v %v", mrs[0].CreatedAt, mrs[0].UpdatedAt)
+	}
+	if len(*reqs) != 2 {
+		t.Fatalf("requests = %d", len(*reqs))
+	}
+	q, err := url.ParseQuery((*reqs)[0].Query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := url.Values{"state": {"opened"}, "updated_after": {"2026-12-16T20:00:00Z"}, "order_by": {"updated_at"}, "sort": {"asc"}, "per_page": {"100"}}
+	if !reflect.DeepEqual(q, want) {
+		t.Fatalf("query = %v, want %v", q, want)
+	}
+	expect(t, (*reqs)[0], "GET", "/api/v4/projects/7/merge_requests", (*reqs)[0].Query)
+
+	// maxPages 1 with a next page: not complete.
+	c, reqs = serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Next-Page", "2")
+		_, _ = w.Write([]byte(`[{"iid":1}]`))
+	})
+	mrs, complete, err = c.MergeRequestsUpdatedSince(context.Background(), 7, since, 1)
+	if err != nil || complete || len(mrs) != 1 || len(*reqs) != 1 {
+		t.Fatalf("mrs=%+v complete=%v err=%v requests=%d", mrs, complete, err, len(*reqs))
+	}
+}
+
+func TestEnsureHookReportsAlertStatus(t *testing.T) {
+	c, reqs := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "GET" {
+			_, _ = w.Write([]byte(`[{"id":9,"url":"https://pergent.example.com/webhook","alert_status":"temporarily_disabled","disabled_until":"2026-12-17T10:00:00Z"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":9}`))
+	})
+	h, err := c.EnsureHook(context.Background(), 7, "https://pergent.example.com/webhook", "s3cret")
+	if err != nil || h.ID != 9 || h.AlertStatus != "temporarily_disabled" {
+		t.Fatalf("hook=%+v err=%v", h, err)
+	}
+	if h.DisabledUntil == nil || !h.DisabledUntil.Equal(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("disabled_until = %v", h.DisabledUntil)
+	}
+	if len(*reqs) != 2 || (*reqs)[1].Method != "PUT" {
+		t.Fatalf("requests = %+v", *reqs)
 	}
 }

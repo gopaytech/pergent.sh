@@ -34,18 +34,20 @@ type DiffRefs struct {
 // Draft when either draft or work_in_progress (the name some GitLab versions
 // report it under) is true, so a draft is never read as ready.
 type MergeRequest struct {
-	IID            int64    `json:"iid"`
-	State          string   `json:"state"`
-	Draft          bool     `json:"draft"`
-	WorkInProgress bool     `json:"work_in_progress"`
-	SHA            string   `json:"sha"`
-	TargetBranch   string   `json:"target_branch"`
-	SourceBranch   string   `json:"source_branch"`
-	Title          string   `json:"title"`
-	Description    string   `json:"description"`
-	WebURL         string   `json:"web_url"`
-	Author         User     `json:"author"`
-	DiffRefs       DiffRefs `json:"diff_refs"`
+	IID            int64     `json:"iid"`
+	State          string    `json:"state"`
+	Draft          bool      `json:"draft"`
+	WorkInProgress bool      `json:"work_in_progress"`
+	SHA            string    `json:"sha"`
+	TargetBranch   string    `json:"target_branch"`
+	SourceBranch   string    `json:"source_branch"`
+	Title          string    `json:"title"`
+	Description    string    `json:"description"`
+	WebURL         string    `json:"web_url"`
+	Author         User      `json:"author"`
+	DiffRefs       DiffRefs  `json:"diff_refs"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 	// ChangesCount is how many files the merge request changes: "" while
 	// GitLab hasn't counted and "1000+" when it stops counting.
 	ChangesCount ChangesCount `json:"changes_count"`
@@ -174,6 +176,11 @@ type TreeEntry = forge.TreeEntry
 type Hook struct {
 	ID  int64  `json:"id"`
 	URL string `json:"url"`
+	// AlertStatus is "executable" for a working hook, or "temporarily_disabled"
+	// or "disabled" after GitLab saw it fail. DisabledUntil is set for a
+	// temporary stop.
+	AlertStatus   string     `json:"alert_status"`
+	DisabledUntil *time.Time `json:"disabled_until"`
 }
 
 // DeployToken is a project deploy token. Token is only returned on creation.

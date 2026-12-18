@@ -187,6 +187,7 @@ func id(n int64) string { return "/" + strconv.FormatInt(n, 10) }
 
 // response is a successful (2xx) reply.
 type response struct {
+	status int
 	header http.Header
 	body   []byte
 }
@@ -225,7 +226,20 @@ func (c *Client) doTry(ctx context.Context, method, path string, query url.Value
 	if len(query) > 0 {
 		u.RawQuery = query.Encode()
 	}
-	return c.try(ctx, method, u.String(), payload, accept, limit, again)
+	return c.try(ctx, method, u.String(), payload, accept, limit, again, nil)
+}
+
+// doHeaders is doMax with extra request headers. With If-None-Match set, a
+// 304 is a normal reply (status 304, no body), not an error, and not retried.
+func (c *Client) doHeaders(ctx context.Context, method, path string, query url.Values, accept string, extra http.Header) (*response, error) {
+	u, err := url.Parse(c.base + path)
+	if err != nil {
+		return nil, errors.New("github: invalid API URL or path")
+	}
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	}
+	return c.try(ctx, method, u.String(), nil, accept, maxResponse, true, extra)
 }
 
 // retry says whether a failed attempt may be retried and how long to wait
@@ -238,15 +252,15 @@ type retry struct {
 // send sends a request, retrying 429, 5xx, a rate-limited 403 and connection
 // errors up to 3 times. A non-2xx final reply is *APIError.
 func (c *Client) send(ctx context.Context, method, rawURL string, payload []byte, accept string, limit int) (*response, error) {
-	return c.try(ctx, method, rawURL, payload, accept, limit, true)
+	return c.try(ctx, method, rawURL, payload, accept, limit, true, nil)
 }
 
 // try is send with retrying optional: without it the first reply or error is
 // final.
-func (c *Client) try(ctx context.Context, method, rawURL string, payload []byte, accept string, limit int, again bool) (*response, error) {
+func (c *Client) try(ctx context.Context, method, rawURL string, payload []byte, accept string, limit int, again bool, extra http.Header) (*response, error) {
 	delay := time.Second
 	for attempt := 0; ; attempt++ {
-		resp, r, err := c.once(ctx, method, rawURL, payload, accept, limit)
+		resp, r, err := c.once(ctx, method, rawURL, payload, accept, limit, extra)
 		if err == nil {
 			return resp, nil
 		}
@@ -279,7 +293,15 @@ type connError struct{ msg string }
 
 func (e *connError) Error() string { return e.msg }
 
-func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte, accept string, limit int) (*response, retry, error) {
+// ConnectionFailed reports whether err is a transport failure: no answer came
+// from GitHub, for example a refused connection or a request that ran out of
+// time. An answer with an error status is *APIError instead.
+func ConnectionFailed(err error) bool {
+	var ce *connError
+	return errors.As(err, &ce)
+}
+
+func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte, accept string, limit int, extra http.Header) (*response, retry, error) {
 	var tok string
 	if c.token != nil {
 		var err error
@@ -303,6 +325,9 @@ func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range extra {
+		req.Header[http.CanonicalHeaderKey(k)] = v
 	}
 	res, err := lease.Do(c.hc, req)
 	if errors.Is(err, errCrossHostRedirect) {
@@ -333,8 +358,9 @@ func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte
 	if len(data) > limit {
 		return nil, retry{}, ErrTooLarge
 	}
-	if res.StatusCode >= 200 && res.StatusCode < 300 {
-		return &response{header: res.Header, body: data}, retry{}, nil
+	if res.StatusCode >= 200 && res.StatusCode < 300 ||
+		res.StatusCode == http.StatusNotModified && extra.Get("If-None-Match") != "" {
+		return &response{status: res.StatusCode, header: res.Header, body: data}, retry{}, nil
 	}
 	// Mask before cutting: a cut through the token would leave part of it.
 	stored := mask(tok, string(data))
@@ -762,6 +788,69 @@ func (c *Client) PullRequest(ctx context.Context, owner, repo string, number int
 	}
 	err = c.getJSON(ctx, p, nil, &pr)
 	return pr, err
+}
+
+// OpenPullsUpdatedSince returns the open pull requests of a repository,
+// newest change first, until the first one that changed before since (it and
+// the ones after it are left out). It reads at most maxPages pages of 100;
+// complete is false when it stopped there with more pages to read.
+// If etag is not "", the first page is sent with If-None-Match: a 304 gives
+// notModified true and no pull requests. newETag is the first page's ETag.
+func (c *Client) OpenPullsUpdatedSince(ctx context.Context, owner, repo string, since time.Time, etag string, maxPages int) (prs []PullRequest, newETag string, notModified bool, complete bool, err error) {
+	p, err := repoPath(owner, repo, "/pulls")
+	if err != nil {
+		return nil, "", false, false, err
+	}
+	base, err := url.Parse(c.base)
+	if err != nil {
+		return nil, "", false, false, errors.New("github: invalid API URL")
+	}
+	u, err := url.Parse(c.base + p)
+	if err != nil {
+		return nil, "", false, false, errors.New("github: invalid API URL or path")
+	}
+	q := url.Values{"state": {"open"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {perPage}}
+	u.RawQuery = q.Encode()
+	next := u.String()
+	for page := 1; ; page++ {
+		var resp *response
+		if page == 1 && etag != "" {
+			resp, err = c.doHeaders(ctx, http.MethodGet, p, q, acceptJSON, http.Header{"If-None-Match": {etag}})
+		} else {
+			resp, err = c.send(ctx, http.MethodGet, next, nil, acceptJSON, maxResponse)
+		}
+		if err != nil {
+			return nil, "", false, false, err
+		}
+		if page == 1 {
+			newETag = resp.header.Get("ETag")
+			if resp.status == http.StatusNotModified {
+				return nil, newETag, true, true, nil
+			}
+		}
+		var got []PullRequest
+		if err := decode(resp.body, &got); err != nil {
+			return nil, "", false, false, err
+		}
+		for _, pr := range got {
+			if pr.UpdatedAt.Before(since) {
+				return prs, newETag, false, true, nil
+			}
+			prs = append(prs, pr)
+		}
+		link := nextLink(resp.header.Get("Link"))
+		if link == "" {
+			return prs, newETag, false, true, nil
+		}
+		if page >= maxPages {
+			return prs, newETag, false, false, nil
+		}
+		nu, err := url.Parse(link)
+		if err != nil || nu.Scheme != base.Scheme || nu.Host != base.Host {
+			return nil, "", false, false, errors.New("github: refused a pagination link to another host or scheme")
+		}
+		next = nu.String()
+	}
 }
 
 // Compare returns the merge base of base and head
