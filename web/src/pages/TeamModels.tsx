@@ -12,9 +12,9 @@ import SourceBadge, { hasBadge } from "../SourceBadge";
 import { chainSource, modelHelp } from "../modelSummary";
 import { useWrite } from "../layout/write";
 import MarkBanner, { markText } from "../MarkBanner";
-import { AddModelForm, EditModelForm, windowText } from "../ModelForms";
+import { AddModelForm, EditModelForm, keyLine, windowText } from "../ModelForms";
 import { ModelTestButton } from "../ModelTest";
-import { ErrorBox, Loading, secretText } from "../ui";
+import { ErrorBox, Loading } from "../ui";
 
 // muted is a small grey line under a model's name.
 const muted = "text-muted-foreground text-xs";
@@ -134,7 +134,7 @@ function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamMo
         </div>
       )}
       {m.baseURL && <div className={muted}>Base URL {m.baseURL}</div>}
-      <div className={muted}>Key {secretText(m.key)}</div>
+      <div className={muted}>{keyLine(m)}</div>
       {m.usedIn.length > 0 && <div className={muted}>Used in: {m.usedIn.join(", ")}</div>}
       {m.mark?.live && (
         <div className="flex items-center gap-3">

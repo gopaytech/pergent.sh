@@ -32,6 +32,9 @@ const providers: [string, string][] = [
 
 const nameHelp = "Up to 64 letters, digits, spaces and . _ : / + -. After a backup model reviews a change, the comment names it.";
 const baseURLHelp = "Empty uses the provider's own API. Set it for a proxy or an OpenAI-compatible server.";
+const noKeyURLHelp = "Required for a model with no API key: the address of your OpenAI-compatible server.";
+const noKeyURLText = "A model with no API key needs a base URL.";
+const noKeyHelp = "For a model server of your own that takes no key. Reviews then send no key to it.";
 
 const contextWindowHelp =
   "Leave empty for models opencode knows. Set them for a model id it does not know: the context window from the provider's page.";
@@ -124,6 +127,32 @@ function WindowFields({
 // hint is the look of the line of help under a field.
 const hint = "text-muted-foreground text-sm";
 
+// keyLine is the key state of an entry in a list: "No key" for one that
+// needs none, else whether a key is set.
+export function keyLine(m: { key: SecretView; noKey: boolean }): string {
+  return m.noKey ? "No key" : `Key ${secretText(m.key)}`;
+}
+
+// NoKeyBox is the tick for a model that needs no API key. Ticked, the form
+// hides the key and needs a base URL.
+function NoKeyBox({ id, checked, onChange }: { id: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id} className="font-normal">
+        <input
+          id={id}
+          type="checkbox"
+          className="accent-primary size-4 shrink-0"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+        <span>This model needs no API key</span>
+      </Label>
+      <div className={hint}>{noKeyHelp}</div>
+    </div>
+  );
+}
+
 // sameBaseURL says whether 2 base URLs are the same, as the server compares
 // them: trimmed, and with one trailing "/" dropped.
 export function sameBaseURL(a: string, b: string): boolean {
@@ -137,7 +166,8 @@ export function sameBaseURL(a: string, b: string): boolean {
 // sits inside the caller's Models card, opened by its Add model button,
 // with a Cancel beside Add model; without, it is a card of its own. Test
 // sends the provider, model, base URL and key typed to testPath, and adds
-// nothing.
+// nothing. Ticked as needing no API key, the form has no key field, needs a
+// base URL, and sends noKey in place of the key.
 export function AddModelForm<T extends { name: string }>({
   path,
   testPath,
@@ -164,6 +194,7 @@ export function AddModelForm<T extends { name: string }>({
   const [maxOutput, setMaxOutput] = useState("");
   const [refusal, setRefusal] = useState("");
   const [key, setKey] = useState("");
+  const [noKey, setNoKey] = useState(false);
   const [forTeams, setForTeams] = useState(false);
   const [note, setNote] = useState("");
   // testRound starts the Test button again (no text, no result, no key held)
@@ -185,6 +216,7 @@ export function AddModelForm<T extends { name: string }>({
       setContextWindow("");
       setMaxOutput("");
       setKey("");
+      setNoKey(false);
       retest();
       setForTeams(false);
       setNote(`Added ${added.name}.`);
@@ -193,14 +225,16 @@ export function AddModelForm<T extends { name: string }>({
       add.reset();
     },
   });
-  // testBody is what Test sends: a new entry needs its key.
+  // testBody is what Test sends: a new entry needs its key, or a base URL
+  // when it needs no key.
   const testBody = () => {
-    if (key === "") return "Type the API key to test.";
+    if (noKey && baseURL.trim() === "") return noKeyURLText;
+    if (!noKey && key === "") return "Type the API key to test.";
     return {
       provider: (choice === "other" ? otherID : choice).trim(),
       model: model.trim(),
       baseURL: baseURL.trim(),
-      apiKey: key,
+      ...(noKey ? { noKey: true } : { apiKey: key }),
     };
   };
   const submit = (e: FormEvent) => {
@@ -208,6 +242,10 @@ export function AddModelForm<T extends { name: string }>({
     const w = readWindow(contextWindow, maxOutput);
     setRefusal(typeof w === "string" ? w : "");
     if (typeof w === "string") return;
+    if (noKey && baseURL.trim() === "") {
+      setRefusal(noKeyURLText);
+      return;
+    }
     add.mutate({
       name: name.trim(),
       provider: (choice === "other" ? otherID : choice).trim(),
@@ -216,7 +254,7 @@ export function AddModelForm<T extends { name: string }>({
       // An empty field is not sent: the model keeps opencode's value.
       ...(w.contextWindow !== null ? { contextWindow: w.contextWindow } : {}),
       ...(w.maxOutput !== null ? { maxOutput: w.maxOutput } : {}),
-      apiKey: key,
+      ...(noKey ? { noKey: true } : { apiKey: key }),
       ...(teamsMayUse ? { teamsMayUse: forTeams } : {}),
     });
   };
@@ -299,14 +337,15 @@ export function AddModelForm<T extends { name: string }>({
           type="text"
           {...noFill}
           spellCheck={false}
-          placeholder="the provider's own"
+          placeholder={noKey ? "" : "the provider's own"}
           value={baseURL}
           onChange={(e) => {
             setBaseURL(e.target.value);
             retest();
           }}
+          required={noKey}
         />
-        <div className={hint}>{baseURLHelp}</div>
+        <div className={hint}>{noKey ? noKeyURLHelp : baseURLHelp}</div>
       </div>
       <WindowFields
         id="llm"
@@ -316,21 +355,33 @@ export function AddModelForm<T extends { name: string }>({
         onMaxOutput={setMaxOutput}
         windowOff={windowOff}
       />
-      <div className="grid gap-2">
-        <Label htmlFor="llm-api-key">API key</Label>
-        <Input
-          id="llm-api-key"
-          type="password"
-          {...secretFill}
-          spellCheck={false}
-          value={key}
-          onChange={(e) => {
-            setKey(e.target.value);
-            retest();
-          }}
-          required
-        />
-      </div>
+      <NoKeyBox
+        id="llm-no-key"
+        checked={noKey}
+        onChange={(on) => {
+          setNoKey(on);
+          // A typed key is not kept while the box is ticked.
+          if (on) setKey("");
+          retest();
+        }}
+      />
+      {!noKey && (
+        <div className="grid gap-2">
+          <Label htmlFor="llm-api-key">API key</Label>
+          <Input
+            id="llm-api-key"
+            type="password"
+            {...secretFill}
+            spellCheck={false}
+            value={key}
+            onChange={(e) => {
+              setKey(e.target.value);
+              retest();
+            }}
+            required
+          />
+        </div>
+      )}
       {teamsMayUse && (
         <Label className="font-normal">
           <Switch label="Teams may use it" checked={forTeams} onChange={setForTeams} />
@@ -387,6 +438,8 @@ export function AddModelForm<T extends { name: string }>({
 // would go to a new base URL.
 const testKeyText = "Type the key again to test with a new base URL.";
 const saveKeyText = "Type the key again to use a new base URL.";
+// needKeyText asks for a key when an entry that had none gets one.
+const needKeyText = "Type the API key, or tick This model needs no API key.";
 
 // EditableModel is what EditModelForm changes of an entry.
 export type EditableModel = {
@@ -396,13 +449,17 @@ export type EditableModel = {
   contextWindow: number | null;
   maxOutput: number | null;
   key: SecretView;
+  noKey: boolean;
 };
 
 // EditModelForm changes an entry's name, its base URL, its context window and
 // max output (each sent only when it changed) and, when typed, its key, with a PUT to path. The provider and model never change: another one
 // is a new entry. Test sends the entry's id, the base URL and a typed key to
 // testPath. The stored key never goes to a new base URL: with a changed one,
-// Test and Save send nothing until the key is typed again.
+// Test and Save send nothing until the key is typed again. Ticked as needing
+// no API key, the form hides the key and needs a base URL; Save then sends
+// noKey, which deletes a stored key. Unticked on an entry with no key, Save
+// needs a key typed.
 export function EditModelForm({
   m,
   path,
@@ -425,6 +482,7 @@ export function EditModelForm({
   const [maxOutput, setMaxOutput] = useState(m.maxOutput === null ? "" : String(m.maxOutput));
   const [refusal, setRefusal] = useState("");
   const [key, setKey] = useState("");
+  const [noKey, setNoKey] = useState(m.noKey);
   // With a key stored, its input waits for Replace; with none, it is offered.
   const [replacing, setReplacing] = useState(false);
   const askKey = !m.key.set || replacing;
@@ -433,7 +491,7 @@ export function EditModelForm({
   // held) when the key or the base URL changes: a result was for the old ones.
   const [testRound, setTestRound] = useState(0);
   const save = useMutation({
-    mutationFn: (body: Record<string, string | number | null>) => write<unknown>("PUT", path, body),
+    mutationFn: (body: Record<string, string | number | boolean | null>) => write<unknown>("PUT", path, body),
     // The closure holds the key: drop it with the input, not after 5 minutes.
     gcTime: 0,
     onSuccess: () => {
@@ -442,11 +500,14 @@ export function EditModelForm({
       onDone();
     },
   });
-  const typedKey = askKey && key !== "";
+  const typedKey = !noKey && askKey && key !== "";
   // newURL says the stored key would go to a new base URL: it needs the key
-  // typed again. The key's input opens, as Replace opens it.
+  // typed again. The key's input opens, as Replace opens it. An entry with
+  // no key has none to send.
   const urlChanged = !sameBaseURL(baseURL, m.baseURL);
-  const newURL = () => !typedKey && urlChanged;
+  const newURL = () => !noKey && !m.noKey && !typedKey && urlChanged;
+  // needKey says the entry had no key and is no longer ticked: it needs one.
+  const needKey = () => !noKey && m.noKey && !typedKey;
   // askAgain opens the key's input and puts the cursor in it. An input that
   // opens now takes the focus itself (autoFocus); one already open gets it here.
   const askAgain = () => {
@@ -454,6 +515,11 @@ export function EditModelForm({
     keyInput.current?.focus();
   };
   const testBody = () => {
+    if (noKey) {
+      if (baseURL.trim() === "") return noKeyURLText;
+      return { id: m.id, baseURL: baseURL.trim(), noKey: true };
+    }
+    if (needKey()) return needKeyText;
     if (newURL()) {
       askAgain();
       return testKeyText;
@@ -465,6 +531,14 @@ export function EditModelForm({
     const w = readWindow(contextWindow, maxOutput);
     setRefusal(typeof w === "string" ? w : "");
     if (typeof w === "string") return;
+    if (noKey && baseURL.trim() === "") {
+      setRefusal(noKeyURLText);
+      return;
+    }
+    if (needKey()) {
+      setRefusal(needKeyText);
+      return;
+    }
     if (newURL()) {
       askAgain();
       setRefusal(saveKeyText);
@@ -478,6 +552,8 @@ export function EditModelForm({
       baseURL: baseURL.trim(),
       ...(w.contextWindow !== m.contextWindow ? { contextWindow: w.contextWindow } : {}),
       ...(w.maxOutput !== m.maxOutput ? { maxOutput: w.maxOutput } : {}),
+      // noKey goes only when it changed: it deletes a stored key.
+      ...(noKey && !m.noKey ? { noKey: true } : {}),
       ...(typedKey ? { apiKey: key } : {}),
     });
   };
@@ -504,14 +580,15 @@ export function EditModelForm({
           type="text"
           {...noFill}
           spellCheck={false}
-          placeholder="the provider's own"
+          placeholder={noKey ? "" : "the provider's own"}
           value={baseURL}
           onChange={(e) => {
             setBaseURL(e.target.value);
             setTestRound((n) => n + 1);
           }}
+          required={noKey}
         />
-        <div className={hint}>{baseURLHelp}</div>
+        <div className={hint}>{noKey ? noKeyURLHelp : baseURLHelp}</div>
       </div>
       <WindowFields
         id={id}
@@ -521,31 +598,44 @@ export function EditModelForm({
         onMaxOutput={setMaxOutput}
         windowOff={windowOff}
       />
-      <div className="grid justify-items-start gap-2">
-        <div className="text-sm font-medium">API key</div>
-        <div className={hint}>{m.key.set && urlChanged && !typedKey ? "Set · a new base URL needs the key typed again" : secretText(m.key)}</div>
-        {askKey ? (
-          <Input
-            type="password"
-            aria-label="New API key"
-            ref={keyInput}
-            // Opened by Replace or by a new base URL: the key is typed next.
-            autoFocus={replacing}
-            {...secretFill}
-            spellCheck={false}
-            value={key}
-            onChange={(e) => {
-              setKey(e.target.value);
-              setTestRound((n) => n + 1);
-              if (refusal === saveKeyText) setRefusal("");
-            }}
-          />
-        ) : (
-          <Button type="button" variant="outline" size="sm" onClick={() => setReplacing(true)}>
-            Replace
-          </Button>
-        )}
-      </div>
+      <NoKeyBox
+        id={`${id}-no-key`}
+        checked={noKey}
+        onChange={(on) => {
+          setNoKey(on);
+          if (on) setKey("");
+          if (refusal === needKeyText || refusal === noKeyURLText) setRefusal("");
+          setTestRound((n) => n + 1);
+        }}
+      />
+      {!noKey && (
+        <div className="grid justify-items-start gap-2">
+          <div className="text-sm font-medium">API key</div>
+          <div className={hint}>{m.key.set && urlChanged && !typedKey ? "Set · a new base URL needs the key typed again" : secretText(m.key)}</div>
+          {askKey ? (
+            <Input
+              type="password"
+              aria-label="New API key"
+              ref={keyInput}
+              // Opened by Replace or by a new base URL: the key is typed next.
+              autoFocus={replacing}
+              {...secretFill}
+              spellCheck={false}
+              value={key}
+              onChange={(e) => {
+                setKey(e.target.value);
+                setTestRound((n) => n + 1);
+                if (refusal === saveKeyText || refusal === needKeyText) setRefusal("");
+              }}
+            />
+          ) : (
+            <Button type="button" variant="outline" size="sm" onClick={() => setReplacing(true)}>
+              Replace
+            </Button>
+          )}
+        </div>
+      )}
+      {noKey && m.key.set && <div className={hint}>Saving deletes the stored key.</div>}
       {refusal !== "" && <ErrorBox error={new ApiError(0, refusal)} />}
       {save.isError && <ErrorBox error={save.error} />}
       {/* Test on the left, Cancel and Save on the right; a test's result goes under them. */}

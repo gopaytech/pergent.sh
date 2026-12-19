@@ -156,6 +156,15 @@ describe("TeamModels", () => {
     expect(within(chain).queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
   });
 
+  it("shows No key for an entry that needs no API key, in place of the key state", async () => {
+    const local = { ...teamModelQwen, id: "t-local", name: "local", key: { set: false, updatedAt: null }, noKey: true };
+    fakeApi(routes(viewer, { ...asViewer, models: [local] }, readOnlyChain));
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    const row = await entry("local");
+    expect(row).toHaveTextContent("No key");
+    expect(row).not.toHaveTextContent("Key not set");
+  });
+
   it("lets a maintainer add an entry with a write-only key, and forgets the key", async () => {
     const fake = fakeApi({ ...routes(), "POST /api/teams/2/models": { status: 201, body: { ...teamModelQwen, id: "t-new", name: "Mistral" } } });
     renderApp("/teams/2?tab=models", { unfolded: true });
