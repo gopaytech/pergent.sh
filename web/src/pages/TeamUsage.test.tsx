@@ -18,61 +18,123 @@ const usage: TeamUsageView = {
     { day: "2026-11-07", tokens: tok(400_000, 50_000) },
   ],
   repositories: [
-    { instance: "main", project: "acme/payments", tokens: tok(900_000, 100_000), reviews: 9 },
-    { instance: "main", project: "acme/widgets", tokens: tok(100_000, 100_000), reviews: 3 },
+    {
+      instance: "main",
+      project: "acme/payments",
+      tokens: tok(900_000, 100_000),
+      reviews: 9,
+    },
+    {
+      instance: "main",
+      project: "acme/widgets",
+      tokens: tok(100_000, 100_000),
+      reviews: 3,
+    },
   ],
   models: [
-    { provider: "anthropic", name: "sonnet", tokens: tok(800_000, 150_000), runs: 20, failed: 0 },
-    { provider: "", name: "local", tokens: tok(200_000, 50_000), runs: 5, failed: 0 },
+    {
+      provider: "anthropic",
+      name: "sonnet",
+      tokens: tok(800_000, 150_000),
+      runs: 20,
+      failed: 0,
+    },
+    {
+      provider: "",
+      name: "local",
+      tokens: tok(200_000, 50_000),
+      runs: 5,
+      failed: 0,
+    },
   ],
   partialRange: false,
 };
 
 const path = "/api/teams/2/usage?days=30";
-const routes = (body: TeamUsageView = usage) => ({
+const routes = (body: TeamUsageView = usage, p = path) => ({
   "GET /api/me": { body: maintainer },
   "GET /api/me/teams": { body: myTeams },
   "GET /api/teams/2": { body: teamPagePayments },
-  [`GET ${path}`]: { body },
+  [`GET ${p}`]: { body },
 });
 
+const cells = (row: HTMLElement) =>
+  within(row)
+    .getAllByRole("cell")
+    .map((c) => c.textContent);
+const bodyRows = (region: HTMLElement) => within(region).getAllByRole("row").slice(1);
+const location = () => new URLSearchParams(screen.getByTestId("location").textContent?.split("?")[1] ?? "");
+
 describe("Team Usage tab", () => {
-  it("shows totals, days, repositories and models busiest first", async () => {
+  it("shows the totals, the chart and the repositories, busiest first, with a column for each kind", async () => {
     fakeApi(routes());
     renderApp("/teams/2?tab=usage");
-    const totals = await screen.findByRole("region", { name: "Totals" });
-    expect([...totals.querySelectorAll(".stat")].map((c) => c.textContent)).toEqual([
-      "Tokens604.5kall token kinds added",
-      "Prompt600k87% from cache",
-      "Output4.5kincl. reasoning",
-      "Reviews12with usage recorded",
-    ]);
-    expect(screen.getByText("Prompt: input · cache read · cache write")).toBeInTheDocument();
-    expect(screen.getByText("Output: output · reasoning")).toBeInTheDocument();
-    expect(screen.getByText(/Totals count all tokens: input, cache read, cache write, output and reasoning\./)).toBeInTheDocument();
-    expect(screen.queryByText(/Reported apart/)).toBeNull();
-    const repos = screen.getByRole("region", { name: "Repositories" });
-    const rows = within(repos).getAllByRole("row").slice(1);
-    expect(rows.map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual(["main/acme/payments", "main/acme/widgets"]);
-    expect(within(rows[0]).getAllByRole("cell").slice(0, 6).map((c) => c.textContent)).toEqual(["main/acme/payments", "9", "900k", "100k", "1M", "0%"]);
-    expect(within(repos).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Repository", "Reviews", "Prompt", "Output", "Tokens", "Cached"]);
-    // The total can be reached with Tab and names its 5 parts.
-    const parts = within(repos).getAllByRole("group", { name: "1M total: input 900k · cache read 0 · cache write 0 · output 100k · reasoning 0" })[0];
-    expect(parts).toHaveAttribute("tabindex", "0");
+    expect(await screen.findByRole("region", { name: "Totals" })).toBeInTheDocument();
+    const repos = await screen.findByRole("region", { name: "Repositories" });
+    const rows = bodyRows(repos);
+    expect(cells(rows[0])).toEqual(["main/acme/payments", "9", "900k", "0", "0", "100k", "0", "1M"]);
+    expect(rows.map((r) => cells(r)[0])).toEqual(["main/acme/payments", "main/acme/widgets"]);
     expect(within(repos).getByRole("link", { name: "main/acme/payments" })).toHaveAttribute("href", "/repos/main/acme/payments");
-    const models = screen.getByRole("region", { name: "Models" });
-    expect(within(models).getAllByRole("row").slice(1).map((r) => within(r).getAllByRole("cell")[0].textContent)).toEqual(["sonnet", "local"]);
-    const daily = screen.getByRole("region", { name: "Daily" });
-    expect(within(daily).getByText("2026-11-06")).toBeInTheDocument();
-    expect(within(daily).getByText("2026-11-07")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Download result" })).toBeNull();
+    expect(document.querySelector(".stat, progress, [style]")).toBeNull();
   });
 
-  it("the period select asks for days=7", async () => {
-    const fake = fakeApi({ ...routes(), "GET /api/teams/2/usage?days=7": { body: { ...usage, days: 7 } } });
+  it("puts the tabs Repositories and Models under the chart and keeps tab=usage when one is picked", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2?tab=usage");
+    await screen.findByRole("region", { name: "Repositories" });
+    // The team page has its own tabs; the usage tabs are the second list.
+    await userEvent.click(
+      within(screen.getAllByRole("tablist")[1]).getByRole("tab", {
+        name: "Models",
+      }),
+    );
+    const models = await screen.findByRole("region", { name: "Models" });
+    expect(bodyRows(models).map((r) => cells(r).slice(0, 3))).toEqual([
+      ["sonnet", "anthropic", "20"],
+      ["local", "—", "5"],
+    ]);
+    expect(location().get("tab")).toBe("usage");
+    expect(location().get("view")).toBe("models");
+  });
+
+  it("asks for 7 days at once from ?days=7", async () => {
+    const seven = fakeApi(routes({ ...usage, days: 7 }, "/api/teams/2/usage?days=7"));
+    renderApp("/teams/2?tab=usage&days=7");
+    await screen.findByRole("region", { name: "Totals" });
+    expect(seven.find("GET", "/api/teams/2/usage?days=7")).toHaveLength(1);
+    expect(seven.find("GET", "/api/teams/2/usage?days=30")).toHaveLength(0);
+  });
+
+  it("asks for chosen dates", async () => {
+    const dates = fakeApi(routes(usage, "/api/teams/2/usage?from=2026-11-01&to=2026-11-07"));
+    renderApp("/teams/2?tab=usage&from=2026-11-01&to=2026-11-07");
+    await screen.findByRole("region", { name: "Totals" });
+    expect(dates.find("GET", "/api/teams/2/usage?from=2026-11-01&to=2026-11-07")).toHaveLength(1);
+  });
+
+  it("the period select asks for days=7 and keeps tab=usage", async () => {
+    const fake = fakeApi({
+      ...routes(),
+      "GET /api/teams/2/usage?days=7": { body: { ...usage, days: 7 } },
+    });
     renderApp("/teams/2?tab=usage");
     await screen.findByRole("region", { name: "Totals" });
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Period" }), "7");
     await vi.waitFor(() => expect(fake.find("GET", "/api/teams/2/usage?days=7")).toHaveLength(1));
+    expect(location().get("tab")).toBe("usage");
+  });
+
+  it("a kind button keeps tab=usage and shows the kinds in the table", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2?tab=usage&kinds=in,out");
+    const repos = await screen.findByRole("region", { name: "Repositories" });
+    expect(
+      within(repos)
+        .getAllByRole("columnheader")
+        .map((h) => (h.textContent ?? "").replace(/[▼▲]/g, "")),
+    ).toEqual(["Repository", "Reviews", "Input", "Output", "Total"]);
+    expect(location().get("tab")).toBe("usage");
   });
 
   it("partialRange shows Counts reviews since v0.19.0, and false does not", async () => {
@@ -87,11 +149,18 @@ describe("Team Usage tab", () => {
   });
 
   it("no usage shows an empty row", async () => {
-    fakeApi(routes({ ...usage, tokens: tok(0, 0), reviews: 0, daily: [], repositories: [], models: [] }));
+    fakeApi(
+      routes({
+        ...usage,
+        tokens: tok(0, 0),
+        reviews: 0,
+        daily: [],
+        repositories: [],
+        models: [],
+      }),
+    );
     renderApp("/teams/2?tab=usage");
-    for (const name of ["Repositories", "Models", "Daily"]) {
-      const section = await screen.findByRole("region", { name });
-      expect(within(section).getByText("No usage in this period.")).toBeInTheDocument();
-    }
+    const repos = await screen.findByRole("region", { name: "Repositories" });
+    expect(within(repos).getByText("No usage in this period.")).toBeInTheDocument();
   });
 });

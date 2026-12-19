@@ -547,7 +547,7 @@ func TestUsageByRepositoryLeavesOutAPIReviews(t *testing.T) {
 	seedUsage(t, s, usageMR(7, 1), usageAt(5, 10, 0), TriggerPush, false, "m", skillRow("security", "no_blocking_issues", 100, 10))
 	seedAPIUsage(t, s, c.ID, "route:1", usageAt(5, 11, 0), skillRow("gateway", "no_blocking_issues", 5000, 500))
 
-	got, err := s.UsageByRepository(ctx, usageSince)
+	got, err := s.UsageByRepository(ctx, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +557,7 @@ func TestUsageByRepositoryLeavesOutAPIReviews(t *testing.T) {
 	wantTokens(t, "project 7", got[0].Tokens, TokenSum{In: 100, Out: 10})
 
 	var rows []UsageRow
-	if err := s.UsageRows(ctx, usageSince, "", 0, 100, func(u UsageRow) error {
+	if err := s.UsageRows(ctx, Period{Since: usageSince}, "", 0, 100, func(u UsageRow) error {
 		rows = append(rows, u)
 		return nil
 	}); err != nil {
@@ -995,7 +995,7 @@ func TestUsageByAPIClient(t *testing.T) {
 	// 1 review). client-a is 440 in, 65 out (505 tokens, 3 reviews). The 9000 is
 	// before the period and the 70000 is a repository's. Busiest first: client-b
 	// (1,100), then client-a (505); beta (340) before acme (165).
-	got, err := s.UsageByAPIClient(ctx, usageSince)
+	got, err := s.UsageByAPIClient(ctx, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1023,11 +1023,11 @@ func TestUsageByAPIClient(t *testing.T) {
 	wantTokens(t, "acme", ca.Tenants[1].Tokens, TokenSum{In: 140, Out: 25})
 
 	// The page's total is its daily chart's: the repositories plus the clients.
-	repos, err := s.UsageByRepository(ctx, usageSince)
+	repos, err := s.UsageByRepository(ctx, Period{Since: usageSince})
 	if err != nil {
 		t.Fatal(err)
 	}
-	days, err := s.UsageDaily(ctx, usageSince, "", 0)
+	days, err := s.UsageDaily(ctx, Period{Since: usageSince}, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

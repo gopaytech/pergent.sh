@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { tok } from "../test/fixtures";
-import { cachedPercent, dash, output, partsText, prompt, total } from "./usageParts";
+import { cachedPercent, dash, output, partsText, prompt, reviewsText, skillRunsText, total } from "./usageParts";
 
 const five = tok(42, 2_500, { cacheRead: 525_000, cacheWrite: 75_000, reasoning: 2_000, unknown: 0 });
 
@@ -17,6 +17,13 @@ describe("usage parts", () => {
     ["unknown but some cache read", tok(50, 5, { cacheRead: 50, cacheWrite: 0, reasoning: 0, unknown: 3 }), "50%"],
   ])("cachedPercent: %s", (_name, t, want) => {
     expect(cachedPercent(t)).toBe(want);
+  });
+
+  it("writes counts of reviews and skill runs with commas", () => {
+    expect(reviewsText(1)).toBe("1 review");
+    expect(reviewsText(7_282)).toBe("7,282 reviews");
+    expect(skillRunsText(1)).toBe("1 skill run");
+    expect(skillRunsText(1_200)).toBe("1,200 skill runs");
   });
 
   it("partsText names all 5 parts, and the unknown skill runs", () => {

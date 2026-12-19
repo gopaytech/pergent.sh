@@ -504,7 +504,10 @@ type Last7View struct {
 // only, left out for anyone else). The model is the model chain's (GET
 // .../chain).
 type RepositoryDetailView struct {
-	Repo      RepositoryView         `json:"repo"`
+	Repo RepositoryView `json:"repo"`
+	// WebURL is the repository's page on the platform; "" when the registry
+	// has no address for its instance.
+	WebURL    string                 `json:"webURL"`
 	Settings  map[string]SettingView `json:"settings"`
 	Attention []AttentionView        `json:"attention"`
 	// SubstrateAvailable is whether the admin's Substrate switch is on. The
@@ -1564,6 +1567,8 @@ type AuditView struct {
 // model_added, model_updated (detail: the name and model, then the fields
 // changed, "api_key" among them), teams_may_use_changed, model_default_changed,
 // model_removed (detail: the name and model), model_mark_cleared,
+// model_tested (detail: the entry, or the provider and model of a form, and
+// status=<n>; it changes nothing, and never holds the key or the answer),
 // chain_changed (detail: the chain and its entry names in order) and
 // defaults_updated. The team routes add owner_set, owner_cleared,
 // team_model_added, team_model_updated, team_model_removed and
@@ -1616,7 +1621,12 @@ type AuditView struct {
 //     removed; 409 for the default (not while the config has an llm: block:
 //     that entry is the default then) and the config's entries. DELETE
 //     /api/admin/models/{id}/mark clears its mark: 204. A key is sealed and
-//     never returned.
+//     never returned. POST /api/admin/models/{id}/test (no body) and POST
+//     /api/admin/models/test {"id"?, "provider", "model", "baseURL",
+//     "apiKey"?} send one fixed request to the provider: 200, ModelTestView
+//     (see api_model_test_routes.go; POST /api/teams/{id}/models/test and
+//     .../models/{model}/test are the team's, for its maintainers and
+//     admins).
 //   - GET /api/admin/chain: ChainView (admins), the global chain. PUT
 //     /api/admin/chain {"entries": [{"source", "id"}]}: global entries only,
 //     the config's in front, at most 5; 200, ChainView.
@@ -1692,6 +1702,23 @@ type JWTProviderView struct {
 // provider's discovery document or key set could be read, and nothing else.
 type SignInTestView struct {
 	OK bool `json:"ok"`
+}
+
+// ModelTestView is the answer of the model test routes (POST
+// /api/admin/models/test, /api/admin/models/{id}/test,
+// /api/teams/{id}/models/test and /api/teams/{id}/models/{model}/test). OK is
+// true for a 2xx status. Status is 0 when no answer came, and then Reason is
+// "cannot reach the host", "no answer in 30 seconds" or, for a team
+// maintainer's test, "not a public address" or "not port 80 or 443". Body is at most 4 KiB of the
+// answer, or the error text when Status is 0, with the key replaced by
+// [REDACTED]; it is always empty for anyone but an admin. MS is the time
+// taken.
+type ModelTestView struct {
+	OK     bool   `json:"ok"`
+	Status int    `json:"status"`
+	MS     int64  `json:"ms"`
+	Body   string `json:"body"`
+	Reason string `json:"reason"`
 }
 
 // InstanceAdminView is one instance in GET /api/admin/instances.
@@ -1942,6 +1969,9 @@ type UsageOverviewView struct {
 	Daily        []UsageDayView           `json:"daily"`
 	Repositories []UsageRepositoryRowView `json:"repositories"`
 	Clients      []UsageClientView        `json:"clients"`
+	// Models are what each model used, busiest first, over every review of
+	// the period: the API clients' too.
+	Models []UsageNamedView `json:"models"`
 }
 
 // UsageNamedView is one skill or model of a repository's usage. Provider is
@@ -2034,6 +2064,16 @@ type UsageRepositoryView struct {
 	// paid, as UsageRepositoryRowView does.
 	GlobalTokens int64 `json:"globalTokens"`
 	TeamTokens   int64 `json:"teamTokens"`
+	// Platform is "gitlab" or "github", as the repository page's view has it.
+	Platform string `json:"platform"`
+	// Reviews counts the runs that left usage in the period, a security scan
+	// left out.
+	Reviews int64 `json:"reviews"`
+	// WebURL is the repository's page on the platform; "" when unknown.
+	WebURL string `json:"webURL"`
+	// MoreMergeRequests is true when more merge requests used tokens than
+	// MergeRequests lists.
+	MoreMergeRequests bool `json:"moreMergeRequests"`
 }
 
 // --- API clients (admins) ---

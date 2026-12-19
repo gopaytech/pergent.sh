@@ -16,6 +16,15 @@
 - **Work that was just starting when the engine stopped can be late or fail,** as after a restart before. A command in a comment that was being answered can wait up to 5 minutes. A readiness scan, a security scan or a code graph build that was starting can fail: run it again.
 - **The engine checks its lease with each database statement.** So a pod with nothing to do makes several small transactions per second. On a normal Postgres you should not notice this.
 
+## Upgrading to 0.37.0
+
+- **Model entries have a Test button.** It sends one fixed message to the entry from the pergent.sh server, and shows the status and the time. Admins also see the answer. No migration and no config change. See [Test](concepts/models.md#test).
+- **A new base URL needs the key again.** `PUT /api/admin/models/{id}` and `PUT /api/teams/{id}/models/{model}` with a `baseURL` that differs from the stored one and no `apiKey` now answer 400 (`type the key again to use a new base URL`) and store nothing. A script that changes only the base URL must send the key too. The same base URL, and a team call with no `baseURL`, work as before.
+- **New audit action `model_tested`.** See [Audit log](concepts/dashboard.md#audit-log).
+- **A team maintainer's model test goes only to public addresses on ports 80 and 443.** Any other port is `400 a team maintainer can test only ports 80 and 443`. Any other address answers with the reason `not a public address`. Admins have no limit. See [Test](concepts/models.md#test).
+- **No migration and no new config key.** Rolling back to 0.36.0 is safe.
+- **The default Job images do not change:** pergent v0.16.0, with a digest.
+
 ## Upgrading to 0.36.0
 
 - **Agent Substrate is an optional run backend. There is no new Helm value and no new config key.** An admin sets it up on the **Substrate** card of Global settings, then sets **Run on** for each repository and API client. Every run is still a Job until then. It has not run on a real Substrate install yet, so try it on one repository first. See [Run on Agent Substrate](concepts/substrate.md).
@@ -29,6 +38,11 @@
 - **Folded settings cards show only their title.** The text after a card's title, such as the model names or `approves clean reviews`, is gone on the repository, team and global pages. Open a card to see what it holds.
 - **The source badges are fewer and clearer.** A value set on the page's own level now shows `custom` (it was `set here`). A value from the global level shows no badge (it was `global`), because that is the normal case. `config file`, `team <name>` and `same as review models` stay. See [Dashboard](concepts/dashboard.md).
 - **A GitLab repository has no Linked repositories card.** Linked repositories work on GitHub only, so the card that said `GitHub only` is gone.
+- **The usage pages need no migration and no config change.** The points below are about them.
+- **A period starts at midnight UTC.** `Last N days` is now today and the N-1 full days before it. Before, it started at the current time N days ago, so the first day was cut. Totals can differ a little from the release before.
+- **`daily` holds every day.** The usage routes now return exactly N days, oldest first, and a day with no usage is all zeros. Before, a day with no usage was left out.
+- **The usage routes take `from` and `to`,** two dates as `YYYY-MM-DD`, for a period of up to 90 days. A wrong pair gets a 400. The CSV takes them too.
+- **The usage pages are new.** They have a button for each token kind, a chart, tabs, search, sort and pages, and the **Download CSV** button is now **Download result**. A repository's usage route also returns `platform`, `reviews`, `webURL` and `moreMergeRequests`, and lists up to 1,000 merge requests (it was 50). `GET /api/admin/usage` returns `models`. See [Usage](concepts/usage.md).
 
 ## Upgrading to 0.35.0
 

@@ -6,7 +6,7 @@ import { ChevronRight } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 
 import { api, isStatus, paths, safeHref, type InputsView, type MultiReviewView, type RepositoryDetailView, type Role, type WaitingView } from "../api";
@@ -74,10 +74,25 @@ export default function RepositoryDetail() {
         </Link>{" "}
         / {repo.project}
       </div>
-      {/* One line of facts, so the tabs start near the top. */}
+      {/* One line of facts, so the tabs start near the top. Usage is for
+          admins only, as only they can open that page. */}
       <PageHeader
         className="mb-4"
         title={repo.project}
+        actions={
+          (view.role === "admin" || safeHref(view.webURL)) && (
+            <>
+              {view.role === "admin" && (
+                <Button asChild variant="outline">
+                  <Link to={paths.usageRepo(repo.instance, repo.project)}>Usage</Link>
+                </Button>
+              )}
+              <ExternalLink href={view.webURL} className={buttonVariants({ variant: "outline" })}>
+                Open in {platformName(repo.platform)} ↗
+              </ExternalLink>
+            </>
+          )
+        }
         description={(
           [
             ["platform", platformName(repo.platform)],

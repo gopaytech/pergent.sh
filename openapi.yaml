@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: pergent.sh
-  version: 0.36.0
+  version: 0.37.0
   summary: HTTP routes of the pergent.sh server.
   description: |
     pergent.sh runs pergent code reviews as Kubernetes Jobs. It serves one port,
@@ -2125,10 +2125,13 @@ paths:
       summary: What a repository used
       description: |
         Admins only (404 for anyone else, as for an unknown repository), and
-        only for a repository that is switched on. Tokens used in the last
-        `days` days, counted as in `GET /api/admin/usage`: each day, each
-        skill and each model busiest first, and the 50 busiest merge requests
-        with the title and address of their latest review. `skills[].failed`
+        only for a repository that is switched on. Tokens used in the period
+        (`days`, or `from` and `to`), counted as in `GET /api/admin/usage`: each day, each
+        skill and each model busiest first, and the 1,000 busiest merge requests
+        with the title and address of their latest review (`moreMergeRequests`
+        is true when more used tokens). `platform`, `webURL` ("" when the
+        instance's address is unknown) and `reviews` (runs that left usage, a
+        security scan left out) come with it. `skills[].failed`
         counts the runs in which the skill failed; it is 0 for a model.
         `wasted.failed` is the tokens of skills that failed. `wasted.reruns`
         is the tokens of re-runs someone asked for (a rerun or a rerun of the
@@ -2139,7 +2142,9 @@ paths:
         a full review and of an incremental one, null with none of that kind
         (a re-run of only the failed skills is neither). `outliers` are the
         reviews above three times their kind's median, costliest first, 20 at
-        most. A repository with no stored project ID has empty lists.
+        most. `daily` is every UTC day of the period, zeros included, oldest first. A
+        repository with no stored project ID has empty lists, and its `daily`
+        is still every day of the period, each with zero tokens.
       x-pergent-access: session
       x-pergent-pattern: GET /api/repositories/{instance}/{rest...}
       security:
@@ -2148,6 +2153,8 @@ paths:
         - $ref: '#/components/parameters/InstanceName'
         - $ref: '#/components/parameters/ProjectPath'
         - $ref: '#/components/parameters/UsageDays'
+        - $ref: '#/components/parameters/UsageFrom'
+        - $ref: '#/components/parameters/UsageTo'
       responses:
         '200':
           description: The usage.
@@ -4196,7 +4203,9 @@ paths:
       tags: [Organization]
       summary: Change a team entry's name, base URL or key
       description: |
-        As adding one. A new key clears the entry's auth mark. Audited as
+        As adding one. A new key clears the entry's auth mark. A `baseURL`
+        that differs from the stored one with no `apiKey` is 400 `type the key
+        again to use a new base URL`, and nothing is stored. Audited as
         `team_model_updated`.
       x-pergent-access: session
       security:
@@ -4244,6 +4253,98 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/models/test:
+    post:
+      operationId: testTeamModelForm
+      tags: [Organization]
+      summary: Test the values of a team entry's form
+      description: |
+        Maintainers of the team and admins (a viewer of the team or a
+        maintainer of another team 403, anyone else 404). The server sends one
+        fixed request with the base URL, model and key of the body, before they
+        are saved: `POST <baseURL>/chat/completions`, or the Anthropic messages
+        URL for `anthropic` with no base URL, or a known provider's URL. Only
+        the status decides the result. The time limit is 30 seconds and no
+        redirect is followed. The fields follow the add form's rules and 400
+        texts. With `id` (the entry being edited) the provider and model are the
+        stored entry's, and with no `apiKey` the stored key is used; a `baseURL`
+        that differs from the stored one (ignoring one trailing `/`) is then
+        `400 type the key again to test with a new base URL`, and nothing is
+        sent. A stored key that is missing or cannot be opened is 409. A
+        provider with no known URL and no base URL is `400 pergent cannot test
+        this provider without a base URL`. A team maintainer never gets the
+        body. A team maintainer's test goes only to ports 80 and 443 (a URL
+        with no port uses its scheme's): any other port is `400 a team
+        maintainer can test only ports 80 and 443`, nothing is sent and
+        nothing is audited. It also goes only to public addresses, checked on
+        each address it connects to, and never through a proxy: any other
+        address answers status 0 with reason `not a public address`, nothing
+        connects, and the test is audited. Admins have
+        neither limit. A test changes nothing: no mark, no usage, nothing
+        stored.
+        Audited as `model_tested` (the entry, or the provider and model, and
+        the status; never the key or the body).
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TestModelRequest'}
+      responses:
+        '200':
+          description: The result. `ok` is true for a 2xx status; `status` is 0 when no answer came.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelTestView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429':
+          description: '`a test is already running`: one test at a time per person.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/models/{model}/test:
+    post:
+      operationId: testTeamModel
+      tags: [Organization]
+      summary: Test a saved team entry
+      description: |
+        As the form test, with the entry as it is saved. No body. A global
+        entry is not the team's (404). 409 when the entry's key is missing or
+        cannot be opened.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/TeamModelId'
+      responses:
+        '200':
+          description: The result. `ok` is true for a 2xx status; `status` is 0 when no answer came.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelTestView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429':
+          description: '`a test is already running`: one test at a time per person.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
         '500': {$ref: '#/components/responses/InternalError'}
   /api/teams/{id}/models/{model}/mark:
     delete:
@@ -4358,11 +4459,11 @@ paths:
       description: |
         For the team's maintainers and admins: a viewer of the team gets 403
         (`only maintainers of this team see its usage`), anyone else 404.
-        Tokens used in the last `days` days by the repositories the team
+        Tokens used in the period (`days`, or `from` and `to`) by the repositories the team
         owned when the usage was written, so a repository that moved to
         another team leaves its earlier tokens with the old one. A multi
         review counts each reviewer and the judge on its own model, once.
-        `daily` is each UTC day with usage, oldest first; `repositories` and
+        `daily` is every UTC day of the period, zeros included, oldest first; `repositories` and
         `models` are busiest first. Totals and rankings add all tokens: input,
         cache read, cache write, output and reasoning. `reviews` counts a review once, however many skills it
         ran. `partialRange` is true when the range starts before the oldest
@@ -4374,6 +4475,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/NumericId'
         - $ref: '#/components/parameters/UsageDays'
+        - $ref: '#/components/parameters/UsageFrom'
+        - $ref: '#/components/parameters/UsageTo'
       responses:
         '200':
           description: The team's usage.
@@ -4961,8 +5064,9 @@ paths:
       tags: [Usage]
       summary: What every repository used
       description: |
-        Admins only. Tokens used in the last `days` days: the total, each UTC
-        day (a day with no usage is left out, oldest first) and the
+        Admins only. Tokens used in the period: the last `days` days (today and the full
+        days before it, from midnight UTC), or the days `from` to `to`. The total, every UTC
+        day (a day with no usage has zero tokens, oldest first) and the
         repositories and the API clients, busiest first (a client lists its
         tenants). `tokens` and `reviews` cover both, as `daily` does. Every
         total and ranking adds all tokens: input, cache read, cache write, output and reasoning;
@@ -4978,6 +5082,8 @@ paths:
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/UsageDays'
+        - $ref: '#/components/parameters/UsageFrom'
+        - $ref: '#/components/parameters/UsageTo'
       responses:
         '200':
           description: The usage.
@@ -4994,8 +5100,8 @@ paths:
       tags: [Usage]
       summary: Export usage as CSV
       description: |
-        Admins only. One row a run and skill, oldest first, in the last `days`
-        days, for every repository or, with `instance` and `project`, for one
+        Admins only. One row a run and skill, oldest first, in the period (`days`, or
+        `from` and `to`), for every repository or, with `instance` and `project`, for one
         (a repository that is not stored is the header alone). `instance` and
         `project` go together: one without the other is 400. Columns:
         `reported_at` (RFC 3339, UTC), `instance`, `repository` (the path the
@@ -5016,6 +5122,8 @@ paths:
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/UsageDays'
+        - $ref: '#/components/parameters/UsageFrom'
+        - $ref: '#/components/parameters/UsageTo'
         - name: instance
           in: query
           description: The instance of one repository; with `project`.
@@ -5026,7 +5134,7 @@ paths:
           schema: {type: string}
       responses:
         '200':
-          description: The CSV, with a header row. Sent as an attachment named `pergent-usage-<days>d.csv`.
+          description: The CSV, with a header row. Sent as an attachment named `pergent-usage-<days>d.csv`, or `pergent-usage-<from>-to-<to>.csv` with dates.
           content:
             text/csv:
               schema: {type: string}
@@ -5343,8 +5451,11 @@ paths:
       description: |
         Admins only. Only the base URL and the key change: a `provider` or
         `model` in the body is 400, as a different one is a new entry. The key
-        is replaced only when `apiKey` is sent. The entry the config file
-        supplies (`config`) is 409. The change applies from the next review.
+        is replaced only when `apiKey` is sent. A `baseURL` that differs from
+        the stored one (after trimming spaces and one trailing `/`) with no
+        `apiKey` is 400 `type the key again to use a new base URL`, and nothing
+        is stored. The entry the config file supplies (`config`) is 409. The
+        change applies from the next review.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -5391,6 +5502,79 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/models/test:
+    post:
+      operationId: testModelForm
+      tags: [Instances and settings]
+      summary: Test the values of a model's form
+      description: |
+        Admins only. As `POST /api/teams/{id}/models/test`, for a global entry:
+        the server sends one fixed request with the base URL, model and key of
+        the body, before they are saved. With `id` (the entry being edited) the
+        provider and model are the stored entry's, and with no `apiKey` the
+        stored key is used, at the stored base URL only (`400 type the key
+        again to test with a new base URL`). Admins get the body, at most 4 KiB
+        with the key replaced by `[REDACTED]`, or the error text when no answer
+        came. Audited as `model_tested`.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TestModelRequest'}
+      responses:
+        '200':
+          description: The result. `ok` is true for a 2xx status; `status` is 0 when no answer came.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelTestView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429':
+          description: '`a test is already running`: one test at a time per person.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/models/{id}/test:
+    post:
+      operationId: testModel
+      tags: [Instances and settings]
+      summary: Test a saved model
+      description: |
+        Admins only, also for an entry teams may use. As the form test, with
+        the entry as it is saved; `{id}` takes `config` and `config-1` to
+        `config-4` too, each with its env key. No body. 409 when the entry's
+        key is missing or cannot be opened.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/ModelId'
+      responses:
+        '200':
+          description: The result. `ok` is true for a 2xx status; `status` is 0 when no answer came.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelTestView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429':
+          description: '`a test is already running`: one test at a time per person.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
         '500': {$ref: '#/components/responses/InternalError'}
   /api/admin/models/{id}/mark:
     delete:
@@ -6859,12 +7043,30 @@ components:
     UsageDays:
       name: days
       in: query
-      description: How many days back the usage counts. Any other value is 400.
+      description: |
+        How many days the usage counts: today and the days before it, each from
+        midnight UTC. Any other value is 400. Not with `from` and `to`.
       schema:
         type: integer
         minimum: 1
         maximum: 90
         default: 30
+    UsageFrom:
+      name: from
+      in: query
+      description: |
+        The first day of the period as `YYYY-MM-DD`, in full from midnight UTC.
+        With `to`, and instead of `days`. At most 90 days from `from` to `to`,
+        and `from` is not after `to`. A year before 1970 and anything else is
+        400.
+      schema: {type: string, format: date}
+    UsageTo:
+      name: to
+      in: query
+      description: |
+        The last day of the period as `YYYY-MM-DD`, in full until midnight UTC
+        after it. With `from`. It is not after today (UTC).
+      schema: {type: string, format: date}
     AvailablePage:
       name: page
       in: query
@@ -8769,6 +8971,49 @@ components:
         emailClaim:
           type: string
           description: '"email" when empty on save.'
+    ModelTestView:
+      description: The answer of a model test. Read the result from the status alone; the body is never parsed.
+      type: object
+      required: [ok, status, ms, body, reason]
+      properties:
+        ok:
+          type: boolean
+          description: True for a 2xx status.
+        status:
+          type: integer
+          description: The HTTP status of the answer; 0 when no answer came. A redirect is shown as it is, never followed.
+        ms:
+          type: integer
+          description: The time taken, in milliseconds.
+        body:
+          type: string
+          description: At most 4 KiB of the answer, as text, with every copy of the key replaced by `[REDACTED]`; the error text when `status` is 0. Always empty for anyone but an admin.
+        reason:
+          type: string
+          description: Set only when `status` is 0.
+          enum: ['', cannot reach the host, no answer in 30 seconds, not a public address, not port 80 or 443]
+    TestModelRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: The entry being edited. Its provider and model are used, and the body's are ignored.
+        provider:
+          type: string
+          maxLength: 256
+          description: Required without `id`.
+        model:
+          type: string
+          maxLength: 256
+          description: Required without `id`.
+        baseURL:
+          type: string
+          description: Empty, or an absolute http or https URL without credentials (at most 2048 characters).
+        apiKey:
+          type: string
+          format: password
+          description: At most 16 KiB. Required without `id`; with `id`, empty or left out uses the stored key at the stored base URL only. Never stored or returned.
     SignInTestView:
       description: Whether the provider's discovery document or key set could be read.
       type: object
@@ -9572,9 +9817,12 @@ components:
     RepositoryDetailView:
       description: A repository with its effective settings.
       type: object
-      required: [repo, settings, substrateAvailable, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams, teamSkills, canSetTeamSkills]
+      required: [repo, webURL, settings, substrateAvailable, attention, role, waiting, instanceTrustedAuthorsOnly, model, multiReview, quota, graph, builtInRulesOff, ownerTeam, actions, coveringTeams, teamSkills, canSetTeamSkills]
       properties:
         repo: {$ref: '#/components/schemas/RepositoryView'}
+        webURL:
+          type: string
+          description: The repository's page on the platform; "" when the instance's address is unknown.
         settings:
           type: object
           additionalProperties: {$ref: '#/components/schemas/SettingView'}
@@ -11197,8 +11445,12 @@ components:
     UsageOverviewView:
       description: Body of `GET /api/admin/usage`.
       type: object
-      required: [days, tokens, reviews, daily, repositories, clients]
+      required: [days, tokens, reviews, daily, repositories, clients, models]
       properties:
+        models:
+          type: array
+          description: What each model used, busiest first, over every review of the period, the API clients' too.
+          items: {$ref: '#/components/schemas/UsageNamedView'}
         days: {type: integer}
         tokens: {$ref: '#/components/schemas/UsageTokensView'}
         reviews: {type: integer, format: int64}
@@ -11328,8 +11580,21 @@ components:
     UsageRepositoryView:
       description: Body of `GET /api/repositories/{instance}/{project}/usage`.
       type: object
-      required: [days, daily, skills, models, mergeRequests, wasted, fullMedian, incrementalMedian, outliers, globalTokens, teamTokens]
+      required: [days, daily, skills, models, mergeRequests, moreMergeRequests, wasted, fullMedian, incrementalMedian, outliers, globalTokens, teamTokens, platform, reviews, webURL]
       properties:
+        platform:
+          type: string
+          enum: [gitlab, github]
+        reviews:
+          type: integer
+          format: int64
+          description: The runs that left usage in the period, once each, a security scan left out.
+        webURL:
+          type: string
+          description: The repository's page on the platform; "" when the instance's address is unknown.
+        moreMergeRequests:
+          type: boolean
+          description: True when more merge requests used tokens than `mergeRequests` lists.
         globalTokens:
           type: integer
           format: int64
@@ -11352,7 +11617,7 @@ components:
           items: {$ref: '#/components/schemas/UsageNamedView'}
         mergeRequests:
           type: array
-          description: The 50 busiest, busiest first.
+          description: The 1,000 busiest, busiest first.
           items: {$ref: '#/components/schemas/UsageMRView'}
         wasted: {$ref: '#/components/schemas/UsageWastedView'}
         fullMedian:

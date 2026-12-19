@@ -32,6 +32,8 @@ func (d *Dashboard) teamAPIRoutes(mux *http.ServeMux) {
 	route("POST /api/teams/{id}/models", d.createTeamModel)
 	route("PUT /api/teams/{id}/models/{model}", d.updateTeamModel)
 	route("DELETE /api/teams/{id}/models/{model}", d.deleteTeamModel)
+	route("POST /api/teams/{id}/models/test", d.testTeamModelForm)
+	route("POST /api/teams/{id}/models/{model}/test", d.testTeamModel)
 	route("DELETE /api/teams/{id}/models/{model}/mark", d.clearTeamMark)
 	route("PUT /api/teams/{id}/models/{model}/limit", d.putTeamModelLimit)
 	route("DELETE /api/teams/{id}/models/{model}/limit", d.deleteTeamModelLimit)
@@ -419,6 +421,11 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		notFound(w)
+		return
+	}
+	// A stored key goes only to the base URL it was saved with.
+	if baseURL != nil && in.APIKey == nil && !sameBaseURL(*baseURL, before.BaseURL) {
+		writeError(w, http.StatusBadRequest, msgSaveNewBaseURL)
 		return
 	}
 	contextWindow, maxOutput, ok := windowBody(w, in.ContextWindow, in.MaxOutput, before.ContextWindow, before.MaxOutput)

@@ -1378,7 +1378,8 @@ func (d *Dashboard) detailView(ctx context.Context, se Session, repo settings.Ef
 	if err != nil {
 		return RepositoryDetailView{}, err
 	}
-	return RepositoryDetailView{Repo: views[0], Settings: settingsView, SubstrateAvailable: sub.Enabled, Attention: items, Role: role.String(), Waiting: wv,
+	inst, _ := d.registry.Get(repo.Instance)
+	return RepositoryDetailView{Repo: views[0], WebURL: repoWebURL(inst, repo.Project), Settings: settingsView, SubstrateAvailable: sub.Enabled, Attention: items, Role: role.String(), Waiting: wv,
 		InstanceTrustedAuthorsOnly: repo.InstanceTrustedAuthorsOnly, Model: model, MultiReview: multi,
 		Quota: d.quotaView(ctx, se, repo), Graph: gv, BuiltInRulesOff: builtInRulesOff(d.cfg.Jobs.Image),
 		OwnerTeam: views[0].OwnerTeam, Actions: actions, CoveringTeams: covering,
@@ -1858,21 +1859,38 @@ func (d *Dashboard) resolveInputs(ctx context.Context, repo settings.Effective, 
 	return v, nil
 }
 
+// repoWebURL is the address of a repository's page on the platform's web
+// site: GitLab <instance url>/<project>, GitHub <web url>/<owner>/<repo>, each
+// segment escaped. It is "" when the instance has no address or it isn't an
+// http(s) one.
+func repoWebURL(inst instances.Instance, project string) string {
+	base, _ := platformBase(inst)
+	if base == "" {
+		return ""
+	}
+	return safeURL(base + "/" + escapePath(project))
+}
+
+// platformBase is the web address of inst's platform, with the path that
+// leads to a file of a branch ("/-/blob/" on GitLab, "/blob/" on GitHub). The
+// address is "" when inst has neither platform.
+func platformBase(inst instances.Instance) (base, blob string) {
+	switch {
+	case inst.GitLab != nil:
+		return strings.TrimRight(inst.GitLab.URL, "/"), "/-/blob/"
+	case inst.GitHub != nil:
+		return githubWebURL(inst.GitHub.APIURL), "/blob/"
+	}
+	return "", ""
+}
+
 // repoSkillURL is the address of the file of a repository skill on the
 // platform's web site: GitLab <instance url>/<project>/-/blob/<branch>/<path>,
 // GitHub <web url>/<owner>/<repo>/blob/<branch>/<path>, each segment escaped.
 // It is "" when the file is unknown or the address isn't an http(s) one.
 func repoSkillURL(inst instances.Instance, project, branch, file string) string {
-	if file == "" {
-		return ""
-	}
-	var base, blob string
-	switch {
-	case inst.GitLab != nil:
-		base, blob = strings.TrimRight(inst.GitLab.URL, "/"), "/-/blob/"
-	case inst.GitHub != nil:
-		base, blob = githubWebURL(inst.GitHub.APIURL), "/blob/"
-	default:
+	base, blob := platformBase(inst)
+	if file == "" || base == "" {
 		return ""
 	}
 	return safeURL(base + "/" + escapePath(project) + blob + escapePath(branch) + "/" + escapePath(file))

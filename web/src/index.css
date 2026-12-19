@@ -56,6 +56,11 @@
   --sidebar-accent-foreground: #1d1d26;
   --sidebar-border: #e7e8ec;
   --sidebar-ring: #3d4ba8;
+  --chart-in: #257de0;
+  --chart-cache-read: #f2a600;
+  --chart-cache-write: #b85410;
+  --chart-out: #ee7fac;
+  --chart-reasoning: #a0388c;
 }
 
 @theme inline {
@@ -75,6 +80,11 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-chart-in: var(--chart-in);
+  --color-chart-cache-read: var(--chart-cache-read);
+  --color-chart-cache-write: var(--chart-cache-write);
+  --color-chart-out: var(--chart-out);
+  --color-chart-reasoning: var(--chart-reasoning);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
