@@ -70,6 +70,20 @@ func (r *Runner) Sweep(ctx context.Context, now time.Time) error {
 	return err
 }
 
+// ForgetLastTerm empties what the Runner remembers from one look to the next:
+// what the sweep saw and tried, and which address did not answer. The engine
+// calls it at the start of a term. Another leader may have run an actor of the
+// same name since, and the time since an earlier one ended must not count for
+// it. What runs now (launches, deletes and starts) stays.
+func (r *Runner) ForgetLastTerm() {
+	r.sweepMu.Lock()
+	r.failedRuns, r.failedActors, r.over = nil, nil, nil
+	r.sweepMu.Unlock()
+	r.mu.Lock()
+	r.silent = nil
+	r.mu.Unlock()
+}
+
 // triedLast is names with those that failed in an earlier sweep at the end, the
 // one that waits the longest first. It forgets the names that are gone.
 func triedLast(names []string, failed map[string]time.Time) ([]string, map[string]time.Time) {

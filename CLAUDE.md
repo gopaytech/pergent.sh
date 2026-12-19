@@ -9,6 +9,7 @@ A self-hosted server that reviews merge requests and pull requests. It takes Git
 - `internal/result`: parses and merges the Job's result
 - `internal/policy`: decides the outcome and renders the comment
 - `internal/store`: Postgres; `migrations/` are applied at startup
+- `internal/lease`: elects the pod that runs the engine. Engine code passes its context on, because the term is in it
 - `internal/fates`: works out what became of each finding when a change ends (pure; the engine feeds it reviews and compares)
 - `internal/dashboard`, `web/`: API and React UI
 - `internal/forge`, `internal/gitlab`, `internal/github`: platform clients

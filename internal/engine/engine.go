@@ -29,7 +29,8 @@ import (
 // approve, so they never reach a Job. GitLab is the review bot's own client on
 // a GitLab instance, for reconcile's webhooks and deploy tokens; GitHub is a
 // GitHub instance's review App and approve side, for reconcile and the
-// per-Job clone tokens. Reviewing, publishing, cleaning up and the approval
+// per-Job clone tokens. The missed-push check lists the open changes through
+// GitLab or the review App. Reviewing, publishing, cleaning up and the approval
 // sweep go through Forge and Approver alone.
 type Platform struct {
 	Kind     string
@@ -112,6 +113,9 @@ type Engine struct {
 
 	registryOnce sync.Once
 
+	// Below is what the engine keeps in memory between passes. A new field that
+	// holds what a term did or decided must be emptied in forgetLastTerm.
+
 	wakeOnce sync.Once
 	wake     chan struct{}
 
@@ -122,9 +126,32 @@ type Engine struct {
 	// ciEvents holds the CI events (CIChanged) the loop has not looked at.
 	ciOnce   sync.Once
 	ciEvents chan ciEvent
-	// ciMu guards ciPending, the events queued and not yet taken.
+	// ciMu guards ciPending, the events queued and not yet taken, and ciTries,
+	// how many checks of an event failed since it was last reported.
 	ciMu      sync.Mutex
 	ciPending map[ciKey]bool
+	ciTries   map[ciKey]int
+	// ciLater holds the CI events whose check failed; the next CI sweep queues
+	// them again. Only the engine loop touches it, and a new term keeps it.
+	ciLater map[ciKey]ciEvent
+
+	// pullETags holds, per GitHub repository, the ETag of the first page of
+	// its open pull requests when the missed-push check last handled every
+	// change on the list (sweepGitHubPushes). Only the engine loop touches
+	// it. It is not in the database: a new term or a restart costs one full
+	// read.
+	pullETags map[repoKey]string
+	// missedTried holds, per repository, when a list of its open changes
+	// last failed (not at the end of a term). The missed-push check orders
+	// the repositories by the later of this time and pushes_checked_at, so a
+	// repository that failed waits one round and then comes first again
+	// (missedOrder). A list that works removes the entry. Only the engine
+	// loop touches it. A new term empties it (forgetLastTerm).
+	missedTried map[repoKey]time.Time
+
+	// reconciledAt is when the last full Reconcile finished in this process.
+	// Only the engine loop touches it. A new term keeps it (forgetLastTerm).
+	reconciledAt time.Time
 
 	reconcileOnce sync.Once
 	reconcileReq  chan struct{}
@@ -181,7 +208,7 @@ type Engine struct {
 	securityWakeOnce sync.Once
 	securityWake     chan struct{}
 	// securityHeld holds the queued scans that are not claimed before a time
-	// (holdSecurityScan). Only the security scan loop touches it; a restart
+	// (holdSecurityScan). Only the security scan loop touches it; a new term
 	// forgets it.
 	securityHeld map[string]time.Time
 	// securitySources holds the running scans' source downloads.
@@ -238,10 +265,59 @@ func (e *Engine) ReconcileSoon(instance, project string) {
 	}
 	e.soonKeys[keyOf(instance, project)] = RepoKey{Instance: instance, Project: project}
 	e.soonMu.Unlock()
+	e.wakeReconcile()
+}
+
+// wakeReconcile asks the loop to look at soonKeys. It never blocks.
+func (e *Engine) wakeReconcile() {
 	select {
 	case e.reconcileCh() <- struct{}{}:
 	default:
 	}
+}
+
+// wakeLeftReconcile wakes the loop when soonKeys holds repositories that the
+// last term did not come to. Their own wake-up is used up, and a full Reconcile
+// does not do all of it: it knows nothing of a repository that was switched off
+// before it had a project row.
+func (e *Engine) wakeLeftReconcile() {
+	e.soonMu.Lock()
+	left := len(e.soonKeys) > 0
+	e.soonMu.Unlock()
+	if left {
+		e.wakeReconcile()
+	}
+}
+
+// reconcileAsked reconciles the repositories ReconcileSoon asked for. What it
+// does not come to is asked for again (ReconcileRepos).
+func (e *Engine) reconcileAsked(ctx context.Context) {
+	if termOver(ctx) {
+		return
+	}
+	keys := e.takeSoonKeys()
+	if len(keys) == 0 {
+		return
+	}
+	if err := e.ReconcileRepos(ctx, keys); err != nil && ctx.Err() == nil {
+		e.log().Error("reconcile failed", "error", e.redact(err.Error()))
+	}
+}
+
+// keepSoonKeys puts back what takeSoonKeys took, and wakes the loop for it. The
+// loop starts no such reconcile within reconcileSoonGap of the last one, so it
+// does not try all the time while the database is down. When the term is over, the
+// next one does it (wakeLeftReconcile).
+func (e *Engine) keepSoonKeys(keys []RepoKey) {
+	e.soonMu.Lock()
+	defer e.soonMu.Unlock()
+	if e.soonKeys == nil {
+		e.soonKeys = map[repoKey]RepoKey{}
+	}
+	for _, k := range keys {
+		e.soonKeys[keyOf(k.Instance, k.Project)] = k
+	}
+	e.wakeReconcile()
 }
 
 // takeSoonKeys returns the repositories ReconcileSoon asked for since the
@@ -320,7 +396,8 @@ var (
 
 // Run runs the loops until ctx is done: dispatch, publish, cleanup and
 // comment commands every 2 s or on Wake, watch every 15 s, sweep the
-// approvals every 5 minutes, check the runs waiting for CI and the published
+// approvals every 5 minutes, look for pushes that no webhook reported every 10
+// minutes (sweepMissedPushes), check the runs waiting for CI and the published
 // reviews whose CI jobs didn't pass every 2 minutes (sweepCI), work out the
 // fates of the findings of changes that merged or closed every minute
 // (workFates, for at most 30 s a pass), and reconcile every hour (when it also prunes the review logs older than
@@ -331,31 +408,40 @@ var (
 // one more when it ends, of all their repositories). They all run in
 // this one goroutine, one after another, so no two of them ever overlap (a
 // publish and a cleanup of the same merge request least of all). Errors are
-// logged and never stop the loop. Before the first pass, runs stranded
-// between claim and dispatch by an earlier stop go back to the queue (with
-// one replica, nothing is being dispatched yet), the readiness scans after
-// the upgrade are queued (upgradeScans, with scans on; RunScans runs them),
-// then Reconcile, SweepApprovals and the CI sweep run once, so a run whose CI
-// deadline passed while pergent.sh was down is released by the first pass.
-// Run is started next to the HTTP server, never before it, so a slow GitLab
-// at startup delays only the loops.
+// logged and never stop the loop. Before the first pass, the readiness scans
+// after the upgrade are queued (upgradeScans, with scans on; RunScans runs
+// them), then Reconcile, SweepApprovals and the CI sweep run once, so a run
+// whose CI deadline passed while pergent.sh was down is released by the first
+// pass. A new term in a process that finished a full Reconcile less than an hour
+// ago goes to the first pass without Reconcile, the pruning and the sweep of the
+// fates: the reviews must not wait for them after each lost lease. It does
+// SweepApprovals right after that pass. The next Reconcile then comes when that
+// hour is over. Every term looks for missed pushes once after its first pass.
+// Run does not put back the runs that an earlier stop stranded between
+// claim and dispatch: call StartTerm before it.
+// Only the pod that holds the lease calls Run, once per term and next to the
+// HTTP server, so a slow GitLab or a wait for the lease delays only the loops.
 func (e *Engine) Run(ctx context.Context) {
 	log := e.log()
-	if n, err := e.Store.RecoverUnlaunched(ctx, e.now()); err != nil {
-		log.Error("couldn't requeue runs stranded before their job started", "error", e.redact(err.Error()))
-	} else if n > 0 {
-		log.Warn("requeued runs stranded before their job started", "runs", n)
-	}
 	// Before the reconcile, which queues a switch-on scan for a repository
-	// with none: the repositories never scanned go first, oldest first.
+	// with none: the repositories never scanned go first, oldest first. Each term
+	// does it, also one that skips the full reconcile: ReconcileSoon queues such
+	// scans too, and this asks only the database, with a few short queries.
 	e.upgradeScans(ctx)
-	if err := e.Reconcile(ctx); err != nil && ctx.Err() == nil {
-		// Each failure is logged already; the hourly pass tries again.
-		log.Error("startup reconcile failed", "error", e.redact(err.Error()))
+	nextReconcile := untilReconcile(e.reconciledAt, e.now())
+	full := nextReconcile == 0
+	if full {
+		nextReconcile = reconcileInterval
+		if err := e.Reconcile(ctx); err != nil && ctx.Err() == nil {
+			// Each failure is logged already; the hourly pass tries again.
+			log.Error("startup reconcile failed", "error", e.redact(err.Error()))
+		}
+		e.sweepApprovals(ctx)
 	}
-	e.sweepApprovals(ctx)
 	e.sweepCI(ctx)
-	e.pruneRunLogs(ctx)
+	if full {
+		e.pruneRunLogs(ctx)
+	}
 
 	pass := time.NewTicker(passInterval)
 	defer pass.Stop()
@@ -363,11 +449,13 @@ func (e *Engine) Run(ctx context.Context) {
 	defer watch.Stop()
 	sweep := time.NewTicker(sweepInterval)
 	defer sweep.Stop()
+	missed := time.NewTicker(missedInterval)
+	defer missed.Stop()
 	ciSweep := time.NewTicker(ciInterval)
 	defer ciSweep.Stop()
 	fate := time.NewTicker(fateInterval)
 	defer fate.Stop()
-	reconcile := time.NewTicker(reconcileInterval)
+	reconcile := time.NewTicker(nextReconcile)
 	defer reconcile.Stop()
 
 	// Dashboard requests (ReconcileSoon): the last one's start and, while
@@ -382,20 +470,26 @@ func (e *Engine) Run(ctx context.Context) {
 			soonTimer.Stop()
 		}
 	}()
-	reconcileNow := func() {
-		keys := e.takeSoonKeys()
-		if len(keys) == 0 {
-			return
-		}
-		if err := e.ReconcileRepos(ctx, keys); err != nil && ctx.Err() == nil {
-			log.Error("reconcile failed", "error", e.redact(err.Error()))
-		}
-	}
+	e.wakeLeftReconcile()
 
 	e.pass(ctx)
-	// A rollout is when webhooks are missed, and the hourly tick is an hour
-	// off. After the first pass, which it would only delay.
-	e.sweepFates(ctx)
+	if full {
+		// A restart and a Postgres outage are when webhooks are lost, and the
+		// ticker is 10 minutes off. After the first pass, so that the reviews
+		// do not wait for it, and before the fates, which can take long.
+		e.sweepMissedPushes(ctx)
+		// A rollout is when webhooks are missed, and the hourly tick is an hour
+		// off. After the first pass, which it would only delay.
+		e.sweepFates(ctx)
+	} else {
+		// With a term that ends every few minutes, the ticker of the sweep never
+		// comes. A push whose webhook was lost in such an outage would keep an
+		// approval of the old commit for hours. After the pass, so that the
+		// reviews do not wait for it.
+		e.sweepApprovals(ctx)
+		// The same holds for the missed-push check and its 10-minute ticker.
+		e.sweepMissedPushes(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -410,6 +504,8 @@ func (e *Engine) Run(ctx context.Context) {
 			}
 		case <-sweep.C:
 			e.sweepApprovals(ctx)
+		case <-missed.C:
+			e.sweepMissedPushes(ctx)
 		case <-ciSweep.C:
 			e.sweepCI(ctx)
 		case ev := <-e.ciCh():
@@ -417,6 +513,8 @@ func (e *Engine) Run(ctx context.Context) {
 		case <-fate.C:
 			e.workFates(ctx)
 		case <-reconcile.C:
+			// The first tick of a term can come early.
+			reconcile.Reset(reconcileInterval)
 			if err := e.Reconcile(ctx); err != nil && ctx.Err() == nil {
 				log.Error("reconcile failed", "error", e.redact(err.Error()))
 			}
@@ -434,13 +532,27 @@ func (e *Engine) Run(ctx context.Context) {
 				continue
 			}
 			lastSoon = time.Now()
-			reconcileNow()
+			e.reconcileAsked(ctx)
 		case <-soon:
 			soonTimer, soon = nil, nil
 			lastSoon = time.Now()
-			reconcileNow()
+			e.reconcileAsked(ctx)
 		}
 	}
+}
+
+// untilReconcile is how long the next full reconcile can wait at now, when the
+// last one finished at last (zero: none did). 0 means that it is due.
+func untilReconcile(last, now time.Time) time.Duration {
+	// Round(0) leaves the wall clock only. The monotonic one can stand still
+	// while the machine sleeps, and webhooks are missed then.
+	age := now.Round(0).Sub(last.Round(0))
+	if last.IsZero() || age < 0 {
+		// A clock that went back does not tell the age, and it could take more
+		// than an hour to reach last again.
+		return 0
+	}
+	return max(reconcileInterval-age, 0)
 }
 
 // sweepApprovals runs SweepApprovals, logging a failure.

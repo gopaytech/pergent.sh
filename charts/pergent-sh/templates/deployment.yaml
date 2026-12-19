@@ -6,9 +6,10 @@ metadata:
   labels:
     {{- include "pergent-sh.labels" . | nindent 4 }}
 spec:
-  # One replica only: at startup pergent-sh requeues runs it had claimed but
-  # not launched, which assumes no other pod is dispatching. Recreate keeps an
-  # old and a new pod from overlapping during a rollout.
+  # One replica only: a config change, such as a new instance or model in the
+  # dashboard, does not reach other pods yet. Recreate keeps an old and a new
+  # pod from overlapping during a rollout: releases up to 0.36.0 take no lease,
+  # so their engine would run next to the new one.
   replicas: 1
   strategy:
     type: Recreate
@@ -28,6 +29,11 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      # At a stop the engine finishes the step it is in, such as the cleanup of
+      # a failed launch (30 s) and the write of its outcome (10 s). Then it
+      # releases its lease. A pod that is killed before that makes the next one
+      # wait until the lease runs out.
+      terminationGracePeriodSeconds: 60
       serviceAccountName: {{ include "pergent-sh.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:

@@ -137,6 +137,8 @@ func (e *Engine) RunScans(ctx context.Context) {
 	rechecks := make(chan struct{})
 	go func() {
 		defer close(rechecks)
+		// What the end of the last term cut off has no wake-up any more.
+		e.runRechecks(ctx)
 		for {
 			select {
 			case <-ctx.Done():
@@ -188,7 +190,7 @@ func (e *Engine) scanWakeCh() chan struct{} {
 }
 
 // upgradeScans queues a scan, by store.StartedByUpgrade, of every repository
-// switched on that has never been scanned, oldest first. It runs once; one
+// switched on that has never been scanned, oldest first. It runs once a term; one
 // that failed is tried again by the next call. A repository whose instance
 // is being removed, or that is switched off while its projects row is still
 // there, is left out.
@@ -955,9 +957,9 @@ func (e *Engine) RecheckAllReadiness() {
 }
 
 // recheckConfigRepos asks for a recheck of every config-file repository: the
-// config's skills change only with a restart, so RunScans calls it once at
-// startup. A failure to list them is logged; the items then follow the next
-// scan.
+// config's skills change only with a restart, so RunScans calls it once, when it
+// starts: once per term. A failure to list them is logged; the items then follow
+// the next scan.
 func (e *Engine) recheckConfigRepos(ctx context.Context) {
 	repos, err := e.settings().List(ctx)
 	if err != nil {
@@ -981,12 +983,22 @@ func (e *Engine) recheckCh() chan struct{} {
 // runRechecks re-judges the repositories RecheckReadiness and
 // RecheckAllReadiness asked for from
 // their newest done scan, which a failed scan after it keeps; a repository
-// with no done scan is left as it is.
+// with no done scan is left as it is. When the term ends on the way, all of it
+// is asked for again: nobody else knows what the dashboard asked this process,
+// and to judge a scan twice changes nothing.
 func (e *Engine) runRechecks(ctx context.Context) {
 	e.recheckMu.Lock()
 	keys, defaults, all := e.rechecks, e.recheckDefaults, e.recheckAll
 	e.rechecks, e.recheckDefaults, e.recheckAll = nil, nil, false
 	e.recheckMu.Unlock()
+	defer func() {
+		if termOver(ctx) {
+			e.keepRechecks(keys, defaults, all)
+		}
+	}()
+	if termOver(ctx) {
+		return
+	}
 	if keys == nil {
 		keys = map[repoKey]RepoKey{}
 	}
@@ -1002,11 +1014,28 @@ func (e *Engine) runRechecks(ctx context.Context) {
 		}
 	}
 	for _, k := range keys {
-		if ctx.Err() != nil {
+		if termOver(ctx) {
 			return
 		}
 		e.recheck(ctx, k.Instance, k.Project)
 	}
+}
+
+// keepRechecks puts back what runRechecks took, next to what was asked for
+// since. It sends no wake-up: the loop that would get it is ending, and the next
+// one looks first (RunScans).
+func (e *Engine) keepRechecks(keys map[repoKey]RepoKey, defaults map[string]bool, all bool) {
+	e.recheckMu.Lock()
+	defer e.recheckMu.Unlock()
+	if e.rechecks == nil {
+		e.rechecks = map[repoKey]RepoKey{}
+	}
+	maps.Copy(e.rechecks, keys)
+	if e.recheckDefaults == nil {
+		e.recheckDefaults = map[string]bool{}
+	}
+	maps.Copy(e.recheckDefaults, defaults)
+	e.recheckAll = e.recheckAll || all
 }
 
 func (e *Engine) recheck(ctx context.Context, instance, project string) {

@@ -16,10 +16,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
 
+// fakeLauncher is a Launcher on a fake clientset that gives each created Job a
+// UID and checks the UID that a delete names, as the API server does.
 func fakeLauncher() (*Launcher, *fake.Clientset) {
 	cs := fake.NewSimpleClientset()
 	cs.PrependReactor("create", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
@@ -27,7 +30,192 @@ func fakeLauncher() (*Launcher, *fake.Clientset) {
 		j.UID = types.UID("job-uid-123")
 		return false, nil, nil
 	})
+	cs.PrependReactor("delete", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		d := a.(k8stesting.DeleteActionImpl)
+		if d.DeleteOptions.Preconditions == nil {
+			return false, nil, nil
+		}
+		job, err := cs.Tracker().Get(a.GetResource(), a.GetNamespace(), d.GetName())
+		if err != nil {
+			return true, nil, err
+		}
+		if uid := d.DeleteOptions.Preconditions.UID; uid != nil && *uid != job.(*batchv1.Job).UID {
+			return true, nil, apierrors.NewConflict(a.GetResource().GroupResource(), d.GetName(), errors.New("the UID does not match"))
+		}
+		return false, nil, nil
+	})
 	return &Launcher{Client: cs, Namespace: "reviews"}, cs
+}
+
+// jobLaunches are the two ways a Job starts: with the inputs of a review, and
+// with one Secret as a scan.
+func jobLaunches() map[string]func(l *Launcher) (name string, err error) {
+	return map[string]func(l *Launcher) (string, error){
+		"review": func(l *Launcher) (string, error) {
+			p := testParams()
+			return p.Name, l.Launch(context.Background(), p, Secrets{GitToken: "g", LLMKey: "l", ResultToken: "r"})
+		},
+		"scan": func(l *Launcher) (string, error) {
+			p := testSecurityParams()
+			return p.Name, l.LaunchSecurity(context.Background(), p, "l", "r")
+		},
+	}
+}
+
+// deletesOf are the deletes of Jobs that cs got.
+func deletesOf(cs *fake.Clientset) (out []k8stesting.DeleteActionImpl) {
+	for _, a := range cs.Actions() {
+		if d, ok := a.(k8stesting.DeleteActionImpl); ok && a.GetResource().Resource == "jobs" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func TestAFailedLaunchDeletesItsOwnJob(t *testing.T) {
+	for name, launch := range jobLaunches() {
+		t.Run(name, func(t *testing.T) {
+			l, cs := fakeLauncher()
+			boom := errors.New("secret create denied")
+			cs.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, boom
+			})
+			job, err := launch(l)
+			if !errors.Is(err, boom) {
+				t.Fatalf("err = %v, want the original error", err)
+			}
+			deletes := deletesOf(cs)
+			if len(deletes) != 1 || deletes[0].GetName() != job {
+				t.Fatalf("deletes = %+v, want one of %s", deletes, job)
+			}
+			o := deletes[0].DeleteOptions
+			if o.Preconditions == nil || o.Preconditions.UID == nil || *o.Preconditions.UID != "job-uid-123" {
+				t.Errorf("preconditions = %+v, want the UID of the created Job", o.Preconditions)
+			}
+			if o.PropagationPolicy == nil || *o.PropagationPolicy != metav1.DeletePropagationBackground {
+				t.Errorf("propagation = %v", o.PropagationPolicy)
+			}
+			if _, err := cs.BatchV1().Jobs("reviews").Get(context.Background(), job, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Errorf("the Job must be gone, get err = %v", err)
+			}
+		})
+	}
+}
+
+func TestTheUnsuspendNamesTheUID(t *testing.T) {
+	for name, launch := range jobLaunches() {
+		t.Run(name, func(t *testing.T) {
+			l, cs := fakeLauncher()
+			if _, err := launch(l); err != nil {
+				t.Fatal(err)
+			}
+			var patches []string
+			for _, a := range cs.Actions() {
+				if p, ok := a.(k8stesting.PatchAction); ok {
+					patches = append(patches, string(p.GetPatch()))
+				}
+			}
+			if want := `{"metadata":{"uid":"job-uid-123"},"spec":{"suspend":false}}`; len(patches) != 1 || patches[0] != want {
+				t.Errorf("patches = %v, want %s", patches, want)
+			}
+		})
+	}
+}
+
+func TestAConflictOnCleanupIsNotAnError(t *testing.T) {
+	jobs := batchv1.Resource("jobs")
+	for name, c := range map[string]struct {
+		answer error
+		failed bool
+	}{
+		"another UID": {apierrors.NewConflict(jobs, "j", errors.New("the UID does not match")), false},
+		"gone":        {apierrors.NewNotFound(jobs, "j"), false},
+		"denied":      {apierrors.NewForbidden(jobs, "j", errors.New("no")), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, cs := fakeLauncher()
+			cs.PrependReactor("delete", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, c.answer
+			})
+			cs.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("boom")
+			})
+			for kind, launch := range jobLaunches() {
+				job, err := launch(l)
+				if want := "create secret for job " + job + ": boom"; err == nil || err.Error() != want {
+					t.Errorf("%s: err = %v, want only %q", kind, err, want)
+				}
+			}
+			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", UID: "job-uid-123"}}
+			if err := l.deleteCreated(context.Background(), job); (err != nil) != c.failed {
+				t.Errorf("deleteCreated = %v, want an error: %v", err, c.failed)
+			}
+		})
+	}
+}
+
+// The pod froze before the unsuspend, and the next leader put its own Job under
+// the name. Whatever the API server answers then, that Job stays as it is.
+func TestAFailedLaunchLeavesTheJobOfAnother(t *testing.T) {
+	for kind, refusal := range map[string]func(name string) error{
+		"conflict": func(name string) error {
+			return apierrors.NewConflict(batchv1.Resource("jobs"), name, errors.New("uid mismatch"))
+		},
+		"invalid": func(name string) error {
+			return apierrors.NewInvalid(batchv1.SchemeGroupVersion.WithKind("Job").GroupKind(), name, field.ErrorList{
+				field.Invalid(field.NewPath("metadata", "uid"), "job-uid-123", "field is immutable")})
+		},
+	} {
+		for name, launch := range jobLaunches() {
+			t.Run(kind+" "+name, func(t *testing.T) {
+				l, cs := fakeLauncher()
+				var refused error
+				cs.PrependReactor("patch", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					job := a.(k8stesting.PatchAction).GetName()
+					other := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: job, Namespace: "reviews", UID: "job-uid-other"}}
+					if err := cs.Tracker().Update(a.GetResource(), other, "reviews"); err != nil {
+						t.Error(err)
+					}
+					refused = refusal(job)
+					return true, nil, refused
+				})
+				job, err := launch(l)
+				if refused == nil || err == nil || err.Error() != "unsuspend job "+job+": "+refused.Error() {
+					t.Errorf("err = %v, want only %v", err, refused)
+				}
+				got, err := cs.BatchV1().Jobs("reviews").Get(context.Background(), job, metav1.GetOptions{})
+				if err != nil || got.UID != "job-uid-other" {
+					t.Errorf("the other Job = %+v, %v; want it untouched", got, err)
+				}
+				if n := len(deletesOf(cs)); n != 1 {
+					t.Errorf("%d deletes, want the one that names the UID", n)
+				}
+			})
+		}
+	}
+}
+
+// With no UID nothing can be checked. So the Job is neither started nor deleted:
+// it stays suspended, and the next launch finds it as a leftover.
+func TestALaunchWithNoUIDSendsNoUncheckedRequest(t *testing.T) {
+	for name, launch := range jobLaunches() {
+		t.Run(name, func(t *testing.T) {
+			cs := fake.NewSimpleClientset() // gives no UID
+			job, err := launch(&Launcher{Client: cs, Namespace: "reviews"})
+			if err == nil || !strings.Contains(err.Error(), "no UID") {
+				t.Errorf("err = %v, want one about the missing UID", err)
+			}
+			for _, a := range cs.Actions() {
+				if a.GetVerb() != "create" {
+					t.Errorf("sent %s %s", a.GetVerb(), a.GetResource().Resource)
+				}
+			}
+			got, err := cs.BatchV1().Jobs("reviews").Get(context.Background(), job, metav1.GetOptions{})
+			if err != nil || got.Spec.Suspend == nil || !*got.Spec.Suspend {
+				t.Errorf("job = %+v, %v; want it there and suspended", got, err)
+			}
+		})
+	}
 }
 
 func TestLaunchOrder(t *testing.T) {
@@ -63,7 +251,7 @@ func TestLaunchOrder(t *testing.T) {
 			}
 		}
 		if pa, ok := a.(k8stesting.PatchAction); ok {
-			if string(pa.GetPatch()) != `{"spec":{"suspend":false}}` || pa.GetPatchType() != types.MergePatchType {
+			if string(pa.GetPatch()) != `{"metadata":{"uid":"job-uid-123"},"spec":{"suspend":false}}` || pa.GetPatchType() != types.MergePatchType {
 				t.Errorf("patch = %s (%s)", pa.GetPatch(), pa.GetPatchType())
 			}
 		}

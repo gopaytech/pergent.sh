@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
 const (
@@ -90,11 +92,17 @@ func sameHostRedirects(next func(*http.Request, []*http.Request) error) func(*ht
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
+	var ended <-chan struct{} // nil with no term, so it never comes
+	if term := lease.From(ctx); term != nil {
+		ended = term.Done()
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-ended:
+		return lease.ErrNotLeader
 	case <-t.C:
 		return nil
 	}
@@ -125,17 +133,19 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 // doMax is do with a reply limit: a reply of more than limit bytes is
 // ErrTooLarge, and no more than limit+1 bytes of it are read.
 func (c *Client) doMax(ctx context.Context, method, path string, query url.Values, body any, limit int) (*response, error) {
-	return c.doTry(ctx, method, path, query, body, limit, true)
+	return c.doTry(ctx, method, path, query, body, limit, true, false)
 }
 
 // doOnce is do for a request that must not be sent twice (a POST that
 // creates something): a 429, a 5xx or a connection error is returned, not
 // retried, since the first attempt may have been applied.
 func (c *Client) doOnce(ctx context.Context, method, path string, query url.Values, body any) (*response, error) {
-	return c.doTry(ctx, method, path, query, body, maxResponse, false)
+	return c.doTry(ctx, method, path, query, body, maxResponse, false, false)
 }
 
-func (c *Client) doTry(ctx context.Context, method, path string, query url.Values, body any, limit int, retry bool) (*response, error) {
+// doTry is doMax with retrying optional. With finish, the end of ctx or of the
+// term stops no try that is under way, only the waits and the next tries.
+func (c *Client) doTry(ctx context.Context, method, path string, query url.Values, body any, limit int, retry, finish bool) (*response, error) {
 	var payload []byte
 	if body != nil {
 		var err error
@@ -151,13 +161,34 @@ func (c *Client) doTry(ctx context.Context, method, path string, query url.Value
 		u.RawQuery = query.Encode()
 	}
 
+	tryCtx := ctx
+	if finish {
+		// Only the client's timeout bounds a try then.
+		tryCtx = context.WithoutCancel(lease.Without(ctx))
+	}
 	delay := time.Second
 	for attempt := 0; ; attempt++ {
-		resp, retryAfter, err := c.once(ctx, method, u.String(), payload, limit)
+		if finish {
+			// tryCtx can't refuse a try that must not start any more.
+			if err := lease.Check(ctx); err != nil {
+				return nil, err
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		resp, retryAfter, err := c.once(tryCtx, method, u.String(), payload, limit)
 		if err == nil {
 			return resp, nil
 		}
-		if !retry || ctx.Err() != nil || attempt >= maxRetries || !retryable(err) {
+		if !retry || attempt >= maxRetries || !retryable(err) {
+			return nil, err
+		}
+		// Not waited for: the retry would be refused.
+		if lerr := lease.Check(ctx); lerr != nil {
+			return nil, lerr
+		}
+		if ctx.Err() != nil {
 			return nil, err
 		}
 		wait := delay
@@ -169,6 +200,9 @@ func (c *Client) doTry(ctx context.Context, method, path string, query url.Value
 		}
 		delay *= 2
 		if serr := c.sleep(ctx, wait); serr != nil {
+			if lerr := lease.Check(ctx); lerr != nil {
+				return nil, lerr
+			}
 			return nil, err
 		}
 	}
@@ -189,6 +223,14 @@ type connError struct{ msg string }
 
 func (e *connError) Error() string { return e.msg }
 
+// ConnectionFailed reports whether err is a transport failure: no answer came
+// from GitLab, for example a refused connection or a request that ran out of
+// time. An answer with an error status is *APIError instead.
+func ConnectionFailed(err error) bool {
+	var ce *connError
+	return errors.As(err, &ce)
+}
+
 func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte, limit int) (*response, time.Duration, error) {
 	var rd io.Reader
 	if payload != nil {
@@ -207,10 +249,14 @@ func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := c.hc.Do(req)
+	res, err := lease.Do(c.hc, req)
 	if errors.Is(err, errCrossHostRedirect) {
 		// Not a connection failure: retrying would only be refused again.
 		return nil, 0, errCrossHostRedirect
+	}
+	if errors.Is(err, lease.ErrNotLeader) {
+		// The same. Bare, because err also quotes the URL.
+		return nil, 0, lease.ErrNotLeader
 	}
 	if err != nil {
 		var ue *url.Error
@@ -222,6 +268,9 @@ func (c *Client) once(ctx context.Context, method, rawURL string, payload []byte
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+	if errors.Is(err, lease.ErrNotLeader) {
+		return nil, 0, lease.ErrNotLeader
+	}
 	if err != nil {
 		return nil, 0, &connError{msg: fmt.Sprintf("gitlab: reading response: %s", c.mask(err.Error()))}
 	}
@@ -278,9 +327,12 @@ func (c *Client) open(ctx context.Context, path string, query url.Values, archiv
 		untimed.Timeout = 0
 		hc = &untimed
 	}
-	res, err := hc.Do(req)
+	res, err := lease.Do(hc, req)
 	if errors.Is(err, errCrossHostRedirect) {
 		return nil, errCrossHostRedirect
+	}
+	if errors.Is(err, lease.ErrNotLeader) {
+		return nil, lease.ErrNotLeader // bare: err also quotes the URL
 	}
 	if err != nil {
 		var ue *url.Error
@@ -294,7 +346,10 @@ func (c *Client) open(ctx context.Context, path string, query url.Values, archiv
 		return res.Body, nil
 	}
 	defer res.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(res.Body, storedBody))
+	data, err := io.ReadAll(io.LimitReader(res.Body, storedBody))
+	if errors.Is(err, lease.ErrNotLeader) {
+		return nil, lease.ErrNotLeader
+	}
 	return nil, &APIError{Status: res.StatusCode, Body: c.mask(string(data))}
 }
 
@@ -905,9 +960,11 @@ func (c *Client) Unapprove(ctx context.Context, projectID, iid int64) error {
 // EnsureHook makes sure the project has a webhook for url with the given
 // secret token, for merge request and note (comment) events: it edits the hook
 // with the same URL, which also switches note events on for a hook made
-// before commands existed, or creates one.
-func (c *Client) EnsureHook(ctx context.Context, projectID int64, hookURL, secret string) (int64, error) {
-	var existing int64
+// before commands existed, or creates one. It returns the hook as the list
+// showed it before the edit, so AlertStatus says if GitLab switched it off. A
+// hook it just created has an empty AlertStatus.
+func (c *Client) EnsureHook(ctx context.Context, projectID int64, hookURL, secret string) (Hook, error) {
+	var existing Hook
 	err := c.paginate(ctx, projPath(projectID)+"/hooks", nil, func(body []byte) (bool, error) {
 		var page []Hook
 		if err := decode(body, &page); err != nil {
@@ -915,14 +972,14 @@ func (c *Client) EnsureHook(ctx context.Context, projectID int64, hookURL, secre
 		}
 		for _, h := range page {
 			if h.URL == hookURL {
-				existing = h.ID
+				existing = h
 				return true, nil
 			}
 		}
 		return false, nil
 	})
 	if err != nil {
-		return 0, err
+		return Hook{}, err
 	}
 	cfg := map[string]any{
 		"url":                     hookURL,
@@ -934,21 +991,61 @@ func (c *Client) EnsureHook(ctx context.Context, projectID int64, hookURL, secre
 		"push_events":             false,
 		"enable_ssl_verification": true,
 	}
-	if existing != 0 {
-		if _, err := c.do(ctx, http.MethodPut, projPath(projectID)+"/hooks/"+strconv.FormatInt(existing, 10), nil, cfg); err != nil {
-			return 0, err
+	if existing.ID != 0 {
+		if _, err := c.do(ctx, http.MethodPut, projPath(projectID)+"/hooks/"+strconv.FormatInt(existing.ID, 10), nil, cfg); err != nil {
+			return Hook{}, err
 		}
 		return existing, nil
 	}
 	resp, err := c.do(ctx, http.MethodPost, projPath(projectID)+"/hooks", nil, cfg)
 	if err != nil {
-		return 0, err
+		return Hook{}, err
 	}
 	var h Hook
 	if err := decode(resp.body, &h); err != nil {
-		return 0, err
+		return Hook{}, err
 	}
-	return h.ID, nil
+	// A new hook is never switched off.
+	h.AlertStatus, h.DisabledUntil = "", nil
+	return h, nil
+}
+
+// MergeRequestsUpdatedSince returns the open merge requests of a project that
+// changed after since, oldest change first. It reads at most maxPages pages
+// of 100. complete is false when it stopped at maxPages and GitLab names a
+// later page: the result then holds only the oldest changes.
+//
+// The pages go by offset. A change updated while the pages are read moves to
+// the end of the list, so the changes after it move one place up, and one of
+// them can fall between 2 pages and not be read. The next call's overlap does
+// not always bring it back.
+func (c *Client) MergeRequestsUpdatedSince(ctx context.Context, projectID int64, since time.Time, maxPages int) (mrs []MergeRequest, complete bool, err error) {
+	q := url.Values{
+		"state":         {"opened"},
+		"updated_after": {since.UTC().Format(time.RFC3339)},
+		"order_by":      {"updated_at"},
+		"sort":          {"asc"},
+		"per_page":      {"100"},
+	}
+	for page := 1; ; page++ {
+		resp, err := c.do(ctx, http.MethodGet, projPath(projectID)+"/merge_requests", q, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		var got []MergeRequest
+		if err := decode(resp.body, &got); err != nil {
+			return nil, false, err
+		}
+		mrs = append(mrs, got...)
+		next := strings.TrimSpace(resp.header.Get("X-Next-Page"))
+		if next == "" {
+			return mrs, true, nil
+		}
+		if page >= maxPages {
+			return mrs, false, nil
+		}
+		q.Set("page", next)
+	}
 }
 
 // DeleteHook removes a webhook. A missing hook is not an error.
@@ -960,13 +1057,16 @@ func (c *Client) DeleteHook(ctx context.Context, projectID, hookID int64) error 
 	return err
 }
 
-// CreateDeployToken creates a read_repository deploy token that expires at expires.
+// CreateDeployToken creates a read_repository deploy token that expires at
+// expires. A try under way finishes also when ctx or the term ends: GitLab may
+// have made the token already, and if the answer is cut off, nobody knows the
+// ID to revoke. So it can return a token although ctx has ended.
 func (c *Client) CreateDeployToken(ctx context.Context, projectID int64, name string, expires time.Time) (DeployToken, error) {
-	resp, err := c.do(ctx, http.MethodPost, projPath(projectID)+"/deploy_tokens", nil, map[string]any{
+	resp, err := c.doTry(ctx, http.MethodPost, projPath(projectID)+"/deploy_tokens", nil, map[string]any{
 		"name":       name,
 		"scopes":     []string{"read_repository"},
 		"expires_at": expires.UTC().Format(time.RFC3339),
-	})
+	}, maxResponse, true, true)
 	if err != nil {
 		return DeployToken{}, err
 	}

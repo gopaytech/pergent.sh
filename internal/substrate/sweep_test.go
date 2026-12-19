@@ -447,3 +447,32 @@ func TestSweepPastDeadline(t *testing.T) {
 		})
 	}
 }
+
+// Another leader may have run an actor of the same name since this process
+// led. What it remembers from then must not take away the time the actor has to
+// exit, or the time an address has to answer.
+func TestForgetLastTerm(t *testing.T) {
+	t.Parallel()
+	e := newLaunchEnv(t)
+	n := launchAll(t, e, 1)[0]
+	e.owners = map[string]store.ActorOwner{n: {Recorded: true}}
+	e.opened = map[string]time.Time{n: runTime.Add(-time.Hour)}
+	if err := e.Sweep(t.Context(), runTime); err != nil || len(e.deleted) != 0 {
+		t.Fatalf("the first sweep deleted %v, %v; want it to wait", e.deleted, err)
+	}
+	e.silent = map[string]silence{store.DefaultSubstrateAddress: {until: runTime.Add(silentFor), err: context.DeadlineExceeded}}
+
+	e.ForgetLastTerm()
+
+	later := runTime.Add(2 * sweepExitTime)
+	if err := e.Sweep(t.Context(), later); err != nil || len(e.deleted) != 0 {
+		t.Errorf("the first sweep of the next term deleted %v, %v; want it to wait again", e.deleted, err)
+	}
+	if err := e.Sweep(t.Context(), later.Add(sweepExitTime)); err != nil || len(e.deleted) != 1 {
+		t.Errorf("then deleted %v, %v; want the actor", e.deleted, err)
+	}
+	e.actors = []*ateapi.Actor{actorIn(n, stateRunning, 3)}
+	if _, err := e.Runner.actor(t.Context(), store.ActorRun{Name: n, Address: store.DefaultSubstrateAddress, Atespace: "pergent"}); err != nil {
+		t.Errorf("the address is still not asked: %v", err)
+	}
+}

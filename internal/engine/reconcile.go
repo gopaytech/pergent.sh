@@ -10,6 +10,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/github"
 	"github.com/gopaytech/pergent.sh/internal/gitlab"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -43,15 +44,25 @@ func HookURL(publicURL, instance string) string {
 // repository has nothing to delete but its row. A dashboard repository that
 // is paused keeps its row, with its dismissals, commands, inline threads and
 // finding fates: only its webhook and deploy token go (pauseProject). Its
-// readiness scans and setup problems go either way. One repository's failure is
+// review_from is emptied, so the missed-push check skips it, and a resume sets
+// it to now (markResumed). Its readiness scans and setup problems go either
+// way. A GitLab webhook that GitLab switched off is shown on the dashboard
+// (checkWebhookState). One repository's failure is
 // logged and the rest continue; the returned error joins them all. At the
 // end, an instance being removed in the dashboard whose projects are all gone
 // is deleted (finishRemovals). When the
 // dashboard's repositories can't be read, nothing is removed. Tokens and keys
 // are never logged.
+// One that came to every repository sets reconciledAt, also when some of them
+// failed: the next try is an hour later. One that stopped early does not: the
+// term ended on the way, or the database did not answer, and then the term often
+// ends a moment later. The next term must do it again.
 func (e *Engine) Reconcile(ctx context.Context) error {
-	err := e.reconcile(ctx, nil)
+	whole, err := e.reconcile(ctx, nil)
 	e.finishRemovals(ctx)
+	if whole && !termOver(ctx) {
+		e.reconciledAt = e.now()
+	}
 	return err
 }
 
@@ -61,19 +72,26 @@ type RepoKey struct{ Instance, Project string }
 // ReconcileRepos is Reconcile for the repositories keys names alone: each
 // one switched on is set up, and the stored project of each one no longer
 // switched on is removed, as Reconcile does. No other repository's platform
-// is asked anything. The dashboard's switches use it (ReconcileSoon).
+// is asked anything. The dashboard's switches use it (ReconcileSoon). When it
+// stopped early, because the term ended or the database did not answer, all of
+// keys are asked for again: nobody else knows them, and the next full Reconcile
+// can be an hour away.
 func (e *Engine) ReconcileRepos(ctx context.Context, keys []RepoKey) error {
 	only := make(map[repoKey]bool, len(keys))
 	for _, k := range keys {
 		only[keyOf(k.Instance, k.Project)] = true
 	}
-	err := e.reconcile(ctx, only)
+	whole, err := e.reconcile(ctx, only)
 	e.finishRemovals(ctx)
+	if !whole || termOver(ctx) {
+		e.keepSoonKeys(keys)
+	}
 	return err
 }
 
 // reconcile is Reconcile over every repository (only nil) or those in only.
-func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
+// whole is false when it stopped before it came to all of them.
+func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bool, err error) {
 	now := e.now()
 	var errs []error
 	fail := func(err error, args ...any) {
@@ -89,13 +107,13 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
 	if err != nil {
 		// Without the dashboard's repositories every one of them would
 		// look switched off: remove nothing until they can be read.
-		return errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
+		return false, errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
 	}
 	paused, err := e.pausedRepos(ctx, resolver)
 	if err != nil {
 		// Without them a paused repository would look removed, and lose its
 		// row: remove nothing until they can be read.
-		return errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
+		return false, errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
 	}
 
 	// The project id each repository switched on resolved to on this pass.
@@ -103,7 +121,7 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
 	resolved := map[repoKey]int64{}
 	for _, repo := range repos {
 		if ctx.Err() != nil {
-			return errors.Join(append(errs, ctx.Err())...)
+			return false, errors.Join(append(errs, ctx.Err())...)
 		}
 		if only != nil && !only[keyOf(repo.Instance, repo.Project)] {
 			continue
@@ -123,16 +141,20 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
 			continue
 		}
 		resolved[keyOf(repo.Instance, repo.Project)] = id
+		if err := e.markResumed(ctx, repo.Instance, repo.Project, id); err != nil {
+			fail(fmt.Errorf("resume %s on %s: %w", repo.Project, repo.Instance, err),
+				"instance", repo.Instance, "project", repo.Project, "project_id", id)
+		}
 		e.queueSwitchOnScan(ctx, repo.Instance, repo.Project)
 	}
 
 	stored, err := e.Store.Projects(ctx)
 	if err != nil {
-		return errors.Join(append(errs, fmt.Errorf("reconcile: list projects: %w", err))...)
+		return false, errors.Join(append(errs, fmt.Errorf("reconcile: list projects: %w", err))...)
 	}
 	for _, p := range stored {
 		if ctx.Err() != nil {
-			return errors.Join(append(errs, ctx.Err())...)
+			return false, errors.Join(append(errs, ctx.Err())...)
 		}
 		if only != nil && !only[keyOf(p.Instance, p.Path)] {
 			continue
@@ -141,6 +163,13 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
 			continue
 		}
 		if paused[keyOf(p.Instance, p.Path)] {
+			// The missed-push check skips it until a resume. This first, as
+			// it only touches the database: a cleanup on the platform that
+			// fails must not leave the check running.
+			if err := e.Store.MarkSweepPaused(ctx, p.Instance, p.ProjectID); err != nil {
+				fail(fmt.Errorf("pause the missed-push check of %s (project %d) on %s: %w", p.Path, p.ProjectID, p.Instance, err),
+					"instance", p.Instance, "project", p.Path, "project_id", p.ProjectID)
+			}
 			if err := e.pauseProject(ctx, p); err != nil {
 				fail(fmt.Errorf("pause %s (project %d) on %s: %w", p.Path, p.ProjectID, p.Instance, err),
 					"instance", p.Instance, "project", p.Path, "project_id", p.ProjectID)
@@ -176,7 +205,7 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) error {
 			}
 		}
 	}
-	return errors.Join(errs...)
+	return true, errors.Join(errs...)
 }
 
 // repoKey identifies a repository by instance and path; GitLab and GitHub
@@ -266,10 +295,12 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 	n, err := gitLabRequiredApprovals(ctx, gl, gp.ID, gp.DefaultBranch)
 	e.checkRequiredApprovals(ctx, instance, repo.Project, gp.DefaultBranch, n, err)
 
-	hookID, err := gl.EnsureHook(ctx, gp.ID, HookURL(e.Config.PublicURL, instance), secret)
+	hook, err := gl.EnsureHook(ctx, gp.ID, HookURL(e.Config.PublicURL, instance), secret)
 	if err != nil {
 		return 0, fmt.Errorf("ensure webhook: %w", err)
 	}
+	e.checkWebhookState(ctx, instance, repo.Project, hook, now)
+	hookID := hook.ID
 	if hookID != p.HookID {
 		p.HookID = hookID
 		if err := e.Store.UpsertProject(ctx, p); err != nil {
@@ -302,9 +333,7 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 	}
 	if err := e.Store.UpsertProject(ctx, p); err != nil {
 		// The new token is unknown to the store: revoke it, keep the old.
-		sctx, cancel := settleCtx(ctx)
-		defer cancel()
-		if derr := gl.DeleteDeployToken(sctx, gp.ID, dt.ID); derr != nil {
+		if derr := revokeUnknownToken(ctx, gl, gp.ID, dt.ID); derr != nil {
 			e.log().Warn("couldn't revoke the deploy token that wasn't stored", "instance", instance,
 				"project", repo.Project, "deploy_token_id", dt.ID, "error", e.redact(derr.Error()))
 		}
@@ -313,11 +342,57 @@ func (e *Engine) reconcileRepo(ctx context.Context, repo settings.Effective, now
 	e.log().Info("deploy token created", "instance", instance, "project", repo.Project,
 		"deploy_token_id", dt.ID, "expires_at", p.DeployTokenExpiresAt, "replaced", old)
 	if old != 0 && old != dt.ID {
-		if err := gl.DeleteDeployToken(ctx, gp.ID, old); err != nil {
+		if err := revokeUnknownToken(ctx, gl, gp.ID, old); err != nil {
 			return 0, fmt.Errorf("revoke the replaced deploy token %d: %w", old, err)
 		}
 	}
 	return gp.ID, nil
+}
+
+// checkWebhookState records webhook_disabled when the hook list showed that
+// GitLab switched the webhook off: a status other than executable, or a
+// disabled_until still to come. It clears the item when the list showed the
+// hook executable. An older GitLab sends neither field, and a hook just
+// created has neither: the item stays as it was.
+func (e *Engine) checkWebhookState(ctx context.Context, instance, project string, hook gitlab.Hook, now time.Time) {
+	switch {
+	case hook.AlertStatus != "" && hook.AlertStatus != "executable",
+		hook.DisabledUntil != nil && hook.DisabledUntil.After(now):
+		e.setAttention(ctx, instance, project, attWebhookDisabled, webhookDisabledNote)
+	case hook.AlertStatus == "executable":
+		e.clearAttention(ctx, instance, project, attWebhookDisabled)
+	}
+}
+
+// markResumed starts the missed-push check again for a repository switched on
+// whose check was paused, from the database's now: the check compares that
+// time with times the database set. A push made during the pause is not
+// reviewed, as no webhook came for it either. A repository whose check was
+// not paused is left alone. On an error the next reconcile tries again.
+func (e *Engine) markResumed(ctx context.Context, instance, project string, projectID int64) error {
+	now, err := e.Store.Now(ctx)
+	if err != nil {
+		return fmt.Errorf("read the database's clock: %w", err)
+	}
+	resumed, err := e.Store.MarkSweepResumed(ctx, instance, projectID, now)
+	if err != nil {
+		return fmt.Errorf("start the missed-push check again: %w", err)
+	}
+	if resumed {
+		e.log().Info("repository resumed: the missed-push check starts from now",
+			"instance", instance, "project", project, "project_id", projectID)
+	}
+	return nil
+}
+
+// revokeUnknownToken revokes a deploy token that the store does not name: one it
+// refused, or one it has just replaced. It also runs after the term has ended and
+// in a shutdown. No other pod knows the token, so nobody would revoke it later,
+// and it would stay valid until it expires.
+func revokeUnknownToken(ctx context.Context, gl *gitlab.Client, projectID, tokenID int64) error {
+	sctx, cancel := settleCtx(lease.Without(ctx))
+	defer cancel()
+	return gl.DeleteDeployToken(sctx, projectID, tokenID)
 }
 
 // removeProject deletes a project's webhook and deploy token from GitLab,
@@ -531,7 +606,7 @@ const singleApproval = "one approval is enough to merge here, so pergent's appro
 // approve bot's approval alone then unlocks the merge. The dashboard's
 // single_approval item is recorded with that warning and cleared once n is 2
 // or more. A read that failed (err) is logged at info, once per repository
-// while pergent.sh runs, and leaves the item as it was: the check never fails
+// in a term, and leaves the item as it was: the check never fails
 // reconcile.
 func (e *Engine) checkRequiredApprovals(ctx context.Context, instance, path, branch string, n int, err error) {
 	if err != nil {

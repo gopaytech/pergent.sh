@@ -1133,6 +1133,17 @@ type MetricsTotals struct {
 	// findings, by severity, per repository.
 	SecurityScans []SecurityScanTotal
 	SecurityOpen  []SecurityOpenTotal
+	// MissedPushes are the runs the sweep queued for pushes that no webhook
+	// reported, by instance.
+	MissedPushes []MissedPushTotal
+}
+
+// MissedPushTotal is the runs of one instance that the sweep queued
+// (found_by_sweep), whatever became of them. A later attempt of such a run
+// on another model is not counted again.
+type MissedPushTotal struct {
+	Instance string
+	Count    int64
 }
 
 // SecurityScanTotal is the scans of one repository that ended in one status
@@ -1469,6 +1480,17 @@ func (s *Store) MetricsTotals(ctx context.Context) (MetricsTotals, error) {
 	if t.SecurityOpen, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (SecurityOpenTotal, error) {
 		var u SecurityOpenTotal
 		err := row.Scan(&u.Instance, &u.Project, &u.Severity, &u.Count)
+		return u, err
+	}); err != nil {
+		return MetricsTotals{}, err
+	}
+
+	if rows, err = s.pool.Query(ctx, `SELECT instance, count(*) FROM runs WHERE found_by_sweep GROUP BY instance`); err != nil {
+		return MetricsTotals{}, err
+	}
+	if t.MissedPushes, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (MissedPushTotal, error) {
+		var u MissedPushTotal
+		err := row.Scan(&u.Instance, &u.Count)
 		return u, err
 	}); err != nil {
 		return MetricsTotals{}, err

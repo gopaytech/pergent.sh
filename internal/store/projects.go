@@ -41,6 +41,11 @@ type Project struct {
 	// receives check_run events, both as of the last reconcile. Nil: not known
 	// yet (GitLab, or not reconciled since they were added).
 	ActionsReadable, CheckRunEvents *bool
+	// ReviewFrom is the time from which the missed-push check may start a
+	// review for the project. Nil means the check is paused for it.
+	// PushesCheckedAt is how far the check got; nil means not checked yet.
+	// Only the sweep methods write them, never UpsertProject.
+	ReviewFrom, PushesCheckedAt *time.Time
 }
 
 const projectColumns = `instance, project_id, path, http_url_to_repo, hook_id, deploy_token_id,
@@ -50,7 +55,8 @@ const projectColumns = `instance, project_id, path, http_url_to_repo, hook_id, d
 // projectSelect is projectColumns and the columns only reconcile writes
 // (SetProjectCIAccess), for a read: an upsert writes projectColumns and leaves
 // those as they are.
-const projectSelect = projectColumns + `, actions_readable, check_run_events`
+const projectSelect = projectColumns + `, actions_readable, check_run_events,
+	review_from, pushes_checked_at`
 
 func scanProject(row pgx.Row) (Project, error) {
 	var (
@@ -60,7 +66,7 @@ func scanProject(row pgx.Row) (Project, error) {
 	err := row.Scan(&p.Instance, &p.ProjectID, &p.Path, &p.HTTPURLToRepo, &p.HookID, &p.DeployTokenID,
 		&p.DeployTokenUsername, &p.DeployTokenSealed, &expires, &p.CloneSeconds,
 		&p.InstallationID, &p.ApproveAvailable, &p.InlineAvailable, &p.ProtectionReadable,
-		&p.ActionsReadable, &p.CheckRunEvents)
+		&p.ActionsReadable, &p.CheckRunEvents, &p.ReviewFrom, &p.PushesCheckedAt)
 	p.DeployTokenExpiresAt = deref(expires)
 	return p, err
 }
@@ -173,4 +179,53 @@ func (s *Store) SetCloneSeconds(ctx context.Context, instance string, projectID 
 	_, err := s.pool.Exec(ctx, `UPDATE projects SET clone_seconds = $3 WHERE instance = $1 AND project_id = $2`,
 		instance, projectID, seconds)
 	return err
+}
+
+// ProjectsToSweep returns the projects the missed-push check covers (review_from
+// is set), the one that waited longest first: by pushes_checked_at, or by
+// review_from when it was never checked.
+func (s *Store) ProjectsToSweep(ctx context.Context) ([]Project, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+projectSelect+` FROM projects
+		WHERE review_from IS NOT NULL
+		ORDER BY COALESCE(pushes_checked_at, review_from), instance, project_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Project
+	for rows.Next() {
+		p, err := scanProject(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// SetPushesChecked records how far the missed-push check got for a project.
+func (s *Store) SetPushesChecked(ctx context.Context, instance string, projectID int64, at time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE projects SET pushes_checked_at = $3 WHERE instance = $1 AND project_id = $2`,
+		instance, projectID, at)
+	return err
+}
+
+// MarkSweepPaused pauses the missed-push check for a project: both columns
+// become NULL, so the project leaves ProjectsToSweep.
+func (s *Store) MarkSweepPaused(ctx context.Context, instance string, projectID int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE projects SET review_from = NULL, pushes_checked_at = NULL
+		WHERE instance = $1 AND project_id = $2`, instance, projectID)
+	return err
+}
+
+// MarkSweepResumed resumes the check for a paused project: both columns become
+// now, so pushes made while it was paused are not reviewed. It returns true when
+// it did that. A project that is not paused is left alone and gives false.
+func (s *Store) MarkSweepResumed(ctx context.Context, instance string, projectID int64, now time.Time) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE projects SET review_from = $3, pushes_checked_at = $3
+		WHERE instance = $1 AND project_id = $2 AND review_from IS NULL`, instance, projectID, now)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }

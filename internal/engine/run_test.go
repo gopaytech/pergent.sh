@@ -2,15 +2,23 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"net"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
-// Run first puts back a run stranded between claim and dispatch by an earlier
-// stop, then dispatches it, and returns once its context is done.
+// StartTerm puts back a run stranded between claim and dispatch by an earlier
+// stop. Run then dispatches it, and returns once its context is done.
 func TestRunRecoversStrandedRunAndStops(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -21,12 +29,13 @@ func TestRunRecoversStrandedRunAndStops(t *testing.T) {
 	}
 	env.GitLab.SetMR(openMR(1, head))
 	env.GitLab.Reply(http.MethodPost, statusPath(head), http.StatusCreated, `{}`)
-	// The clock runs ahead of the claim, as it would after a restart, and of
-	// the database's now(), which the recovered run is due at.
+	// The clock runs ahead of the database's now(), which the recovered run is
+	// due at.
 	env.SetNow(env.Now().Add(time.Minute))
 
 	ctx, cancel := context.WithCancel(env.ctx)
 	defer cancel()
+	env.Engine.StartTerm(ctx)
 	done := make(chan struct{})
 	go func() {
 		env.Engine.Run(ctx)
@@ -63,17 +72,24 @@ func TestRunReconcilesAtStart(t *testing.T) {
 		close(done)
 	}()
 
+	// Wait for the saved hook id, not only for the hook request: the engine
+	// saves the id after GitLab answers, so stopping it at the request can
+	// stop it before the save.
 	deadline := time.Now().Add(10 * time.Second)
-	for len(env.GitLab.Requests(http.MethodPost, "/projects/7/hooks")) == 0 {
+	for {
+		if p, _ := project(t, env, testProjectID); p.HookID == newHookID {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("Run didn't reconcile at start:\n%s", env.Logs())
+			p, _ := project(t, env, testProjectID)
+			t.Fatalf("Run didn't reconcile at start: hook id = %d, want %d\n%s", p.HookID, newHookID, env.Logs())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	cancel()
 	<-done
-	if p, _ := project(t, env, testProjectID); p.HookID != newHookID {
-		t.Errorf("hook id = %d, want %d", p.HookID, newHookID)
+	if len(env.GitLab.Requests(http.MethodPost, "/projects/7/hooks")) == 0 {
+		t.Error("Run didn't create the hook")
 	}
 }
 
@@ -318,4 +334,262 @@ func TestReconcileSoonIsDebounced(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// untilReconcile decides whether a new term skips the full reconcile (above 0)
+// and when the next one comes. [no database]
+func TestUntilReconcile(t *testing.T) {
+	t.Parallel()
+	last := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		last, now time.Time
+		want      time.Duration
+	}{
+		"none yet":                  {time.Time{}, last, 0},
+		"just now":                  {last, last, time.Hour},
+		"10 minutes ago":            {last, last.Add(10 * time.Minute), 50 * time.Minute},
+		"almost an hour ago":        {last, last.Add(time.Hour - time.Second), time.Second},
+		"an hour ago":               {last, last.Add(time.Hour), 0},
+		"days ago":                  {last, last.Add(72 * time.Hour), 0},
+		"the clock went back":       {last, last.Add(-time.Second), 0},
+		"the clock went back a lot": {last, last.Add(-72 * time.Hour), 0},
+	} {
+		if got := untilReconcile(tc.last, tc.now); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A full reconcile that did not come to every repository leaves the time of the
+// one before. [no database]
+func TestAReconcileThatWasCutOffDoesNotCount(t *testing.T) {
+	t.Parallel()
+	e, _ := ciEngine()
+	e.Store = &store.Store{} // answers only that the term ended
+	before := ciNow.Add(-2 * time.Hour)
+	e.reconciledAt = before
+	ctx, term, _ := testTerm(t)
+	term.End()
+
+	if err := e.Reconcile(ctx); !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("Reconcile = %v, want ErrNotLeader", err)
+	}
+
+	if !e.reconciledAt.Equal(before) {
+		t.Errorf("the last full reconcile is now at %v, want %v", e.reconciledAt, before)
+	}
+}
+
+// projectLookup is the first request of a reconcile of acme/widgets. Nothing
+// else in these tests sends it.
+const projectLookup = "/projects/acme%2Fwidgets"
+
+// runTerm leads for one term, as production does, until ok.
+func runTerm(t *testing.T, env *testEnv, what string, ok func() bool) {
+	t.Helper()
+	tctx, term := env.lead(t)
+	ctx, cancel := context.WithCancel(tctx)
+	env.Engine.StartTerm(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		env.Engine.Run(ctx)
+	}()
+	defer func() {
+		term.End()
+		cancel()
+		<-done
+		env.Engine.EndTerm()
+		if err := env.Store.ReleaseLease(env.ctx, term.Holder(), term.Generation()); err != nil {
+			t.Errorf("ReleaseLease: %v", err)
+		}
+	}()
+	for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s:\n%s", what, env.Logs())
+		}
+	}
+}
+
+// firstPost is the place of the first POST to path among all requests, or -1.
+func firstPost(env *testEnv, path string) int {
+	return slices.IndexFunc(env.GitLab.Requests("", ""), func(r gitlabRequest) bool {
+		return r.Method == http.MethodPost && r.Path == path
+	})
+}
+
+// queueReview queues a review that the next pass can start.
+func queueReview(env *testEnv, iid int64, head string) string {
+	env.GitLab.SetMR(openMR(iid, head))
+	env.GitLab.Reply(http.MethodPost, statusPath(head), http.StatusCreated, `{}`)
+	id := env.Enqueue(iid, head)
+	// The run is due at the time of the database.
+	env.SetNow(env.Now().Add(time.Minute))
+	return id
+}
+
+// A process that lost the lease and leads again starts the reviews at once. A
+// GitLab that is slow with the repositories does not hold them up. Right after
+// that it withdraws the approval of a commit whose next push it never heard of.
+func TestASecondTermDoesNotWaitForTheReconcile(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	serveProject(env, testProjectID, testProjectPath)
+	first := queueReview(env, 1, sha('a'))
+	runTerm(t, env, "the first term started no review", func() bool { return env.Job(first) != nil })
+	if n := len(env.GitLab.Requests(http.MethodGet, projectLookup)); n != 1 {
+		t.Fatalf("%d lookups of the project in the first term, want 1", n)
+	}
+	env.GitLab.Handle(http.MethodGet, projectLookup, func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done() // no answer
+	})
+	approved(t, env, 3, sha('e'))
+	env.GitLab.SetMR(openMR(3, sha('f')))
+	env.GitLab.Reply(http.MethodPost, unapprovePath(3), http.StatusCreated, `{}`)
+	head := sha('c')
+	second := queueReview(env, 2, head)
+
+	runTerm(t, env, "the second term started no review or withdrew no approval", func() bool {
+		return env.Job(second) != nil && len(env.GitLab.Requests(http.MethodPost, unapprovePath(3))) > 0
+	})
+
+	started, withdrew := firstPost(env, statusPath(head)), firstPost(env, unapprovePath(3))
+	if started < 0 || withdrew < started {
+		t.Errorf("review started at request %d, approval withdrawn at %d; want the review first", started, withdrew)
+	}
+	if n := len(env.GitLab.Requests(http.MethodGet, projectLookup)); n != 1 {
+		t.Errorf("%d lookups of the project, want only the one of the first term", n)
+	}
+}
+
+// The term ended in the middle of the reconcile, so the next term does it again.
+func TestTheNextTermDoesAReconcileThatWasCutOff(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	ctx, term := env.lead(t)
+	env.GitLab.Handle(http.MethodGet, projectLookup, func(_ http.ResponseWriter, r *http.Request) {
+		term.End()
+		<-r.Context().Done()
+	})
+	if err := env.Engine.Reconcile(ctx); !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("Reconcile = %v, want ErrNotLeader", err)
+	}
+	if err := env.Store.ReleaseLease(env.ctx, term.Holder(), term.Generation()); err != nil {
+		t.Fatal(err)
+	}
+	serveProject(env, testProjectID, testProjectPath)
+
+	runTerm(t, env, "the next term did not reconcile", func() bool {
+		return len(env.GitLab.Requests(http.MethodPost, "/projects/7/hooks")) > 0
+	})
+}
+
+// A term that skips the reconcile does it when the hour since the last one is
+// over, not an hour after its own start.
+func TestATermReconcilesAtTheRestOfTheHour(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	serveProject(env, testProjectID, testProjectPath)
+	reconcile(t, env)
+	head := sha('a')
+	queueReview(env, 1, head) // moves the clock by a minute
+	env.SetNow(env.Now().Add(reconcileInterval - time.Minute - 200*time.Millisecond))
+
+	runTerm(t, env, "no reconcile at the end of the hour", func() bool {
+		return len(env.GitLab.Requests(http.MethodGet, projectLookup)) > 1
+	})
+
+	// The first pass comes before any tick of the loop.
+	started, lookup := firstPost(env, statusPath(head)), -1
+	for i, r := range env.GitLab.Requests("", "") {
+		if r.Method == http.MethodGet && r.Path == projectLookup {
+			lookup = i
+		}
+	}
+	if started < 0 || lookup < started {
+		t.Errorf("review started at request %d, reconcile at %d; want the review first", started, lookup)
+	}
+}
+
+// closedStore is a store whose database is gone: each statement fails at once. It
+// opens on a server that only says hello.
+func closedStore(t *testing.T) *store.Store {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		server := pgproto3.NewBackend(conn, conn)
+		if _, err := server.ReceiveStartupMessage(); err != nil {
+			return
+		}
+		server.Send(&pgproto3.AuthenticationOk{})
+		server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		for server.Flush() == nil {
+			if _, err := server.Receive(); err != nil {
+				return
+			}
+			server.Send(&pgproto3.EmptyQueryResponse{})
+			server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		}
+	}()
+	st, err := store.Open(context.Background(), "postgres://test@"+ln.Addr().String()+"/test?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	return st
+}
+
+// The database is gone while the term goes on. A repository that was switched on
+// or off stays asked for, and the loop tries it again, but only after the gap.
+// Not parallel: it changes a package variable. [no database]
+func TestReconcileSoonOutlivesAnOutage(t *testing.T) {
+	old := reconcileSoonGap
+	reconcileSoonGap = 100 * time.Millisecond
+	t.Cleanup(func() { reconcileSoonGap = old })
+	e, _ := ciEngine()
+	logs := &lockedWriter{}
+	e.Log = slog.New(slog.NewTextHandler(logs, nil))
+	e.Store = closedStore(t)
+	e.reconciledAt = ciNow // only the repositories asked for are reconciled
+	ctx, term, cancel := testTerm(t)
+	e.ReconcileSoon(testInstance, testProjectPath)
+
+	began := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.Run(ctx)
+	}()
+	tries := func() int { return strings.Count(logs.String(), `msg="reconcile failed"`) }
+	for deadline := time.Now().Add(30 * time.Second); tries() < 5 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(3 * reconcileSoonGap)
+	cancel()
+	<-done
+	took := time.Since(began)
+
+	// Each try logs two lines: the failure, and the sum of the failures.
+	n := tries()
+	if n < 5 {
+		t.Errorf("%d lines about a failed reconcile; want more tries\n%s", n, logs.String())
+	}
+	if most := 2 * (int(took/reconcileSoonGap) + 1); n > most {
+		t.Errorf("%d lines about a failed reconcile in %v, want at most %d: the loop does not wait for the gap", n, took, most)
+	}
+	if e.soonKeys[keyOf(testInstance, testProjectPath)] == (RepoKey{}) {
+		t.Error("the repository is not asked for any more")
+	}
+	if term.Err() != nil {
+		t.Error("the term ended, so the test proves nothing")
+	}
 }

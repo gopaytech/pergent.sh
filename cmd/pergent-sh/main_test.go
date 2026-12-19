@@ -61,7 +61,8 @@ func TestUnknownConfigSkillDoesNotStopStartup(t *testing.T) {
 }
 
 // The routes answer while the loops are stuck (as in a startup reconcile
-// against a GitLab that doesn't answer), and cancelling stops both.
+// against a GitLab that doesn't answer) and while the election has no result
+// (as when another pod holds the lease), and cancelling stops them all.
 func TestServeUntilDoneAnswersWhileLoopsBlock(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -75,14 +76,20 @@ func TestServeUntilDoneAnswersWhileLoopsBlock(t *testing.T) {
 		<-ctx.Done() // blocked, like a reconcile waiting on GitLab
 		close(loopsStopped)
 	}
+	electionStarted := make(chan struct{})
+	elect := func(ctx context.Context) {
+		close(electionStarted)
+		<-ctx.Done()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serveUntilDone(ctx, ln, handler, loops, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		done <- serveUntilDone(ctx, ln, handler, elect, loops, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}()
 
 	<-loopsStarted
+	<-electionStarted
 	resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
 	if err != nil {
 		t.Fatalf("GET /healthz while the loops block: %v", err)
@@ -99,7 +106,7 @@ func TestServeUntilDoneAnswersWhileLoopsBlock(t *testing.T) {
 		if err != nil {
 			t.Errorf("serveUntilDone = %v, want nil", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLong):
 		t.Fatal("serveUntilDone didn't return after cancel")
 	}
 	select {

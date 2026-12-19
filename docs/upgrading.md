@@ -1,5 +1,21 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+- **Lost pushes get a review.** Every 10 minutes the engine lists the open changes that were updated lately. It queues a review for each push that no webhook reported, for example when a delivery failed or pergent.sh was down. An open change with a lost push gets its review within about 10 minutes. The count is in the new metric `pergent_missed_pushes_total` ([Metrics](concepts/metrics.md)).
+- **A change created before the upgrade that was never reviewed stays without a review until its next push.** The list cannot tell a push from a comment, so the check does not start a first review for such a change.
+- **A push made while a repository was paused is not reviewed when you resume it.** No webhook came for it either. A change that had a review before the pause gets one at its next push or update after the resume. A comment or an edit counts too, because the list cannot tell a push from a comment. A change opened during the pause waits for its next push.
+- **GitLab webhooks that GitLab switched off show on the dashboard** as a `webhook_disabled` item under the repository's **Setup** tab ([Dashboard](concepts/dashboard.md#logs-and-needs-attention)).
+- **One migration, `0065`, only adds columns.** The previous release does not read them, so rolling back is safe. There is no new config key and no new Helm value.
+- **The engine runs under a lease in Postgres.** The engine is the part that starts Jobs, posts reviews and answers commands. The pod takes the lease when it starts, renews it while it runs, and releases it when it stops. There is nothing to set up: no new Helm value and no new config key. Keep one replica, as before.
+- **One migration, `0064`, only adds.** It adds the table `engine_lease` with one row. The previous release does not read it, so rolling back to 0.36.0 works.
+- **After a crash, the engine of the new pod waits up to about 17 seconds for the old lease to run out.** The dashboard and the webhooks do not wait: a review that is asked for in that time is queued. After a normal stop the lease is free, so the engine starts at once.
+- **The pod gets 60 seconds to stop** (`terminationGracePeriodSeconds`, it was the Kubernetes default of 30), so the engine can finish the step it is in and release the lease. Most stops take a few seconds.
+- **The pod opens one more database connection,** for the lease only. It can be two for up to 30 minutes, after the first one stopped answering. They come on top of `pool_max_conns` in `DATABASE_URL`.
+- **When Postgres does not answer for about 10 seconds, the engine stops.** It starts again by itself when Postgres is back. The pod does not restart. Reviews that run in the cluster go on, and the engine publishes them when it runs again. A review that ends while Postgres is down can fail, as before, because its Job tries to send the result for a short time only.
+- **Work that was just starting when the engine stopped can be late or fail,** as after a restart before. A command in a comment that was being answered can wait up to 5 minutes. A readiness scan, a security scan or a code graph build that was starting can fail: run it again.
+- **The engine checks its lease with each database statement.** So a pod with nothing to do makes several small transactions per second. On a normal Postgres you should not notice this.
+
 ## Upgrading to 0.37.0
 
 - **Model entries have a Test button.** It sends one fixed message to the entry from the pergent.sh server, and shows the status and the time. Admins also see the answer. No migration and no config change. See [Test](concepts/models.md#test).

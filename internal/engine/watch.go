@@ -17,9 +17,11 @@ const (
 	// on its way before the run is reported as failed.
 	watchGrace = 60 * time.Second
 	// unlaunchedAfter is how old a claim without a Job must be before the
-	// watcher puts the run back in the queue. The dispatcher runs in the
-	// same goroutine as the watcher, so no claim it holds is ever seen; the
-	// margin covers clock skew with the database.
+	// watcher puts the run back in the queue. StartTerm does that first, with
+	// no wait; this is for what it couldn't put back. The dispatcher runs in
+	// the same goroutine as the watcher, so no claim it holds is ever seen. A
+	// claim can be of the leader before, so the margin covers the difference
+	// between the clocks of two pods.
 	unlaunchedAfter = 5 * time.Minute
 
 	reasonDisappeared    = "the review job disappeared before sending a result"
@@ -48,8 +50,8 @@ const (
 // It also records the checkout time a Job measured, the Job's pod and how far
 // its checkout got, deletes an API review's files once its checkout is done
 // (or its Job is reported), and requeues runs claimed
-// over 5 minutes ago that never got a Job, and members the same. On Substrate it
-// also deletes the actor of each run and member that is over, once its log is
+// over 5 minutes ago that never got a Job, and members the same
+// (requeueUnlaunched). On Substrate it also deletes the actor of each run and member that is over, once its log is
 // kept, and sweeps what is left every 5 minutes; a stuck actor is reported
 // first and then deleted. A result that wins the race with a
 // report is kept. One Job the cluster can't be asked about is logged and
@@ -59,18 +61,12 @@ func (e *Engine) WatchOnce(ctx context.Context) error {
 	var errs []error
 	wake := false
 
-	if n, err := e.Store.RecoverUnlaunched(ctx, now.Add(-unlaunchedAfter)); err != nil {
-		errs = append(errs, fmt.Errorf("watch: requeue stranded runs: %w", err))
-	} else if n > 0 {
-		e.log().Warn("requeued runs stranded before their job started", "runs", n)
-		wake = true
-	}
-
-	if n, err := e.Store.RecoverUnlaunchedReviewMembers(ctx, now.Add(-unlaunchedAfter)); err != nil {
-		errs = append(errs, fmt.Errorf("watch: requeue stranded reviewers: %w", err))
-	} else if n > 0 {
-		e.log().Warn("requeued reviewers stranded before their job started", "members", n)
-		wake = true
+	for _, k := range e.unlaunchedKinds() {
+		n, err := e.requeueUnlaunched(ctx, k, now.Add(-unlaunchedAfter), false)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("watch: requeue stranded %s: %w", k.name, err))
+		}
+		wake = wake || n > 0
 	}
 
 	runs, err := e.Store.RunningRuns(ctx)

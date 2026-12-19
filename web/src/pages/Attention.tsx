@@ -4,6 +4,7 @@ import { Pill, type Tone } from "../ui";
 const kinds: Record<string, [Tone, string]> = {
   single_approval: ["warn", "Setup"],
   approver_unreachable: ["warn", "Setup"],
+  webhook_disabled: ["warn", "Setup"],
   out_of_memory: ["bad", "Failing"],
   clone_failing: ["bad", "Failing"],
   token_expiry: ["draft", "Token"],

@@ -479,6 +479,38 @@ func TestCIEventRedecidesAllPassedPublished(t *testing.T) {
 	}
 }
 
+// A job of an all-passed review fails in a second run while the database is
+// away. The approval must not stay: the event is checked again with the next
+// sweep, which does not look at such a review by itself.
+func TestCIEventRedecidesAfterAnOutage(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	head := sha('a')
+	env.GitLab.SetMR(openMR(3, head))
+	id := env.Publish(3, head, resultFor(t, head, reviewed("no_blocking_issues", "a.go")))
+	if err := env.Store.SetRunCI(env.ctx, id, []store.CIJobResult{{Name: "test", Result: "passed", Read: "log", Size: 30, Blocks: true}}); err != nil {
+		t.Fatal(err)
+	}
+	serveCI(env, head, "failed", "failed")
+	env.Engine.CIChanged("main", "acme/widgets", head)
+	good := env.Engine.Store
+	env.Engine.Store = closedStore(t)
+	env.Engine.checkCIEvent(env.ctx, <-env.Engine.ciCh())
+	env.Engine.Store = good
+
+	env.Engine.sweepCI(env.ctx)
+	if r := env.Run(id); r.State != store.Published {
+		t.Fatalf("run = %s after the sweep, want published: the sweep decided it, so the test proves nothing", r.State)
+	}
+	if n := len(env.Engine.ciCh()); n != 1 {
+		t.Fatalf("%d events queued after the sweep, want 1", n)
+	}
+	env.Engine.checkCIEvent(env.ctx, <-env.Engine.ciCh())
+	if r := env.Run(id); r.State != store.Reported || len(r.CIJobs) != 1 || r.CIJobs[0].Result != "failed" {
+		t.Fatalf("run = %s with CI %+v, want reported with the failed job; logs:\n%s", r.State, r.CIJobs, env.Logs())
+	}
+}
+
 // A merged-results event names the merge request, whose head the run has.
 func TestCIEventByMergeRequest(t *testing.T) {
 	t.Parallel()

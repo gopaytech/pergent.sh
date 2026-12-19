@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,13 +27,25 @@ const migrationLockKey = 0x70657267 // "perg"
 
 // Store is the handle on the database. It is safe for concurrent use.
 type Store struct {
-	pool   *pgxpool.Pool
+	pool   *fencedPool
 	schema string // set only by OpenInSchema
 }
 
 // Open connects to the database at url and checks the connection.
 func Open(ctx context.Context, url string) (*Store, error) {
 	return open(ctx, url, "")
+}
+
+// OpenForLease is Open with a small pool for the lease statements only,
+// whatever the pool sizes in url say (leaseConfig). The engine and the HTTP
+// server can use every connection of the normal pool, and a renew that waits for
+// one could lose the lease. It runs no migrations.
+func OpenForLease(ctx context.Context, url string) (*Store, error) {
+	cfg, err := leaseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	return connect(ctx, cfg, "")
 }
 
 var schemaName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
@@ -57,6 +70,15 @@ func OpenInSchema(ctx context.Context, url, schema string) (*Store, error) {
 }
 
 func open(ctx context.Context, url, schema string) (*Store, error) {
+	cfg, err := poolConfig(url, schema)
+	if err != nil {
+		return nil, err
+	}
+	return connect(ctx, cfg, schema)
+}
+
+// poolConfig reads url, a connection string with any pool_* setting in it.
+func poolConfig(url, schema string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("store: parse database url: %w", err)
@@ -64,6 +86,37 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 	if schema != "" {
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema
 	}
+	return cfg, nil
+}
+
+// leaseConnectTimeout is the longest one try to connect for the lease may take.
+// Each address of the database has a try of its own. When a host name has several
+// addresses and sslmode is prefer, each has two: with TLS and without. The 3 s
+// limit of a lease statement ends only the wait of the elector: pgx goes on with a
+// connect that hangs, for 2 minutes when nothing else is set. Two such connects
+// would fill the pool, and this pod could not lead until one of them ends.
+const leaseConnectTimeout = 5 * time.Second
+
+// leaseConfig is poolConfig for OpenForLease. The elector runs one statement at
+// a time, so one connection is open in the normal case, also when url asks for
+// a minimum. There is room for a second one because pgx holds the place of a
+// connection that stopped answering for up to 15 s, while it tries to cancel
+// the statement. The next renew must not wait for that: the term would end with
+// a healthy database. A shorter connect_timeout in url is kept.
+func leaseConfig(url string) (*pgxpool.Config, error) {
+	cfg, err := poolConfig(url, "")
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = 2
+	cfg.MinConns, cfg.MinIdleConns = 0, 0
+	if t := cfg.ConnConfig.ConnectTimeout; t <= 0 || t > leaseConnectTimeout {
+		cfg.ConnConfig.ConnectTimeout = leaseConnectTimeout
+	}
+	return cfg, nil
+}
+
+func connect(ctx context.Context, cfg *pgxpool.Config, schema string) (*Store, error) {
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("store: connect: %w", err)
@@ -72,11 +125,20 @@ func open(ctx context.Context, url, schema string) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("store: ping: %w", err)
 	}
-	return &Store{pool: pool, schema: schema}, nil
+	return &Store{pool: &fencedPool{pool}, schema: schema}, nil
 }
 
 // Close releases the connection pool.
 func (s *Store) Close() { s.pool.Close() }
+
+// Now returns the database's clock at the call (clock_timestamp, not the start
+// of a transaction). The runs' created_at comes from this clock, so a time that
+// is compared with it must come from here too, not from the pod's clock.
+func (s *Store) Now(ctx context.Context) (time.Time, error) {
+	var now time.Time
+	err := s.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now)
+	return now, err
+}
 
 // DropSchema drops the schema a store was opened with by OpenInSchema, and
 // everything in it. It refuses on a store opened with Open.

@@ -7,14 +7,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/forge"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
 const testToken = "github_pat_super-secret-token"
@@ -1444,5 +1447,286 @@ func TestThreadResolutionRequired(t *testing.T) {
 	}
 	if _, err := c.ThreadResolutionRequired(ctx, "acme", "widgets", ""); err == nil {
 		t.Error("an empty branch was accepted")
+	}
+}
+
+// underTerm is a context with a live term.
+func underTerm() (context.Context, *lease.Term) {
+	term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+	return lease.With(context.Background(), term), term
+}
+
+// wantNotLeader checks that err says the term ended, and nothing of the request.
+func wantNotLeader(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("err = %v; want ErrNotLeader", err)
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) || strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), "://") {
+		t.Fatalf("the error shows the request: %v", err)
+	}
+}
+
+func TestAnEndedTermSendsNothing(t *testing.T) {
+	c, rec := serve(t, jsonReply(map[string]any{"id": 5}))
+	slept := 0
+	c.sleep = func(context.Context, time.Duration) error { slept++; return nil }
+	a, appRec, _ := testApp(t, jsonReply(map[string]any{"id": 5}))
+	a.sleep = c.sleep
+	tctx, term := underTerm()
+	term.End()
+	for name, send := range map[string]func() error{
+		"read":    func() error { _, err := c.CurrentUser(tctx); return err },
+		"write":   func() error { _, err := c.CreateIssueComment(tctx, "acme", "widgets", 3, "hi"); return err },
+		"graphql": func() error { _, err := c.ReviewThreads(tctx, "acme", "widgets", 3); return err },
+		"stream":  func() error { _, err := c.JobLogs(tctx, "acme", "widgets", 9); return err },
+		"archive": func() error { _, err := c.Tarball(tctx, "acme", "widgets", "abc"); return err },
+		// Cleanup that outlives its caller keeps the term.
+		"uncancelled":        func() error { _, err := c.CurrentUser(context.WithoutCancel(tctx)); return err },
+		"app":                func() error { _, err := a.Slug(tctx); return err },
+		"installation token": func() error { _, err := a.Client(9).Repo(tctx, "acme", "widgets"); return err },
+		"clone token":        func() error { _, _, err := a.CloneToken(tctx, 9, 1); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := send()
+			wantNotLeader(t, err)
+			// It says nothing about the installation, so nobody may forget it.
+			if errors.Is(err, ErrInstallation) {
+				t.Errorf("err = %v; want it not to be about the installation", err)
+			}
+		})
+	}
+	if n := len(rec.all()) + len(appRec.all()); n != 0 || slept != 0 {
+		t.Fatalf("requests = %d, retry waits = %d; want none", n, slept)
+	}
+	// The same client still works for a caller with no term.
+	if _, err := c.CurrentUser(ctx); err != nil || len(rec.all()) != 1 {
+		t.Fatalf("with no term: err = %v, requests = %d", err, len(rec.all()))
+	}
+}
+
+// The term ends in the wait before a retry: the retry is not sent.
+func TestAnEndedTermIsNotRetried(t *testing.T) {
+	tctx, term := underTerm()
+	c, rec := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+	slept := 0
+	c.sleep = func(context.Context, time.Duration) error { slept++; term.End(); return nil }
+	_, err := c.CurrentUser(tctx)
+	wantNotLeader(t, err)
+	if len(rec.all()) != 1 || slept != 1 {
+		t.Fatalf("requests = %d, retry waits = %d; want 1 of each", len(rec.all()), slept)
+	}
+}
+
+// The term can end during a wait of up to 30 s, and the wait must end with it.
+func TestAnEndedTermStopsTheRetryWait(t *testing.T) {
+	tctx, term := underTerm()
+	time.AfterFunc(10*time.Millisecond, term.End)
+	if err := sleepCtx(tctx, time.Hour); !errors.Is(err, lease.ErrNotLeader) {
+		t.Fatalf("err = %v; want ErrNotLeader", err)
+	}
+}
+
+// The term ends while the body of an answer is read.
+func TestAnEndedTermStopsTheRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		read   func(ctx context.Context, c *Client) error
+	}{
+		"answer":       {200, func(ctx context.Context, c *Client) error { _, err := c.CurrentUser(ctx); return err }},
+		"error":        {500, func(ctx context.Context, c *Client) error { _, err := c.CurrentUser(ctx); return err }},
+		"stream error": {403, func(ctx context.Context, c *Client) error { _, err := c.JobLogs(ctx, "acme", "widgets", 9); return err }},
+		"artifact": {200, func(ctx context.Context, c *Client) error {
+			_, err := c.RunArtifactFile(ctx, "acme", "widgets", 77, "report", "x.json")
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tctx, term := underTerm()
+			release := make(chan struct{})
+			c, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/runs/77/artifacts") {
+					jsonReply(map[string]any{"artifacts": []map[string]any{{"id": 4, "name": "report"}}})(w, r)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"id":`)
+				w.(http.Flusher).Flush()
+				time.AfterFunc(20*time.Millisecond, term.End)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			})
+			t.Cleanup(func() { close(release) }) // before the server closes, which waits for the handler
+			wantNotLeader(t, tc.read(tctx, c))
+		})
+	}
+}
+
+// endOnClose ends the term when the body of an answer is closed.
+type endOnClose struct {
+	base http.RoundTripper
+	term *lease.Term
+}
+
+func (e endOnClose) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := e.base.RoundTrip(r)
+	if err == nil {
+		res.Body = closeBody{res.Body, e.term}
+	}
+	return res, err
+}
+
+type closeBody struct {
+	io.ReadCloser
+	term *lease.Term
+}
+
+func (b closeBody) Close() error {
+	b.term.End()
+	return b.ReadCloser.Close()
+}
+
+// The term ends right after a 503 was read: there is no wait for a retry that
+// would be refused.
+func TestAnEndedTermWaitsForNoRetry(t *testing.T) {
+	tctx, term := underTerm()
+	c, rec := serve(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+	c.hc.Transport = endOnClose{c.hc.Transport, term}
+	slept := 0
+	c.sleep = func(context.Context, time.Duration) error { slept++; return nil }
+	_, err := c.CurrentUser(tctx)
+	wantNotLeader(t, err)
+	if len(rec.all()) != 1 || slept != 0 {
+		t.Fatalf("requests = %d, retry waits = %d; want 1 and none", len(rec.all()), slept)
+	}
+}
+
+// lateEnd ends the term when a request fails, or the read of its body does, and
+// not before the timeout of the http.Client has passed: the client closes
+// Cancel right after it noted that.
+type lateEnd struct {
+	base http.RoundTripper
+	end  func()
+}
+
+func (l lateEnd) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := l.base.RoundTrip(r)
+	if err != nil {
+		<-r.Cancel
+		l.end()
+		return nil, err
+	}
+	res.Body = lateEndBody{res.Body, r.Cancel, l.end}
+	return res, nil
+}
+
+type lateEndBody struct {
+	io.ReadCloser
+	timedOut <-chan struct{}
+	end      func()
+}
+
+func (b lateEndBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		<-b.timedOut
+		b.end()
+	}
+	return n, err
+}
+
+// The last try of a token mint fails when the client's timeout and the term are
+// both over. That says nothing about the installation.
+func TestAnEndedTermIsNoInstallationErrorAfterTheClientTimeout(t *testing.T) {
+	var tries atomic.Int32
+	release := make(chan struct{})
+	a, _, _ := testApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if tries.Add(1) <= maxRetries {
+			http.Error(w, "down", 503)
+			return
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	t.Cleanup(func() { close(release) })
+	tctx, term := underTerm()
+	a.hc.Timeout = 200 * time.Millisecond
+	a.hc.Transport = lateEnd{a.hc.Transport, term.End}
+	_, _, err := a.CloneToken(tctx, 9, 1)
+	wantNotLeader(t, err)
+	if errors.Is(err, ErrInstallation) {
+		t.Errorf("err = %v; want it not to be about the installation", err)
+	}
+}
+
+func TestOpenPullsUpdatedSince(t *testing.T) {
+	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	var srvURL string
+	srv, rec := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = w.Write([]byte(`[{"number":3,"updated_at":"2026-12-17T01:00:00Z"},{"number":4,"updated_at":"2026-12-16T23:00:00Z"},{"number":5,"updated_at":"2026-12-16T22:00:00Z"}]`))
+			return
+		}
+		w.Header().Set("ETag", `W/"abc"`)
+		w.Header().Set("Link", `<`+srvURL+`/repos/o/r/pulls?page=2>; rel="next"`)
+		_, _ = w.Write([]byte(`[{"number":1,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-17T05:00:00Z"},{"number":2,"updated_at":"2026-12-17T02:00:00Z"}]`))
+	})
+	srvURL = srv.URL
+	c := NewTokenClient(srv.URL, testToken, srv.Client())
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+
+	prs, etag, notModified, complete, err := c.OpenPullsUpdatedSince(context.Background(), "o", "r", since, `W/"old"`, 5)
+	if err != nil || notModified || !complete || etag != `W/"abc"` {
+		t.Fatalf("etag=%q notModified=%v complete=%v err=%v", etag, notModified, complete, err)
+	}
+	// 4 is older than since: it and everything after it is dropped.
+	if len(prs) != 3 || prs[2].Number != 3 || prs[0].CreatedAt.IsZero() || prs[0].UpdatedAt.IsZero() {
+		t.Fatalf("prs = %+v", prs)
+	}
+	first := rec.get(0)
+	q, _ := url.ParseQuery(first.Query)
+	if first.Path != "/repos/o/r/pulls" || q.Get("state") != "open" || q.Get("sort") != "updated" || q.Get("direction") != "desc" || q.Get("per_page") != "100" {
+		t.Fatalf("first request = %s ?%s", first.Path, first.Query)
+	}
+	if got := first.Header.Get("If-None-Match"); got != `W/"old"` {
+		t.Fatalf("If-None-Match = %q", got)
+	}
+	if got := rec.get(1).Header.Get("If-None-Match"); got != "" {
+		t.Fatalf("page 2 If-None-Match = %q", got)
+	}
+}
+
+func TestOpenPullsUpdatedSinceNotModified(t *testing.T) {
+	c, rec := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `W/"same"`)
+		w.WriteHeader(http.StatusNotModified)
+	})
+	prs, etag, notModified, complete, err := c.OpenPullsUpdatedSince(context.Background(), "o", "r", time.Now(), `W/"same"`, 5)
+	if err != nil || !notModified || len(prs) != 0 || etag != `W/"same"` || !complete {
+		t.Fatalf("prs=%v etag=%q notModified=%v complete=%v err=%v", prs, etag, notModified, complete, err)
+	}
+	if n := len(rec.all()); n != 1 {
+		t.Fatalf("requests = %d, want 1 (a 304 is not retried)", n)
+	}
+}
+
+func TestOpenPullsUpdatedSinceMaxPages(t *testing.T) {
+	var srvURL string
+	srv, _ := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Link", `<`+srvURL+`/repos/o/r/pulls?page=2>; rel="next"`)
+		_, _ = w.Write([]byte(`[{"number":1,"updated_at":"2026-12-17T05:00:00Z"}]`))
+	})
+	srvURL = srv.URL
+	c := NewTokenClient(srv.URL, testToken, srv.Client())
+	prs, _, _, complete, err := c.OpenPullsUpdatedSince(context.Background(), "o", "r", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), "", 1)
+	if err != nil || complete || len(prs) != 1 {
+		t.Fatalf("prs=%v complete=%v err=%v", prs, complete, err)
 	}
 }

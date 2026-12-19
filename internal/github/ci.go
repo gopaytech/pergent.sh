@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/gopaytech/pergent.sh/internal/lease"
 )
 
 // CheckRun is one check run on a commit. Title, Summary and Text are the
@@ -223,7 +225,10 @@ func (c *Client) open(ctx context.Context, path string, archive bool) (io.ReadCl
 		if auth != "" {
 			req.Header.Set("Authorization", "Bearer "+auth)
 		}
-		res, err := hc.Do(req)
+		res, err := lease.Do(&hc, req)
+		if errors.Is(err, lease.ErrNotLeader) {
+			return nil, lease.ErrNotLeader // bare: err also quotes the URL
+		}
 		if err != nil {
 			reason := err.Error()
 			var ue *url.Error
@@ -251,7 +256,10 @@ func (c *Client) open(ctx context.Context, path string, archive bool) (io.ReadCl
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		defer res.Body.Close()
-		data, _ := io.ReadAll(io.LimitReader(res.Body, storedBody))
+		data, err := io.ReadAll(io.LimitReader(res.Body, storedBody))
+		if errors.Is(err, lease.ErrNotLeader) {
+			return nil, lease.ErrNotLeader
+		}
 		return nil, &APIError{Status: res.StatusCode, Body: mask(tok, string(data)),
 			RateLimited: res.StatusCode == http.StatusForbidden && c.retryFor(res).ok}
 	}
@@ -313,6 +321,9 @@ func (c *Client) RunArtifactFile(ctx context.Context, owner, repo string, runID 
 	}
 	defer rc.Close()
 	data, err := io.ReadAll(io.LimitReader(rc, maxArtifactZip+1))
+	if errors.Is(err, lease.ErrNotLeader) {
+		return "", lease.ErrNotLeader
+	}
 	if err != nil {
 		return "", &connError{msg: "github: reading artifact: " + err.Error()}
 	}

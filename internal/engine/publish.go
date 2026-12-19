@@ -1271,6 +1271,23 @@ func (e *Engine) cleanUpMembers(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// deleteUnrecorded deletes the Job that a launch may have left for the run or
+// the reviewer id, whose row names none. When the term ends between the create
+// and MarkDispatched, the cleanup of that launch is refused and the Job can stay
+// suspended, with its Secret. Nothing in Kubernetes ends it: a suspended Job has
+// no deadline that runs, and it never finishes. A row that was never claimed had
+// no launch.
+//
+// It asks Kubernetes only. The row names the runner of a launch that was
+// recorded, not of this one. On Substrate the open actor run remembers the
+// launch, and the sweep deletes by it.
+func (e *Engine) deleteUnrecorded(ctx context.Context, id string, claimed bool) error {
+	if !claimed || e.noCluster(store.RunnerKubernetes) {
+		return nil
+	}
+	return e.DeleteAgentJob(ctx, store.RunnerKubernetes, kube.JobName(id))
+}
+
 // cleanUpMember deletes superseded member m's Job, if it has one, and
 // records it is cleaned up. It sets no status. An actor that still has to exit
 // is left for a later pass (awaitExit).
@@ -1285,6 +1302,8 @@ func (e *Engine) cleanUpMember(ctx context.Context, m store.ReviewMember, log *s
 		if err := e.DeleteAgentJob(ctx, m.Runner, m.JobName); err != nil {
 			return err
 		}
+	} else if err := e.deleteUnrecorded(ctx, m.ID, m.Claimed); err != nil {
+		return err
 	}
 	if err := e.Store.MarkReviewMemberCleanedUp(ctx, m.ID); err != nil {
 		return fmt.Errorf("mark cleaned up: %w", err)
@@ -1308,6 +1327,8 @@ func (e *Engine) cleanUp(ctx context.Context, run store.Run, log *slog.Logger) e
 		if err := e.DeleteAgentJob(ctx, run.Runner, run.JobName); err != nil {
 			return err
 		}
+	} else if err := e.deleteUnrecorded(ctx, run.ID, run.Claimed); err != nil {
+		return err
 	}
 	// An API review has no commit status to cancel.
 	if !run.DispatchedAt.IsZero() && run.Kind != store.KindAPI {

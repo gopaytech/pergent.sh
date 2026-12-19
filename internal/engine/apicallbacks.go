@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/reviewapi"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -135,8 +136,8 @@ func noRedirects(hc *http.Client) *http.Client {
 // sendCallback makes one attempt of cb and records it. The URL and secrets
 // are cb's, read just now; the body is the review's GET body now. tried is
 // false when nothing was attempted: the review is gone with its client, or
-// ctx ended during the send (the next start tries again, under the same
-// delivery ID).
+// ctx or the term ended during the send (the next start or leader tries again,
+// under the same delivery ID). The end of the term is lease.ErrNotLeader.
 func (e *Engine) sendCallback(ctx context.Context, hc *http.Client, cb store.APICallback) (tried bool, err error) {
 	log := e.log().With("callback", cb.ID, "run", cb.RunID, "api_client", cb.ClientName)
 	review, found, err := e.Store.APIReviewByID(ctx, cb.RunID)
@@ -164,6 +165,10 @@ func (e *Engine) sendCallback(ctx context.Context, hc *http.Client, cb store.API
 		a.Error = msgCallbackSecretGone
 	} else {
 		a = sendCallbackAt(ctx, hc, cb.URL, body, cb.ID, now, e.redact, secrets)
+		// First, so the term is named even when its end cancelled ctx too.
+		if err := lease.Check(ctx); err != nil {
+			return false, err
+		}
 		if ctx.Err() != nil {
 			return false, nil
 		}
@@ -220,6 +225,9 @@ func SendCallback(ctx context.Context, hc *http.Client, url string, body []byte,
 func sendCallbackAt(ctx context.Context, hc *http.Client, rawURL string, body []byte, delivery string, now time.Time, redact func(string) string, secrets []string) store.CallbackAttempt {
 	a := store.CallbackAttempt{At: now}
 	failed := func(err error) string {
+		if errors.Is(err, lease.ErrNotLeader) {
+			return lease.ErrNotLeader.Error()
+		}
 		text := err.Error()
 		if redact != nil {
 			text = redact(text)
@@ -235,7 +243,7 @@ func sendCallbackAt(ctx context.Context, hc *http.Client, rawURL string, body []
 	req.Header.Set("X-Pergent-Delivery", delivery)
 	req.Header.Set("X-Pergent-Signature", reviewapi.Sign(body, now, secrets...))
 	start := time.Now()
-	resp, err := noRedirects(hc).Do(req)
+	resp, err := lease.Do(noRedirects(hc), req)
 	if err != nil {
 		a.Error, a.Duration = failed(err), time.Since(start)
 		return a

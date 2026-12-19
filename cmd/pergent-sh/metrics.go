@@ -276,6 +276,11 @@ func snapshotOf(t store.MetricsTotals, on []settings.Effective, library []store.
 		snap.Add(metrics.SecurityFindingsOpen, u.Count, label("platform_instance", u.Instance), label("repository", repo(u.Instance, u.Project)),
 			label("severity", oneOf(u.Severity, "critical", "high", "medium", "low")))
 	}
+	// The sweep's reviews are counted by instance only, so no repository is
+	// named.
+	for _, u := range t.MissedPushes {
+		snap.Add(metrics.MissedPushesTotal, u.Count, label("platform_instance", u.Instance))
+	}
 	return snap
 }
 

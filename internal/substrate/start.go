@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/gopaytech/pergent.sh/internal/kube"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
@@ -42,12 +43,13 @@ type start struct {
 	name   string
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the call ended; err can be read then
+	gone   chan struct{} // closed when its goroutine ends
 
 	// Guarded by Runner.mu. err is written before done closes.
 	err      error
 	finished bool
 	late     bool // nobody waits for the answer: a clear failure is stored
-	stopped  bool // the actor is being deleted: its error means nothing
+	stopped  bool // the actor is being deleted or the term ends: its error means nothing
 }
 
 // startActor starts the actor of run and waits a short time for the answer. No
@@ -109,15 +111,25 @@ func (r *Runner) begin(ctx context.Context, run store.ActorRun, late bool) *star
 	// Not the caller's context: the start goes on after the caller left.
 	base := context.WithoutCancel(ctx)
 	sctx, cancel := context.WithTimeout(base, startTimeout)
-	s := &start{name: run.Name, cancel: cancel, done: make(chan struct{}), late: late}
+	s := &start{name: run.Name, cancel: cancel, done: make(chan struct{}), gone: make(chan struct{}), late: late}
 	if r.starts == nil {
 		r.starts = map[string]*start{}
 	}
 	r.starts[run.Name] = s
+	if r.running == nil {
+		r.running = map[*start]bool{}
+	}
+	r.running[s] = true
 
 	r.work.Add(1)
 	go func() {
 		defer r.work.Done()
+		defer func() {
+			r.mu.Lock()
+			delete(r.running, s)
+			r.mu.Unlock()
+			close(s.gone)
+		}()
 		defer cancel()
 		err := r.resume(sctx, run)
 		r.mu.Lock()
@@ -176,8 +188,12 @@ func (r *Runner) resume(ctx context.Context, run store.ActorRun) (err error) {
 // runs: the answer was lost or came too late, or Substrate still works on the
 // actor, such as for a pergent.sh that stopped a moment ago. Internal is what
 // Substrate makes of any plain error, also of one after the process started. An
-// error with no gRPC status is clear: no request was sent.
+// error with no gRPC status is clear: no request was sent. The end of the term has
+// none either, but it says nothing about the actor: the next leader looks at it.
 func unclearStart(err error) bool {
+	if errors.Is(err, lease.ErrNotLeader) {
+		return true
+	}
 	s, ok := status.FromError(err)
 	if !ok {
 		return false
@@ -219,6 +235,27 @@ func (r *Runner) stopStart(name string) {
 	defer r.mu.Unlock()
 	if s := r.starts[name]; s != nil {
 		r.stop(s)
+	}
+}
+
+// StopStarts stops every start in the background and returns when their
+// goroutines ended. The engine calls it at the end of a term, when nothing
+// launches any more. Nothing is stored about a start that was stopped here, so
+// the next leader finds what a restart leaves: an actor that may not have
+// started, which Inspect looks at. A start that failed before this is stored
+// first. A start that begins during the call is not waited for, and the Runner
+// can start actors again after it.
+func (r *Runner) StopStarts() {
+	r.mu.Lock()
+	var left []*start
+	for s := range r.running {
+		r.stop(s)
+		left = append(left, s)
+	}
+	r.mu.Unlock()
+	// Not work.Wait: a WaitGroup allows no Add from zero during a Wait.
+	for _, s := range left {
+		<-s.gone
 	}
 }
 

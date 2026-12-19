@@ -17,9 +17,12 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -28,6 +31,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/kube"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
@@ -72,6 +76,7 @@ type launchEnv struct {
 	actors   []*ateapi.Actor
 	pageSize int
 	noPolicy bool          // the actors have no egress policy
+	noUIDs   bool          // nothing that is created gets a UID
 	asked    func()        // called by GetActor, when set
 	getLimit time.Duration // the time that the last GetActor had
 	owners   map[string]store.ActorOwner
@@ -93,8 +98,8 @@ type actorStatus struct {
 	store.ActorStatus
 }
 
-// ctxKube is a clientset whose deletes fail when their context ended, as the
-// real one's. The fake clientset ignores the context.
+// ctxKube is a clientset whose deletes fail when their context or its term ended,
+// as the real one's. The fake clientset ignores the context.
 type ctxKube struct{ kubernetes.Interface }
 
 type ctxCore struct{ typedcorev1.CoreV1Interface }
@@ -114,14 +119,14 @@ func (c ctxCore) ConfigMaps(ns string) typedcorev1.ConfigMapInterface {
 }
 
 func (s ctxSecrets) Delete(ctx context.Context, name string, o metav1.DeleteOptions) error {
-	if err := ctx.Err(); err != nil {
+	if err := errors.Join(ctx.Err(), lease.Check(ctx)); err != nil {
 		return err
 	}
 	return s.SecretInterface.Delete(ctx, name, o)
 }
 
 func (c ctxConfigMaps) Delete(ctx context.Context, name string, o metav1.DeleteOptions) error {
-	if err := ctx.Err(); err != nil {
+	if err := errors.Join(ctx.Err(), lease.Check(ctx)); err != nil {
 		return err
 	}
 	return c.ConfigMapInterface.Delete(ctx, name, o)
@@ -145,6 +150,9 @@ func newLaunchEnv(t *testing.T, objects ...runtime.Object) *launchEnv {
 			name = a.GetName()
 		}
 		err := e.step(a.GetVerb() + " " + a.GetResource().Resource + " " + name)
+		if err == nil {
+			err = e.checkUID(a)
+		}
 		return err != nil, nil, err
 	})
 	e.Runner = &Runner{
@@ -159,6 +167,47 @@ func newLaunchEnv(t *testing.T, objects ...runtime.Object) *launchEnv {
 		Now:           func() time.Time { return runTime },
 	}
 	return e
+}
+
+// uidOf is the UID that the fakes give what a launch creates under name.
+func uidOf(name string) string { return "uid-" + name }
+
+// checkUID does what the API server does with UIDs: it gives one to each object
+// it creates, and refuses a delete that names another one than the object has.
+func (e *launchEnv) checkUID(a k8stesting.Action) error {
+	switch a := a.(type) {
+	case k8stesting.CreateActionImpl:
+		if o := a.GetObject().(metav1.Object); !e.noUIDs {
+			o.SetUID(types.UID(uidOf(o.GetName())))
+		}
+	case k8stesting.DeleteActionImpl:
+		if a.DeleteOptions.Preconditions == nil {
+			return nil
+		}
+		o, err := e.kube.Tracker().Get(a.GetResource(), a.GetNamespace(), a.GetName())
+		if err != nil {
+			return err
+		}
+		if uid := a.DeleteOptions.Preconditions.UID; uid != nil && *uid != o.(metav1.Object).GetUID() {
+			return apierrors.NewConflict(a.GetResource().GroupResource(), a.GetName(), errors.New("the UID does not match"))
+		}
+	}
+	return nil
+}
+
+// objectDeletes maps the name of each object that a delete asked for to the UID
+// the delete named, "" for none.
+func (e *launchEnv) objectDeletes() map[string]string {
+	out := map[string]string{}
+	for _, a := range e.kube.Actions() {
+		if d, ok := a.(k8stesting.DeleteActionImpl); ok {
+			out[d.GetName()] = ""
+			if p := d.DeleteOptions.Preconditions; p != nil && p.UID != nil {
+				out[d.GetName()] = string(*p.UID)
+			}
+		}
+	}
+	return out
 }
 
 // step logs what and returns the error set for it, by its first words.
@@ -190,7 +239,11 @@ func (e *launchEnv) CreateActorTemplate(ctx context.Context, in *ateapi.CreateAc
 
 func (e *launchEnv) CreateActor(ctx context.Context, in *ateapi.CreateActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
 	e.actor = in.Actor
-	return in.Actor, e.call(ctx, "CreateActor")
+	made := proto.Clone(in.Actor).(*ateapi.Actor)
+	if !e.noUIDs {
+		made.Metadata.Uid = uidOf(made.Metadata.Name)
+	}
+	return made, e.call(ctx, "CreateActor")
 }
 
 func (e *launchEnv) CreateActorEgressPolicy(ctx context.Context, in *ateapi.CreateActorEgressPolicyRequest, _ ...grpc.CallOption) (*ateapi.EgressPolicy, error) {
@@ -207,6 +260,9 @@ func (e *launchEnv) ResumeActor(ctx context.Context, _ *ateapi.ResumeActorReques
 }
 
 func (e *launchEnv) DeleteActor(ctx context.Context, in *ateapi.DeleteActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
+	if err := lease.Check(ctx); err != nil {
+		return nil, err // as the guard of the real client: nothing is sent
+	}
 	e.deleted = append(e.deleted, in.Actor)
 	e.uids = append(e.uids, in.Options.GetUid())
 	if slices.Contains(e.hang, in.Actor.Name) {
@@ -556,52 +612,359 @@ func TestLaunchBundle(t *testing.T) {
 	}
 }
 
-// Any failure after the actor run is open leaves nothing behind, and the launch
-// error is the one returned, also when the caller's context is gone.
+// Any failure after the actor run is open removes what the launch made, and the
+// launch error is the one returned, also when the caller's context is gone. After a
+// create with no clear answer the cleanup looks, and here nothing was made.
 func TestLaunchCleansUp(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("boom")
 	denied := status.Error(codes.PermissionDenied, "no role on this atespace")
+	secrets, configMaps := corev1.Resource("secrets"), corev1.Resource("configmaps")
 	for _, c := range []struct {
 		name, step string
 		err        error
-		deletes    int // only an actor that may exist is deleted
+		deletes    int // only an actor that this launch made is deleted
 	}{
-		{"secret", "create secrets", boom, 0},
-		{"inputs", "create configmaps", boom, 0},
-		{"files", "create secrets pergent-review-7f3a9c120b4d-files", boom, 0},
+		{"secret", "create secrets", apierrors.NewForbidden(secrets, "x", boom), 0},
+		{"secret, no clear answer", "create secrets", boom, 0},
+		{"inputs", "create configmaps", apierrors.NewConflict(configMaps, "x", boom), 0},
+		{"inputs, no clear answer", "create configmaps", apierrors.NewTimeoutError("try later", 1), 0},
+		{"files", "create secrets pergent-review-7f3a9c120b4d-files", apierrors.NewTooManyRequests("slow down", 1), 0},
+		{"files, no clear answer", "create secrets pergent-review-7f3a9c120b4d-files", apierrors.NewInternalError(boom), 0},
 		{"connect", "connect", boom, 0},
 		{"template", "CreateActorTemplate", boom, 0},
 		{"template refused", "CreateActorTemplate", denied, 0},
 		{"actor refused", "CreateActor", denied, 0},
-		{"actor", "CreateActor", boom, 1},
-		{"actor, no clear answer", "CreateActor", status.Error(codes.Unavailable, "connection lost"), 1},
+		{"actor", "CreateActor", boom, 0},
+		{"actor, no clear answer", "CreateActor", status.Error(codes.Unavailable, "connection lost"), 0},
 		{"policy", "CreateActorEgressPolicy", boom, 1},
 		{"start", "ResumeActor", boom, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			e, p, step, boom := newLaunchEnv(t), apiReviewParams(), c.step, c.err
-			e.fail[step] = boom
+			e, p := newLaunchEnv(t), apiReviewParams()
+			e.fail[c.step] = c.err
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			if step != "ResumeActor" {
+			if c.step != "ResumeActor" {
 				cancel() // a launch that waits for the start would end with it
 			}
 			err := e.Launch(ctx, p, runSecrets)
-			if !errors.Is(err, boom) || errors.Is(err, kube.ErrNoCapacity) || errors.Is(err, kube.ErrAlreadyExists) {
+			if !errors.Is(err, c.err) || errors.Is(err, kube.ErrNoCapacity) || errors.Is(err, kube.ErrAlreadyExists) {
 				t.Errorf("err = %v", err)
 			}
 			if got := e.objects(t); len(got) != 0 {
 				t.Errorf("left behind: %v", got)
 			}
-			if len(e.deleted) != c.deletes || e.ctxErr != nil {
-				t.Errorf("DeleteActor calls: %d, want %d, context: %v", len(e.deleted), c.deletes, e.ctxErr)
+			for name, uid := range e.objectDeletes() {
+				if uid != uidOf(name) {
+					t.Errorf("%s was deleted with the UID %q", name, uid)
+				}
+			}
+			if len(e.deleted) != c.deletes || e.ctxErr != nil || slices.ContainsFunc(e.uids, func(uid string) bool { return uid != uidOf(p.Name) }) {
+				t.Errorf("DeleteActor calls: %d, want %d, UIDs %v, context: %v", len(e.deleted), c.deletes, e.uids, e.ctxErr)
 			}
 			if !e.rows[p.Name].Closed {
 				t.Errorf("the actor run was not closed: %v", e.log)
 			}
 		})
+	}
+}
+
+// Something has the name of an object already, although nobody held the name of
+// the run. The launch removes what it made and leaves the other one, and the actor
+// run stays open for the engine's Delete.
+func TestAFailedActorLaunchKeepsALeftover(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"-secrets", "-inputs", "-files"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			p := apiReviewParams()
+			meta := metav1.ObjectMeta{Name: p.Name + kind, Namespace: jobsNamespace, UID: "uid-old"}
+			var old runtime.Object = &corev1.Secret{ObjectMeta: meta}
+			if kind == "-inputs" {
+				old = &corev1.ConfigMap{ObjectMeta: meta}
+			}
+			e := newLaunchEnv(t, old)
+			if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, kube.ErrAlreadyExists) || !apierrors.IsAlreadyExists(err) {
+				t.Errorf("err = %v, want the leftover named", err)
+			}
+			if got := e.objects(t); !slices.Equal(got, []string{p.Name + kind}) {
+				t.Errorf("left = %v, want only the leftover", got)
+			}
+			if _, asked := e.objectDeletes()[p.Name+kind]; asked {
+				t.Errorf("deletes = %v, want none of the leftover", e.objectDeletes())
+			}
+			if len(e.deleted) != 0 || e.rows[p.Name].Closed {
+				t.Errorf("%d DeleteActor calls, closed = %v", len(e.deleted), e.rows[p.Name].Closed)
+			}
+
+			// What the engine does next.
+			if err := e.Delete(t.Context(), p.Name); err != nil || len(e.objects(t)) != 0 || !e.rows[p.Name].Closed {
+				t.Fatalf("Delete: %v, left %v, closed = %v", err, e.objects(t), e.rows[p.Name].Closed)
+			}
+			if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+				t.Errorf("launch again: %v", err)
+			}
+		})
+	}
+}
+
+func TestAFailedActorLaunchDeletesWhatItMade(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), reviewParams()
+	refused := apierrors.NewForbidden(corev1.Resource("configmaps"), p.Name+"-inputs", errors.New("quota"))
+	e.fail["create configmaps"] = refused
+	err := e.Launch(t.Context(), p, runSecrets)
+	if want := "create the inputs of actor " + p.Name + ": " + refused.Error(); err == nil || err.Error() != want {
+		t.Errorf("err = %v, want only %q", err, want)
+	}
+	secret := p.Name + "-secrets"
+	if got, want := e.objectDeletes(), map[string]string{secret: uidOf(secret)}; !maps.Equal(got, want) {
+		t.Errorf("deletes = %v, want %v", got, want)
+	}
+	if got := e.objects(t); len(got) != 0 || !e.rows[p.Name].Closed {
+		t.Errorf("left %v, closed = %v", got, e.rows[p.Name].Closed)
+	}
+	delete(e.fail, "create configmaps")
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Errorf("launch again: %v", err)
+	}
+}
+
+// The pod froze during the start, and the next leader put its own objects and
+// its own actor under the names. The late cleanup touches none of them.
+func TestAFailedActorLaunchLeavesWhatAnotherMade(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), apiReviewParams()
+	other := actorIn(p.Name, stateRunning, 2)
+	other.Metadata.Uid = "uid-other"
+	full := status.Error(codes.ResourceExhausted, "no worker has room for the actor")
+	e.resume = func(context.Context) error {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.actors = []*ateapi.Actor{other}
+		meta := func(kind string) metav1.ObjectMeta {
+			return metav1.ObjectMeta{Name: p.Name + kind, Namespace: jobsNamespace, UID: "uid-other"}
+		}
+		for resource, o := range map[string][]runtime.Object{
+			"secrets":    {&corev1.Secret{ObjectMeta: meta("-secrets")}, &corev1.Secret{ObjectMeta: meta("-files")}},
+			"configmaps": {&corev1.ConfigMap{ObjectMeta: meta("-inputs")}},
+		} {
+			for _, o := range o {
+				if err := e.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource(resource), o, jobsNamespace); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return full
+	}
+	e.remove = func(context.Context) error { return status.Error(codes.Aborted, "the uid does not match") }
+	err := e.Launch(t.Context(), p, runSecrets)
+	if !errors.Is(err, kube.ErrNoCapacity) || strings.Contains(err.Error(), "cleanup") {
+		t.Errorf("err = %v, want only the one of the start", err)
+	}
+	if got, want := e.objects(t), []string{p.Name + "-files", p.Name + "-inputs", p.Name + "-secrets"}; !slices.Equal(got, want) {
+		t.Errorf("left = %v, want %v", got, want)
+	}
+	if !slices.Equal(e.uids, []string{uidOf(p.Name)}) {
+		t.Errorf("DeleteActor asked for %v, want one try with the UID of the own actor", e.uids)
+	}
+	if e.rows[p.Name].Closed {
+		t.Error("the actor run was closed, so the sweep would not find what is there")
+	}
+}
+
+// Substrate still works on an actor whose start just failed, and says ABORTED.
+// The cleanup tries again, so a launch with no capacity leaves no actor behind.
+func TestAFailedActorLaunchTriesTheDeleteAgain(t *testing.T) {
+	t.Parallel()
+	for name, look := range map[string]error{"the actor is there": nil, "the look fails": status.Error(codes.Unavailable, "try later")} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), reviewParams()
+			e.deleteRetry = time.Nanosecond
+			e.fail["ResumeActor"] = status.Error(codes.ResourceExhausted, "no worker has room for the actor")
+			e.fail["GetActor"] = look
+			own := actorIn(p.Name, stateSuspended, 1)
+			own.Metadata.Uid = uidOf(p.Name)
+			e.actors = []*ateapi.Actor{own}
+			e.remove = func(context.Context) error {
+				if len(e.uids) < 3 {
+					return status.Error(codes.Aborted, "another operation is in progress for this actor")
+				}
+				return nil
+			}
+			if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, kube.ErrNoCapacity) || strings.Contains(err.Error(), "cleanup") {
+				t.Errorf("err = %v", err)
+			}
+			if uid := uidOf(p.Name); !slices.Equal(e.uids, []string{uid, uid, uid}) {
+				t.Errorf("DeleteActor asked for %v, want 3 tries with the UID", e.uids)
+			}
+			if len(e.actors) != 0 || len(e.objects(t)) != 0 || !e.rows[p.Name].Closed {
+				t.Errorf("left %v and %v, closed = %v", e.actors, e.objects(t), e.rows[p.Name].Closed)
+			}
+		})
+	}
+}
+
+// loseAnswer makes the create of the object name with that suffix, or of the actor
+// for "", work and its answer get lost. What it made has the UID "uid-lost".
+func (e *launchEnv) loseAnswer(t *testing.T, name, suffix string) (lost error) {
+	if suffix == "" {
+		lost = status.Error(codes.Unavailable, "connection lost")
+		e.fail["CreateActor"] = lost
+		made := actorIn(name, stateSuspended, 1)
+		made.Metadata.Uid = "uid-lost"
+		e.actors = []*ateapi.Actor{made}
+		return lost
+	}
+	lost = apierrors.NewTimeoutError("the request did not complete in time", 1)
+	e.kube.PrependReactor("create", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		o := a.(k8stesting.CreateAction).GetObject()
+		if m := o.(metav1.Object); m.GetName() != name+suffix {
+			return false, nil, nil
+		} else {
+			m.SetUID("uid-lost")
+		}
+		if err := e.kube.Tracker().Create(a.GetResource(), o, a.GetNamespace()); err != nil {
+			t.Error(err)
+		}
+		return true, nil, lost
+	})
+	return lost
+}
+
+// The answer to a create was lost, and the create was done. The cleanup looks for
+// what it made and deletes exactly that, so the name is free again and the engine
+// reads the launch as one that left nothing (actorLeft).
+func TestAFailedActorLaunchFindsWhatALostCreateMade(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"", "-secrets", "-inputs", "-files"} {
+		t.Run("create"+suffix, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), apiReviewParams()
+			lost := e.loseAnswer(t, p.Name, suffix)
+			err := e.Launch(t.Context(), p, runSecrets)
+			if !errors.Is(err, lost) || errors.Is(err, kube.ErrAlreadyExists) || strings.Contains(err.Error(), "cleanup") {
+				t.Errorf("err = %v, want only the one of the create", err)
+			}
+			if len(e.objects(t)) != 0 || len(e.actors) != 0 || !e.rows[p.Name].Closed {
+				t.Errorf("left %v and %v, closed = %v", e.objects(t), e.actors, e.rows[p.Name].Closed)
+			}
+			var actors []string
+			if suffix == "" {
+				actors = []string{"uid-lost"}
+			}
+			if !slices.Equal(e.uids, actors) {
+				t.Errorf("DeleteActor asked for %v, want %v", e.uids, actors)
+			}
+			for name, uid := range e.objectDeletes() {
+				want := uidOf(name)
+				if suffix != "" && name == p.Name+suffix {
+					want = "uid-lost"
+				}
+				if uid != want {
+					t.Errorf("%s was deleted with the UID %q, want %q", name, uid, want)
+				}
+			}
+		})
+	}
+}
+
+// The look fails too. What the lost create made stays, with the open actor run. A
+// new launch is refused, and the Delete by name of the engine, or the sweep,
+// removes it.
+func TestAFailedActorLaunchWithALostAnswer(t *testing.T) {
+	t.Parallel()
+	for suffix, look := range map[string]string{"": "GetActor", "-secrets": "get secrets"} {
+		for _, by := range []string{"engine", "sweep"} {
+			t.Run(look+", "+by, func(t *testing.T) {
+				t.Parallel()
+				e, p := newLaunchEnv(t), reviewParams()
+				lost := e.loseAnswer(t, p.Name, suffix)
+				e.fail[look] = status.Error(codes.Unavailable, "connection lost")
+				var left []string
+				actors := len(e.actors)
+				if suffix != "" {
+					left = []string{p.Name + suffix}
+				}
+				if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, lost) || strings.Contains(err.Error(), "cleanup") {
+					t.Errorf("err = %v", err)
+				}
+				if got := e.objects(t); !slices.Equal(got, left) || len(e.actors) != actors || len(e.deleted) != 0 || e.rows[p.Name].Closed {
+					t.Errorf("left %v, want %v; %d DeleteActor calls, closed = %v", got, left, len(e.deleted), e.rows[p.Name].Closed)
+				}
+				if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, kube.ErrAlreadyExists) {
+					t.Errorf("launch again: %v, want it refused", err)
+				}
+				delete(e.fail, look)
+				if by == "engine" {
+					if err := e.Delete(t.Context(), p.Name); err != nil {
+						t.Error(err)
+					}
+				} else {
+					// No run has the name recorded, so it waits only for its age.
+					if err := e.Sweep(t.Context(), runTime.Add(sweepAfter)); err != nil || e.rows[p.Name].Closed {
+						t.Errorf("sweep at 15 minutes: %v, closed = %v", err, e.rows[p.Name].Closed)
+					}
+					if err := e.Sweep(t.Context(), runTime.Add(sweepAfter+time.Second)); err != nil {
+						t.Error(err)
+					}
+				}
+				if len(e.objects(t)) != 0 || len(e.actors) != 0 || !e.rows[p.Name].Closed {
+					t.Errorf("then left %v and %v, closed = %v", e.objects(t), e.actors, e.rows[p.Name].Closed)
+				}
+			})
+		}
+	}
+}
+
+// The look went out late and found what the next leader made. The term is over by
+// then, so the delete that follows is not sent.
+func TestAFailedActorLaunchDeletesNothingAfterItsTerm(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"", "-secrets"} {
+		t.Run("create"+suffix, func(t *testing.T) {
+			t.Parallel()
+			e, p := newLaunchEnv(t), reviewParams()
+			lost := e.loseAnswer(t, p.Name, suffix)
+			term := lease.NewTerm("a", 1, time.Now(), time.Hour)
+			looked := false
+			end := func() { looked = true; term.End() }
+			e.asked = end
+			e.kube.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+				end()
+				return false, nil, nil
+			})
+			if err := e.Launch(lease.With(t.Context(), term), p, runSecrets); !errors.Is(err, lost) {
+				t.Errorf("err = %v, want the one of the create", err)
+			}
+			if !looked {
+				t.Error("the cleanup did not look")
+			}
+			if len(e.deleted) != 0 || len(e.objectDeletes()) != 0 || e.rows[p.Name].Closed {
+				t.Errorf("%d DeleteActor calls, deletes %v, closed = %v; want none", len(e.deleted), e.objectDeletes(), e.rows[p.Name].Closed)
+			}
+		})
+	}
+}
+
+// With no UID there is nothing to check a delete with. The launch sends none,
+// and leaves everything to a delete by name.
+func TestAFailedActorLaunchWithNoUIDs(t *testing.T) {
+	t.Parallel()
+	e, p := newLaunchEnv(t), apiReviewParams()
+	e.noUIDs = true
+	e.fail["ResumeActor"] = status.Error(codes.ResourceExhausted, "no worker has room for the actor")
+	if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, kube.ErrNoCapacity) {
+		t.Errorf("err = %v", err)
+	}
+	if len(e.objectDeletes()) != 0 || len(e.deleted) != 0 || e.rows[p.Name].Closed {
+		t.Errorf("deletes = %v, %d DeleteActor calls, closed = %v", e.objectDeletes(), len(e.deleted), e.rows[p.Name].Closed)
+	}
+	if err := e.Delete(t.Context(), p.Name); err != nil || len(e.objects(t)) != 0 || !e.rows[p.Name].Closed {
+		t.Errorf("Delete: %v, left %v, closed = %v", err, e.objects(t), e.rows[p.Name].Closed)
 	}
 }
 
@@ -777,22 +1140,6 @@ func TestLaunchNotOpened(t *testing.T) {
 	}
 }
 
-// A Secret that is there although nobody held the name is a leftover.
-func TestLaunchSecretLeftover(t *testing.T) {
-	t.Parallel()
-	p := reviewParams()
-	e := newLaunchEnv(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: p.Name + "-secrets", Namespace: jobsNamespace}})
-	if err := e.Launch(t.Context(), p, runSecrets); !errors.Is(err, kube.ErrAlreadyExists) {
-		t.Errorf("err = %v", err)
-	}
-	if got := e.objects(t); len(got) != 0 || !e.rows[p.Name].Closed {
-		t.Errorf("left behind: %v, closed = %v", got, e.rows[p.Name].Closed)
-	}
-	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
-		t.Errorf("launch again: %v", err)
-	}
-}
-
 // The settings changed after a launch. The next launch of that run is refused,
 // and the engine's Delete then finds the old actor where it is.
 func TestLaunchMovedActor(t *testing.T) {
@@ -848,6 +1195,8 @@ func TestDeleteOnlyRow(t *testing.T) {
 	}
 }
 
+// An actor that is there already is a leftover. The launch removes its own
+// objects and leaves the actor, with the actor run open, for the engine's Delete.
 func TestLaunchAlreadyExists(t *testing.T) {
 	t.Parallel()
 	e := newLaunchEnv(t)
@@ -859,12 +1208,19 @@ func TestLaunchAlreadyExists(t *testing.T) {
 	if got := e.objects(t); len(got) != 0 {
 		t.Errorf("left behind: %v", got)
 	}
-	// The leftover goes, so the next try can create it.
-	if len(e.deleted) != 1 || e.deleted[0].Name != p.Name || e.deleted[0].Atespace != "pergent" {
-		t.Errorf("deleted actors = %v", e.deleted)
+	if len(e.deleted) != 0 || e.rows[p.Name].Closed {
+		t.Errorf("deleted actors = %v, closed = %v", e.deleted, e.rows[p.Name].Closed)
 	}
-	if !e.rows[p.Name].Closed {
-		t.Error("the actor run is open")
+	// The leftover goes, so the next try can create it.
+	delete(e.fail, "CreateActor")
+	if err := e.Delete(t.Context(), p.Name); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.deleted) != 1 || e.deleted[0].Name != p.Name || e.deleted[0].Atespace != "pergent" || !e.rows[p.Name].Closed {
+		t.Errorf("then deleted actors = %v, closed = %v", e.deleted, e.rows[p.Name].Closed)
+	}
+	if err := e.Launch(t.Context(), p, runSecrets); err != nil {
+		t.Errorf("launch again: %v", err)
 	}
 }
 

@@ -299,10 +299,20 @@ func newTestEnv(t *testing.T) *testEnv {
 	// Cleanups run last first: this one runs after an e2e server closes
 	// (no request can start more work) and before the database is reset.
 	t.Cleanup(env.background.Wait)
-	env.Engine = &Engine{
-		Store:     st,
+	env.Engine = env.newEngine(cfg, launcher)
+	env.SeedProject(nil)
+	env.AddSkill("security", securitySkill)
+	return env
+}
+
+// newEngine is an engine on the store, the GitLab, the clock and the log of e,
+// with clients and a memory of its own, as each pod has.
+func (e *testEnv) newEngine(cfg *config.Config, launcher *kube.Launcher) *Engine {
+	gl := e.GitLab
+	return &Engine{
+		Store:     e.Store,
 		Config:    cfg,
-		Instances: instances.New(cfg, st, box),
+		Instances: instances.New(cfg, e.Store, e.Box),
 		Platforms: syncmap.New(map[string]Platform{testInstance: {
 			Kind:     config.PlatformGitLab,
 			Forge:    gitlabforge.NewForge(gl.Client(testReviewToken), gitlab.User{ID: 100, Username: "pergent-review"}),
@@ -311,13 +321,10 @@ func newTestEnv(t *testing.T) *testEnv {
 		}}),
 		WebhookSecrets: syncmap.New(map[string]string{testInstance: testWebhookSecret}),
 		Launcher:       launcher,
-		Box:            box,
-		Now:            env.Now,
-		Log:            slog.New(slog.NewTextHandler(&env.logs, nil)),
+		Box:            e.Box,
+		Now:            e.Now,
+		Log:            slog.New(slog.NewTextHandler(&e.logs, nil)),
 	}
-	env.SeedProject(nil)
-	env.AddSkill("security", securitySkill)
-	return env
 }
 
 // securitySkill is the library skill every test environment starts with, on
@@ -515,11 +522,7 @@ func (e *testEnv) Publish(iid int64, head string, result []byte) string {
 }
 
 // Logs returns what the engine has logged so far.
-func (e *testEnv) Logs() string {
-	e.logs.mu.Lock()
-	defer e.logs.mu.Unlock()
-	return e.logs.buf.String()
-}
+func (e *testEnv) Logs() string { return e.logs.String() }
 
 // lockedWriter is a log buffer safe for concurrent writes.
 type lockedWriter struct {
@@ -531,6 +534,12 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.buf.Write(p)
+}
+
+func (l *lockedWriter) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 // decodeToken checks a result token is 32 random bytes in base64url without

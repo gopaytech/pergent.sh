@@ -1349,6 +1349,87 @@ func TestRecoverUnlaunched(t *testing.T) {
 	}
 }
 
+// A zero time takes every run and every reviewer with no Job, also one whose
+// claim is ahead of every clock here: the pod that claimed it can have another
+// time than the one that takes over. No attempt is counted, and what has a Job
+// stays.
+func TestRecoverUnlaunchedWithNoTimeTakesEveryRow(t *testing.T) {
+	t.Parallel()
+	ahead := func() time.Time { return time.Now().Add(time.Hour) }
+	t.Run("runs", func(t *testing.T) {
+		t.Parallel()
+		s := newStore(t)
+		launched := dispatched(t, s, mr2, "bbbb", "tok")
+		claimed := enqueue(t, s, mr1, "aaaa")
+		// One failed attempt before: attempts must stay 1.
+		if _, err := s.ClaimQueued(ctx, 10, ahead()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Requeue(ctx, claimed, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if rs, err := s.ClaimQueued(ctx, 10, ahead()); err != nil || len(rs) != 1 || rs[0].ID != claimed {
+			t.Fatalf("ClaimQueued = %v, %v; want the one run", runIDs(rs), err)
+		}
+		if n, err := s.RecoverUnlaunched(ctx, time.Now()); err != nil || n != 0 {
+			t.Fatalf("RecoverUnlaunched(now) = %d, %v; want 0, the claim is ahead of now", n, err)
+		}
+		if ids, err := s.UnlaunchedRuns(ctx, time.Now()); err != nil || len(ids) != 0 {
+			t.Errorf("UnlaunchedRuns(now) = %q, %v; want none", ids, err)
+		}
+		if ids, err := s.UnlaunchedRuns(ctx, time.Time{}); err != nil || !slices.Equal(ids, []string{claimed}) {
+			t.Errorf("UnlaunchedRuns with no time = %q, %v; want the claimed run", ids, err)
+		}
+		if n, err := s.RecoverUnlaunched(ctx, time.Time{}, claimed); err != nil || n != 0 {
+			t.Fatalf("RecoverUnlaunched without that run = %d, %v; want 0", n, err)
+		}
+
+		if n, err := s.RecoverUnlaunched(ctx, time.Time{}); err != nil || n != 1 {
+			t.Fatalf("RecoverUnlaunched with no time = %d, %v; want 1", n, err)
+		}
+		if r := getRun(t, s, claimed); r.State != Queued || r.Attempts != 1 || r.NotBefore.After(time.Now().Add(time.Minute)) {
+			t.Errorf("claimed run = %s with %d attempts, not before %s; want queued with 1, due now", r.State, r.Attempts, r.NotBefore)
+		}
+		if r := getRun(t, s, launched); r.State != Running || r.JobName == "" {
+			t.Errorf("launched run = %s with Job %q; want it left running", r.State, r.JobName)
+		}
+	})
+	t.Run("reviewers", func(t *testing.T) {
+		t.Parallel()
+		s := newStore(t)
+		id := multiRun(t, s, mr1, "a1", multiSplit(2, nil))
+		launched, claimed := reviewerOf(t, s, id, 1), reviewerOf(t, s, id, 2)
+		if ms, err := s.ClaimQueuedReviewMembers(ctx, 10, ahead()); err != nil || len(ms) != 2 {
+			t.Fatalf("ClaimQueuedReviewMembers = %d, %v; want 2", len(ms), err)
+		}
+		if _, err := s.MarkReviewMemberDispatched(ctx, launched.ID, "job-1", RunnerKubernetes, hash("tok"), ahead(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := s.RecoverUnlaunchedReviewMembers(ctx, time.Now()); err != nil || n != 0 {
+			t.Fatalf("RecoverUnlaunchedReviewMembers(now) = %d, %v; want 0, the claim is ahead of now", n, err)
+		}
+		if ids, err := s.UnlaunchedReviewMembers(ctx, time.Now()); err != nil || len(ids) != 0 {
+			t.Errorf("UnlaunchedReviewMembers(now) = %q, %v; want none", ids, err)
+		}
+		if ids, err := s.UnlaunchedReviewMembers(ctx, time.Time{}); err != nil || !slices.Equal(ids, []string{claimed.ID}) {
+			t.Errorf("UnlaunchedReviewMembers with no time = %q, %v; want the claimed reviewer", ids, err)
+		}
+		if n, err := s.RecoverUnlaunchedReviewMembers(ctx, time.Time{}, claimed.ID); err != nil || n != 0 {
+			t.Fatalf("RecoverUnlaunchedReviewMembers without that reviewer = %d, %v; want 0", n, err)
+		}
+
+		if n, err := s.RecoverUnlaunchedReviewMembers(ctx, time.Time{}); err != nil || n != 1 {
+			t.Fatalf("RecoverUnlaunchedReviewMembers with no time = %d, %v; want 1", n, err)
+		}
+		if m := reviewerOf(t, s, id, 2); m.ID != claimed.ID || m.State != MemberQueued || m.Attempts != 0 {
+			t.Errorf("claimed reviewer = %s with %d attempts; want queued with 0", m.State, m.Attempts)
+		}
+		if m := reviewerOf(t, s, id, 1); m.State != MemberRunning || m.JobName != "job-1" {
+			t.Errorf("launched reviewer = %s with Job %q; want it left running", m.State, m.JobName)
+		}
+	})
+}
+
 func TestEnqueueRetargetIsANewRun(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
@@ -2210,5 +2291,89 @@ func TestRunnerCheck(t *testing.T) {
 	sc := queueSecurity(t, s, scanRequest("main", "acme/api"), t0)
 	if _, err := s.pool.Exec(ctx, `UPDATE security_scans SET runner = 'docker' WHERE id = $1::uuid`, sc.ID); err == nil {
 		t.Error("security_scans runner = docker accepted; want the CHECK constraint to refuse it")
+	}
+}
+
+// The pool of the lease has room for a second connection and keeps none open
+// that it does not need, whatever the URL says. It is else opened as the normal
+// pool is. A URL that Open refuses is refused too.
+func TestLeaseConfigHasRoomForASecondConnection(t *testing.T) {
+	for name, url := range map[string]string{
+		"no pool setting":   "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable",
+		"pool_max_conns":    "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=20&pool_min_conns=5&pool_min_idle_conns=3&pool_max_conn_lifetime=7m",
+		"pool_max_conns=1":  "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=1",
+		"postgresql scheme": "postgresql://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=20&application_name=reviews",
+		"keywords":          "host=db.example.com port=5433 user=pergent password=pw dbname=pergent sslmode=disable pool_max_conns=20 pool_min_conns=5 pool_min_idle_conns=3",
+	} {
+		t.Run(name, func(t *testing.T) {
+			normal, err := poolConfig(url, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := leaseConfig(url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.MaxConns != 2 {
+				t.Errorf("MaxConns = %d, want 2", got.MaxConns)
+			}
+			if got.MinConns != 0 || got.MinIdleConns != 0 {
+				t.Errorf("MinConns = %d and MinIdleConns = %d, want 0: a second connection must not stay open", got.MinConns, got.MinIdleConns)
+			}
+			g, n := got.ConnConfig, normal.ConnConfig
+			if g.Host != "db.example.com" || g.Port != 5433 || g.User != "pergent" || g.Password != "pw" || g.Database != "pergent" {
+				t.Errorf("the lease connects to %s:%d as %s, database %s", g.Host, g.Port, g.User, g.Database)
+			}
+			if !reflect.DeepEqual(g.RuntimeParams, n.RuntimeParams) || got.MaxConnLifetime != normal.MaxConnLifetime {
+				t.Errorf("the lease has the settings %v and %s, want those of the normal pool: %v and %s",
+					g.RuntimeParams, got.MaxConnLifetime, n.RuntimeParams, normal.MaxConnLifetime)
+			}
+		})
+	}
+	if _, err := OpenForLease(ctx, "postgres://db.example.com/pergent?pool_max_conns=0"); err == nil || !strings.Contains(err.Error(), "parse database url") {
+		t.Errorf("OpenForLease with a wrong pool_max_conns = %v, want the error Open gives", err)
+	}
+}
+
+// A connect of the lease ends after 5 s at the latest, also when the URL asks
+// for more time or for no limit. A shorter time in the URL is kept. The normal
+// pool keeps the time of the URL.
+func TestLeaseConfigLimitsTheConnect(t *testing.T) {
+	t.Setenv("PGCONNECT_TIMEOUT", "") // pgx reads it when the URL has no connect_timeout
+	for form, url := range map[string]string{
+		"url":      "postgres://pergent:pw@db.example.com:5433/pergent?sslmode=disable&pool_max_conns=20%s",
+		"keywords": "host=db.example.com port=5433 user=pergent password=pw dbname=pergent sslmode=disable pool_max_conns=20%s",
+	} {
+		for _, tc := range []struct {
+			name, value  string
+			normal, want time.Duration
+		}{
+			{"none set", "", 0, 5 * time.Second},
+			{"no limit", "0", 0, 5 * time.Second},
+			{"longer", "30", 30 * time.Second, 5 * time.Second},
+			{"shorter", "2", 2 * time.Second, 2 * time.Second},
+		} {
+			t.Run(form+"/"+tc.name, func(t *testing.T) {
+				setting := ""
+				if tc.value != "" {
+					setting = map[string]string{"url": "&", "keywords": " "}[form] + "connect_timeout=" + tc.value
+				}
+				full := strings.Replace(url, "%s", setting, 1)
+				got, err := leaseConfig(full)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.ConnConfig.ConnectTimeout != tc.want {
+					t.Errorf("the lease connects within %s, want %s", got.ConnConfig.ConnectTimeout, tc.want)
+				}
+				normal, err := poolConfig(full, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if normal.ConnConfig.ConnectTimeout != tc.normal {
+					t.Errorf("the normal pool connects within %s, want %s", normal.ConnConfig.ConnectTimeout, tc.normal)
+				}
+			})
+		}
 	}
 }

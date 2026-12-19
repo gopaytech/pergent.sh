@@ -9,7 +9,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/gopaytech/pergent.sh/internal/codegraph"
 )
@@ -139,8 +138,7 @@ func TestBuildGraphJob(t *testing.T) {
 // LaunchGraph refuses a URL with credentials and creates the Job with its
 // Secret, which holds the two tokens and nothing else.
 func TestLaunchGraph(t *testing.T) {
-	cs := fake.NewSimpleClientset()
-	l := &Launcher{Client: cs, Namespace: "reviews"}
+	l, cs := fakeLauncher()
 	bad := testGraphParams()
 	bad.RepoURL = "https://user:pass@git.example.com/acme/widgets.git"
 	if err := l.LaunchGraph(context.Background(), bad, "git", "build"); err == nil {

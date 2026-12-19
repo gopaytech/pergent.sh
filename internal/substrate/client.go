@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/substrate/ateapi"
 )
 
@@ -145,7 +146,13 @@ type entry struct {
 // of the caller that started it. A replaced connection is not closed at once,
 // because a call that began on it can still finish. It closes after
 // retireAfter.
+//
+// A caller whose term has ended gets lease.ErrNotLeader: the CA read is a
+// request too, and it runs on a context that does not carry the term.
 func (c *Clients) For(ctx context.Context, address string) (API, error) {
+	if err := lease.Check(ctx); err != nil {
+		return nil, err
+	}
 	s := c.slotFor(address)
 	s.mu.Lock()
 	e := s.cur
@@ -304,7 +311,8 @@ func (c *Clients) open(address string, ca []byte) (*entry, error) {
 		grpc.WithPerRPCCredentials(tokenCreds{file: tokenFile}),
 		// The Substrate Service is headless: one address per replica.
 		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"round_robin":{}}]}`),
-		grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		// The guard is first, so nothing else sees a call it refused.
+		grpc.WithChainUnaryInterceptor(lease.UnaryInterceptor, func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 			err := invoker(ctx, method, req, reply, cc, opts...)
 			if isTLSVerifyError(err) {
 				e.bad.Store(true)

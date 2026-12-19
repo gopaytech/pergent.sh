@@ -32,6 +32,7 @@ Point Prometheus at `http://<that Service>.<namespace>.svc:9090/metrics`, or set
 | `pergent_model_entry_exhausted` | gauge | `model`, `source`, `class` | Entries that reviews skip right now because of a [mark](models.md#marks): 1 per entry. The series goes when the mark ends or is cleared. Graph it as it is, without `rate()`. |
 | `pergent_security_scans_total` | counter | `platform_instance`, `repository`, `status`, `scope` | Security scans that ended. `status` is `complete`, `partial`, `failed` or `(other)`. `scope` is `full` (no categories picked) or `scoped` (some categories picked), or `(other)`. A queued or running scan is not counted. A scan's tokens are in `pergent_tokens_total` with `skill="security-scan"`. |
 | `pergent_security_findings_open` | gauge | `platform_instance`, `repository`, `severity` | Open security findings. `severity` is `critical`, `high`, `medium`, `low` or `(other)`. A dismissed or fixed finding lowers it. Graph it as it is, without `rate()`. |
+| `pergent_missed_pushes_total` | counter | `platform_instance` | Reviews queued by the 10-minute check for a push that no webhook reported. A rise means webhooks are being lost: check the webhook in the platform and the network path to `public_url`. |
 
 Values are read from the database at each scrape, so they survive a restart and include earlier reviews.
 
