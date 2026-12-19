@@ -185,6 +185,7 @@ A multi review that is already split keeps its reviewers and its judge on Substr
 - The gateway rule names one exact host and port. A header goes out only there.
 - **The git access is removed after the checkout and before the agent starts.** pergent.sh deletes the git rule, then the actor waits 15 seconds. With Substrate's default cache time of 10 seconds (`--egress-policy-cache-ttl`), the agent starts after the git access is gone. Don't raise it. If the rule cannot be removed, pergent.sh deletes the actor and the run fails.
 - **The agent cannot read the model key. It can use it through the gateway while the run is alive,** for calls to the model host.
+- **A model entry with no API key** gets a rule for its host with no key in it, so the gateway sends the model's requests on as they are. The actor still sends its placeholder in `Authorization`, and a server that takes no key normally ignores it.
 - The Secrets and the inputs of a run are in the Jobs namespace. The bundle the actor downloads holds no secret.
 - A security scan has no git rule.
 
@@ -196,6 +197,7 @@ A run on Substrate fails at launch in the cases below. The comment on the merge 
 - a git host has the same host and port as the callback URL (both need the `Authorization` header, and Substrate allows one rule for a host and port);
 - a model has the same host and port as the callback URL or a git host (the same reason). Only `anthropic` with no base URL sends its key in another header, `x-api-key`. With a base URL, pergent calls every provider as an OpenAI-compatible one, and the key goes in `Authorization`;
 - two of those URLs share a host and port but not the scheme;
+- a model entry with no API key has the same host and port as the callback URL or a git host (the gateway would add that rule's credential to the model's requests);
 - a model provider other than `anthropic` or `openai` has no base URL. The message is `this model has no base URL; set one to run it on Substrate`. For `anthropic` and `openai` the host is `api.anthropic.com` and `api.openai.com`.
 
 ## Differences and known gaps

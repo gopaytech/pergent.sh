@@ -56,8 +56,10 @@ func ClusterDomain(resolvConf string) string {
 }
 
 // EgressInput is what the egress policy of one run is built from. Empty
-// GitURLs (a security scan) gives no git rule. HasModelKey false (a judge with
-// no model) gives no model rule.
+// GitURLs (a security scan) gives no git rule. RunsModel false (a judge with
+// no model) gives no model rule. NoModelKey (a model entry that needs no key)
+// gives the model host a rule with no credential: it is allowed, and the
+// gateway adds nothing to its requests.
 type EgressInput struct {
 	CallbackURL string
 	// ClusterDomain is the DNS domain of the cluster (ClusterDomain). Empty
@@ -67,7 +69,7 @@ type EgressInput struct {
 	// namespace.
 	Namespace, SecretName string
 	Provider, BaseURL     string
-	HasModelKey           bool
+	RunsModel, NoModelKey bool
 	GitURLs               []string
 }
 
@@ -92,12 +94,19 @@ func parseEndpoint(label, raw string) (endpoint, error) {
 // ruleSlot is one rule under construction. Substrate takes one rule for a host
 // and a port, whatever the scheme, and one replacement per header name in it, so
 // credentials for the same host and port share a ruleSlot. hosts are the names
-// of ep's host that the rule lists.
+// of ep's host that the rule lists. bare is the role, if any, that needs the
+// host with no credential (a model that needs no key).
 type ruleSlot struct {
 	ep      endpoint
 	hosts   []string
 	roles   []string
 	headers []*ateapi.CredentialHeader
+	bare    string
+}
+
+// isGit reports whether h is the git credential, which WithoutGit takes out.
+func isGit(h *ateapi.CredentialHeader) bool {
+	return strings.HasSuffix(h.GetCredentialUri(), "/"+KeyGitBasic)
 }
 
 type policyBuilder struct {
@@ -126,6 +135,8 @@ func (b *policyBuilder) names(host string) []string {
 	return []string{host}
 }
 
+// add puts role's host into the rules with credential h. A nil h allows the
+// host with no credential.
 func (b *policyBuilder) add(role string, ep endpoint, h *ateapi.CredentialHeader) error {
 	for _, s := range b.slots {
 		if b.short(s.ep.Host) != b.short(ep.Host) || s.ep.Port != ep.Port {
@@ -133,6 +144,22 @@ func (b *policyBuilder) add(role string, ep endpoint, h *ateapi.CredentialHeader
 		}
 		if s.ep.Scheme != ep.Scheme {
 			return fmt.Errorf("the %s and the %s use the same host and port with different schemes; Substrate allows one rule for a host and port", s.roles[0], role)
+		}
+		// A role with no credential shares a rule with no other: the gateway
+		// would add that credential to its requests too, and WithoutGit
+		// would drop the rule with the git one.
+		if (h == nil && len(s.headers) > 0) || (h != nil && s.bare != "") {
+			bare, other := role, s.roles[0]
+			if h != nil {
+				bare, other = s.bare, role
+			}
+			return fmt.Errorf("the %s needs no key but uses the same host and port as the %s; Substrate allows one rule for a host and port, so the %s credential would go to it too", bare, other, other)
+		}
+		if h == nil {
+			s.roles = append(s.roles, role)
+			s.bare = role
+			s.addHosts(b.names(ep.Host))
+			return nil
 		}
 		for _, have := range s.headers {
 			if have.CredentialUri == h.CredentialUri && strings.EqualFold(have.Header, h.Header) {
@@ -148,7 +175,13 @@ func (b *policyBuilder) add(role string, ep endpoint, h *ateapi.CredentialHeader
 		s.addHosts(b.names(ep.Host))
 		return nil
 	}
-	b.slots = append(b.slots, &ruleSlot{ep: ep, hosts: b.names(ep.Host), roles: []string{role}, headers: []*ateapi.CredentialHeader{h}})
+	slot := &ruleSlot{ep: ep, hosts: b.names(ep.Host), roles: []string{role}}
+	if h == nil {
+		slot.bare = role
+	} else {
+		slot.headers = []*ateapi.CredentialHeader{h}
+	}
+	b.slots = append(b.slots, slot)
 	return nil
 }
 
@@ -166,7 +199,12 @@ func (b *policyBuilder) rules() []*ateapi.EgressRule {
 	out := make([]*ateapi.EgressRule, 0, len(b.slots))
 	for _, s := range b.slots {
 		ports := &ateapi.Ports{Numbers: []int32{s.ep.Port}}
-		effects := &ateapi.HttpRuleEffects{ReplaceHeaders: s.headers}
+		// Substrate refuses effects with no header, so a rule with no
+		// credential has none.
+		var effects *ateapi.HttpRuleEffects
+		if len(s.headers) > 0 {
+			effects = &ateapi.HttpRuleEffects{ReplaceHeaders: s.headers}
+		}
 		if s.ep.Scheme == "http" {
 			out = append(out, &ateapi.EgressRule{Http: &ateapi.HttpRule{Hostnames: s.hosts, Ports: ports, Effects: effects}})
 		} else {
@@ -179,7 +217,8 @@ func (b *policyBuilder) rules() []*ateapi.EgressRule {
 // EgressRules builds the rules of one run's egress policy. Each rule matches
 // one exact host, scheme and port; a Service of the cluster has 2 names. The
 // actor holds placeholders; the gateway swaps in the real value from the run's
-// Secret for these hosts only.
+// Secret for these hosts only. A model that needs no key gets its host and no
+// credential: the gateway sends its requests on as the actor made them.
 //
 // Order: callback, model, then git hosts in the order given. An error means
 // the run cannot be launched on Substrate, and no rules are returned.
@@ -206,7 +245,7 @@ func EgressRules(in EgressInput) ([]*ateapi.EgressRule, error) {
 		return nil, err
 	}
 
-	if in.HasModelKey {
+	if in.RunsModel {
 		provider := strings.ToLower(strings.TrimSpace(in.Provider))
 		var ep endpoint
 		hasBaseURL := strings.TrimSpace(in.BaseURL) != ""
@@ -214,13 +253,16 @@ func EgressRules(in EgressInput) ([]*ateapi.EgressRule, error) {
 			if ep, err = parseEndpoint("model base URL", in.BaseURL); err != nil {
 				return nil, err
 			}
-		} else if host, ok := modelHosts[provider]; ok {
+		} else if host, ok := modelHosts[provider]; ok && !in.NoModelKey {
 			ep = endpoint{Scheme: "https", Host: host, Port: 443}
 		} else {
 			return nil, errors.New("this model has no base URL; set one to run it on Substrate")
 		}
 		h := &ateapi.CredentialHeader{Header: "Authorization", Prefix: "Bearer ", CredentialUri: uri(keyModel)}
-		if provider == "anthropic" && !hasBaseURL {
+		switch {
+		case in.NoModelKey:
+			h = nil
+		case provider == "anthropic" && !hasBaseURL:
 			h = &ateapi.CredentialHeader{Header: "x-api-key", CredentialUri: uri(keyModel)}
 		}
 		if err := b.add("model", ep, h); err != nil {
@@ -244,7 +286,8 @@ func EgressRules(in EgressInput) ([]*ateapi.EgressRule, error) {
 // that reads the git key of the credential Secret. A launch gives every git rule
 // that key. The input is not changed. A rule left with no credential is dropped,
 // so the host is no longer allowed. A rule that also holds another credential
-// (the model on the same host and port) stays with that one.
+// (the model on the same host and port) stays with that one. A rule that had
+// no credential (a model that needs no key) stays as it is.
 func WithoutGit(rules []*ateapi.EgressRule) []*ateapi.EgressRule {
 	// strip returns false when the rule has no credential left.
 	strip := func(eff *ateapi.HttpRuleEffects) bool {
@@ -253,7 +296,7 @@ func WithoutGit(rules []*ateapi.EgressRule) []*ateapi.EgressRule {
 		}
 		kept := eff.ReplaceHeaders[:0:0]
 		for _, h := range eff.ReplaceHeaders {
-			if !strings.HasSuffix(h.GetCredentialUri(), "/"+KeyGitBasic) {
+			if !isGit(h) {
 				kept = append(kept, h)
 			}
 		}
