@@ -20,7 +20,7 @@ const (
 	ReasonRemoved       = "removed"        // no such entry any more
 	ReasonNotAllowed    = "not_allowed"    // a global entry teams may no longer use
 	ReasonNotOwner      = "not_owner"      // a team entry of a team that doesn't own the repository
-	ReasonKeyUnusable   = "key_unusable"   // no key, or it can't be opened
+	ReasonKeyUnusable   = "key_unusable"   // no key and no no-key mark, or the key can't be opened
 	ReasonInstanceQuota = "instance_quota" // a global entry, and the instance's token quota is used up
 	ReasonSameModel     = "same_model"     // a model Avoid names: an earlier reviewer runs on it
 	ReasonModelLimit    = "model_limit"    // a global entry whose model limit is used up this month
@@ -48,7 +48,8 @@ func avoided(avoid []SameModel, m instances.Model) bool {
 }
 
 // Input is everything Resolve reads. Entries holds every entry known now,
-// with its key ("" when it has none or it can't be opened); a ref missing
+// with its key ("" when it has none or it can't be opened, and for an entry
+// that needs none, which instances.Model.NoKey marks); a ref missing
 // from it is a removed entry. OwnerTeam is the team that owns the repository,
 // 0 for none. Tried is the entries earlier attempts of this review ran.
 // SavedByAdmin is whether an admin saved the chain (store.Chain's). Avoid
@@ -170,7 +171,7 @@ func skipReason(in Input, ref store.EntryRef, m instances.Model, known bool) str
 	switch {
 	case in.Tried[ref]:
 		return ReasonTried
-	case m.Key == "":
+	case !m.Usable():
 		return ReasonKeyUnusable
 	case ref.Source == store.SourceGlobal && in.InstanceQuotaUsedUp:
 		return ReasonInstanceQuota

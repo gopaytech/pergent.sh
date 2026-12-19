@@ -536,3 +536,25 @@ func TestResolveAvoidSeveral(t *testing.T) {
 		t.Errorf("failure text = %q", got)
 	}
 }
+
+// An entry that needs no key runs with an empty key, global or a team's; an
+// entry with an empty key and no no-key mark is still skipped as before.
+func TestResolveNoKeyEntryRuns(t *testing.T) {
+	for _, ref := range []store.EntryRef{g("a"), tm("a")} {
+		in := input(store.ScopeRepo, ref, g("b"))
+		m := in.Entries[ref]
+		m.Key, m.NoKey = "", true
+		in.Entries[ref] = m
+		if d := Resolve(in); d.Ref != ref || d.Entry.Key != "" || d.FirstSkip != "" {
+			t.Errorf("%s: decision = %+v; want the no-key entry to run", ref.Source, d)
+		}
+		if r := EntryReason(in, ref); r != "" {
+			t.Errorf("%s: EntryReason = %q; want none", ref.Source, r)
+		}
+		m.NoKey = false
+		in.Entries[ref] = m
+		if d := Resolve(in); d.Ref != g("b") || d.FirstSkip != ReasonKeyUnusable {
+			t.Errorf("%s: decision with no key and no mark = %+v; want it skipped as key_unusable", ref.Source, d)
+		}
+	}
+}

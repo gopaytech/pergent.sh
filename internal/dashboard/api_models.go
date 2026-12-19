@@ -17,13 +17,15 @@ import (
 const (
 	maxLLMField = 256
 
-	msgBadModelBody   = `the body must be {"name": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ..., "teamsMayUse": ..., "contextWindow": ..., "maxOutput": ...}`
-	msgBadModelEdit   = `the body must be {"baseURL": ..., "apiKey": ..., "name": ..., "teamsMayUse": ..., "contextWindow": ..., "maxOutput": ...}: an entry's provider and model never change, add another entry instead`
+	msgBadModelBody   = `the body must be {"name": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ..., "noKey": ..., "teamsMayUse": ..., "contextWindow": ..., "maxOutput": ...}`
+	msgBadModelEdit   = `the body must be {"baseURL": ..., "apiKey": ..., "noKey": ..., "name": ..., "teamsMayUse": ..., "contextWindow": ..., "maxOutput": ...}: an entry's provider and model never change, add another entry instead`
 	msgLLMRequired    = "provider and model are required, each at most 256 characters"
 	msgBadBaseURL     = "baseURL must be empty or an absolute http or https URL"
 	msgKeyRequired    = "apiKey is required"
 	msgSaveNewBaseURL = "type the key again to use a new base URL"
 	msgBadKey         = "apiKey must not be empty, and at most 16 KiB"
+	msgKeyAndNoKey    = "send apiKey or noKey, not both"
+	msgNoKeyBaseURL   = "a model with no API key needs a base URL"
 	msgConfigLLM      = "the config file has an llm: block, which is the default; change it there"
 	msgConfigModel    = "this model is set in the config file; change it there"
 	msgModelIsDefault = "this is the default model: make another one the default first"
@@ -139,7 +141,8 @@ func (d *Dashboard) modelView(m store.LLMModel, l modelLists) ModelAdminView {
 		Source: string(instances.SourceDashboard),
 		// While the config has an llm: block its entry is the default,
 		// whatever the row says.
-		Default: m.Default && !d.cfg.HasLLM(), TeamsMayUse: m.TeamsMayUse}
+		Default: m.Default && !d.cfg.HasLLM(), TeamsMayUse: m.TeamsMayUse,
+		NoKey: instances.EntryNoKey(m.APIKeySealed, m.NoKey, m.BaseURL)}
 	if len(m.APIKeySealed) > 0 {
 		if _, err := d.Auth.box.Open(m.APIKeySealed); err == nil {
 			at := m.UpdatedAt
@@ -247,8 +250,10 @@ func (d *Dashboard) getModels(w http.ResponseWriter, r *http.Request) {
 
 // checkEntryFields checks the fields of a new entry, already trimmed, in the
 // order of the add form: the provider and model, the base URL, then the key
-// (nil is missing). On a problem it has answered 400 and ok is false.
-func checkEntryFields(w http.ResponseWriter, provider, model, baseURL string, apiKey *string) bool {
+// (nil is missing). An entry that needs no key (noKey) takes no key and
+// needs a base URL: a hosted provider with no base URL always needs a key.
+// On a problem it has answered 400 and ok is false.
+func checkEntryFields(w http.ResponseWriter, provider, model, baseURL string, apiKey *string, noKey bool) bool {
 	if provider == "" || model == "" || len(provider) > maxLLMField || len(model) > maxLLMField {
 		writeError(w, http.StatusBadRequest, msgLLMRequired)
 		return false
@@ -257,11 +262,37 @@ func checkEntryFields(w http.ResponseWriter, provider, model, baseURL string, ap
 		writeError(w, http.StatusBadRequest, msgBadBaseURL)
 		return false
 	}
+	if noKey {
+		return checkNoKey(w, apiKey != nil, baseURL)
+	}
 	if apiKey == nil {
 		writeError(w, http.StatusBadRequest, msgKeyRequired)
 		return false
 	}
 	return checkKeyText(w, *apiKey)
+}
+
+// checkNoKey answers 400 for an entry that needs no key but was sent a key
+// too, or has no base URL.
+func checkNoKey(w http.ResponseWriter, keySent bool, baseURL string) bool {
+	if keySent {
+		writeError(w, http.StatusBadRequest, msgKeyAndNoKey)
+		return false
+	}
+	if strings.TrimSpace(baseURL) == "" {
+		writeError(w, http.StatusBadRequest, msgNoKeyBaseURL)
+		return false
+	}
+	return true
+}
+
+// sealKey is the sealed key of a new entry, nil for one that needs none, and
+// the key in the clear to keep out of anything logged ("" for none).
+func (d *Dashboard) sealKey(apiKey *string) (sealed []byte, hidden string) {
+	if apiKey == nil {
+		return nil, ""
+	}
+	return d.Auth.box.Seal([]byte(*apiKey)), *apiKey
 }
 
 // checkKeyText answers 400 for a key that is blank or too long.
@@ -281,6 +312,7 @@ func (d *Dashboard) createModel(w http.ResponseWriter, r *http.Request) {
 		Model       string  `json:"model"`
 		BaseURL     string  `json:"baseURL"`
 		APIKey      *string `json:"apiKey"`
+		NoKey       bool    `json:"noKey"`
 		TeamsMayUse bool    `json:"teamsMayUse"`
 
 		ContextWindow json.RawMessage `json:"contextWindow"`
@@ -300,26 +332,27 @@ func (d *Dashboard) createModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Provider, in.Model, in.BaseURL = strings.TrimSpace(in.Provider), strings.TrimSpace(in.Model), strings.TrimSpace(in.BaseURL)
-	if !checkEntryFields(w, in.Provider, in.Model, in.BaseURL, in.APIKey) {
+	if !checkEntryFields(w, in.Provider, in.Model, in.BaseURL, in.APIKey, in.NoKey) {
 		return
 	}
 	contextWindow, maxOutput, ok := windowBody(w, in.ContextWindow, in.MaxOutput, 0, 0)
 	if !ok {
 		return
 	}
+	sealed, hidden := d.sealKey(in.APIKey)
 	m, err := d.Store.CreateLLMModel(ctx, store.LLMModel{Name: name, Provider: in.Provider, Model: in.Model, BaseURL: in.BaseURL,
-		TeamsMayUse: in.TeamsMayUse, APIKeySealed: d.Auth.box.Seal([]byte(*in.APIKey)),
+		TeamsMayUse: in.TeamsMayUse, APIKeySealed: sealed, NoKey: in.NoKey,
 		ContextWindow: contextWindow, MaxOutput: maxOutput}, d.now())
 	if errors.Is(err, store.ErrNameTaken) {
 		writeError(w, http.StatusConflict, msgNameTaken)
 		return
 	}
 	if err != nil {
-		d.Log.Error("dashboard: adding a model failed", "error", d.registry.Redact(redactKey(err.Error(), *in.APIKey)))
+		d.Log.Error("dashboard: adding a model failed", "error", d.registry.Redact(redactKey(err.Error(), hidden)))
 		writeError(w, http.StatusInternalServerError, msgWriteFailed)
 		return
 	}
-	d.reloadModels(ctx, *in.APIKey)
+	d.reloadModels(ctx, hidden)
 	detail := modelDetail(m.Name, m.Provider, m.Model)
 	d.Log.Info("dashboard: model added", "model_id", m.ID, "model", detail, "by", se.Username)
 	d.audit(ctx, se, "model_added", "", "", detail)
@@ -329,8 +362,10 @@ func (d *Dashboard) createModel(w http.ResponseWriter, r *http.Request) {
 // --- PUT /api/admin/models/{id} ---
 
 // updateModel changes an entry's base URL (required, as before names) and,
-// when given, its key, name and teams may use switch. The name is checked
-// and stored first, so a name taken changes nothing.
+// when given, its key, name and teams may use switch. noKey: true drops the
+// key and marks the entry as one that needs none; a key clears that mark;
+// noKey false alone changes nothing. The name is checked and stored first,
+// so a name taken changes nothing.
 func (d *Dashboard) updateModel(w http.ResponseWriter, r *http.Request) {
 	ctx, se, id := r.Context(), session(r), r.PathValue("id")
 	if id == store.ConfigModelID || strings.HasPrefix(id, store.ConfigModelID+"-") {
@@ -342,6 +377,7 @@ func (d *Dashboard) updateModel(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		BaseURL     *string `json:"baseURL"`
 		APIKey      *string `json:"apiKey"`
+		NoKey       *bool   `json:"noKey"`
 		Name        *string `json:"name"`
 		TeamsMayUse *bool   `json:"teamsMayUse"`
 
@@ -366,6 +402,11 @@ func (d *Dashboard) updateModel(w http.ResponseWriter, r *http.Request) {
 		}
 		name = &n
 	}
+	noKey := in.NoKey != nil && *in.NoKey
+	if noKey && in.APIKey != nil {
+		writeError(w, http.StatusBadRequest, msgKeyAndNoKey)
+		return
+	}
 	// hidden is the new key, to keep out of anything logged.
 	var sealed []byte
 	hidden := ""
@@ -385,10 +426,23 @@ func (d *Dashboard) updateModel(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	// A stored key goes only to the base URL it was saved with.
-	if in.APIKey == nil && !sameBaseURL(baseURL, before.BaseURL) {
+	// keyless is whether the entry needs no key after this change.
+	wasKeyless := instances.EntryNoKey(before.APIKeySealed, before.NoKey, before.BaseURL)
+	keyless := noKey || (wasKeyless && in.APIKey == nil)
+	if keyless && !checkNoKey(w, false, baseURL) {
+		return
+	}
+	// A stored key goes only to the base URL it was saved with. An entry
+	// that needs no key has none to send.
+	if in.APIKey == nil && !keyless && !sameBaseURL(baseURL, before.BaseURL) {
 		writeError(w, http.StatusBadRequest, msgSaveNewBaseURL)
 		return
+	}
+	update := func() (bool, error) {
+		if noKey {
+			return d.Store.UpdateLLMModelNoKey(ctx, id, baseURL, d.now())
+		}
+		return d.Store.UpdateLLMModel(ctx, id, baseURL, sealed, d.now())
 	}
 	contextWindow, maxOutput, ok := windowBody(w, in.ContextWindow, in.MaxOutput, before.ContextWindow, before.MaxOutput)
 	if !ok {
@@ -407,10 +461,10 @@ func (d *Dashboard) updateModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err == nil && found {
-			found, err = d.Store.UpdateLLMModel(ctx, id, baseURL, sealed, d.now())
+			found, err = update()
 		}
 	} else {
-		found, err = d.Store.UpdateLLMModel(ctx, id, baseURL, sealed, d.now())
+		found, err = update()
 	}
 	if err != nil {
 		d.Log.Error("dashboard: changing a model failed", "model_id", id, "error", d.registry.Redact(redactKey(err.Error(), hidden)))
@@ -440,7 +494,10 @@ func (d *Dashboard) updateModel(w http.ResponseWriter, r *http.Request) {
 	after.BaseURL, after.UpdatedAt = baseURL, d.now()
 	after.ContextWindow, after.MaxOutput = contextWindow, maxOutput
 	if sealed != nil {
-		after.APIKeySealed = sealed
+		after.APIKeySealed, after.NoKey = sealed, false
+	}
+	if noKey {
+		after.APIKeySealed, after.NoKey = nil, true
 	}
 	if name != nil {
 		after.Name = *name
@@ -457,6 +514,9 @@ func (d *Dashboard) updateModel(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.APIKey != nil {
 		changed = append(changed, "api_key")
+	}
+	if noKey && !wasKeyless {
+		changed = append(changed, "no_key")
 	}
 	changed = append(changed, windowChanges(before.ContextWindow, before.MaxOutput, contextWindow, maxOutput)...)
 	detail := modelDetail(after.Name, before.Provider, before.Model)

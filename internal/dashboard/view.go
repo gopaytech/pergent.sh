@@ -78,7 +78,7 @@ type OverviewView struct {
 }
 
 // SetupView is what an admin still has to set up, one item each: an LLM
-// with its key, a connected instance, a skill in the library (a repository's
+// with its key (or one that needs none), a connected instance, a skill in the library (a repository's
 // own skills don't count) and a repository switched on.
 type SetupView struct {
 	LLM        bool `json:"llm"`
@@ -1469,7 +1469,7 @@ type TeamModelsView struct {
 }
 
 // TeamModelView is one of a team's entries. BaseURL is "" for a viewer; the
-// key is never sent, only whether one is set. UsedIn and Mark are
+// key is never sent, only whether one is set. NoKey, UsedIn and Mark are
 // ModelAdminView's.
 type TeamModelView struct {
 	ID       string     `json:"id"`
@@ -1478,6 +1478,7 @@ type TeamModelView struct {
 	Model    string     `json:"model"`
 	BaseURL  string     `json:"baseURL"`
 	Key      SecretView `json:"key"`
+	NoKey    bool       `json:"noKey"`
 	UsedIn   []string   `json:"usedIn"`
 	Mark     *MarkView  `json:"mark"`
 	// ContextWindow and MaxOutput are ModelAdminView's. A viewer sees them
@@ -1608,11 +1609,13 @@ type AuditView struct {
 //     the config file's entries first (its llm: block, ID "config", then
 //     llm.fallbacks, "config-1" on), read-only, then those added in the
 //     dashboard, oldest first. POST /api/admin/models {"name", "provider",
-//     "model", "baseURL", "apiKey", "teamsMayUse"?} adds one (name and key
-//     are required; 400 for a missing or wrong field, 409 for a name another
-//     global entry has): 201, ModelAdminView. The first entry is the default.
-//     PUT /api/admin/models/{id} {"baseURL", "apiKey"?, "name"?,
-//     "teamsMayUse"?} changes the base URL and what else is sent; a provider
+//     "model", "baseURL", "apiKey" or "noKey": true, "teamsMayUse"?} adds
+//     one (name and key are required, or noKey with a base URL; 400 for a
+//     missing or wrong field or for both apiKey and noKey, 409 for a name
+//     another global entry has): 201, ModelAdminView. The first entry is the
+//     default. PUT /api/admin/models/{id} {"baseURL", "apiKey"? or "noKey"?,
+//     "name"?, "teamsMayUse"?} changes the base URL and what else is sent (a
+//     key clears noKey, noKey drops the key); a provider
 //     or model in the body is 400, as they never change (add another entry),
 //     and the config's entries are 409: 200, ModelAdminView. POST
 //     /api/admin/models/{id}/default makes it the default (409 while the
@@ -1623,7 +1626,8 @@ type AuditView struct {
 //     /api/admin/models/{id}/mark clears its mark: 204. A key is sealed and
 //     never returned. POST /api/admin/models/{id}/test (no body) and POST
 //     /api/admin/models/test {"id"?, "provider", "model", "baseURL",
-//     "apiKey"?} send one fixed request to the provider: 200, ModelTestView
+//     "apiKey"?, "noKey"?} send one fixed request to the provider (with no
+//     key header for an entry that needs no key): 200, ModelTestView
 //     (see api_model_test_routes.go; POST /api/teams/{id}/models/test and
 //     .../models/{model}/test are the team's, for its maintainers and
 //     admins).
@@ -1784,6 +1788,7 @@ type ModelsAdminView struct {
 // sent. Repositories are those whose old model setting names the entry;
 // UsedIn labels every chain that names it ("global chain", "team <name>",
 // "<instance>/<project>"). Mark is null unless the provider marked it.
+// NoKey is an entry that needs no key: it has a base URL and runs with none.
 // Limit is its model limit (null: none) and Used its tokens this month on
 // every instance; TeamLimits each team's limit on it, by team name.
 type ModelAdminView struct {
@@ -1796,6 +1801,7 @@ type ModelAdminView struct {
 	Default      bool            `json:"default"`
 	TeamsMayUse  bool            `json:"teamsMayUse"`
 	Key          SecretView      `json:"key"`
+	NoKey        bool            `json:"noKey"`
 	Repositories []RepoRefView   `json:"repositories"`
 	UsedIn       []string        `json:"usedIn"`
 	Mark         *MarkView       `json:"mark"`

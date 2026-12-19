@@ -396,3 +396,28 @@ func TestRunJSONEscapedKeyAcrossCut(t *testing.T) {
 		}
 	}
 }
+
+// An entry that needs no key is tested with no key header at all, and its
+// answer is kept as it is: an empty key redacts nothing.
+func TestNoKeySendsNoKeyHeader(t *testing.T) {
+	for _, tc := range []struct{ provider, baseURL string }{
+		{"openai", "https://llm.example.com/v1"},
+		{"anthropic", ""},
+	} {
+		req, err := NewRequest(context.Background(), tc.provider, "m", tc.baseURL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range []string{"Authorization", "x-api-key"} {
+			if _, set := req.Header[http.CanonicalHeaderKey(h)]; set {
+				t.Errorf("%s: header %s is set with no key: %v", tc.provider, h, req.Header)
+			}
+		}
+	}
+	if got := redact("the answer", ""); got != "the answer" {
+		t.Errorf("redact with no key = %q", got)
+	}
+	if got := dropKeyTail("the answer", ""); got != "the answer" {
+		t.Errorf("dropKeyTail with no key = %q", got)
+	}
+}
