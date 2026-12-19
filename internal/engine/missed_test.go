@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
+	"github.com/gopaytech/pergent.sh/internal/github"
 	"github.com/gopaytech/pergent.sh/internal/gitlab"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -727,9 +729,9 @@ func TestMissedPushPauseAndResume(t *testing.T) {
 
 // A GitLab instance that does not answer holds the check only for
 // missedListTimeout. The other repository of that instance waits for the next
-// check, and a GitHub repository is still listed in the same check. The next
-// check tries the repository that did not answer last, so the other one is
-// listed then.
+// check, and a GitHub repository is still listed in the same check. The
+// repositories are ordered by the time of the failed try, so in the next check
+// the other one is listed first, and the one that did not answer after it.
 // Not parallel: it changes a package variable.
 func TestMissedPushInstanceDown(t *testing.T) {
 	old := missedListTimeout
@@ -749,8 +751,8 @@ func TestMissedPushInstanceDown(t *testing.T) {
 		p.ProjectID, p.Path, p.HTTPURLToRepo, p.HookID, p.DeployTokenID = gizmosID, gizmosPath, "https://gitlab.example.com/acme/gizmos.git", 21, 22
 	})
 	reviewFrom(t, env, time.Hour)
-	// The one that does not answer goes first, then the other GitLab one,
-	// then the GitHub one.
+	// At first the one that does not answer is the oldest, then the other
+	// GitLab one, then the GitHub one.
 	rawExec(t, env, `UPDATE projects SET review_from = now() - interval '3 hours' WHERE project_id = 7`)
 	rawExec(t, env, `UPDATE projects SET review_from = now() - interval '2 hours' WHERE project_id = 8`)
 	env.GitLab.Handle(http.MethodGet, mrListPath(testProjectID), func(_ http.ResponseWriter, r *http.Request) {
@@ -785,7 +787,7 @@ func TestMissedPushInstanceDown(t *testing.T) {
 
 	env.Engine.sweepMissedPushes(env.ctx)
 	if lists(testProjectID) != 2 || lists(gizmosID) != 1 {
-		t.Errorf("lists = %d of the one that does not answer and %d of the other; want 2 and 1: it goes last now",
+		t.Errorf("lists = %d of the one that does not answer and %d of the other; want 2 and 1: its failed try is the latest, so it is after the other",
 			lists(testProjectID), lists(gizmosID))
 	}
 	if at := checkedAt(t, env, testInstance, gizmosID); at == nil {
@@ -928,6 +930,73 @@ func TestMissedOrder(t *testing.T) {
 		}
 		if _, ok := e.missedTried[key("a")]; !ok {
 			t.Error("the entry of a listed repository was dropped")
+		}
+	})
+}
+
+// A failed list stores the time the caller gives (the database's time) in
+// missedTried, whatever the kind of failure; only the instance-trouble kinds
+// report down. A list that works removes the entry.
+// Not parallel: one case changes a package variable.
+// [no database]
+func TestListChangesTriedTime(t *testing.T) {
+	listedAt := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	p := store.Project{Instance: "gl", Path: "acme/widgets"}
+	k := keyOf(p.Instance, p.Path)
+	warn := func(string, error) {}
+	run := func(e *Engine, err error) (ok, down bool) {
+		return e.listChanges(t.Context(), p, warn, listedAt, func(context.Context) error { return err })
+	}
+	cases := []struct {
+		name string
+		err  error
+		down bool
+	}{
+		{"gitlab 5xx", &gitlab.APIError{Status: 502}, true},
+		{"gitlab 429", &gitlab.APIError{Status: 429}, true},
+		{"github 5xx", &github.APIError{Status: 503}, true},
+		{"github 403 rate limit", &github.APIError{Status: 403, RateLimited: true}, true},
+		{"gitlab 403", &gitlab.APIError{Status: 403}, false},
+		{"gitlab 404", &gitlab.APIError{Status: 404}, false},
+		{"github 403 refusal", &github.APIError{Status: 403}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := &Engine{Config: &config.Config{}}
+			ok, down := run(e, c.err)
+			if ok || down != c.down {
+				t.Errorf("ok, down = %v, %v; want false, %v", ok, down, c.down)
+			}
+			if got, in := e.missedTried[k]; !in || !got.Equal(listedAt) {
+				t.Errorf("missedTried = %v, %v; want %v", got, in, listedAt)
+			}
+		})
+	}
+
+	t.Run("a timeout is instance trouble", func(t *testing.T) {
+		old := missedListTimeout
+		missedListTimeout = 20 * time.Millisecond
+		t.Cleanup(func() { missedListTimeout = old })
+		e := &Engine{Config: &config.Config{}}
+		ok, down := e.listChanges(t.Context(), p, warn, listedAt, func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		if ok || !down {
+			t.Errorf("ok, down = %v, %v; want false, true", ok, down)
+		}
+		if got := e.missedTried[k]; !got.Equal(listedAt) {
+			t.Errorf("missedTried = %v; want %v", got, listedAt)
+		}
+	})
+
+	t.Run("a list that works removes the entry", func(t *testing.T) {
+		e := &Engine{Config: &config.Config{}, missedTried: map[repoKey]time.Time{k: listedAt.Add(-time.Hour)}}
+		if ok, down := run(e, nil); !ok || down {
+			t.Errorf("ok, down = %v, %v; want true, false", ok, down)
+		}
+		if _, in := e.missedTried[k]; in {
+			t.Error("the entry stayed after a list that works")
 		}
 	})
 }

@@ -40,7 +40,7 @@ The owner chose A. B can be added later if lost commands turn out to matter.
 
 Every 10 minutes, on the leader, in the engine loop. It also runs once right after the first pass of every term, also a term that skipped the full reconcile: a restart and a Postgres outage are when webhooks are lost, and when terms end every few minutes the 10-minute ticker never comes. The approval sweep does the same on that branch.
 
-For each repository switched on and not paused (its `review_from` is set), oldest `pushes_checked_at` first, until 30 seconds have passed:
+For each repository switched on and not paused (its `review_from` is set), in the order below, until 30 seconds have passed:
 
 1. List its open changes updated since `since = max(pushes_checked_at - 5 min, review_from, list time - 7 days)`. The window never starts before `review_from`. Each list call has a 15 s timeout, with all its pages and tries:
    - GitLab: `GET /projects/:id/merge_requests?state=opened&updated_after=…&order_by=updated_at&sort=asc&per_page=100`, oldest first.
@@ -54,9 +54,9 @@ For each repository switched on and not paused (its `review_from` is set), oldes
 
 A repository whose instance is not connected, or whose request fails, is logged and tried again next time. Its `pushes_checked_at` stays, so nothing in between is skipped.
 
-A list that times out, can't connect, or gets a 5xx or 429 says the instance is in trouble. The sweep then skips the rest of that instance's repositories for this sweep. A 403 or 404 is about that repository only and skips nothing else.
+A list that times out, can't connect, or gets a 5xx or a rate limit (a 429, or a GitHub 403 that GitHub sends as a rate limit) says the instance is in trouble. The sweep then skips the rest of that instance's repositories for this sweep. A 403 or 404 is about that repository only and skips nothing else.
 
-The order is round-robin. A repository whose list failed is ordered by the time of that try (or by `pushes_checked_at`, if that is later). So it waits until the other repositories were checked after its failure, then comes first again. No repository is starved, even when the others fill the 30 seconds every time. A list that works removes the memory of the failure. The memory is in the process only, and a new term empties it.
+The order is round-robin. Repositories are ordered by `pushes_checked_at` (or `review_from` when it was never checked), oldest first. A repository whose last list failed is ordered by the time of that try instead, if that is later. Both times come from the database. So it waits until the other repositories were checked after its failure, then comes first again. No repository is starved, even when the others fill the 30 seconds every time. A list that works removes the memory of the failure. The memory is in the process only, and a new term empties it.
 
 ### Queue a missed push
 
