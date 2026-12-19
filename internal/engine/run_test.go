@@ -72,17 +72,24 @@ func TestRunReconcilesAtStart(t *testing.T) {
 		close(done)
 	}()
 
+	// Wait for the saved hook id, not only for the hook request: the engine
+	// saves the id after GitLab answers, so stopping it at the request can
+	// stop it before the save.
 	deadline := time.Now().Add(10 * time.Second)
-	for len(env.GitLab.Requests(http.MethodPost, "/projects/7/hooks")) == 0 {
+	for {
+		if p, _ := project(t, env, testProjectID); p.HookID == newHookID {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("Run didn't reconcile at start:\n%s", env.Logs())
+			p, _ := project(t, env, testProjectID)
+			t.Fatalf("Run didn't reconcile at start: hook id = %d, want %d\n%s", p.HookID, newHookID, env.Logs())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	cancel()
 	<-done
-	if p, _ := project(t, env, testProjectID); p.HookID != newHookID {
-		t.Errorf("hook id = %d, want %d", p.HookID, newHookID)
+	if len(env.GitLab.Requests(http.MethodPost, "/projects/7/hooks")) == 0 {
+		t.Error("Run didn't create the hook")
 	}
 }
 
