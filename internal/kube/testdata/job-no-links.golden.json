@@ -29,7 +29,7 @@
       }
     },
     "spec": {
-      "activeDeadlineSeconds": 840,
+      "activeDeadlineSeconds": 1080,
       "backoffLimit": 0,
       "template": {
         "metadata": {

@@ -65,7 +65,10 @@ const (
 	FilesSecretMaxBytes = 1_000_000
 
 	minCloneAllowance = 2 * time.Minute
-	deliverAllowance  = 2 * time.Minute
+	// deliverAllowance is the time after the review timeout to send the
+	// result. The pergent CLI retries it for up to 5 minutes, so a restart
+	// of pergent.sh loses no review.
+	deliverAllowance = 6 * time.Minute
 
 	// LinkedCloneTimeout and LinkedCloneMaxKiB bound the clone of one linked
 	// repository; checkout.sh holds the same two numbers (a test ties them).

@@ -89,7 +89,7 @@ The config file is YAML (`pergent-sh serve --config <path>`, default `/etc/perge
 | `jobs.image` | `ghcr.io/gopaytech/pergent:v0.16.0@sha256:2662873121ba46838d399e11e6a517353e0d56ae2ed71498dbc1ad631a91bb0e` | The pergent image the Jobs run. It must be pinned by a tag other than `latest`, or by digest. |
 | `jobs.security_image` | `ghcr.io/gopaytech/pergent-security:v0.16.0@sha256:5443c3ef553f39b28495cb453f0289731914a90390cd0e24f91e3526514dfe47` | The image the security scan Jobs run. It is released with pergent: the tag is the same as the default `jobs.image`. Pinned by a tag other than `latest`, or by digest. |
 | `jobs.max_running` | `5` | Most Jobs running at once. Further runs wait in the queue. At least 1. |
-| `jobs.timeout` | `30m` | pergent's own review budget per Job (`--timeout`). The Job's deadline adds 2 minutes to deliver and a clone allowance of at least 2 minutes. At startup pergent.sh warns about a timeout shorter than its step limit times 30 seconds. |
+| `jobs.timeout` | `30m` | pergent's own review budget per Job (`--timeout`). The Job's deadline adds 6 minutes to deliver and a clone allowance of at least 2 minutes. At startup pergent.sh warns about a timeout shorter than its step limit times 30 seconds. |
 | `jobs.max_turns` | `40` | pergent's step limit per opencode run (`--max-turns`) for every repository, 5 to 200. |
 | `jobs.concurrency` | `4` | pergent's `--concurrency`: opencode runs in flight inside one Job. At least 1. |
 | `jobs.work_size` | `20Gi` | The limit of a review Job's work volume, which holds the checkout. A change that needs more ends the Job with a failed review. |

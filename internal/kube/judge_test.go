@@ -141,8 +141,8 @@ func TestBuildJudgeJob(t *testing.T) {
 	if got, want := *job.Spec.ActiveDeadlineSeconds, int64(Deadline(JudgeTimeout+JudgeFetchTimeout, p.CloneAllowance)/time.Second); got != want {
 		t.Errorf("activeDeadlineSeconds = %d, want %d", got, want)
 	}
-	if got := *job.Spec.ActiveDeadlineSeconds; got != 16*60 {
-		t.Errorf("activeDeadlineSeconds = %d, want 960", got)
+	if got := *job.Spec.ActiveDeadlineSeconds; got != 20*60 {
+		t.Errorf("activeDeadlineSeconds = %d, want 1200", got)
 	}
 	if job.Labels[LabelReviewer] != ReviewerJudge || job.Spec.Template.Labels[LabelReviewer] != ReviewerJudge {
 		t.Errorf("reviewer label = %q", job.Labels[LabelReviewer])

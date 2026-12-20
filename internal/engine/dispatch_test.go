@@ -67,7 +67,7 @@ func TestDispatchLaunchesJob(t *testing.T) {
 	if job.Spec.Suspend != nil && *job.Spec.Suspend {
 		t.Errorf("job is still suspended")
 	}
-	if got := *job.Spec.ActiveDeadlineSeconds; got != int64((10*time.Minute+2*time.Minute+2*time.Minute)/time.Second) {
+	if got := *job.Spec.ActiveDeadlineSeconds; got != int64((10*time.Minute+6*time.Minute+2*time.Minute)/time.Second) {
 		t.Errorf("activeDeadlineSeconds = %d", got)
 	}
 	env1 := map[string]string{}
