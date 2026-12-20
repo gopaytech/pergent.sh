@@ -45,10 +45,31 @@ const (
 	// error and commit files.
 	maxErrorFile, maxCommitFile = 4096, 256
 
-	postAttempts   = 3
-	postRetryDelay = 2 * time.Second
-	postTimeout    = 30 * time.Second
+	postTimeout = 30 * time.Second
 )
+
+// The retry timing of postResult. Package vars so tests can shrink them.
+var (
+	// postFirstDelay is the wait before the first retry. Each later wait
+	// doubles, up to postMaxDelay.
+	postFirstDelay = 2 * time.Second
+	// postMaxDelay is the longest wait between two tries.
+	postMaxDelay = 30 * time.Second
+	// postRetryWindow is how long postResult keeps trying: no new try starts
+	// once it has passed since the first try. It covers a restart of
+	// pergent.sh.
+	postRetryWindow = 5 * time.Minute
+)
+
+// postDelay is the wait before retry n (from 0): postFirstDelay doubled n
+// times, at most postMaxDelay.
+func postDelay(n int) time.Duration {
+	d := postFirstDelay
+	for i := 0; i < n && d < postMaxDelay; i++ {
+		d *= 2
+	}
+	return min(d, postMaxDelay)
+}
 
 // parseFetchArgs reads the flags of "fetch-skills". --path is a folder of
 // the clone; --result-url an http or https URL.
@@ -271,16 +292,23 @@ func checkResultURL(raw string) error {
 }
 
 // postResult posts body to resultURL with the token as bearer. A failure to
-// reach pergent.sh or a 5xx is tried again, up to postAttempts times; any
-// other answer but 2xx is final.
+// reach pergent.sh, a 429 or a 5xx is tried again for up to postRetryWindow
+// (5 minutes); any other answer but 2xx is final.
 func postResult(ctx context.Context, client *http.Client, resultURL, token string, body []byte, stderr io.Writer) error {
+	start := time.Now()
 	var last error
-	for attempt := 1; attempt <= postAttempts; attempt++ {
-		if attempt > 1 {
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			elapsed := time.Since(start)
+			if elapsed >= postRetryWindow {
+				return fmt.Errorf("%w (gave up after %s)", last, postRetryWindow)
+			}
+			timer := time.NewTimer(min(postDelay(attempt-1), postRetryWindow-elapsed))
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return ctx.Err()
-			case <-time.After(postRetryDelay):
+			case <-timer.C:
 			}
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, resultURL, bytes.NewReader(body))
@@ -300,12 +328,11 @@ func postResult(ctx context.Context, client *http.Client, resultURL, token strin
 		switch {
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
 			return nil
-		case resp.StatusCode >= 500:
+		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			last = fmt.Errorf("pergent.sh answered %s", resp.Status)
 			fmt.Fprintln(stderr, last)
 		default:
 			return fmt.Errorf("pergent.sh refused the result: %s", resp.Status)
 		}
 	}
-	return last
 }
