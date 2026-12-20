@@ -53,9 +53,11 @@ Job that hangs after its review lives up to 4 minutes longer.
 | After SIGTERM (short mode) | 1 retry, 1 s wait, 20 s in all | no change |
 
 The window applies to every CLI command that sends a result (`agent` and
-`scan`). A SIGTERM during the window switches to short mode as today. Each
-failed try logs one line with the try number and the wait; the token is
-never logged (the existing `scrub` stays).
+`scan`). A SIGTERM during the window ends the delivery within 20 s, as
+today (`cmd/agent.go` and `cmd/scan.go` already do this). The CLI's output
+does not change: `Deliver` has no log writer today, so the final error names
+the last failure and says it gave up after 5 minutes. The token is never in
+it (the existing `scrub` stays).
 
 ### 2. pergent.sh delivery allowance (`internal/kube/job.go`)
 
@@ -100,7 +102,7 @@ timeout), so a Job that is near its deadline is cut short; that is accepted.
 ## Left to the builder
 
 - How the clock or sleep is injected for the tests.
-- The exact log wording.
+- The exact wording of the final error and the helper log line.
 - Whether the CLI and the helper share the wait schedule as a small
   function or each keep a copy (they are in different repos, so a copy is
   expected).
