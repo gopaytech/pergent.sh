@@ -53,7 +53,7 @@
       }
     },
     "spec": {
-      "activeDeadlineSeconds": 1140,
+      "activeDeadlineSeconds": 1380,
       "backoffLimit": 0,
       "template": {
         "metadata": {
@@ -457,7 +457,7 @@
   "runTimes": {
     "dispatched_at": "0s",
     "reported_at": "",
-    "token_expires_at": "20m0s"
+    "token_expires_at": "24m0s"
   },
   "secret": {
     "metadata": {

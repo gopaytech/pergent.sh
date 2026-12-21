@@ -80,9 +80,11 @@ func TestJobName(t *testing.T) {
 	}
 }
 
+// The deadline leaves 6 minutes after the review timeout to send the result:
+// the pergent CLI retries it for up to 5 minutes.
 func TestDeadline(t *testing.T) {
-	if got := Deadline(10*time.Minute, 2*time.Minute); got != 14*time.Minute {
-		t.Errorf("Deadline = %v, want 14m", got)
+	if got := Deadline(10*time.Minute, 2*time.Minute); got != 18*time.Minute {
+		t.Errorf("Deadline = %v, want 18m", got)
 	}
 }
 
@@ -117,8 +119,8 @@ func TestBuildJobShape(t *testing.T) {
 	if s.BackoffLimit == nil || *s.BackoffLimit != 0 {
 		t.Errorf("backoffLimit = %v", s.BackoffLimit)
 	}
-	if s.ActiveDeadlineSeconds == nil || *s.ActiveDeadlineSeconds != 600+120+120 {
-		t.Errorf("activeDeadlineSeconds = %v, want 840", s.ActiveDeadlineSeconds)
+	if s.ActiveDeadlineSeconds == nil || *s.ActiveDeadlineSeconds != 600+360+120 {
+		t.Errorf("activeDeadlineSeconds = %v, want 1080", s.ActiveDeadlineSeconds)
 	}
 	if s.TTLSecondsAfterFinished == nil || *s.TTLSecondsAfterFinished != 3600 {
 		t.Errorf("ttlSecondsAfterFinished = %v", s.TTLSecondsAfterFinished)

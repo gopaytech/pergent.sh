@@ -18,6 +18,7 @@
 - **When Postgres does not answer for about 10 seconds, the engine stops.** It starts again by itself when Postgres is back. The pod does not restart. Reviews that run in the cluster go on, and the engine publishes them when it runs again. A review that ends while Postgres is down can fail, as before, because its Job tries to send the result for a short time only.
 - **Work that was just starting when the engine stopped can be late or fail,** as after a restart before. A command in a comment that was being answered can wait up to 5 minutes. A readiness scan, a security scan or a code graph build that was starting can fail: run it again.
 - **The engine checks its lease with each database statement.** So a pod with nothing to do makes several small transactions per second. On a normal Postgres you should not notice this.
+- **Review Jobs get 6 minutes to send their result, up from 2.** A Job that hangs after its review can now run up to 4 minutes longer before Kubernetes stops it. The result token lasts as long as the Job.
 
 ## Upgrading to 0.37.0
 

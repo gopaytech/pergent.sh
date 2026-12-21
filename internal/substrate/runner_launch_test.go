@@ -483,7 +483,7 @@ func TestLaunchOrder(t *testing.T) {
 		t.Errorf("git-basic = %q, want %q", got, want)
 	}
 	// 10 minutes, 2 to deliver and 2 to clone.
-	if got := sec.Annotations["pergent.sh/deadline"]; got != "2026-12-13T10:14:00Z" {
+	if got := sec.Annotations["pergent.sh/deadline"]; got != "2026-12-13T10:18:00Z" {
 		t.Errorf("deadline = %q", got)
 	}
 	if len(sec.OwnerReferences) != 0 || sec.Labels["pergent.sh/run"] != runID {
@@ -538,16 +538,16 @@ func TestLaunchBundle(t *testing.T) {
 		keys     []string // what the egress rules inject
 		bare     string   // the host allowed with no credential
 	}{
-		"review":     {review(reviewParams(), runSecrets), 0, "2026-12-13T10:14:00Z", []string{"git-basic", "git-basic", "llm-api-key", "result-token"}, ""},
-		"api review": {review(apiReviewParams(), kube.Secrets{LLMKey: "llm-key-value", ResultToken: "result-token-value"}), 1, "2026-12-13T10:14:00Z", []string{"llm-api-key", "result-token"}, ""},
-		// 10 minutes, 2 for the results, 2 to deliver and 2 to clone.
-		"judge":    {review(judgeParams(), runSecrets), 0, "2026-12-13T10:16:00Z", []string{"git-basic", "llm-api-key", "result-token"}, ""},
-		"no judge": {review(noJudge, runSecrets), 0, "2026-12-13T10:16:00Z", []string{"git-basic", "result-token"}, ""},
+		"review":     {review(reviewParams(), runSecrets), 0, "2026-12-13T10:18:00Z", []string{"git-basic", "git-basic", "llm-api-key", "result-token"}, ""},
+		"api review": {review(apiReviewParams(), kube.Secrets{LLMKey: "llm-key-value", ResultToken: "result-token-value"}), 1, "2026-12-13T10:18:00Z", []string{"llm-api-key", "result-token"}, ""},
+		// 10 minutes, 2 for the results, 6 to deliver and 2 to clone.
+		"judge":    {review(judgeParams(), runSecrets), 0, "2026-12-13T10:20:00Z", []string{"git-basic", "llm-api-key", "result-token"}, ""},
+		"no judge": {review(noJudge, runSecrets), 0, "2026-12-13T10:20:00Z", []string{"git-basic", "result-token"}, ""},
 		"scan": {func(e *launchEnv) (string, error) {
 			return scanParams().Name, e.LaunchSecurity(t.Context(), scanParams(), "llm-key-value", "result-token-value")
 		}, 1, "2026-12-13T11:40:00Z", []string{"llm-api-key", "result-token"}, ""},
-		"keyless review": {review(keylessReview, keyless), 0, "2026-12-13T10:14:00Z", []string{"git-basic", "git-basic", "result-token"}, "llm.example.com"},
-		"keyless judge":  {review(keylessJudge, keyless), 0, "2026-12-13T10:16:00Z", []string{"git-basic", "result-token"}, "llm.example.com"},
+		"keyless review": {review(keylessReview, keyless), 0, "2026-12-13T10:18:00Z", []string{"git-basic", "git-basic", "result-token"}, "llm.example.com"},
+		"keyless judge":  {review(keylessJudge, keyless), 0, "2026-12-13T10:20:00Z", []string{"git-basic", "result-token"}, "llm.example.com"},
 		"keyless scan": {func(e *launchEnv) (string, error) {
 			return keylessScan.Name, e.LaunchSecurity(t.Context(), keylessScan, "", "result-token-value")
 		}, 1, "2026-12-13T11:40:00Z", []string{"result-token"}, "llm.example.com"},

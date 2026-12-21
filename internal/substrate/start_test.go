@@ -95,7 +95,7 @@ func TestLaunchSlowStart(t *testing.T) {
 // the deadline.
 func TestLaunchUnclearStart(t *testing.T) {
 	t.Parallel()
-	const late = 14*time.Minute + time.Second // just past the deadline
+	const late = 18*time.Minute + time.Second // just past the deadline
 	// The end of the term has no gRPC status when it stops a call before it is
 	// sent.
 	answers := map[string]error{"the term ended": lease.ErrNotLeader}

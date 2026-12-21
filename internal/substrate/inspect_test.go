@@ -120,9 +120,9 @@ func (e *launchEnv) calls(what string) (n int) {
 func TestInspect(t *testing.T) {
 	t.Parallel()
 	const (
-		atStatus = time.Minute     // when a status was stored, after runTime
-		atCrash  = 3 * time.Minute // when the actor crashed
-		atLimit  = 14 * time.Minute
+		atStatus = time.Minute      // when a status was stored, after runTime
+		atCrash  = 3 * time.Minute  // when the actor crashed
+		atLimit  = 18 * time.Minute // the deadline: 10m timeout + 6m to deliver + 2m clone
 	)
 	type env = *launchEnv
 	in := func(state ateapi.ActorState) func(env, string) {

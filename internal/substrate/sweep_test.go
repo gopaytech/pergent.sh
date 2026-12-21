@@ -432,7 +432,7 @@ func TestSweepPastDeadline(t *testing.T) {
 			e := newLaunchEnv(t)
 			n := launchAll(t, e, 1)[0]
 			e.owners = map[string]store.ActorOwner{n: {Recorded: true, Running: true}}
-			limit := runTime.Add(19 * time.Minute) // 14 and 5
+			limit := runTime.Add(23 * time.Minute) // the 18-minute deadline and 5
 			if step != "" {
 				if _, err := e.PutActorStatus(t.Context(), n, nil, store.ActorStatus{Step: step, UpdatedAt: limit}); err != nil {
 					t.Fatal(err)
