@@ -1289,9 +1289,11 @@ func TestLaunchRefused(t *testing.T) {
 		launch func(*launchEnv) error
 		want   string
 	}{
-		"no atespace":        {review(func(e *launchEnv, _ *kube.JobParams) { e.settings = store.SubstrateSettings{} }), "The atespace is empty"},
-		"settings not read":  {review(func(e *launchEnv, _ *kube.JobParams) { e.fail["settings"] = errors.New("db is down") }), "db is down"},
-		"no result token":    {func(e *launchEnv) error { return e.Launch(context.Background(), reviewParams(), kube.Secrets{}) }, "result token"},
+		"no atespace":       {review(func(e *launchEnv, _ *kube.JobParams) { e.settings = store.SubstrateSettings{} }), "The atespace is empty"},
+		"settings not read": {review(func(e *launchEnv, _ *kube.JobParams) { e.fail["settings"] = errors.New("db is down") }), "db is down"},
+		"no result token": {func(e *launchEnv) error {
+			return e.Launch(context.Background(), reviewParams(), kube.Secrets{LLMKey: "k"})
+		}, "result token"},
 		"linked clone":       {review(func(_ *launchEnv, p *kube.JobParams) { p.LinkedClones[0].CloneURL = "https://u:p@git.example.org/a" }), "plain https URL"},
 		"model with no URL":  {review(func(_ *launchEnv, p *kube.JobParams) { p.LLM.Provider = "other" }), "this model has no base URL; set one to run it on Substrate"},
 		"git host is an IP":  {review(func(_ *launchEnv, p *kube.JobParams) { p.RepoURL = "https://198.51.100.7/a.git" }), "must be a DNS name"},
