@@ -13,6 +13,7 @@ An entry has a **name**, a provider, a model, a base URL (optional), a context w
 - The key is write-only. A page shows whether one is set, never the key. A Job gets only the key of the entry it runs.
 - The provider and model can't be changed. Add another entry instead. The name, the base URL, the context window, the max output and the key can be changed, and the change applies from the next Job.
 - A new base URL needs the key typed again. A saved key goes only to the base URL it was saved with, so Save refuses a changed base URL with no key (`type the key again to use a new base URL`) and stores nothing. The same base URL, with or without a trailing `/`, needs no key.
+- **An entry can need no API key**, for a model server of your own that takes none. Tick **This model needs no API key** on the add or edit form. The key field goes away, and the base URL is then required (`a model with no API key needs a base URL`). A provider with no base URL always needs a key. The list shows `No key` for such an entry. Reviews run on it with no key: the Job gets `OPENCODE_API_KEY` as an empty value. Ticking the box on a saved entry deletes its key. Typing a key on an entry with no key gives it that key. In the API, send `noKey: true` in place of `apiKey`; both together is 400 (`send apiKey or noKey, not both`). The config file's entries always need `api_key_env`.
 
 There are 2 kinds of entries:
 
@@ -43,6 +44,7 @@ The **Test** button on an entry checks that its key and base URL work. It is on 
 - **Providers with no base URL.** `openai`, `google`, `deepseek`, `openrouter`, `groq`, `mistral` and `xai` have a known address, so they can be tested with no base URL. For any other provider with no base URL, Test says `pergent cannot test this provider without a base URL`.
 - **Time and redirects.** A test waits 30 seconds at most. It does not follow a redirect, so you see the status of the first answer. Only one test runs at a time for each person.
 - **A form with a new base URL.** The stored key is never sent to a new place. Type the key again to test or save with a new base URL.
+- **An entry with no API key.** The test sends no key header at all. It has no stored key, so it can go to a new base URL.
 
 | Result | Status |
 | --- | --- |
@@ -205,7 +207,7 @@ Each entry of the review models shows its state:
 | `removed` | An admin removed the entry |
 | `not allowed for teams any more` | A global entry teams may no longer use |
 | `team no longer owns this repository` | A team entry in the review models of a repository its team doesn't own now |
-| `key can't be read` | No key, or `PERGENT_SH_SECRET_KEY` changed. Enter the key again. |
+| `key can't be read` | No key, or `PERGENT_SH_SECRET_KEY` changed. Enter the key again. An entry that needs no API key never shows this. |
 | `model limit used up` | Its model limit is used up this month ([Model and team limits](token-quota.md#model-and-team-limits)) |
 | `team limit used up` | The owner team's limit on it is used up this month. On a team's review models, it is that team's limit. |
 

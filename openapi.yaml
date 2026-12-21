@@ -4172,8 +4172,10 @@ paths:
       description: |
         Maintainers of the team and admins. 403 for a viewer of the team or a
         maintainer of another team, 404 for anyone else. The name is unique in
-        the team (409); the key is sealed and never returned. Audited as
-        `team_model_added`.
+        the team (409); the key is sealed and never returned. A model that
+        needs no key is added with `noKey` true and a base URL instead of a
+        key (400 `a model with no API key needs a base URL` without one, 400
+        `send apiKey or noKey, not both`). Audited as `team_model_added`.
       x-pergent-access: session
       security:
         - sessionCookie: []
@@ -4205,7 +4207,10 @@ paths:
       description: |
         As adding one. A new key clears the entry's auth mark. A `baseURL`
         that differs from the stored one with no `apiKey` is 400 `type the key
-        again to use a new base URL`, and nothing is stored. Audited as
+        again to use a new base URL`, and nothing is stored; an entry that
+        needs no key has no key to send, so it may move. `noKey` true drops
+        the key. An entry that needs no key keeps needing a base URL: 400 `a
+        model with no API key needs a base URL`. Audited as
         `team_model_updated`.
       x-pergent-access: session
       security:
@@ -5421,8 +5426,12 @@ paths:
         Admins only. The first entry becomes the default. The key is sealed and
         never returned. A name is required; one another global entry has,
         ignoring case, is 409. The same provider, model and base URL as another
-        entry is allowed (another key). Nothing is checked against the
-        provider: a review that cannot use the model fails and says why.
+        entry is allowed (another key). A model that needs no key (a model
+        server that takes none) is added with `noKey` true and a base URL
+        instead of a key: 400 `a model with no API key needs a base URL`
+        without one, 400 `send apiKey or noKey, not both`. Nothing is checked
+        against the provider: a review that cannot use the model fails and
+        says why.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -5451,11 +5460,13 @@ paths:
       description: |
         Admins only. Only the base URL and the key change: a `provider` or
         `model` in the body is 400, as a different one is a new entry. The key
-        is replaced only when `apiKey` is sent. A `baseURL` that differs from
-        the stored one (after trimming spaces and one trailing `/`) with no
-        `apiKey` is 400 `type the key again to use a new base URL`, and nothing
-        is stored. The entry the config file supplies (`config`) is 409. The
-        change applies from the next review.
+        is replaced only when `apiKey` is sent, and `noKey` true drops it. A
+        `baseURL` that differs from the stored one (after trimming spaces and
+        one trailing `/`) with no `apiKey` is 400 `type the key again to use a
+        new base URL`, and nothing is stored; an entry that needs no key has
+        no key to send, so it may move, but never to an empty base URL (400 `a
+        model with no API key needs a base URL`). The entry the config file
+        supplies (`config`) is 409. The change applies from the next review.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -7767,7 +7778,8 @@ components:
           format: int64
     CreateModelRequest:
       type: object
-      required: [name, provider, model, apiKey]
+      description: Either `apiKey`, or `noKey` true with a `baseURL`.
+      required: [name, provider, model]
       additionalProperties: false
       properties:
         name:
@@ -7792,7 +7804,11 @@ components:
         apiKey:
           type: string
           format: password
-          description: At most 16 KiB. Sealed, and never returned.
+          description: At most 16 KiB. Sealed, and never returned. Required unless `noKey` is true.
+        noKey:
+          type: boolean
+          default: false
+          description: The model needs no API key (a model server that takes none). It needs a `baseURL` and takes no `apiKey`; sending both is 400.
         contextWindow:
           type: [integer, 'null']
           minimum: 4096
@@ -7815,7 +7831,10 @@ components:
         apiKey:
           type: [string, 'null']
           format: password
-          description: Replaces the key when sent, and clears an auth mark. At most 16 KiB. Never returned.
+          description: Replaces the key when sent, and clears an auth mark and `noKey`. At most 16 KiB. Never returned.
+        noKey:
+          type: [boolean, 'null']
+          description: True drops the stored key and marks the entry as one that needs no key, and clears an auth mark; the entry then needs a `baseURL`. False or left out changes nothing (send `apiKey` to give the entry a key). Sending it true with `apiKey` is 400.
         name:
           type: [string, 'null']
           minLength: 1
@@ -9013,7 +9032,10 @@ components:
         apiKey:
           type: string
           format: password
-          description: At most 16 KiB. Required without `id`; with `id`, empty or left out uses the stored key at the stored base URL only. Never stored or returned.
+          description: At most 16 KiB. Required without `id` (unless `noKey`); with `id`, empty or left out uses the stored key at the stored base URL only. Never stored or returned.
+        noKey:
+          type: boolean
+          description: Test with no key header at all, as for an entry that needs no key. Needs a `baseURL`; a non-empty `apiKey` with it is 400. An entry stored as needing no key is tested so without it.
     SignInTestView:
       description: Whether the provider's discovery document or key set could be read.
       type: object
@@ -9083,7 +9105,7 @@ components:
     ModelAdminView:
       description: One entry of the list of models.
       type: object
-      required: [id, name, provider, model, baseURL, source, default, teamsMayUse, key, repositories, usedIn, mark, limit, used, teamLimits, contextWindow, maxOutput]
+      required: [id, name, provider, model, baseURL, source, default, teamsMayUse, key, noKey, repositories, usedIn, mark, limit, used, teamLimits, contextWindow, maxOutput]
       properties:
         contextWindow:
           type: [integer, 'null']
@@ -9118,6 +9140,9 @@ components:
           type: boolean
           description: The entry reviews use when a repository names none. While the config has an `llm:` block that is its entry alone.
         key: {$ref: '#/components/schemas/SecretView'}
+        noKey:
+          type: boolean
+          description: The entry needs no key. It has a base URL and runs with none; `key.set` is false.
         repositories:
           type: array
           items: {$ref: '#/components/schemas/RepoRefView'}
@@ -11206,7 +11231,7 @@ components:
     TeamModelView:
       description: One of a team's entries. It runs only for repositories its team owns.
       type: object
-      required: [id, name, provider, model, baseURL, key, usedIn, mark, contextWindow, maxOutput]
+      required: [id, name, provider, model, baseURL, key, noKey, usedIn, mark, contextWindow, maxOutput]
       properties:
         contextWindow:
           type: [integer, 'null']
@@ -11224,6 +11249,9 @@ components:
           type: string
           description: Empty for a viewer.
         key: {$ref: '#/components/schemas/SecretView'}
+        noKey:
+          type: boolean
+          description: The entry needs no key. It has a base URL and runs with none; `key.set` is false.
         usedIn:
           type: array
           items: {type: string}
@@ -11277,7 +11305,8 @@ components:
           description: The entry's model limit, without its numbers.
     CreateTeamModelRequest:
       type: object
-      required: [name, provider, model, apiKey]
+      description: Either `apiKey`, or `noKey` true with a `baseURL`.
+      required: [name, provider, model]
       additionalProperties: false
       properties:
         name:
@@ -11293,7 +11322,11 @@ components:
         apiKey:
           type: string
           format: password
-          description: At most 16 KiB. Sealed, and never returned.
+          description: At most 16 KiB. Sealed, and never returned. Required unless `noKey` is true.
+        noKey:
+          type: boolean
+          default: false
+          description: The model needs no API key (a model server that takes none). It needs a `baseURL` and takes no `apiKey`; sending both is 400.
         contextWindow:
           type: [integer, 'null']
           minimum: 4096
@@ -11318,7 +11351,10 @@ components:
         apiKey:
           type: string
           format: password
-          description: Replaces the key, and clears an auth mark. Never returned.
+          description: Replaces the key, and clears an auth mark and `noKey`. Never returned.
+        noKey:
+          type: [boolean, 'null']
+          description: True drops the stored key and marks the entry as one that needs no key, and clears an auth mark; the entry then needs a base URL. False or left out changes nothing (send `apiKey` to give the entry a key). Sending it true with `apiKey` is 400.
         contextWindow:
           type: [integer, 'null']
           minimum: 4096

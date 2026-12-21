@@ -525,20 +525,32 @@ func TestLaunchBundle(t *testing.T) {
 	review := func(p kube.JobParams, s kube.Secrets) func(*launchEnv) (string, error) {
 		return func(e *launchEnv) (string, error) { return p.Name, e.Launch(t.Context(), p, s) }
 	}
+	// A model entry that needs no key has a base URL and runs with an empty
+	// key: its host is allowed, and no rule reads the model key.
+	const keylessURL = "https://llm.example.com/v1"
+	keylessReview, keylessJudge, keylessScan := reviewParams(), judgeParams(), scanParams()
+	keylessReview.LLM.BaseURL, keylessJudge.LLM.BaseURL, keylessScan.LLM.BaseURL = keylessURL, keylessURL, keylessURL
+	keyless := kube.Secrets{GitToken: runSecrets.GitToken, ResultToken: runSecrets.ResultToken}
 	for name, c := range map[string]struct {
 		launch   func(*launchEnv) (string, error)
 		files    int // mounts read from the files Secret
 		deadline string
 		keys     []string // what the egress rules inject
+		bare     string   // the host allowed with no credential
 	}{
-		"review":     {review(reviewParams(), runSecrets), 0, "2026-12-13T10:18:00Z", []string{"git-basic", "git-basic", "llm-api-key", "result-token"}},
-		"api review": {review(apiReviewParams(), kube.Secrets{LLMKey: "llm-key-value", ResultToken: "result-token-value"}), 1, "2026-12-13T10:18:00Z", []string{"llm-api-key", "result-token"}},
+		"review":     {review(reviewParams(), runSecrets), 0, "2026-12-13T10:18:00Z", []string{"git-basic", "git-basic", "llm-api-key", "result-token"}, ""},
+		"api review": {review(apiReviewParams(), kube.Secrets{LLMKey: "llm-key-value", ResultToken: "result-token-value"}), 1, "2026-12-13T10:18:00Z", []string{"llm-api-key", "result-token"}, ""},
 		// 10 minutes, 2 for the results, 6 to deliver and 2 to clone.
-		"judge":    {review(judgeParams(), runSecrets), 0, "2026-12-13T10:20:00Z", []string{"git-basic", "llm-api-key", "result-token"}},
-		"no judge": {review(noJudge, runSecrets), 0, "2026-12-13T10:20:00Z", []string{"git-basic", "result-token"}},
+		"judge":    {review(judgeParams(), runSecrets), 0, "2026-12-13T10:20:00Z", []string{"git-basic", "llm-api-key", "result-token"}, ""},
+		"no judge": {review(noJudge, runSecrets), 0, "2026-12-13T10:20:00Z", []string{"git-basic", "result-token"}, ""},
 		"scan": {func(e *launchEnv) (string, error) {
 			return scanParams().Name, e.LaunchSecurity(t.Context(), scanParams(), "llm-key-value", "result-token-value")
-		}, 1, "2026-12-13T11:40:00Z", []string{"llm-api-key", "result-token"}},
+		}, 1, "2026-12-13T11:40:00Z", []string{"llm-api-key", "result-token"}, ""},
+		"keyless review": {review(keylessReview, keyless), 0, "2026-12-13T10:18:00Z", []string{"git-basic", "git-basic", "result-token"}, "llm.example.com"},
+		"keyless judge":  {review(keylessJudge, keyless), 0, "2026-12-13T10:20:00Z", []string{"git-basic", "result-token"}, "llm.example.com"},
+		"keyless scan": {func(e *launchEnv) (string, error) {
+			return keylessScan.Name, e.LaunchSecurity(t.Context(), keylessScan, "", "result-token-value")
+		}, 1, "2026-12-13T11:40:00Z", []string{"result-token"}, "llm.example.com"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -607,6 +619,16 @@ func TestLaunchBundle(t *testing.T) {
 			}
 			if _, ok := sec.Data[KeyGitBasic]; ok != slices.Contains(c.keys, KeyGitBasic) {
 				t.Errorf("git-basic in the Secret: %v", ok)
+			}
+			checkRulesLikeSubstrate(t, e.policy.EgressPolicy.Rules)
+			var bare []string
+			for _, f := range flatten(t, e.policy.EgressPolicy.Rules) {
+				if f.NoEffects {
+					bare = append(bare, f.Host)
+				}
+			}
+			if c.bare != "" && !slices.Equal(bare, []string{c.bare}) || c.bare == "" && len(bare) != 0 {
+				t.Errorf("hosts with no credential = %v, want %q", bare, c.bare)
 			}
 		})
 	}
@@ -1267,9 +1289,11 @@ func TestLaunchRefused(t *testing.T) {
 		launch func(*launchEnv) error
 		want   string
 	}{
-		"no atespace":        {review(func(e *launchEnv, _ *kube.JobParams) { e.settings = store.SubstrateSettings{} }), "The atespace is empty"},
-		"settings not read":  {review(func(e *launchEnv, _ *kube.JobParams) { e.fail["settings"] = errors.New("db is down") }), "db is down"},
-		"no result token":    {func(e *launchEnv) error { return e.Launch(context.Background(), reviewParams(), kube.Secrets{}) }, "result token"},
+		"no atespace":       {review(func(e *launchEnv, _ *kube.JobParams) { e.settings = store.SubstrateSettings{} }), "The atespace is empty"},
+		"settings not read": {review(func(e *launchEnv, _ *kube.JobParams) { e.fail["settings"] = errors.New("db is down") }), "db is down"},
+		"no result token": {func(e *launchEnv) error {
+			return e.Launch(context.Background(), reviewParams(), kube.Secrets{LLMKey: "k"})
+		}, "result token"},
 		"linked clone":       {review(func(_ *launchEnv, p *kube.JobParams) { p.LinkedClones[0].CloneURL = "https://u:p@git.example.org/a" }), "plain https URL"},
 		"model with no URL":  {review(func(_ *launchEnv, p *kube.JobParams) { p.LLM.Provider = "other" }), "this model has no base URL; set one to run it on Substrate"},
 		"git host is an IP":  {review(func(_ *launchEnv, p *kube.JobParams) { p.RepoURL = "https://198.51.100.7/a.git" }), "must be a DNS name"},

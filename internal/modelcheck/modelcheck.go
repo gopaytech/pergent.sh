@@ -64,7 +64,8 @@ type anthropicBody struct {
 	MaxTokens int       `json:"max_tokens"`
 }
 
-// NewRequest builds the one fixed test request for an entry.
+// NewRequest builds the one fixed test request for an entry. An empty key
+// sends no key header at all: the entry needs no key.
 func NewRequest(ctx context.Context, provider, model, baseURL, key string) (*http.Request, error) {
 	msgs := []message{{Role: "user", Content: prompt}}
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -89,7 +90,9 @@ func NewRequest(ctx context.Context, provider, model, baseURL, key string) (*htt
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("x-api-key", key)
+		if key != "" {
+			req.Header.Set("x-api-key", key)
+		}
 		req.Header.Set("anthropic-version", anthropicVer)
 		return req, nil
 	}
@@ -110,7 +113,9 @@ func NewRequest(ctx context.Context, provider, model, baseURL, key string) (*htt
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+key)
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	return req, nil
 }
 
