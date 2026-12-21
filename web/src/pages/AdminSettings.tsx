@@ -42,14 +42,14 @@ import { FoldCard, openFoldOf } from "../Fold";
 import { useWrite } from "../layout/write";
 import RuleSetPicker from "../RuleSetPicker";
 import MarkBanner, { markText } from "../MarkBanner";
-import { AddModelForm, EditModelForm, windowText } from "../ModelForms";
+import { AddModelForm, EditModelForm, keyLine, windowText } from "../ModelForms";
 import { ModelTestButton } from "../ModelTest";
 import { QuotaLine, parseQuota, quotaMax } from "../quota";
 import SaveBar from "../SaveBar";
 import SecurityScanCard from "../SecurityScanCard";
 import SourceBadge from "../SourceBadge";
 import { blockingHelp, blockingLabel, failureHelp, failureLabel, notUsedNote } from "../statusSettings";
-import { ErrorBox, Loading, PageHeader, Switch, bytesText, noFill, secretText } from "../ui";
+import { ErrorBox, Loading, PageHeader, Switch, bytesText, noFill } from "../ui";
 import { useUnsavedGuard } from "../unsaved";
 
 // The looks this page repeats. A setting is a row: its name and help on
@@ -1328,7 +1328,7 @@ function ModelRow({
       </button>
       <div className="grid justify-items-stretch gap-3 pr-4 pb-4 pl-9" hidden={!open}>
         {m.baseURL && <div className={hint}>Base URL {m.baseURL}</div>}
-        <div className={hint}>Key {secretText(m.key)}</div>
+        <div className={hint}>{keyLine(m)}</div>
         {m.default && following > 0 && (
           <div className={hint}>
             {repositoriesText(following)} name no model and follow it.

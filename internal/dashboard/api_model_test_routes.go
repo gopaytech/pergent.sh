@@ -21,7 +21,7 @@ const (
 	msgTestNewBaseURL   = "type the key again to test with a new base URL"
 	msgTeamTest         = "only maintainers of this team test its models"
 	msgTestNoKey        = "this model's key is missing or cannot be opened"
-	msgBadModelTestBody = `the body must be {"id": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ...}`
+	msgBadModelTestBody = `the body must be {"id": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ..., "noKey": ...}`
 )
 
 // sameBaseURL reports whether a and b name the same base URL: equal after
@@ -47,10 +47,11 @@ func entryLabel(m instances.Model) string {
 	return modelLabel(m.LLM.Provider, m.LLM.Model)
 }
 
-// savedTarget is the target of stored entry m, as it is saved. ok is false
-// when it answered: 409 when the key is missing or can't be opened.
+// savedTarget is the target of stored entry m, as it is saved, with no key
+// for an entry that needs none. ok is false when it answered: 409 when the
+// key is missing or can't be opened.
 func savedTarget(w http.ResponseWriter, m instances.Model) (modelTarget, bool) {
-	if m.Key == "" {
+	if !m.Usable() {
 		writeError(w, http.StatusConflict, msgTestNoKey)
 		return modelTarget{}, false
 	}
@@ -58,11 +59,13 @@ func savedTarget(w http.ResponseWriter, m instances.Model) (modelTarget, bool) {
 }
 
 // formTarget reads the body of a form test: {"id"?, "provider", "model",
-// "baseURL", "apiKey"?}. find looks an id up among the entries the route may
-// test. Without an id the fields follow the add form's rules and texts. With
-// an id, the provider and model are the stored entry's (the body's are
-// ignored), and with no key the stored one is used, but only at the stored
-// base URL. An empty apiKey counts as none. ok is false when it answered.
+// "baseURL", "apiKey"?, "noKey"?}. find looks an id up among the entries the
+// route may test. Without an id the fields follow the add form's rules and
+// texts. With an id, the provider and model are the stored entry's (the
+// body's are ignored), and with no key the stored one is used, but only at
+// the stored base URL. noKey, or a stored entry that needs no key, sends no
+// key, to any base URL but none. An empty apiKey counts as none. ok is false
+// when it answered.
 func formTarget(w http.ResponseWriter, r *http.Request, find func(id string) (instances.Model, bool)) (modelTarget, bool) {
 	var in struct {
 		ID       string  `json:"id"`
@@ -70,6 +73,7 @@ func formTarget(w http.ResponseWriter, r *http.Request, find func(id string) (in
 		Model    string  `json:"model"`
 		BaseURL  string  `json:"baseURL"`
 		APIKey   *string `json:"apiKey"`
+		NoKey    bool    `json:"noKey"`
 	}
 	if err := decodeStrict(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, msgBadModelTestBody)
@@ -82,12 +86,15 @@ func formTarget(w http.ResponseWriter, r *http.Request, find func(id string) (in
 	if in.APIKey != nil && *in.APIKey != "" {
 		typed = in.APIKey
 	}
-	if id == "" && !checkEntryFields(w, provider, model, baseURL, typed) {
+	if id == "" && !checkEntryFields(w, provider, model, baseURL, typed, in.NoKey) {
 		return modelTarget{}, false
 	}
 	if id != "" {
 		if !checkBaseURL(baseURL) {
 			writeError(w, http.StatusBadRequest, msgBadBaseURL)
+			return modelTarget{}, false
+		}
+		if in.NoKey && !checkNoKey(w, typed != nil, baseURL) {
 			return modelTarget{}, false
 		}
 		if typed != nil && !checkKeyText(w, *typed) {
@@ -106,7 +113,14 @@ func formTarget(w http.ResponseWriter, r *http.Request, find func(id string) (in
 		notFound(w)
 		return modelTarget{}, false
 	}
-	if key == "" {
+	switch {
+	case in.NoKey:
+	case key == "" && m.NoKey:
+		// No key is stored, so none goes anywhere.
+		if !checkNoKey(w, false, baseURL) {
+			return modelTarget{}, false
+		}
+	case key == "":
 		// A stored key is never sent to a new place.
 		if !sameBaseURL(baseURL, m.LLM.BaseURL) {
 			writeError(w, http.StatusBadRequest, msgTestNewBaseURL)

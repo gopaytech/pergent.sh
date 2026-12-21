@@ -237,8 +237,11 @@ func (r *Runner) Launch(ctx context.Context, p kube.JobParams, s kube.Secrets) e
 		CallbackURL: set.CallbackURL, ClusterDomain: r.ClusterDomain, Namespace: r.Namespace, SecretName: kube.SecretName(p.Name),
 		Provider: p.LLM.Provider, BaseURL: p.LLM.BaseURL,
 		// --no-judge runs no model, and its Secret has no key.
-		HasModelKey: p.Judge == nil || !p.Judge.NoJudge,
-		GitURLs:     kube.CloneURLs(p),
+		RunsModel: p.Judge == nil || !p.Judge.NoJudge,
+		// An entry that needs no key runs with an empty one: the gateway
+		// must put no credential on its requests.
+		NoModelKey: s.LLMKey == "",
+		GitURLs:    kube.CloneURLs(p),
 	})
 	if err != nil {
 		return kube.Refused(err)
@@ -275,7 +278,7 @@ func (r *Runner) LaunchSecurity(ctx context.Context, p kube.SecurityJobParams, l
 	}
 	rules, err := EgressRules(EgressInput{
 		CallbackURL: set.CallbackURL, ClusterDomain: r.ClusterDomain, Namespace: r.Namespace, SecretName: kube.SecretName(p.Name),
-		Provider: p.LLM.Provider, BaseURL: p.LLM.BaseURL, HasModelKey: true,
+		Provider: p.LLM.Provider, BaseURL: p.LLM.BaseURL, RunsModel: true, NoModelKey: llmKey == "",
 	})
 	if err != nil {
 		return kube.Refused(err)

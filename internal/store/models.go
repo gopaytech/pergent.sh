@@ -30,22 +30,23 @@ const modelsLockKey = 0x6d6f646c // "modl"
 // among global entries ignoring case; a row with no name (the previous
 // release writes none) reads as provider/model. TeamsMayUse lets team and
 // repository chains name it. ContextWindow and MaxOutput are token counts;
-// 0 is not set (stored as NULL).
+// 0 is not set (stored as NULL). NoKey marks an entry that needs no key (a
+// model server that takes none); its APIKeySealed is nil.
 type LLMModel struct {
 	ID, Name, Provider, Model, BaseURL string
 	APIKeySealed                       []byte
-	Default, TeamsMayUse               bool
+	Default, TeamsMayUse, NoKey        bool
 	ContextWindow, MaxOutput           int
 	CreatedAt, UpdatedAt               time.Time
 }
 
 const modelColumns = `id, COALESCE(name, provider || '/' || model), provider, model, base_url, api_key_sealed, is_default,
-	teams_may_use, COALESCE(context_window, 0), COALESCE(max_output, 0), created_at, updated_at`
+	teams_may_use, COALESCE(context_window, 0), COALESCE(max_output, 0), created_at, updated_at, no_key`
 
 func scanModel(row pgx.Row) (LLMModel, error) {
 	var m LLMModel
 	err := row.Scan(&m.ID, &m.Name, &m.Provider, &m.Model, &m.BaseURL, &m.APIKeySealed, &m.Default, &m.TeamsMayUse,
-		&m.ContextWindow, &m.MaxOutput, &m.CreatedAt, &m.UpdatedAt)
+		&m.ContextWindow, &m.MaxOutput, &m.CreatedAt, &m.UpdatedAt, &m.NoKey)
 	return m, err
 }
 
@@ -103,7 +104,8 @@ func writeDefaultToSettings(ctx context.Context, tx pgx.Tx, m LLMModel, at time.
 // times) and returns it as stored. The entry becomes the default when there
 // is none, which the first one is. A name taken is ErrNameTaken; the same
 // provider, model and base URL as another entry is allowed, as names tell
-// them apart. An empty name stores none, which reads as provider/model.
+// them apart. An empty name stores none, which reads as provider/model. A
+// NoKey entry stores no key, whatever APIKeySealed holds.
 func (s *Store) CreateLLMModel(ctx context.Context, m LLMModel, at time.Time) (LLMModel, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -122,12 +124,15 @@ func (s *Store) CreateLLMModel(ctx context.Context, m LLMModel, at time.Time) (L
 			return LLMModel{}, err
 		}
 	}
+	if m.NoKey {
+		m.APIKeySealed = nil
+	}
 	out, err := scanModel(tx.QueryRow(ctx, `INSERT INTO llm_models (id, name, provider, model, base_url, api_key_sealed, is_default,
-			teams_may_use, context_window, max_output, created_at, updated_at)
+			teams_may_use, context_window, max_output, created_at, updated_at, no_key)
 		VALUES (gen_random_uuid()::text, NULLIF($1, ''), $2, $3, $4, $5, NOT EXISTS (SELECT 1 FROM llm_models WHERE is_default),
-			$6, NULLIF($7, 0), NULLIF($8, 0), $9, $9)
+			$6, NULLIF($7, 0), NULLIF($8, 0), $9, $9, $10)
 		RETURNING `+modelColumns, m.Name, m.Provider, m.Model, m.BaseURL, m.APIKeySealed, m.TeamsMayUse,
-		m.ContextWindow, m.MaxOutput, at))
+		m.ContextWindow, m.MaxOutput, at, m.NoKey))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return LLMModel{}, ErrNameTaken
@@ -146,8 +151,20 @@ func (s *Store) CreateLLMModel(ctx context.Context, m LLMModel, at time.Time) (L
 // of an entry; its provider and model never change. found is false when
 // there is no such entry. The default entry is written to llm_settings
 // again. A new key
-// clears the entry's auth mark in the same transaction.
+// clears the entry's auth mark in the same transaction, and its no-key mark.
 func (s *Store) UpdateLLMModel(ctx context.Context, id, baseURL string, keySealed []byte, at time.Time) (found bool, err error) {
+	return s.updateLLMModel(ctx, id, baseURL, keySealed, false, at)
+}
+
+// UpdateLLMModelNoKey is UpdateLLMModel for an entry that needs no key: it
+// drops the stored key and marks the entry no-key, with the base URL in the
+// same transaction, so the old key never goes to the new base URL. It clears
+// the auth mark too: the key the provider rejected is gone.
+func (s *Store) UpdateLLMModelNoKey(ctx context.Context, id, baseURL string, at time.Time) (found bool, err error) {
+	return s.updateLLMModel(ctx, id, baseURL, nil, true, at)
+}
+
+func (s *Store) updateLLMModel(ctx context.Context, id, baseURL string, keySealed []byte, noKey bool, at time.Time) (found bool, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -157,15 +174,18 @@ func (s *Store) UpdateLLMModel(ctx context.Context, id, baseURL string, keySeale
 	if err := lockModelList(ctx, tx); err != nil {
 		return false, err
 	}
-	m, err := scanModel(tx.QueryRow(ctx, `UPDATE llm_models SET base_url = $2, api_key_sealed = COALESCE($3, api_key_sealed), updated_at = $4
-		WHERE id = $1 RETURNING `+modelColumns, id, baseURL, keySealed, at))
+	m, err := scanModel(tx.QueryRow(ctx, `UPDATE llm_models SET base_url = $2,
+			api_key_sealed = CASE WHEN $5 THEN NULL ELSE COALESCE($3, api_key_sealed) END,
+			no_key = CASE WHEN $5 THEN true WHEN $3::bytea IS NOT NULL THEN false ELSE no_key END,
+			updated_at = $4
+		WHERE id = $1 RETURNING `+modelColumns, id, baseURL, keySealed, at, noKey))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if keySealed != nil {
+	if keySealed != nil || noKey {
 		if err := clearAuthMark(ctx, tx, EntryRef{SourceGlobal, id}); err != nil {
 			return false, err
 		}

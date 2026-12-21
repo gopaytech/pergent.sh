@@ -561,31 +561,39 @@ const ConfigModelID = store.ConfigModelID
 
 // Model is one entry of the list of models. Key is in the clear and empty
 // when the entry has none, its env var is empty or the stored one can't be
-// opened. Default is the entry reviews use when a repository names none.
-// Name is what people and the MR comment see; TeamsMayUse lets team chains
-// name a global entry; TeamID is the team of a team entry, 0 for a global
-// one.
+// opened. NoKey is a stored entry that needs no key (a model server that
+// takes none): it is usable with an empty Key. Default is the entry reviews
+// use when a repository names none. Name is what people and the MR comment
+// see; TeamsMayUse lets team chains name a global entry; TeamID is the team
+// of a team entry, 0 for a global one.
 type Model struct {
 	ID          string
 	Name        string
 	LLM         config.LLM
 	Key         string
+	NoKey       bool
 	Default     bool
 	Source      Source
 	TeamsMayUse bool
 	TeamID      int64
 }
 
+// Usable reports whether a review may run on the entry: it has a key, or it
+// needs none.
+func (m Model) Usable() bool { return m.Key != "" || m.NoKey }
+
 // LLMState is the default LLM as the dashboard shows it. Source is
 // SourceConfig when the config file has an llm: block (then the dashboard
 // can't change it) and SourceDashboard otherwise, even when nothing is set
 // yet. KeySet is false when the key is missing, the env var empty or the
-// stored key can't be opened. UpdatedAt is when the dashboard last saved the
-// entry; zero for the config's.
+// stored key can't be opened. NoKey is a default that needs no key.
+// UpdatedAt is when the dashboard last saved the entry; zero for the
+// config's.
 type LLMState struct {
 	Source    Source
 	LLM       config.LLM
 	KeySet    bool
+	NoKey     bool
 	UpdatedAt time.Time
 }
 
@@ -610,33 +618,33 @@ func (r *Registry) Models() []Model {
 
 // DefaultModel returns the model a repository that names none runs on: the
 // config's entry whenever the config has an llm: block, otherwise the
-// dashboard's default. ok is false when there is none or its key is missing
-// or can't be opened.
+// dashboard's default. ok is false when there is none or it is not usable
+// (Model.Usable).
 func (r *Registry) DefaultModel() (Model, bool) {
 	m, _ := r.defaultModel()
-	return m, m.Key != ""
+	return m, m.Usable()
 }
 
 // ModelByID returns the entry with that ID. ok is false when there is none
-// (ConfigModelID included, once the config has no llm: block) or its key is
-// missing or can't be opened.
+// (ConfigModelID included, once the config has no llm: block) or it is not
+// usable (Model.Usable).
 func (r *Registry) ModelByID(id string) (Model, bool) {
 	for _, m := range r.Models() {
 		if m.ID == id {
-			return m, m.Key != ""
+			return m, m.Usable()
 		}
 	}
 	return Model{}, false
 }
 
 // LLM returns the LLM a review uses when its repository names no model: the
-// default entry (see DefaultModel), with its key. ok is false when there is
-// none, or its key is missing or can't be opened. The model and the key are
-// read together, so a LoadLLM at the same time can't pair the old model with
-// the new key.
+// default entry (see DefaultModel), with its key ("" for an entry that needs
+// none). ok is false when there is none, or it is not usable. The model and
+// the key are read together, so a LoadLLM at the same time can't pair the
+// old model with the new key.
 func (r *Registry) LLM() (llm config.LLM, key string, source Source, ok bool) {
 	st, key := r.llmState()
-	if key == "" {
+	if key == "" && !st.NoKey {
 		return st.LLM, "", st.Source, false
 	}
 	return st.LLM, key, st.Source, true
@@ -651,7 +659,7 @@ func (r *Registry) LLMStatus() LLMState {
 // llmState is the default LLM and its key, read as one.
 func (r *Registry) llmState() (LLMState, string) {
 	m, updatedAt := r.defaultModel()
-	return LLMState{Source: m.Source, LLM: m.LLM, KeySet: m.Key != "", UpdatedAt: updatedAt}, m.Key
+	return LLMState{Source: m.Source, LLM: m.LLM, KeySet: m.Key != "", NoKey: m.NoKey, UpdatedAt: updatedAt}, m.Key
 }
 
 // defaultModel is the default entry, read as one, and when the dashboard last
@@ -766,15 +774,7 @@ func (r *Registry) LoadTeamModels(ctx context.Context) error {
 		m := Model{ID: row.ID, Name: row.Name, LLM: config.LLM{Provider: row.Provider, Model: row.Model, BaseURL: row.BaseURL,
 			ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput)},
 			Source: SourceTeam, TeamID: row.TeamID}
-		if len(row.APIKeySealed) > 0 && r.box != nil {
-			if plain, err := r.box.Open(row.APIKeySealed); err == nil {
-				m.Key = string(plain)
-			} else {
-				r.logger().Warn("a team model's api_key couldn't be opened with PERGENT_SH_SECRET_KEY; it counts as not set",
-					"field", "api_key", "model_id", row.ID)
-			}
-		}
-		r.noteKey(m.Key)
+		m.Key, m.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a team model's", row.ID)
 		next = append(next, m)
 	}
 	r.llmMu.Lock()
@@ -811,21 +811,39 @@ func (r *Registry) loadGlobal(ctx context.Context) error {
 				ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput)},
 			Default: row.Default, Source: SourceDashboard, TeamsMayUse: row.TeamsMayUse,
 		}}
-		if len(row.APIKeySealed) > 0 && r.box != nil {
-			if plain, err := r.box.Open(row.APIKeySealed); err == nil {
-				e.Key = string(plain)
-			} else {
-				r.logger().Warn("a model's api_key couldn't be opened with PERGENT_SH_SECRET_KEY; it counts as not set",
-					"field", "api_key", "model_id", row.ID)
-			}
-		}
-		r.noteKey(e.Key)
+		e.Key, e.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a model's", row.ID)
 		next = append(next, e)
 	}
 	r.llmMu.Lock()
 	r.llm = next
 	r.llmMu.Unlock()
 	return nil
+}
+
+// openKey opens the sealed key of a stored entry and notes it for
+// redaction. key is "" when there is none or it can't be opened, which is
+// logged with what names the entry and the entry's ID, never the key. noKey
+// is the entry's no-key mark, kept only for an entry with nothing sealed and
+// a base URL: a key that is stored but can't be opened leaves the entry
+// unusable as before, and a hosted provider with no base URL always needs a
+// key. An empty key is never noted (noteKey).
+func (r *Registry) openKey(sealed []byte, markedNoKey bool, baseURL, what, id string) (key string, noKey bool) {
+	if len(sealed) > 0 && r.box != nil {
+		if plain, err := r.box.Open(sealed); err == nil {
+			key = string(plain)
+		} else {
+			r.logger().Warn(what+" api_key couldn't be opened with PERGENT_SH_SECRET_KEY; it counts as not set",
+				"field", "api_key", "model_id", id)
+		}
+	}
+	r.noteKey(key)
+	return key, EntryNoKey(sealed, markedNoKey, baseURL)
+}
+
+// EntryNoKey reports whether a stored entry runs with no key: it has the
+// no-key mark, nothing sealed and a base URL. The dashboard shows the same.
+func EntryNoKey(sealed []byte, marked bool, baseURL string) bool {
+	return marked && len(sealed) == 0 && strings.TrimSpace(baseURL) != ""
 }
 
 // LLMKeys returns every LLM key held since start, the one in use and those
@@ -855,6 +873,9 @@ func (r *Registry) Redact(text string) string {
 	return text
 }
 
+// noteKey adds key to the keys Redact hides. An empty key is never added:
+// an entry that needs no key has none, and replacing "" would put "***"
+// between every 2 characters of a text.
 func (r *Registry) noteKey(key string) {
 	if key == "" {
 		return

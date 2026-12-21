@@ -15,8 +15,8 @@ import (
 
 const (
 	msgTeamWrite        = "only maintainers of this team change its models"
-	msgBadTeamModelBody = `the body must be {"name": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ..., "contextWindow": ..., "maxOutput": ...}`
-	msgBadTeamModelEdit = `the body must be {"name": ..., "baseURL": ..., "apiKey": ..., "contextWindow": ..., "maxOutput": ...}, each optional: an entry's provider and model never change`
+	msgBadTeamModelBody = `the body must be {"name": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ..., "noKey": ..., "contextWindow": ..., "maxOutput": ...}`
+	msgBadTeamModelEdit = `the body must be {"name": ..., "baseURL": ..., "apiKey": ..., "noKey": ..., "contextWindow": ..., "maxOutput": ...}, each optional: an entry's provider and model never change`
 )
 
 // teamAPIRoutes adds the user area's team API to mux: session routes, each
@@ -221,6 +221,7 @@ func (d *Dashboard) teamPage(w http.ResponseWriter, r *http.Request) {
 // change it (edit) only; its key is never shown.
 func (d *Dashboard) teamModelView(m store.TeamModel, l modelLists, edit bool) TeamModelView {
 	v := TeamModelView{ID: m.ID, Name: m.Name, Provider: m.Provider, Model: m.Model,
+		NoKey:         instances.EntryNoKey(m.APIKeySealed, m.NoKey, m.BaseURL),
 		ContextWindow: tokensOrNull(m.ContextWindow), MaxOutput: tokensOrNull(m.MaxOutput)}
 	if edit {
 		v.BaseURL = m.BaseURL
@@ -310,6 +311,7 @@ func (d *Dashboard) createTeamModel(w http.ResponseWriter, r *http.Request) {
 		Model    string  `json:"model"`
 		BaseURL  string  `json:"baseURL"`
 		APIKey   *string `json:"apiKey"`
+		NoKey    bool    `json:"noKey"`
 
 		ContextWindow json.RawMessage `json:"contextWindow"`
 		MaxOutput     json.RawMessage `json:"maxOutput"`
@@ -328,40 +330,28 @@ func (d *Dashboard) createTeamModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Provider, in.Model, in.BaseURL = strings.TrimSpace(in.Provider), strings.TrimSpace(in.Model), strings.TrimSpace(in.BaseURL)
-	if in.Provider == "" || in.Model == "" || len(in.Provider) > maxLLMField || len(in.Model) > maxLLMField {
-		writeError(w, http.StatusBadRequest, msgLLMRequired)
-		return
-	}
-	if !checkBaseURL(in.BaseURL) {
-		writeError(w, http.StatusBadRequest, msgBadBaseURL)
-		return
-	}
-	if in.APIKey == nil {
-		writeError(w, http.StatusBadRequest, msgKeyRequired)
-		return
-	}
-	if strings.TrimSpace(*in.APIKey) == "" || len(*in.APIKey) > maxSecretBytes {
-		writeError(w, http.StatusBadRequest, msgBadKey)
+	if !checkEntryFields(w, in.Provider, in.Model, in.BaseURL, in.APIKey, in.NoKey) {
 		return
 	}
 	contextWindow, maxOutput, ok := windowBody(w, in.ContextWindow, in.MaxOutput, 0, 0)
 	if !ok {
 		return
 	}
+	sealed, hidden := d.sealKey(in.APIKey)
 	m, err := d.Store.CreateTeamModel(ctx, store.TeamModel{TeamID: t.ID, Name: name, Provider: in.Provider, Model: in.Model,
-		BaseURL: in.BaseURL, APIKeySealed: d.Auth.box.Seal([]byte(*in.APIKey)),
+		BaseURL: in.BaseURL, APIKeySealed: sealed, NoKey: in.NoKey,
 		ContextWindow: contextWindow, MaxOutput: maxOutput}, d.now())
 	if errors.Is(err, store.ErrNameTaken) {
 		writeError(w, http.StatusConflict, msgNameTaken)
 		return
 	}
 	if err != nil {
-		d.Log.Error("dashboard: adding a team model failed", "team", t.ID, "error", d.registry.Redact(redactKey(err.Error(), *in.APIKey)))
+		d.Log.Error("dashboard: adding a team model failed", "team", t.ID, "error", d.registry.Redact(redactKey(err.Error(), hidden)))
 		writeError(w, http.StatusInternalServerError, msgWriteFailed)
 		return
 	}
 	// The registry holds team keys too (for the Jobs and for redaction).
-	d.reloadModels(ctx, *in.APIKey)
+	d.reloadModels(ctx, hidden)
 	detail := t.Name + ": " + modelDetail(m.Name, m.Provider, m.Model)
 	d.Log.Info("dashboard: team model added", "team", t.ID, "model_id", m.ID, "by", se.Username)
 	d.audit(ctx, se, "team_model_added", "", "", detail)
@@ -380,6 +370,7 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 		Name    *string `json:"name"`
 		BaseURL *string `json:"baseURL"`
 		APIKey  *string `json:"apiKey"`
+		NoKey   *bool   `json:"noKey"`
 
 		ContextWindow json.RawMessage `json:"contextWindow"`
 		MaxOutput     json.RawMessage `json:"maxOutput"`
@@ -405,6 +396,11 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 		}
 		baseURL = &u
 	}
+	noKey := in.NoKey != nil && *in.NoKey
+	if noKey && in.APIKey != nil {
+		writeError(w, http.StatusBadRequest, msgKeyAndNoKey)
+		return
+	}
 	var sealed []byte
 	hidden := ""
 	if in.APIKey != nil {
@@ -423,8 +419,20 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	// A stored key goes only to the base URL it was saved with.
-	if baseURL != nil && in.APIKey == nil && !sameBaseURL(*baseURL, before.BaseURL) {
+	// keyless is whether the entry needs no key after this change, and
+	// wantURL its base URL then.
+	wasKeyless := instances.EntryNoKey(before.APIKeySealed, before.NoKey, before.BaseURL)
+	keyless := noKey || (wasKeyless && in.APIKey == nil)
+	wantURL := before.BaseURL
+	if baseURL != nil {
+		wantURL = *baseURL
+	}
+	if keyless && !checkNoKey(w, false, wantURL) {
+		return
+	}
+	// A stored key goes only to the base URL it was saved with. An entry
+	// that needs no key has none to send.
+	if baseURL != nil && in.APIKey == nil && !keyless && !sameBaseURL(*baseURL, before.BaseURL) {
 		writeError(w, http.StatusBadRequest, msgSaveNewBaseURL)
 		return
 	}
@@ -432,7 +440,11 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	found, err = d.Store.UpdateTeamModel(ctx, t.ID, id, name, baseURL, sealed, d.now())
+	if noKey {
+		found, err = d.Store.UpdateTeamModelNoKey(ctx, t.ID, id, name, baseURL, d.now())
+	} else {
+		found, err = d.Store.UpdateTeamModel(ctx, t.ID, id, name, baseURL, sealed, d.now())
+	}
 	if errors.Is(err, store.ErrNameTaken) {
 		writeError(w, http.StatusConflict, msgNameTaken)
 		return
@@ -472,8 +484,14 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 		changed = append(changed, "base_url")
 	}
 	if sealed != nil {
-		after.APIKeySealed, after.UpdatedAt = sealed, d.now()
+		after.APIKeySealed, after.NoKey, after.UpdatedAt = sealed, false, d.now()
 		changed = append(changed, "api_key")
+	}
+	if noKey {
+		after.APIKeySealed, after.NoKey = nil, true
+		if !wasKeyless {
+			changed = append(changed, "no_key")
+		}
 	}
 	changed = append(changed, windowChanges(before.ContextWindow, before.MaxOutput, contextWindow, maxOutput)...)
 	if len(changed) > 0 {

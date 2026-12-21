@@ -196,7 +196,7 @@ func GlobalChain(ctx context.Context, st *store.Store, reg *instances.Registry) 
 		return refs, err
 	}
 	for _, m := range reg.GlobalModels() {
-		if m.Key != "" && slices.Contains(refs, RefOf(m)) {
+		if m.Usable() && slices.Contains(refs, RefOf(m)) {
 			return refs, nil
 		}
 	}

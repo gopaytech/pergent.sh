@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A model entry can have no API key.** Tick **This model needs no API key** on the add or edit form of a global or team entry, for a model server of your own that takes no key. Such an entry needs a base URL. Its Job gets `OPENCODE_API_KEY` as an empty value, and on Substrate the gateway adds no key to its requests. See [Models](concepts/models.md#entries). The API takes `noKey: true` in place of `apiKey`, and the entry views return `noKey`.
+- **One migration, `0066`, only adds** the column `no_key` (default `false`) to `llm_models` and `team_models`. There is no new config key and no new Helm value. The previous release does not read the column, so it sees an entry with no key as one with no usable key and skips it. Rolling back is safe: reviews on such an entry fail as `no usable key`, and none runs with a wrong key.
+- **The config file's `llm:` block and `llm.fallbacks` do not change.** They still need `api_key_env`.
 - **Lost pushes get a review.** Every 10 minutes the engine lists the open changes that were updated lately. It queues a review for each push that no webhook reported, for example when a delivery failed or pergent.sh was down. An open change with a lost push gets its review within about 10 minutes. The count is in the new metric `pergent_missed_pushes_total` ([Metrics](concepts/metrics.md)).
 - **A change created before the upgrade that was never reviewed stays without a review until its next push.** The list cannot tell a push from a comment, so the check does not start a first review for such a change.
 - **A push made while a repository was paused is not reviewed when you resume it.** No webhook came for it either. A change that had a review before the pause gets one at its next push or update after the resume. A comment or an edit counts too, because the list cannot tell a push from a comment. A change opened during the pause waits for its next push.

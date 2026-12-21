@@ -1287,6 +1287,8 @@ export type ModelAdminView = {
   // teamsMayUse lets team chains name the entry.
   teamsMayUse: boolean;
   key: SecretView;
+  // noKey is an entry that needs no key: it has a base URL and runs with none.
+  noKey: boolean;
   repositories: RepoRef[];
   // usedIn labels every model list that names it ("global review models", "team
   // Payments", "main/acme/payments").
@@ -1796,6 +1798,8 @@ export type TeamModelView = {
   contextWindow: number | null;
   maxOutput: number | null;
   key: SecretView;
+  // noKey is ModelAdminView's.
+  noKey: boolean;
   usedIn: string[];
   mark: MarkView | null;
 };
@@ -2171,7 +2175,7 @@ export const paths = {
   apiTeamModels: (id: number) => `/api/teams/${seg(String(id))}/models`,
   apiTeamModel: (id: number, model: string) => `/api/teams/${seg(String(id))}/models/${seg(model)}`,
   apiTeamModelMark: (id: number, model: string) => `/api/teams/${seg(String(id))}/models/${seg(model)}/mark`,
-  // Test a team entry: the form's values (POST {id?, provider?, model?, baseURL, apiKey?}), or a saved one (no body).
+  // Test a team entry: the form's values (POST {id?, provider?, model?, baseURL, apiKey?, noKey?}), or a saved one (no body).
   apiTeamModelsTest: (id: number) => `/api/teams/${seg(String(id))}/models/test`,
   apiTeamModelTest: (id: number, model: string) => `/api/teams/${seg(String(id))}/models/${seg(model)}/test`,
   apiTeamChain: (id: number) => `/api/teams/${seg(String(id))}/chain`,
@@ -2183,7 +2187,7 @@ export const paths = {
   // The admin's security scan models: GET, PUT {entries}; no entries clears them.
   apiAdminSecurityChain: () => "/api/admin/security/chain",
   apiAdminModelMark: (id: string) => `/api/admin/models/${seg(id)}/mark`,
-  // Test a global entry: the form's values (POST {id?, provider?, model?, baseURL, apiKey?}), or a saved one (no body).
+  // Test a global entry: the form's values (POST {id?, provider?, model?, baseURL, apiKey?, noKey?}), or a saved one (no body).
   apiModelsTest: "/api/admin/models/test",
   apiModelTest: (id: string) => `/api/admin/models/${seg(id)}/test`,
   // A global entry's model limit, and a team's limit on it: PUT {monthlyTokens}, DELETE for none.

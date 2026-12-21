@@ -1143,3 +1143,86 @@ func TestModelWindowFromStore(t *testing.T) {
 		t.Errorf("TeamModels = %+v", tms)
 	}
 }
+
+// openKey decides when a stored entry is usable without a key: only with the
+// no-key mark, nothing sealed and a base URL. A key that is stored but can't
+// be opened stays unusable, mark or not. An empty key is never held for
+// redaction, so Redact leaves a text alone. This needs no database.
+func TestOpenKeyNoKey(t *testing.T) {
+	box := newBox(t, 1)
+	other := newBox(t, 2).Seal([]byte("key-unopened"))
+	for _, tc := range []struct {
+		name       string
+		sealed     []byte
+		marked     bool
+		baseURL    string
+		wantKey    string
+		wantNoKey  bool
+		wantUsable bool
+	}{
+		{"no-key mark and a base URL", nil, true, "http://llm.example.com/v1", "", true, true},
+		{"no-key mark and no base URL", nil, true, " ", "", false, false},
+		{"no key and no mark", nil, false, "http://llm.example.com/v1", "", false, false},
+		{"a key that can't be opened, marked", other, true, "http://llm.example.com/v1", "", false, false},
+		{"a key that can't be opened", other, false, "http://llm.example.com/v1", "", false, false},
+		{"a key, marked by an older release", box.Seal([]byte("key-good")), true, "http://llm.example.com/v1", "key-good", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New(testConfig(), nil, box)
+			r.SetLog(slog.New(slog.NewTextHandler(&strings.Builder{}, nil)))
+			key, noKey := r.openKey(tc.sealed, tc.marked, tc.baseURL, "a model's", "m1")
+			m := Model{Key: key, NoKey: noKey}
+			if key != tc.wantKey || noKey != tc.wantNoKey || m.Usable() != tc.wantUsable {
+				t.Errorf("openKey = %q, %v (usable %v); want %q, %v (usable %v)", key, noKey, m.Usable(), tc.wantKey, tc.wantNoKey, tc.wantUsable)
+			}
+			if tc.wantKey == "" {
+				if keys := r.LLMKeys(); len(keys) != 0 {
+					t.Errorf("LLMKeys = %q; an empty key must never be held", keys)
+				}
+				if got := r.Redact("a text, unchanged"); got != "a text, unchanged" {
+					t.Errorf("Redact = %q; want the text unchanged", got)
+				}
+			}
+		})
+	}
+	r := New(testConfig(), nil, box)
+	r.noteKey("")
+	if keys := r.LLMKeys(); len(keys) != 0 {
+		t.Errorf("noteKey(\"\") held %q", keys)
+	}
+}
+
+// A stored no-key entry with a base URL loads as usable, as the default and
+// by ID, with no key held; the same entry with no base URL does not.
+func TestNoKeyEntryLoads(t *testing.T) {
+	t.Parallel()
+	st := newStore(t)
+	box := newBox(t, 1)
+	local, err := st.CreateLLMModel(ctx, store.LLMModel{Provider: "openai", Model: "llama", BaseURL: "http://llm.example.com/v1", NoKey: true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare, err := st.CreateLLMModel(ctx, store.LLMModel{Provider: "openai", Model: "bare", NoKey: true}, time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(testConfig(), st, box)
+	if err := r.LoadLLM(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := r.DefaultModel(); !ok || m.ID != local.ID || m.Key != "" || !m.NoKey {
+		t.Errorf("DefaultModel = %+v, %v; want the no-key entry, usable", m, ok)
+	}
+	if _, _, _, ok := r.LLM(); !ok {
+		t.Error("LLM is not ok for a no-key default")
+	}
+	if st := r.LLMStatus(); st.KeySet || !st.NoKey {
+		t.Errorf("LLMStatus = %+v; want no key set and NoKey", st)
+	}
+	if _, ok := r.ModelByID(bare.ID); ok {
+		t.Error("a no-key entry with no base URL is usable")
+	}
+	if keys := r.LLMKeys(); len(keys) != 0 {
+		t.Errorf("LLMKeys = %q; want none", keys)
+	}
+}

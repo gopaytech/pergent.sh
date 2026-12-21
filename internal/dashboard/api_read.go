@@ -320,7 +320,8 @@ func (d *Dashboard) setup(ctx context.Context) (*SetupView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := SetupView{LLM: d.registry.LLMStatus().KeySet, Instance: len(d.registry.All()) > 0,
+	llm := d.registry.LLMStatus()
+	v := SetupView{LLM: llm.KeySet || llm.NoKey, Instance: len(d.registry.All()) > 0,
 		Skill: len(library) > 0, Repository: len(repos) > 0}
 	if v == (SetupView{true, true, true, true}) {
 		return nil, nil

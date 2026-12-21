@@ -15,23 +15,25 @@ var ErrNameTaken = errors.New("store: an entry with this name exists")
 // TeamModel is one of a team's own entries. APIKeySealed is the API key
 // sealed with PERGENT_SH_SECRET_KEY; nil when none is set. It runs only for a
 // repository its team owns. ContextWindow and MaxOutput are token counts; 0
-// is not set (stored as NULL).
+// is not set (stored as NULL). NoKey marks an entry that needs no key; its
+// APIKeySealed is nil.
 type TeamModel struct {
 	ID                             string
 	TeamID                         int64
 	Name, Provider, Model, BaseURL string
 	APIKeySealed                   []byte
+	NoKey                          bool
 	ContextWindow, MaxOutput       int
 	CreatedAt, UpdatedAt           time.Time
 }
 
 const teamModelColumns = `id, team_id, name, provider, model, base_url, api_key_sealed,
-	COALESCE(context_window, 0), COALESCE(max_output, 0), created_at, updated_at`
+	COALESCE(context_window, 0), COALESCE(max_output, 0), created_at, updated_at, no_key`
 
 func scanTeamModel(row pgx.Row) (TeamModel, error) {
 	var m TeamModel
 	err := row.Scan(&m.ID, &m.TeamID, &m.Name, &m.Provider, &m.Model, &m.BaseURL, &m.APIKeySealed,
-		&m.ContextWindow, &m.MaxOutput, &m.CreatedAt, &m.UpdatedAt)
+		&m.ContextWindow, &m.MaxOutput, &m.CreatedAt, &m.UpdatedAt, &m.NoKey)
 	return m, err
 }
 
@@ -55,12 +57,16 @@ func (s *Store) AllTeamModels(ctx context.Context) ([]TeamModel, error) {
 
 // CreateTeamModel adds m to its team (its ID and times are ignored; at is
 // both times) and returns it as stored. A name the team already uses,
-// ignoring case, is ErrNameTaken.
+// ignoring case, is ErrNameTaken. A NoKey entry stores no key, whatever
+// APIKeySealed holds.
 func (s *Store) CreateTeamModel(ctx context.Context, m TeamModel, at time.Time) (TeamModel, error) {
+	if m.NoKey {
+		m.APIKeySealed = nil
+	}
 	out, err := scanTeamModel(s.pool.QueryRow(ctx, `INSERT INTO team_models (team_id, name, provider, model, base_url, api_key_sealed,
-			context_window, max_output, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, 0), NULLIF($8, 0), $9, $9) RETURNING `+teamModelColumns,
-		m.TeamID, m.Name, m.Provider, m.Model, m.BaseURL, m.APIKeySealed, m.ContextWindow, m.MaxOutput, at))
+			context_window, max_output, created_at, updated_at, no_key)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, 0), NULLIF($8, 0), $9, $9, $10) RETURNING `+teamModelColumns,
+		m.TeamID, m.Name, m.Provider, m.Model, m.BaseURL, m.APIKeySealed, m.ContextWindow, m.MaxOutput, at, m.NoKey))
 	if isUniqueViolation(err) {
 		return TeamModel{}, ErrNameTaken
 	}
@@ -71,8 +77,20 @@ func (s *Store) CreateTeamModel(ctx context.Context, m TeamModel, at time.Time) 
 // key unless keySealed is nil, of an entry of teamID; its provider and model
 // never change. found is false when the team has no such entry. A name taken
 // is ErrNameTaken. A new key clears the entry's auth mark in the same
-// transaction: the key the provider rejected is gone.
+// transaction: the key the provider rejected is gone. It clears the no-key
+// mark too.
 func (s *Store) UpdateTeamModel(ctx context.Context, teamID int64, id string, name, baseURL *string, keySealed []byte, at time.Time) (found bool, err error) {
+	return s.updateTeamModel(ctx, teamID, id, name, baseURL, keySealed, false, at)
+}
+
+// UpdateTeamModelNoKey is UpdateTeamModel for an entry that needs no key: it
+// drops the stored key and marks the entry no-key, with the name and base
+// URL in the same transaction, and clears the auth mark.
+func (s *Store) UpdateTeamModelNoKey(ctx context.Context, teamID int64, id string, name, baseURL *string, at time.Time) (found bool, err error) {
+	return s.updateTeamModel(ctx, teamID, id, name, baseURL, nil, true, at)
+}
+
+func (s *Store) updateTeamModel(ctx context.Context, teamID int64, id string, name, baseURL *string, keySealed []byte, noKey bool, at time.Time) (found bool, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -80,8 +98,10 @@ func (s *Store) UpdateTeamModel(ctx context.Context, teamID int64, id string, na
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
 	tag, err := tx.Exec(ctx, `UPDATE team_models SET name = COALESCE($3, name), base_url = COALESCE($4, base_url),
-		api_key_sealed = COALESCE($5, api_key_sealed), updated_at = $6
-		WHERE team_id = $1 AND id = $2`, teamID, id, name, baseURL, keySealed, at)
+		api_key_sealed = CASE WHEN $7 THEN NULL ELSE COALESCE($5, api_key_sealed) END,
+		no_key = CASE WHEN $7 THEN true WHEN $5::bytea IS NOT NULL THEN false ELSE no_key END,
+		updated_at = $6
+		WHERE team_id = $1 AND id = $2`, teamID, id, name, baseURL, keySealed, at, noKey)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return false, ErrNameTaken
@@ -91,7 +111,7 @@ func (s *Store) UpdateTeamModel(ctx context.Context, teamID int64, id string, na
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	if keySealed != nil {
+	if keySealed != nil || noKey {
 		if err := clearAuthMark(ctx, tx, EntryRef{SourceTeam, id}); err != nil {
 			return false, err
 		}

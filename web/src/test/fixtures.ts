@@ -667,6 +667,7 @@ export const modelSonnet: ModelAdminView = {
   default: true,
   teamsMayUse: false,
   key: modelKey,
+  noKey: false,
   repositories: [],
   usedIn: ["global review models"],
   mark: null,
@@ -686,6 +687,7 @@ export const modelOpus: ModelAdminView = {
   default: false,
   teamsMayUse: false,
   key: modelKey,
+  noKey: false,
   repositories: [{ instance: "main", project: "acme/payments" }],
   usedIn: ["main/acme/payments"],
   mark: null,
@@ -1222,6 +1224,7 @@ export const teamModelQwen: TeamModelView = {
   contextWindow: null,
   maxOutput: null,
   key: { set: true, updatedAt: minutesAgo(60) },
+  noKey: false,
   usedIn: ["team Payments", "main/acme/payments"],
   mark: null,
 };

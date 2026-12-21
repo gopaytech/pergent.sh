@@ -18,6 +18,9 @@ type flatRule struct {
 	Host    string
 	Port    int32
 	Headers []flatHeader
+	// NoEffects is a rule that sets no effects: it allows the host and adds
+	// nothing to its requests.
+	NoEffects bool
 }
 
 type flatHeader struct{ Header, Prefix, URI string }
@@ -44,7 +47,7 @@ func flatten(t *testing.T, rules []*ateapi.EgressRule) []flatRule {
 		if len(ports.GetNumbers()) != 1 || ports.GetAll() != nil {
 			t.Fatalf("a rule must name exactly one port, got %v", ports)
 		}
-		f.Host, f.Port = strings.Join(hosts, ","), ports.GetNumbers()[0]
+		f.Host, f.Port, f.NoEffects = strings.Join(hosts, ","), ports.GetNumbers()[0], eff == nil
 		for _, h := range eff.GetReplaceHeaders() {
 			f.Headers = append(f.Headers, flatHeader{h.GetHeader(), h.GetPrefix(), h.GetCredentialUri()})
 		}
@@ -56,8 +59,8 @@ func flatten(t *testing.T, rules []*ateapi.EgressRule) []flatRule {
 // checkRulesLikeSubstrate repeats what Substrate v1.0.1 checks on a policy
 // (cmd/ateapi/internal/apivalidation/egress_policy.go): at most 256 rules,
 // valid host names, no two rules that tie on a host and port whatever their
-// protocol, at least one effect, no repeated header, at most 16 headers, and
-// a well-formed credential URI.
+// protocol, effects that hold at least one header when they are set, no
+// repeated header, at most 16 headers, and a well-formed credential URI.
 func checkRulesLikeSubstrate(t *testing.T, rules []*ateapi.EgressRule) {
 	t.Helper()
 	if len(rules) > 256 {
@@ -78,8 +81,8 @@ func checkRulesLikeSubstrate(t *testing.T, rules []*ateapi.EgressRule) {
 			}
 			ties[tie] = true
 		}
-		if len(f.Headers) == 0 || len(f.Headers) > 16 {
-			t.Errorf("rule %s needs 1 to 16 headers", k)
+		if (!f.NoEffects && len(f.Headers) == 0) || len(f.Headers) > 16 {
+			t.Errorf("rule %s needs no effects, or 1 to 16 headers", k)
 		}
 		seen := map[string]bool{}
 		for _, h := range f.Headers {
@@ -102,7 +105,7 @@ func baseInput() EgressInput {
 		Namespace:   "pergent-jobs",
 		SecretName:  "run-1-secrets",
 		Provider:    "anthropic",
-		HasModelKey: true,
+		RunsModel:   true,
 		GitURLs:     []string{"https://git.example.com/team/app.git", "https://git.example.org/team/lib.git"},
 	}
 }
@@ -135,10 +138,10 @@ func TestEgressReview(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := []flatRule{
-				{"https", "pergent.example.com", 443, []flatHeader{{"Authorization", "Bearer ", uriBase + "result-token"}}},
-				{"https", tc.modelHost, 443, []flatHeader{{tc.header, tc.prefix, uriBase + "llm-api-key"}}},
-				{"https", "git.example.com", 443, []flatHeader{{"Authorization", "Basic ", uriBase + "git-basic"}}},
-				{"https", "git.example.org", 443, []flatHeader{{"Authorization", "Basic ", uriBase + "git-basic"}}},
+				{"https", "pergent.example.com", 443, []flatHeader{{"Authorization", "Bearer ", uriBase + "result-token"}}, false},
+				{"https", tc.modelHost, 443, []flatHeader{{tc.header, tc.prefix, uriBase + "llm-api-key"}}, false},
+				{"https", "git.example.com", 443, []flatHeader{{"Authorization", "Basic ", uriBase + "git-basic"}}, false},
+				{"https", "git.example.org", 443, []flatHeader{{"Authorization", "Basic ", uriBase + "git-basic"}}, false},
 			}
 			if got := flatten(t, rules); !reflect.DeepEqual(got, want) {
 				t.Errorf("rules =\n%v\nwant\n%v", got, want)
@@ -160,7 +163,7 @@ func TestEgressHTTPCallback(t *testing.T) {
 		t.Fatalf("callback rule must be http: %v", rules[0])
 	}
 	got := flatten(t, rules)[0]
-	want := flatRule{"http", "pergent-sh.pergent.svc,pergent-sh.pergent.svc.cluster.local", 8080, []flatHeader{{"Authorization", "Bearer ", uriBase + "result-token"}}}
+	want := flatRule{"http", "pergent-sh.pergent.svc,pergent-sh.pergent.svc.cluster.local", 8080, []flatHeader{{"Authorization", "Bearer ", uriBase + "result-token"}}, false}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("callback rule = %v, want %v", got, want)
 	}
@@ -255,7 +258,7 @@ func TestClusterDomain(t *testing.T) {
 func TestEgressNoModelKey(t *testing.T) {
 	t.Parallel()
 	in := baseInput()
-	in.HasModelKey = false
+	in.RunsModel = false
 	in.Provider = "mistral" // no base URL, but no key, so no refusal
 	rules, err := EgressRules(in)
 	if err != nil {
@@ -509,4 +512,72 @@ func TestWithoutGit(t *testing.T) {
 	if got := WithoutGit(nil); len(got) != 0 {
 		t.Errorf("nil in, got %v", got)
 	}
+}
+
+// A model that needs no key gets its host allowed with no effects: the
+// gateway adds no credential to its requests, and no rule reads the model
+// key of the Secret. Every other rule stays as it is, and WithoutGit keeps the
+// model rule. A keyless model never shares a host and port with a rule that
+// holds a credential, and still needs a base URL.
+func TestEgressKeylessModel(t *testing.T) {
+	t.Parallel()
+	in := baseInput()
+	in.Provider, in.BaseURL, in.NoModelKey = "openai", "http://llm.example.com:11434/v1", true
+	rules, err := EgressRules(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRulesLikeSubstrate(t, rules)
+	keyed := baseInput()
+	keyed.Provider, keyed.BaseURL = in.Provider, in.BaseURL
+	keyedRules, err := EgressRules(keyed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := flatten(t, keyedRules)
+	want[1] = flatRule{"http", "llm.example.com", 11434, nil, true}
+	got := flatten(t, rules)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rules =\n%v\nwant\n%v", got, want)
+	}
+	for _, f := range got {
+		for _, h := range f.Headers {
+			if strings.HasSuffix(h.URI, "/"+keyModel) {
+				t.Errorf("a rule reads the model key: %v", f)
+			}
+		}
+	}
+	if after := flatten(t, WithoutGit(rules)); len(after) != 2 || !reflect.DeepEqual(after[1], want[1]) {
+		t.Errorf("after WithoutGit = %v; want the callback and the keyless model rule", after)
+	}
+
+	for name, mutate := range map[string]func(*EgressInput){
+		"on the callback host": func(in *EgressInput) { in.BaseURL = "https://pergent.example.com/v1" },
+		"on a git host":        func(in *EgressInput) { in.BaseURL = "https://git.example.com/v1" },
+		"no base URL":          func(in *EgressInput) { in.BaseURL = "" },
+		"anthropic, no base URL": func(in *EgressInput) {
+			in.Provider, in.BaseURL = "anthropic", ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bad := in
+			mutate(&bad)
+			if rules, err := EgressRules(bad); err == nil || rules != nil {
+				t.Errorf("rules %v, err = %v; want a refusal", rules, err)
+			}
+		})
+	}
+	t.Run("on a git host, git added later", func(t *testing.T) {
+		t.Parallel()
+		b := policyBuilder{domain: defaultClusterDomain}
+		ep := endpoint{Scheme: "https", Host: "git.example.com", Port: 443}
+		if err := b.add("model", ep, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.add("git host", ep, &ateapi.CredentialHeader{Header: "Authorization", Prefix: "Basic ", CredentialUri: uriBase + KeyGitBasic}); err == nil ||
+			!strings.Contains(err.Error(), "model needs no key") {
+			t.Errorf("err = %v; want a refusal that names the model", err)
+		}
+	})
 }

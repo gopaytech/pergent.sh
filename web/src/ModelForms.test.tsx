@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ModelTestView } from "./api";
 import { MeContext } from "./layout/me";
-import { AddModelForm, EditModelForm, parseTokens, windowText, type EditableModel } from "./ModelForms";
+import { AddModelForm, EditModelForm, keyLine, parseTokens, windowText, type EditableModel } from "./ModelForms";
 import { fakeApi } from "./test/fakeApi";
 import { ssoAdmin } from "./test/fixtures";
 
@@ -43,6 +43,7 @@ const opus: EditableModel = {
   contextWindow: null,
   maxOutput: null,
   key: { set: true, updatedAt: "2026-12-01T00:00:00Z" },
+  noKey: false,
 };
 
 function renderForm(ui: React.ReactNode) {
@@ -291,5 +292,121 @@ describe("AddModelForm Test", () => {
     expect(form()).not.toHaveTextContent(resultNote);
     // No mutation holds the key once the add is done.
     await vi.waitFor(() => expect(holds(client, "sk-typed")).toHaveLength(0));
+  });
+});
+
+describe("keyLine", () => {
+  it("says No key for an entry that needs no key, else the key state", () => {
+    expect(keyLine({ key: { set: false, updatedAt: null }, noKey: true })).toBe("No key");
+    expect(keyLine({ key: { set: false, updatedAt: null }, noKey: false })).toBe("Key not set");
+  });
+});
+
+describe("a model with no API key", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const noKeyBox = (f: HTMLElement) => within(f).getByLabelText("This model needs no API key");
+
+  describe("AddModelForm", () => {
+    const add = () =>
+      renderForm(<AddModelForm path="/api/teams/2/models" testPath="/api/teams/2/models/test" windowOff="" onAdded={() => {}} onCancel={() => {}} />);
+    const form = () => screen.getByRole("form", { name: "Add a model" });
+    const fill = async (f: HTMLElement) => {
+      await userEvent.type(within(f).getByLabelText("Name"), "Local");
+      await userEvent.selectOptions(within(f).getByLabelText("Provider"), "openai");
+      await userEvent.type(within(f).getByLabelText("Model"), "llama");
+    };
+
+    it("hides the key, needs a base URL, and sends noKey in place of a key", async () => {
+      const fake = fakeApi({
+        "POST /api/teams/2/models/test": { body: reply },
+        "POST /api/teams/2/models": { status: 201, body: { name: "Local" } },
+      });
+      add();
+      await fill(form());
+      await userEvent.type(within(form()).getByLabelText("API key"), "sk-typed");
+      await userEvent.click(noKeyBox(form()));
+      expect(within(form()).queryByLabelText("API key")).not.toBeInTheDocument();
+      expect(within(form()).getByLabelText("Base URL")).toBeRequired();
+      expect(form()).toHaveTextContent("Required for a model with no API key");
+
+      await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+      expect(await within(form()).findByText("A model with no API key needs a base URL.")).toBeInTheDocument();
+      expect(fake.calls).toHaveLength(0);
+
+      await userEvent.type(within(form()).getByLabelText("Base URL"), "http://llm.example.com/v1");
+      await userEvent.click(within(form()).getByRole("button", { name: "Test" }));
+      expect(await within(form()).findByRole("status")).toHaveTextContent("Passed");
+      await userEvent.click(within(form()).getByRole("button", { name: "Add model" }));
+      expect(await within(form()).findByText("Added Local.")).toBeInTheDocument();
+      expect(fake.calls.map((c) => c.body)).toEqual([
+        { provider: "openai", model: "llama", baseURL: "http://llm.example.com/v1", noKey: true },
+        { name: "Local", provider: "openai", model: "llama", baseURL: "http://llm.example.com/v1", noKey: true },
+      ]);
+      // The key typed before the tick is never sent.
+      expect(JSON.stringify(fake.calls)).not.toContain("sk-typed");
+    });
+
+    it("brings the key back when the box is cleared", async () => {
+      fakeApi({});
+      add();
+      await userEvent.click(noKeyBox(form()));
+      await userEvent.click(noKeyBox(form()));
+      expect(within(form()).getByLabelText("API key")).toBeRequired();
+      expect(within(form()).getByLabelText("Base URL")).not.toBeRequired();
+    });
+  });
+
+  describe("EditModelForm", () => {
+    const routes = { "POST /api/admin/models/test": { body: reply }, "PUT /api/admin/models/m-local": { body: {} } };
+    const local: EditableModel = { ...opus, id: "m-local", name: "Local", key: { set: false, updatedAt: null }, noKey: true };
+    const edit = (m: EditableModel) =>
+      renderForm(
+        <EditModelForm m={m} path={`/api/admin/models/${m.id}`} testPath="/api/admin/models/test" windowOff="" onDone={() => {}} onSaved={() => {}} />,
+      );
+    const form = (name: string) => screen.getByRole("form", { name: `Edit ${name}` });
+
+    it("opens ticked for an entry with no key, tests with noKey, and saves a new base URL with no key typed", async () => {
+      const fake = fakeApi(routes);
+      edit(local);
+      const f = form("Local");
+      expect(noKeyBox(f)).toBeChecked();
+      expect(within(f).queryByLabelText("New API key")).not.toBeInTheDocument();
+      await userEvent.clear(within(f).getByLabelText("Base URL"));
+      await userEvent.type(within(f).getByLabelText("Base URL"), "http://other.example.com/v1");
+      await userEvent.click(within(f).getByRole("button", { name: "Test" }));
+      expect(await within(f).findByRole("status")).toHaveTextContent("Passed");
+      await userEvent.click(within(f).getByRole("button", { name: "Save" }));
+      await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/models/m-local")).toHaveLength(1));
+      expect(fake.find("POST", "/api/admin/models/test")[0].body).toEqual({ id: "m-local", baseURL: "http://other.example.com/v1", noKey: true });
+      // noKey is sent only when it changed.
+      expect(fake.find("PUT", "/api/admin/models/m-local")[0].body).toEqual({ name: "Local", baseURL: "http://other.example.com/v1" });
+    });
+
+    it("asks for a key when the box is cleared, then saves it", async () => {
+      const fake = fakeApi(routes);
+      edit(local);
+      const f = form("Local");
+      await userEvent.click(noKeyBox(f));
+      await userEvent.click(within(f).getByRole("button", { name: "Save" }));
+      expect(await within(f).findByText("Type the API key, or tick This model needs no API key.")).toBeInTheDocument();
+      expect(fake.calls).toHaveLength(0);
+      await userEvent.type(within(f).getByLabelText("New API key"), "sk-new");
+      await userEvent.click(within(f).getByRole("button", { name: "Save" }));
+      await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/models/m-local")).toHaveLength(1));
+      expect(fake.find("PUT", "/api/admin/models/m-local")[0].body).toEqual({ name: "Local", baseURL: "https://llm.example.com/v1", apiKey: "sk-new" });
+    });
+
+    it("ticked on an entry with a key, says the key goes and sends noKey", async () => {
+      const fake = fakeApi(routes);
+      edit(opus);
+      const f = form("Claude Opus");
+      expect(noKeyBox(f)).not.toBeChecked();
+      await userEvent.click(noKeyBox(f));
+      expect(f).toHaveTextContent("Saving deletes the stored key.");
+      expect(within(f).queryByRole("button", { name: "Replace" })).not.toBeInTheDocument();
+      await userEvent.click(within(f).getByRole("button", { name: "Save" }));
+      await vi.waitFor(() => expect(fake.find("PUT", "/api/admin/models/m-opus")).toHaveLength(1));
+      expect(fake.find("PUT", "/api/admin/models/m-opus")[0].body).toEqual({ name: "Claude Opus", baseURL: "https://llm.example.com/v1", noKey: true });
+    });
   });
 });
