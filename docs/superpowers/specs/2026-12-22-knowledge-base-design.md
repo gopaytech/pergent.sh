@@ -1,6 +1,6 @@
 # Knowledge base: give a review the docs behind a change
 
-Status: design, approved approach, not built.
+Status: design, approved by the owner and grilled in 2 rounds (answers folded in). Not built.
 
 ## Why
 
@@ -20,7 +20,8 @@ Goals:
 Non-goals for version 1:
 - **A requirement check** (met, missed, partial). It can come later as an opt-in per repository.
 - Built-in sources. There is no special code for GitLab or GitHub issues; everything is MCP.
-- OAuth sign-in to an MCP server. Only a static header (an API key or a bearer token).
+- OAuth sign-in to an MCP server. Only a static header (an API key or a bearer token). A platform that needs OAuth is read through a small server the operator runs (see "Platforms that need more").
+- Several tool calls for one link, such as a lookup before the read.
 - Matching bare keys such as `PROJ-123`. Only full links are matched.
 - Following links inside a fetched doc (a ticket's link to its PRD).
 - Search tools, and any tool that writes.
@@ -48,6 +49,7 @@ Research notes on how other review tools do this (PR-Agent, CodeRabbit, Greptile
 - **Global source:** added by an admin. It applies only to the teams the admin names (none by default).
 - **Team source:** added by the team's maintainers or an admin. It applies only to that team.
 - The page and menu name is **Knowledge base**. Each entry is a **source**.
+- There is no Helm or config switch. The feature does nothing until a source exists. (My call.)
 
 ## Who does what
 
@@ -61,7 +63,9 @@ Research notes on how other review tools do this (PR-Agent, CodeRabbit, Greptile
 
 Which sources a repository uses: the sources of its **owner team** (see Models, "The owner team"), plus the global sources assigned to that team. A repository with no owner team uses no source, and its Knowledge base section says so: `This repository has no owner team, so it uses no source.` (Decided by the owner: owner team only, the same way review models pick a team. A repository in several teams does not read the other teams' sources.)
 
-A source's URL is shown to admins and to the maintainers who manage it. Viewers see the name, the description, the tools and the link patterns, not the URL. The auth header value is write-only, never shown again, and sealed at rest with `PERGENT_SH_SECRET_KEY` (the existing `secretbox`, as for model keys).
+A source's URL is shown to admins and to the maintainers who manage it. Viewers see the name, the description, the tools and the link patterns, not the URL. The auth header value is write-only, never shown again, and sealed at rest with `PERGENT_SH_SECRET_KEY` (the existing `secretbox`, as for model keys). If the value can't be opened, for example after the secret key changed, reads fail with `type the header value again`, as for model keys.
+
+Removing a source removes its repository switches. Past review rows keep the source's name as text. Removing a team removes its sources. (My call.)
 
 ## Setting up a source
 
@@ -69,46 +73,65 @@ A source's URL is shown to admins and to the maintainers who manage it. Viewers 
 2. Press **Connect**. pergent.sh does the MCP `initialize` and `tools/list` calls and shows:
    - the server's name, version and its own description, if it sends one;
    - every tool with its description, its inputs, and its read-only and destructive hints.
-   The page says that the server wrote this text, and that the review model never sees it.
+   The page says that the server wrote this text, and that the review model never sees it. The tool list has a filter box. pergent.sh follows `tools/list` pages, up to 1,000 tools, because some servers list hundreds.
 3. For each tool to offer, set:
-   - **Reads links like:** a link pattern, for example `https://example.atlassian.net/browse/{key}`.
-   - **Inputs:** an input gets the whole link (`{url}`), a placeholder from the pattern (`{key}`), or a fixed value (for example a site ID). Every required input needs one. An optional input left empty is not sent, so a format option (Markdown or HTML) or a field list can be set too. A fixed value is converted to the input's type: a number, `true` or `false`.
+   - **Reads links like:** one or more link patterns, one per line, for example `https://example.atlassian.net/browse/{key}`. Each pattern must give every placeholder the inputs use.
+   - **Inputs:** an input gets the whole link (`{url}`), a placeholder from the pattern (`{key}`), or a fixed value (for example a site ID). Every required input needs one. An optional input left empty is not sent, so a format option (Markdown or HTML) or a field list can be set too. A fixed value is converted to the input's type: a number, `true` or `false`. A fixed value for an array or object input is JSON text, checked on Save.
 4. Optional: a description for repositories, for example "Jira tickets and Confluence PRDs of the platform team".
 5. For a global source: tick the teams that may use it. The picker says: `Every team you pick can read every doc this source's account can read. Use one source per team to keep teams apart.`
 6. **Test with a link** (below), then **Save**.
 
 Rules checked on Save:
-- **The server must require the header.** On Connect, pergent.sh also tries `initialize` without the header. If that works, Save is refused: `this server answers without a token; make it require one`. This keeps a team from using another team's self-hosted server by typing its address.
+- **The server must require the header.** On Connect, pergent.sh also tries `initialize` and `tools/list` without the header. If both work, Save is refused: `this server answers without a token; make it require one`. A server that answers `initialize` without a token but checks it from the next call is accepted. This keeps a team from using another team's self-hosted server by typing its address.
 - A tool can be offered only when every required input has a mapping.
 - **A new URL needs the header value typed again**, for Connect, Test and Save: `type the header value again to use a new URL`. Without it, a maintainer could point a team source at their own server, and pergent.sh would send the stored token there. This is the same rule as a model's base URL.
 - A tool with `destructiveHint: true` can't be offered. A tool without `readOnlyHint: true` needs a tick: `I checked that this tool only reads`. Hints come from the server and are not trusted on their own.
-- Link patterns: the scheme and host match exactly (host without case). `{name}` matches one path part. `*` matches any text inside one path part. `**` matches the rest of the path. The query and the fragment are ignored. Two offered tools of one source may not match the same link.
+- Link patterns: the scheme and the host, port included, match exactly (host without case). `{name}` matches one path part. `*` matches any text inside one path part. `**` matches the rest of the path, zero or more parts. The query and the fragment are ignored. Two offered tools of one source may not match the same link, across all their patterns.
 
-If the server later removes or changes an offered tool, that tool's links show `failed` with the server's error until someone opens the source and presses Connect again. Nothing checks in the background. Version 1 has no pause switch: turn a source off per repository, or remove it.
+If the server later removes or changes an offered tool, that tool's links show `failed` with the server's error until someone opens the source and presses Connect again. Nothing checks in the background. To stop using a source, turn it off per repository or remove it; version 1 has no pause switch.
 
 ## Addresses and the MCP rule
 
-Sources may use any address, internal ones too, for global and team sources alike. Self-hosted servers such as Lark's run inside the cluster. pergent.sh does not start MCP servers; the operator runs them.
+Sources may use any address, internal ones too, for global and team sources alike. Self-hosted servers, such as a small server in front of Lark, run inside the cluster. pergent.sh does not start MCP servers; the operator runs them.
 
 What keeps this safe:
 - pergent.sh only sends MCP requests (JSON-RPC over the Streamable HTTP transport) and only shows parsed MCP answers. An answer that is not valid MCP shows `not an MCP server`, never the raw body.
 - A JSON-RPC error message from the server is shown, cut to 200 characters.
 - For maintainers, `cannot reach` and `not an MCP server` are one message: `no MCP server answered at this address`. Admins see the exact reason. The response time still gives a hint about the address; this is accepted.
+- Once a source is saved, an HTTP 401 or 403 on a later read shows as `the server refused the header value (HTTP 401)` to everyone, so a rotated or expired token is easy to spot. Connect on a new URL still gives maintainers the single message above. (My call.)
 - No redirects are followed. An answer over 1 MiB is refused. Each call has a 30-second limit.
 - Link-local addresses (`169.254.0.0/16`, `fe80::/10`), where cloud metadata services live, are refused for every source, checked on the IP pergent.sh connects to. No MCP server lives there. (My call.)
+- `http://` is allowed only when the address pergent.sh connects to is internal, by the same public-address check the model Test uses for maintainers. `https://` certificates are always checked against the pod's normal trust store. Version 1 has no private-CA setting; one can come later.
 - The client follows the Streamable HTTP transport: it sends `initialize`, keeps the `Mcp-Session-Id` if the server returns one, and reads a JSON or a `text/event-stream` answer. One session per source per review, or per test.
+
+## Platforms that need more than one call or OAuth
+
+pergent.sh makes one tool call per link and sends one static header. That is the whole contract. A platform that needs more is read through a small MCP server the operator runs. That server holds the platform's login, requires a token from pergent.sh, and reads any link in one call. pergent.sh ships no such server. Its docs say what one must do (one read tool that takes the link and returns text, a required token, Streamable HTTP), with a short example. (Decided by the owner: 2-call chains and OAuth in pergent.sh are more work and more ways to fail.)
+
+What the official servers need, from the vendors' own docs and code in December 2026. Some tool inputs are not published, so a real Connect is the proof.
+
+| Platform | One call per link? | Sign-in |
+| --- | --- | --- |
+| Lark (`lark-mcp`, run by the operator) | A docx link, yes. A wiki link, no: the wiki node must be turned into a doc ID first. The read tool returns plain text. | App credentials, set when the server starts. Its docs show no way to require a static token from callers, so it needs a small server in front. |
+| Atlassian (hosted) | Yes, with the site's `cloudId` as a fixed input. | OAuth or an API token. An Atlassian support article says an API token may get fewer tools (not verified). |
+| Linear (hosted) | Probably: the issue key is in the link. | A static header works. |
+| Notion (hosted) | Probably: the page ID is in the link. | A static token only on Business and Enterprise plans. |
+| Google Drive (hosted) | Probably: the file ID is in the link. | OAuth only, so it needs a small server. |
+| Microsoft Word (hosted) | Yes, for a sharing link only. | Microsoft sign-in. The tool is marked legacy. |
+
+A small server for Lark is a separate task, outside this design.
 
 ## On a review
 
-**Public repositories:** the knowledge base is off when the repository is public on GitHub or GitLab. `internal` and `private` repositories keep it. The repository's Knowledge base section and the review page say `Knowledge base is off for public repositories`. Anyone can read a public repository's review comment, so a doc could leak through it.
+**Public repositories:** the knowledge base is off when the repository is public on GitHub or GitLab. `internal` and `private` repositories keep it. The repository's Knowledge base section and the review page say `Knowledge base is off for public repositories`. Anyone can read a public repository's review comment, so a doc could leak through it. If pergent.sh can't tell the visibility, it reads nothing, as for a failed author check. (My call.)
 
 Before the Job starts, the server:
 1. Checks that the MR author has write access or more (GitLab Developer or above, GitHub `write`, `maintain` or `admin`), with the access lookup Trusted authors uses. This check is its own: it is always on and ignores the Trusted authors setting and its allowlist. If the author has less, or the lookup fails, it reads nothing, and the review page says why (`the author has no write access`, `could not check the author's access`). There are no retries. Edits to the description by other people are not tracked. (My call.)
-2. Finds every `http` or `https` link in the full MR title and description (before any cut), whether bare or in markdown, in the order they appear, without duplicates. The link is passed to the tool as written, query and fragment included. Links inside HTML comments (`<!-- ... -->`) are skipped: nobody sees them on the page, and MR templates keep example links there.
+2. Finds every `http` or `https` link in the full MR title and description (before any cut), whether bare or in markdown, in the order they appear, without duplicates. The link is passed to the tool as written, query and fragment included. Links inside HTML comments (`<!-- ... -->`) are skipped: nobody sees them on the page, and MR templates keep example links there. A bare link ends before a trailing `.`, `,`, `;`, `:` or an unmatched `)`. Links in code blocks are read. (My call.)
 3. Matches each link against the offered tools that are on for the repository. A link that matches none is ignored. When tools of two sources match one link, the team's own source wins over a global one, and between two of the same kind the older source wins. The review page shows which source read it.
 4. Reads the first 5 matched links, in parallel. Each read is one `tools/call` with the mapped inputs, 30 seconds at most, and 60 seconds for the whole step. Links after the fifth are listed as `over the limit`.
 5. Takes the text parts of each answer (text content and embedded text resources). It drops images and other content. `isError: true` is a failure. Each doc is cut to 10,000 characters, with a note that says it was cut.
-6. Writes one file, `knowledge-base.md`, with a section per doc: the doc's name (the value of the pattern's first placeholder, such as `PROJ-123`, or else the last part of the link's path), the source name, the tool, the link and the time it was read, then the text. It holds only the docs that were read. Failures are listed only on the review page.
+6. Writes one file, `knowledge-base.md`, with a section per doc: the doc's name (the value of the pattern's first placeholder, such as `PROJ-123`, or else the last part of the link's path), the source name, the tool, the link and the time it was read (UTC), then the text. It holds only the docs that were read. Failures are listed only on the review page. When no doc was read, pergent.sh sends no file.
 
 The step runs only when at least one link matched; a review with no matching link waits for nothing. It blocks the Job's start for at most 60 seconds, a hard limit. A read that fails never fails the review. The review runs with what it has.
 
@@ -136,6 +159,7 @@ Cost: every batch run and the cross-batch run gets the file, as they get the cha
 - **Team page:** a Knowledge base tab. The team's own sources, and the global sources assigned to the team (read only).
 - **Repository:** Settings › Knowledge base. Each source with an on/off switch, each offered tool with an on/off switch and its link pattern. Tools start on; a maintainer turns them off. A **Test with a link** box.
 - **Review page:** a Knowledge base table: each link, its source and tool, and the result.
+- **Source health:** every list that shows a source (Global settings, the team tab) shows its last 7 days from the stored review rows, for example `Last 7 days: 120 read, 30 failed · last error: the server refused the header value (HTTP 401)`. So an expired token is visible without opening review pages.
 - **MR comment:** one line, for example `Knowledge base: read 1 doc (PROJ-123). 1 failed.` No line when the description has no matching link. The line goes in the comment's Summary block, not in a new Comment layout block. The name in it is the doc's name from step 6.
 
 Text under the Knowledge base headings: "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored."
@@ -168,4 +192,4 @@ Paste a link. pergent.sh does exactly what a review would do (on the source form
 
 ## Docs
 
-A new `docs/concepts/knowledge-base.md`, the OpenAPI routes, the configuration reference, an "Unreleased" entry in `docs/upgrading.md`, and the pergent README and agent docs for the new input.
+A new `docs/concepts/knowledge-base.md`, the OpenAPI routes, the configuration reference, an "Unreleased" entry in `docs/upgrading.md`, and the pergent README and agent docs for the new input. The concepts page also says what a small MCP server in front of a platform must do, with a short example.
