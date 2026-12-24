@@ -240,11 +240,12 @@ type Row struct {
 }
 // NewPlan matches links with sources, which are in the order they win.
 func NewPlan(links []string, sources []Source, off Off) *Plan
-func (p *Plan) Rows() []Row
+func (p *Plan) Rows() []Row // only after Read returned, or when Reads() is 0
 func (p *Plan) Reads() int // how many links Read will read
 
 // View is whose error texts the rows get; a review uses the zero value.
-type Reader struct { MCP *mcp.Client; Now func() time.Time; View mcp.View }
+// Limit is for all links together; zero is 60 seconds. The timeout reason names it.
+type Reader struct { MCP *mcp.Client; Now func() time.Time; View mcp.View; Limit time.Duration }
 // Read reads the plan's links in parallel and sets their rows' results.
 func (r *Reader) Read(ctx context.Context, p *Plan) []Doc
 type Doc struct { Row Row; Text string }
@@ -267,6 +268,7 @@ func File(docs []Doc) []byte
 | `["a"]`, `{"a":1}` | array, object | as written |
 | `a, b` | array | `this input needs JSON text, such as ["a", "b"]` |
 | `{"a":1}` | string | `"{\"a\":1}"` |
+| `{url}`, `{key}` | array, object | the "needs JSON text" error: a link never gives the shape of an argument, and `Offer` refuses it on Save |
 
 | Test | Asserts |
 |---|---|
