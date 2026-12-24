@@ -308,7 +308,7 @@ Turning the switch on lets people start scans again. Each change that really cha
 With **Use security findings in reviews** on, a review of the repository gets the **open** findings in the files the change touches, as data (`security-findings.md`), up to about 32 KiB. This is off by default.
 
 - The review reads them as data. They are not instructions.
-- It is dropped first when a review's inputs are too large, and the review goes on without it.
+- When a review's inputs are too large, the [knowledge base](knowledge-base.md) docs are dropped first, then these findings. The review goes on without them.
 - It never blocks a merge, and a review never changes a finding's state.
 - A review Job from an older image ignores it.
 

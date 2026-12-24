@@ -408,13 +408,13 @@ func (r *Registry) Secrets(ctx context.Context, name string) (s Secrets, unopene
 }
 
 // HeldSecrets returns every secret value pergent.sh holds: each set field of
-// every instance's Secrets, every LLM key (LLMKeys), PERGENT_SH_SECRET_KEY
-// and the password of DATABASE_URL. It is what a skill's
-// text is checked against, so no secret enters the library, and the check
-// must fail closed: a dashboard instance's secrets that can't be read from
-// the store, or can't be opened, are an error and the caller must refuse
-// what it was checking. A config instance's secrets are its env vars, read
-// one by one: one that is unset holds nothing.
+// every instance's Secrets, every LLM key (LLMKeys), the header value of every
+// knowledge source, PERGENT_SH_SECRET_KEY and the password of DATABASE_URL. It
+// is what a skill's text is checked against, so no secret enters the library,
+// and the check must fail closed: a dashboard instance's secrets that can't be
+// read from the store, or can't be opened, are an error and the caller must
+// refuse what it was checking. A config instance's secrets are its env vars,
+// read one by one: one that is unset holds nothing.
 func (r *Registry) HeldSecrets(ctx context.Context) ([]string, error) {
 	var out []string
 	for _, inst := range r.All() {
@@ -437,6 +437,11 @@ func (r *Registry) HeldSecrets(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("held secrets: %w", err)
 	}
 	out = append(out, signIn...)
+	headers, err := r.knowledgeSecrets(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("held secrets: %w", err)
+	}
+	out = append(out, headers...)
 	out = append(out, envValue("PERGENT_SH_SECRET_KEY"))
 	out = append(out, databasePasswords(envValue("DATABASE_URL"))...)
 	out = slices.DeleteFunc(out, func(v string) bool { return v == "" })
@@ -469,6 +474,34 @@ func (r *Registry) signInSecrets(ctx context.Context) ([]string, error) {
 			return nil, errors.New("sign-in client secret can't be opened")
 		}
 		out = append(out, string(plain))
+	}
+	return out, nil
+}
+
+// knowledgeSecrets are the header values of the knowledge sources, each also
+// with only its part after the first space: of "Bearer <token>" the token is
+// the secret. A value that can't be read or opened is an error, so the caller
+// fails closed.
+func (r *Registry) knowledgeSecrets(ctx context.Context) ([]string, error) {
+	if r.st == nil {
+		return nil, nil
+	}
+	headers, err := r.st.KnowledgeHeaders(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("knowledge sources: %w", err)
+	}
+	var out []string
+	for _, h := range headers {
+		if r.box == nil {
+			return nil, fmt.Errorf("knowledge source %q: the header value can't be opened: no key", h.Source)
+		}
+		plain, err := r.box.Open(h.Sealed)
+		if err != nil {
+			return nil, fmt.Errorf("knowledge source %q: the header value can't be opened", h.Source)
+		}
+		v := string(plain)
+		_, token, _ := strings.Cut(strings.TrimSpace(v), " ")
+		out = append(out, v, strings.TrimSpace(token)) // an empty one is removed by the caller
 	}
 	return out, nil
 }

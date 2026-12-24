@@ -194,12 +194,14 @@ func TestForgetLastTerm(t *testing.T) {
 		e.upgradeDone = true
 		note(len(e.pullETags) == 0, "pull request list read in full")
 		e.pullETags = map[repoKey]string{keyOf(ghInstance, ghRepoPath): `"pulls-page-1"`}
+		note(len(e.knowledgeReads.byReview) == 0, "linked docs read")
+		e.knowledgeReads.add("run-1", now)
 		note(len(e.missedTried) == 0, "failed missed-push list remembered")
 		e.missedTried = map[repoKey]time.Time{keyOf(testInstance, testProjectPath): now}
 		return fresh
 	}
 	first := remember()
-	if len(first) != 13 {
+	if len(first) != 14 {
 		t.Fatalf("a new engine did only %q", first)
 	}
 	if again := remember(); len(again) != 0 {

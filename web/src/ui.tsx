@@ -309,6 +309,11 @@ export function CopyButton({ text, what }: { text: string; what: string }) {
   );
 }
 
+// focusLost says whether the focus is gone, or goes away with el. Move the
+// focus only then: a person may type somewhere else while a slow write is
+// answered.
+export const focusLost = (el: Element | null) => document.activeElement === document.body || !!el?.contains(document.activeElement);
+
 export function NotFound() {
   return (
     <>

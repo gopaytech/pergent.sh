@@ -10,8 +10,10 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 
 import { api, isStatus, paths, safeHref, type InputsView, type MultiReviewView, type RepositoryDetailView, type Role, type WaitingView } from "../api";
+import { FoldCard } from "../Fold";
 import { useWrite } from "../layout/write";
 import { QuotaLine } from "../quota";
+import { RepoKnowledge } from "../RepoKnowledge";
 import { ErrorBox, ExternalLink, Loading, NotFound, PageHeader, Tabs, platformName, skillOrigin } from "../ui";
 import AttentionRows from "./Attention";
 import PastDismissals from "./PastDismissals";
@@ -168,9 +170,17 @@ export default function RepositoryDetail() {
           />
         )}
         {tab === "inputs" && <Inputs instance={repo.instance} project={repo.project} builtInsOff={view.builtInRulesOff} />}
-        {/* A viewer has no Settings tab, where the model chain is: it is
-            shown here, with what else a review would get. */}
-        {tab === "inputs" && view.role === "viewer" && <RepoModelChain instance={repo.instance} project={repo.project} ownerTeam={view.ownerTeam !== null} />}
+        {/* A viewer has no Settings tab, where the model chain and the
+            knowledge base are: they are shown here, with what else a review
+            would get. */}
+        {tab === "inputs" && view.role === "viewer" && (
+          <>
+            <RepoModelChain instance={repo.instance} project={repo.project} ownerTeam={view.ownerTeam !== null} />
+            <FoldCard label="Knowledge base" title="Knowledge base" defaultOpen>
+              <RepoKnowledge instance={repo.instance} project={repo.project} />
+            </FoldCard>
+          </>
+        )}
         {tab === "setup" && (
           <>
             <Card role="region" aria-label="Needs attention" className={cardClass}>
@@ -205,7 +215,11 @@ function OwnerActions({ view, queryKey }: { view: RepositoryDetailView; queryKey
   });
   const release = useMutation({
     mutationFn: () => write<RepositoryDetailView>("POST", paths.apiRepoRelease(repo.instance, repo.project), {}),
-    onSuccess: done,
+    onSuccess: () => {
+      done();
+      // The knowledge base is the owner team's.
+      client.invalidateQueries({ queryKey: ["repo-knowledge"] });
+    },
   });
   const ask = () => {
     const team = ownerTeam?.name ?? "The owner team";

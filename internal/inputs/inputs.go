@@ -78,8 +78,12 @@ type Inputs struct {
 	// SecurityFindings is the security-findings.md of the repository's open
 	// security findings in the files the change touches; nil when the
 	// repository's switch is off or there are none. It is not part of any
-	// skill's hash. Fit drops it first.
+	// skill's hash. Fit drops it right after the knowledge base.
 	SecurityFindings []byte
+	// KnowledgeBase is the knowledge-base.md of the docs the change's
+	// description links to; nil when no doc was read. It is not part of any
+	// skill's hash. Fit drops it first.
+	KnowledgeBase []byte
 	// Rules is the path rule list the review gets, as pergent's
 	// rule.EncodeList JSON (rules.json); nil when the list is empty. Fit never
 	// drops it: a review without its rules is never run.
@@ -324,20 +328,25 @@ func (in *Inputs) AddDescription(title, description string) {
 
 // Size is the total number of bytes the inputs put into a ConfigMap.
 func (in *Inputs) Size() int {
-	n := len(in.Instructions) + len(in.Previous) + len(in.Carried) + len(in.Dismissals) + len(in.Description) + len(in.Linked) + len(in.CIResults) + len(in.SecurityFindings) + len(in.Rules)
+	n := len(in.Instructions) + len(in.Previous) + len(in.Carried) + len(in.Dismissals) + len(in.Description) + len(in.Linked) + len(in.CIResults) + len(in.SecurityFindings) + len(in.KnowledgeBase) + len(in.Rules)
 	for _, c := range in.Skills {
 		n += len(c)
 	}
 	return n
 }
 
-// Fit makes the inputs fit limit bytes: over the limit, the security findings
-// and then the CI results are dropped first, since the review still runs without them; then the dismissals
-// and the change's description, so neither ever turns an incremental review
-// into a full one; then the previous result, together with the carried files
-// (the review is then a full one). The rules are never dropped. If they are
-// still over, it returns ErrTooLarge.
+// Fit makes the inputs fit limit bytes: over the limit, the knowledge base,
+// then the security findings and then the CI results are dropped first, since
+// the review still runs without them; then the dismissals and the change's
+// description, so neither ever turns an incremental review into a full one;
+// then the previous result, together with the carried files (the review is
+// then a full one). The rules are never dropped. If they are still over, it
+// returns ErrTooLarge.
 func (in *Inputs) Fit(limit int) error {
+	if in.Size() <= limit {
+		return nil
+	}
+	in.KnowledgeBase = nil
 	if in.Size() <= limit {
 		return nil
 	}

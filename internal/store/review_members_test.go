@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/knowledge"
 )
 
 // frozenOf is a frozen chain of global entries with the given names.
@@ -1625,6 +1627,97 @@ func TestInheritMultiReviewSplit(t *testing.T) {
 		len(a.LinkedRepos) != 1 || a.SkillSources["security"] != "library" || a.Title != "Add login" || a.Runner != RunnerSubstrate {
 		t.Errorf("attempt = %+v; want the split run's fields", a)
 	}
+}
+
+// A later attempt of the judge is the run people see, so it takes what the
+// reviewers' docs were too, and again when it is claimed again.
+func TestInheritMultiReviewSplitKnowledge(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	source := newKnowledgeSource(t, s, knowledgeSource(0, "Docs", t0))
+	// released is a review whose reviewers are done, with its run claimed for
+	// the judge.
+	released := func(mr MRKey) string {
+		t.Helper()
+		root := multiRun(t, s, mr, "a1", multiSplit(2, nil))
+		doneReviewer(t, s, reviewerOf(t, s, root, 1).ID, `{}`)
+		doneReviewer(t, s, reviewerOf(t, s, root, 2).ID, `{}`)
+		if ok, _, err := s.ReleaseMultiReview(ctx, root, t0); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if _, err := s.ClaimQueued(ctx, 10, t0); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	// retry ends the judge run id with a result and claims the next attempt.
+	retry := func(id string) string {
+		t.Helper()
+		if err := s.MarkDispatched(ctx, id, "job-"+id, RunnerKubernetes, "base-sha", "start-sha", hash("tok-"+id), t0.Add(time.Hour), t0); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := s.StoreResult(ctx, id, "tok-"+id, []byte(`{}`), t0); err != nil || out != ResultStored {
+			t.Fatal(out, err)
+		}
+		next, created, err := s.EnqueueJudgeRetry(ctx, getRun(t, s, id))
+		if err != nil || !created {
+			t.Fatal(next, created, err)
+		}
+		if _, err := s.ClaimQueued(ctx, 10, t0); err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	inherit := func(id string) {
+		t.Helper()
+		if err := s.InheritMultiReviewSplit(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func(n string, result knowledge.Result, reason string) knowledge.Row {
+		return knowledge.Row{Link: "https://docs.example.com/d/" + n, SourceID: source, Source: "Docs", Tool: "read_doc",
+			Name: n, Result: result, Chars: 7, Reason: reason, ReadAt: t0.Add(time.Minute)}
+	}
+	rows := []knowledge.Row{
+		row("1", knowledge.ResultRead, ""), row("2", knowledge.ResultFailed, "gone"), row("3", knowledge.ResultDropped, ""),
+		{Link: "https://other.example.com/x", Result: knowledge.ResultIgnored},
+	}
+	stale := []knowledge.Row{row("9", knowledge.ResultRead, "")}
+
+	root := released(mr1)
+	if err := s.SetRunKnowledge(ctx, root, rows, "a note"); err != nil {
+		t.Fatal(err)
+	}
+	next := retry(root)
+	for range 2 {
+		inherit(next)
+		wantRunKnowledge(t, s, next, rows, "a note")
+	}
+	wantRunKnowledge(t, s, root, rows, "a note")
+	got, err := s.KnowledgeHealth(ctx, []string{source}, t0)
+	if want := map[string]KnowledgeHealth{source: {Read: 2, Failed: 1, LastError: "gone"}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("KnowledgeHealth = %+v, %v; want each read once: %+v", got, err, want)
+	}
+
+	// A retry of the retry, after the source went.
+	third := retry(next)
+	if ok, err := s.DeleteKnowledgeSource(ctx, source); err != nil || !ok {
+		t.Fatalf("DeleteKnowledgeSource = %v, %v", ok, err)
+	}
+	inherit(third)
+	gone := slices.Clone(rows)
+	for i := range gone {
+		gone[i].SourceID = ""
+	}
+	wantRunKnowledge(t, s, third, gone, "a note")
+
+	// A review that read nothing: what the attempt had goes too.
+	none := retry(released(mr2))
+	if err := s.SetRunKnowledge(ctx, none, stale, "old"); err != nil {
+		t.Fatal(err)
+	}
+	inherit(none)
+	wantRunKnowledge(t, s, none, nil, "")
 }
 
 // A multi review's run that an older release queued, then claimed, goes back

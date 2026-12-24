@@ -12,6 +12,7 @@ import {
   pastDismissals,
   repoDetail,
   repoGadgets,
+  repoKnowledge,
   repoPayments,
   repoTeams,
   repoToolsPaused,
@@ -53,6 +54,8 @@ const base = {
   "GET /api/repositories/main/acme/widgets/chain": { body: chainRepoInherit },
   "GET /api/repositories/main/acme/payments/reviewers": { body: reviewersNone },
   "GET /api/repositories/main/acme/widgets/reviewers": { body: reviewersNone },
+  "GET /api/repositories/main/acme/payments/knowledge": { body: repoKnowledge },
+  "GET /api/repositories/main/acme/widgets/knowledge": { body: repoKnowledge },
   "GET /api/repositories/main/acme/payments/skill-results/tokens": { body: [] },
   "GET /api/repositories/main/acme/payments/security/settings": { body: securitySettings },
   "GET /api/repositories/main/acme/payments/security/chain": { body: { ...chainRepoInherit, source: "chain", team: "" } },
@@ -916,6 +919,34 @@ describe("RepositoryDetail", () => {
     expect(await screen.findByText(/hasn't set this repository up yet/)).toBeInTheDocument();
   });
 
+  it("shows a viewer the knowledge base after the review models, with nothing to change", async () => {
+    fakeApi({
+      ...base,
+      "GET /api/me": { body: viewer },
+      "GET /api/repositories/main/acme/payments": { body: repoDetail(repoPayments, "viewer") },
+      "GET /api/repositories/main/acme/payments/knowledge": { body: { ...repoKnowledge, canEdit: false } },
+    });
+    renderApp("/repos/main/acme/payments?tab=inputs");
+    const card = await screen.findByRole("region", { name: "Knowledge base" });
+    expect(screen.getByRole("region", { name: "Review models" }).compareDocumentPosition(card)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    // Open at first, as the review models are here.
+    await within(card).findByRole("switch", { name: "Issue tracker" });
+    for (const s of within(card).getAllByRole("switch")) expect(s).toBeDisabled();
+    expect(within(card).queryByLabelText("Test with a link")).not.toBeInTheDocument();
+  });
+
+  it("does not show a maintainer the knowledge base on this tab: it is on Settings", async () => {
+    const fake = fakeApi({
+      ...base,
+      "GET /api/me": { body: viewer },
+      "GET /api/repositories/main/acme/payments": { body: repoDetail(repoPayments, "maintainer") },
+    });
+    renderApp("/repos/main/acme/payments?tab=inputs");
+    await screen.findByRole("region", { name: "Skills" });
+    expect(screen.queryByRole("region", { name: "Knowledge base" })).not.toBeInTheDocument();
+    expect(fake.calls.filter((c) => c.url.endsWith("/knowledge"))).toHaveLength(0);
+  });
+
   it("lists the setup checks, above the Scan card", async () => {
     const readiness = { latest: null, active: null, checklist: null, canScan: true, configRepo: false, followsDefaults: false, applyBase: [], applyBuiltInBase: [] };
     renderAt("/repos/main/acme/payments?tab=setup", { ...base, "GET /api/repositories/main/acme/payments/readiness": { body: readiness } });
@@ -1299,6 +1330,7 @@ describe("RepositorySettings: Linked repositories", () => {
     "GET /api/repositories/hub/acme/gadgets/teams": { body: repoTeams },
     "GET /api/repositories/hub/acme/gadgets/chain": { body: chainRepoInherit },
     "GET /api/repositories/hub/acme/gadgets/reviewers": { body: reviewersNone },
+    "GET /api/repositories/hub/acme/gadgets/knowledge": { body: repoKnowledge },
     "GET /api/repositories/hub/acme/gadgets/security/settings": { body: securitySettings },
     "GET /api/repositories/hub/acme/gadgets/security/chain": { body: { ...chainRepoInherit, source: "chain", team: "" } },
     [`GET ${linkablePath}`]: { body: linkable },
@@ -1651,12 +1683,15 @@ describe("RepositoryDetail: owner-team buttons follow the actions flags", () => 
     vi.stubGlobal("confirm", confirm);
     const view = flags({ release: true });
     const fake = fakeApi({ ...at(view), "POST /api/repositories/main/acme/payments/release": { body: { ...view, ownerTeam: null } } });
-    renderApp("/repos/main/acme/payments");
+    const { client } = renderApp("/repos/main/acme/payments");
+    const spy = vi.spyOn(client, "invalidateQueries");
     await userEvent.click(await screen.findByRole("button", { name: "Release ownership" }));
     expect(confirm).toHaveBeenCalledWith(
       "Release ownership of acme/payments? Payments keeps access, and the repository has no owner team until a team claims it.",
     );
     expect(fake.find("POST", "/api/repositories/main/acme/payments/release")[0].body).toEqual({});
+    // The knowledge base is the owner team's: it is read again.
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: ["repo-knowledge"] }));
   });
 
   it("Release ownership names the team skills the repository uses", async () => {

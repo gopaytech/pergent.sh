@@ -253,10 +253,10 @@ func (s *Store) MarkInstanceRemoving(ctx context.Context, name string) (bool, er
 
 // DeleteInstanceData deletes the instance's platform accounts (and with
 // them their sessions and team memberships), its team repositories, its
-// dashboard repositories, its attention rows, and the dismissals, commands,
-// inline threads and finding fates of its merge requests. The instance row and its
-// secrets stay: it is still Removing. Accounts and rows of other instances
-// are untouched.
+// dashboard repositories, its repositories' knowledge switches, its attention
+// rows, and the dismissals, commands, inline threads and finding fates of its
+// merge requests. The instance row and its secrets stay: it is still
+// Removing. Accounts and rows of other instances are untouched.
 func (s *Store) DeleteInstanceData(ctx context.Context, name string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -268,6 +268,7 @@ func (s *Store) DeleteInstanceData(ctx context.Context, name string) error {
 		`DELETE FROM accounts WHERE kind = 'platform' AND instance = $1`,
 		`DELETE FROM team_repos WHERE instance = $1`,
 		`DELETE FROM dashboard_repos WHERE instance = $1`,
+		`DELETE FROM knowledge_repo_off WHERE instance = $1`,
 		`DELETE FROM repo_attention WHERE instance = $1`,
 		`DELETE FROM dismissals WHERE instance = $1`,
 		`DELETE FROM commands WHERE instance = $1`,

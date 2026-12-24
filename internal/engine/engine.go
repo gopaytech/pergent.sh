@@ -106,6 +106,9 @@ type Engine struct {
 	// CallbackClient sends the API reviews' callbacks; nil means one with a
 	// 10 s timeout. Whatever it is, a redirect is never followed.
 	CallbackClient *http.Client
+	// Knowledge reads the docs that the description of a change links to
+	// (knowledge.Reader). Nil, as in most tests: reviews get no docs.
+	Knowledge KnowledgeReader
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Log may be nil.
@@ -171,6 +174,13 @@ type Engine struct {
 	blockMu     sync.Mutex
 	blockRules  map[blockKey]blockRule
 	blockUnread map[repoKey]bool
+
+	// knowledgeReads holds the docs that reviews wait for or got a moment ago.
+	// EndTerm waits for its goroutines and a new term empties it.
+	// knowledgeLimit is the time for one read, 60 seconds when zero; tests
+	// shorten it.
+	knowledgeReads knowledgeReads
+	knowledgeLimit time.Duration
 
 	// warned holds when each repeated warning was last logged (warnEvery).
 	warnMu sync.Mutex
@@ -394,8 +404,9 @@ var (
 	reconcileSoonGap = 10 * time.Second
 )
 
-// Run runs the loops until ctx is done: dispatch, publish, cleanup and
-// comment commands every 2 s or on Wake, watch every 15 s, sweep the
+// Run runs the loops until ctx is done: release the reviews whose linked docs
+// are read, dispatch, publish, cleanup and comment commands every 2 s or on
+// Wake, watch every 15 s, sweep the
 // approvals every 5 minutes, look for pushes that no webhook reported every 10
 // minutes (sweepMissedPushes), check the runs waiting for CI and the published
 // reviews whose CI jobs didn't pass every 2 minutes (sweepCI), work out the
@@ -565,13 +576,16 @@ func (e *Engine) sweepApprovals(ctx context.Context) {
 	}
 }
 
-// pass dispatches, publishes, cleans up, drops the API reviews' stored files
-// no Job needs and answers comment commands once, logging failures.
+// pass releases the reviews whose linked docs are read, dispatches, publishes,
+// cleans up, drops the API reviews' stored files no Job needs and answers comment
+// commands once, logging failures.
 func (e *Engine) pass(ctx context.Context) {
 	for _, step := range []struct {
 		name string
 		fn   func(context.Context) error
 	}{
+		// Before the dispatch, which then starts them.
+		{"knowledge", e.releaseKnowledge},
 		{"dispatch", e.DispatchOnce},
 		{"publish", e.PublishOnce},
 		{"cleanup", e.CleanupOnce},

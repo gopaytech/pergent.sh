@@ -414,7 +414,7 @@ func TestNoKeySendsNoKeyHeader(t *testing.T) {
 			}
 		}
 	}
-	if got := redact("the answer", ""); got != "the answer" {
+	if got := Redact("the answer", ""); got != "the answer" {
 		t.Errorf("redact with no key = %q", got)
 	}
 	if got := dropKeyTail("the answer", ""); got != "the answer" {

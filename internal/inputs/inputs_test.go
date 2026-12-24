@@ -775,6 +775,38 @@ func TestFitDropsSecurityFindingsFirst(t *testing.T) {
 	}
 }
 
+// The knowledge base goes before everything else, then the security findings.
+func TestFitDropsKnowledgeBaseFirst(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                    string
+		limit                   int
+		knowledge, security, ci bool // still there after Fit
+	}{
+		{"under the limit nothing goes", 100, true, true, true},
+		{"the knowledge base goes alone when that is enough", 80, false, true, true},
+		{"then the security findings", 70, false, false, true},
+		{"then the CI results", 50, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &Inputs{
+				Skills: map[string][]byte{"a": make([]byte, 40)}, CIResults: make([]byte, 20),
+				SecurityFindings: make([]byte, 20), KnowledgeBase: make([]byte, 20),
+			}
+			if in.Size() != 100 {
+				t.Fatalf("size = %d, want 100 (it counts the knowledge base)", in.Size())
+			}
+			if err := in.Fit(tc.limit); err != nil {
+				t.Fatal(err)
+			}
+			if (in.KnowledgeBase != nil) != tc.knowledge || (in.SecurityFindings != nil) != tc.security || (in.CIResults != nil) != tc.ci {
+				t.Errorf("knowledge base %d bytes, findings %d bytes, CI results %d bytes",
+					len(in.KnowledgeBase), len(in.SecurityFindings), len(in.CIResults))
+			}
+		})
+	}
+}
+
 func TestResolveSkillsTeamSource(t *testing.T) {
 	lib := map[string]LibraryEntry{"sec": {Content: []byte("# team sec"), Version: 2, Team: true}}
 

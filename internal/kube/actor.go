@@ -147,7 +147,7 @@ func JobDeadline(p JobParams) time.Duration { return deadline(forJudge(p)) }
 
 // present says which inputs a review has.
 type present struct {
-	instructions, previous, carried, dismissals, description, linked, ci, security, rules bool
+	instructions, previous, carried, dismissals, description, linked, ci, security, knowledge, rules bool
 }
 
 func presentInputs(p JobParams) present {
@@ -163,6 +163,7 @@ func presentInputs(p JobParams) present {
 		linked:       len(p.Inputs.Linked) > 0,
 		ci:           len(p.Inputs.CIResults) > 0,
 		security:     len(p.Inputs.SecurityFindings) > 0,
+		knowledge:    len(p.Inputs.KnowledgeBase) > 0,
 		rules:        len(p.Inputs.Rules) > 0,
 	}
 }
@@ -236,6 +237,10 @@ func reviewEnv(p JobParams) []corev1.EnvVar {
 		// An environment variable for the same reason.
 		env = append(env, corev1.EnvVar{Name: "PERGENT_SECURITY_FINDINGS", Value: "/in/security-findings.md"})
 	}
+	if in.knowledge {
+		// An environment variable for the same reason.
+		env = append(env, corev1.EnvVar{Name: "PERGENT_KNOWLEDGE_BASE", Value: "/in/knowledge-base.md"})
+	}
 	if hasGraph(p) {
 		// An environment variable for the same reason: an older image then
 		// reviews without the graph.
@@ -297,6 +302,9 @@ func inputItems(p JobParams) []corev1.KeyToPath {
 	}
 	if in.security {
 		items = append(items, corev1.KeyToPath{Key: "security-findings.md", Path: "security-findings.md"})
+	}
+	if in.knowledge {
+		items = append(items, corev1.KeyToPath{Key: "knowledge-base.md", Path: "knowledge-base.md"})
 	}
 	if in.rules {
 		items = append(items, corev1.KeyToPath{Key: "rules.json", Path: "rules.json"})

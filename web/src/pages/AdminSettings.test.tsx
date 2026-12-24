@@ -12,6 +12,7 @@ import {
   entryConfig,
   entryOpus,
   entrySonnet,
+  knowledgeGlobal,
   librarySkills,
   modelOpus,
   modelSonnet,
@@ -83,6 +84,19 @@ const routes = (me = ssoAdmin) => ({
   "GET /api/admin/models": { body: models },
   "GET /api/admin/chain": { body: { ...chainGlobal, entries: [entrySonnet] } },
   "GET /api/admin/security/chain": { body: { ...chainGlobal, source: "chain", entries: [entrySonnet] } },
+  "GET /api/admin/knowledge": { body: { canEdit: true, sources: [], global: [] } },
+});
+
+describe("AdminSettings knowledge base", () => {
+  it("has the global sources in a card after Review models", async () => {
+    fakeApi({ ...routes(), "GET /api/admin/knowledge": { body: knowledgeGlobal } });
+    renderApp("/admin/settings", { unfolded: true });
+    const card = await screen.findByRole("region", { name: "Knowledge base" });
+    expect(await within(card).findByRole("group", { name: "Team wiki" })).toBeInTheDocument();
+    expect(card).toHaveTextContent("The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.");
+    const review = await screen.findByRole("region", { name: "Review models" });
+    expect(review.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });
 
 describe("AdminSettings comment footer", () => {
@@ -1798,7 +1812,7 @@ describe("AdminSettings security scan models", () => {
   const scanCard = () => screen.findByRole("region", { name: "Security scan" });
   const scan: ChainView = { ...chainGlobal, source: "global", entries: [entrySonnet, entryOpus], choices: [choice(entryConfig), choice(entrySonnet), choice(entryOpus)] };
 
-  it("puts Security scan right after Review models, folded to On and the names in order", async () => {
+  it("puts Security scan after Review models and the knowledge base, folded to On and the names in order", async () => {
     fakeApi({ ...routes(operator), "GET /api/admin/security/chain": { body: scan } });
     renderApp("/admin/settings");
     await screen.findByRole("heading", { name: "Global settings", level: 1 });
@@ -1808,7 +1822,8 @@ describe("AdminSettings security scan models", () => {
     await within(card).findAllByText("Claude Opus");
     expect(head).toHaveTextContent(/^Security scan$/);
     const review = await screen.findByRole("region", { name: "Review models" });
-    expect(review.nextElementSibling).toBe(card);
+    expect(review.nextElementSibling).toHaveAccessibleName("Knowledge base");
+    expect(review.nextElementSibling?.nextElementSibling).toBe(card);
   });
 
   it("shows same as review models with no list, and saves on the admin path", async () => {

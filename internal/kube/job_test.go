@@ -1010,6 +1010,76 @@ func TestBuildJobSecurityFindings(t *testing.T) {
 	}
 }
 
+func TestBuildJobKnowledgeBase(t *testing.T) {
+	t.Parallel()
+	env := func(j *batchv1.Job) (string, bool) {
+		for _, e := range containerByName(t, j.Spec.Template.Spec.Containers, "pergent").Env {
+			if e.Name == "PERGENT_KNOWLEDGE_BASE" {
+				return e.Value, true
+			}
+		}
+		return "", false
+	}
+	item := func(j *batchv1.Job) bool {
+		for _, v := range j.Spec.Template.Spec.Volumes {
+			if v.ConfigMap == nil {
+				continue
+			}
+			for _, it := range v.ConfigMap.Items {
+				if it.Key == "knowledge-base.md" && it.Path == "knowledge-base.md" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	p := testParams()
+	p.Inputs.KnowledgeBase = []byte("# Linked docs\n")
+	j := BuildJob(p)
+	if got, _ := env(j); got != "/in/knowledge-base.md" {
+		t.Errorf("PERGENT_KNOWLEDGE_BASE = %q", got)
+	}
+	// A flag would make an older image exit 2.
+	for _, a := range containerByName(t, j.Spec.Template.Spec.Containers, "pergent").Args {
+		if strings.Contains(a, "knowledge") {
+			t.Errorf("unexpected arg %q", a)
+		}
+	}
+	if got := BuildConfigMap(p, nil).Data["knowledge-base.md"]; got != "# Linked docs\n" {
+		t.Errorf("knowledge-base.md = %q", got)
+	}
+	if !item(j) {
+		t.Error("no knowledge-base.md item in the inputs volume")
+	}
+
+	// The judge Job has neither.
+	jp := judgeParams()
+	jp.Inputs.KnowledgeBase = []byte("# Linked docs\n")
+	jj := BuildJob(jp)
+	if _, ok := env(jj); ok || item(jj) {
+		t.Error("the judge Job has the knowledge base")
+	}
+	if _, ok := BuildConfigMap(jp, nil).Data["knowledge-base.md"]; ok {
+		t.Error("the judge ConfigMap has the knowledge base")
+	}
+	if jp.Inputs.KnowledgeBase == nil {
+		t.Error("BuildJob changed the caller's params")
+	}
+
+	p.Inputs.KnowledgeBase = nil
+	j = BuildJob(p)
+	if _, ok := env(j); ok {
+		t.Error("PERGENT_KNOWLEDGE_BASE set without a knowledge base")
+	}
+	if _, ok := BuildConfigMap(p, nil).Data["knowledge-base.md"]; ok {
+		t.Error("knowledge-base.md present without a knowledge base")
+	}
+	if item(j) {
+		t.Error("knowledge-base.md item without a knowledge base")
+	}
+}
+
 // modelWindowFloor sets the version gate for a test and restores it. A test
 // that calls it is serial: the gate is a package variable.
 func modelWindowFloor(t *testing.T, v string) {

@@ -40,6 +40,7 @@ import CIJobsEditor, { tidyCIJobs } from "../CIJobsEditor";
 import CommentLayoutEditor from "../CommentLayoutEditor";
 import { FoldCard, openFoldOf } from "../Fold";
 import LinkedReposEditor, { tidyLinks, type LinkableState } from "../LinkedReposEditor";
+import { RepoKnowledge } from "../RepoKnowledge";
 import { useWrite } from "../layout/write";
 import { isTeamSkill, teamSkillPrefix, teamSkillsWarning } from "../skillScope";
 import { parseQuota, quotaProblem, quotaText } from "../quota";
@@ -211,6 +212,10 @@ export default function SettingsTab({ view, queryKey }: { view: RepositoryDetail
       {/* The model chain is not a setting: it has its own routes, and the
           config does not set it, so it is there for every repository. */}
       <RepoModelChain instance={repo.instance} project={repo.project} ownerTeam={view.ownerTeam !== null} defaultOpen={false} />
+      {/* The knowledge base is not a setting either: a switch saves at once. */}
+      <FoldCard label="Knowledge base" title="Knowledge base">
+        <RepoKnowledge instance={repo.instance} project={repo.project} />
+      </FoldCard>
       <SecurityScanCard
         path={paths.apiRepoSecurityChain(repo.instance, repo.project)}
         resetPath={paths.apiRepoSecurityChainReset(repo.instance, repo.project)}
@@ -375,6 +380,8 @@ function RepoTeamsForm({
       client.invalidateQueries({ queryKey: ["repositories"] });
       client.invalidateQueries({ queryKey: ["repo", instance, project] });
       client.invalidateQueries({ queryKey: ["my-teams"] });
+      // The knowledge base is the owner team's.
+      client.invalidateQueries({ queryKey: ["repo-knowledge"] });
       setSaved(true);
     },
   });

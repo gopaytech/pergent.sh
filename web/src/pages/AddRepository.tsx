@@ -290,6 +290,7 @@ function Picker() {
     client.invalidateQueries({ queryKey: ["available"] });
     client.invalidateQueries({ queryKey: ["my-teams"] });
     client.invalidateQueries({ queryKey: ["teams"] });
+    client.invalidateQueries({ queryKey: ["repo-knowledge"] });
     if (owner !== "") client.invalidateQueries({ queryKey: ["team", Number(owner)] });
   };
   // markDone notes a row done on this page, linked under the path the server

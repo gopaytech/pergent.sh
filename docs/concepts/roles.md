@@ -61,6 +61,10 @@ Every one of these writes an [audit](dashboard.md#audit-log) entry: `repository_
 | Save a repository's review models (`PUT /api/repositories/{instance}/{project}/chain`, `POST .../chain/reset`) | yes | maintainer of the owner team | no | no |
 | Save a repository's Reviewers card (`PUT /api/repositories/{instance}/{project}/reviewers`) | yes | maintainer of the owner team | no | no |
 | Turn the code graph on or off (`PUT /api/repositories/{instance}/{project}/graph`), scan now (`POST .../readiness/scan`) | yes | yes | no, 403 | no |
+| See a repository's knowledge base sources and tools, never their URL or header (`GET /api/repositories/{instance}/{project}/knowledge`) | yes | yes | yes | no |
+| Switch a source or a tool for a repository, test a link there (`PUT .../knowledge`, `POST .../knowledge/test`) | yes | maintainer of the owner team | no, 403 | no |
+| See a team's sources and the global ones it may use (`GET /api/teams/{id}/knowledge`) | yes | member of that team. Only its maintainers see a URL, and only of the team's own sources | member of that team, with no URL | no |
+| Add, change, remove, connect and test a team's sources (`/api/teams/{id}/knowledge`) | yes | maintainer of that team | no, 403 `only maintainers of this team change its knowledge base` | no |
 | Set the teams that list a repository (`PUT /api/repositories/{instance}/{project}/teams`) | yes | no, 404 | no, 404 | no |
 | Change a team's models, keys, review models and marks (`/api/teams/{id}/models`, `/api/teams/{id}/chain`) | yes | maintainer of that team | no, 403 | no |
 | Add a team's members by email, change their roles, remove them (`POST /api/teams/{id}/members`, `PUT` and `DELETE /api/teams/{id}/members/{accountId}`) | yes, any email | maintainer of that team. An email with no account only when the sign-in allowlist lets it in already. The team must keep a maintainer | no, 403 | no |
@@ -80,6 +84,7 @@ A maintainer gets 404 on all of these.
 | Users and local admins | `GET /api/users`, `DELETE /api/users/{id}`, `POST /api/admin/users`, `PUT /api/admin/users/{id}/role`, `POST /api/admin/accounts` |
 | Instances and secrets | `/api/admin/instances`, `/api/admin/instances/{name}`, `.../trusted-authors`, `.../teams-onboard`, `.../token-quota`, `.../repositories` |
 | Global models and the global review models | `/api/admin/models`, `/api/admin/chain` |
+| Global [knowledge base](knowledge-base.md) sources, and the teams that may use them | `/api/admin/knowledge` |
 | Defaults and settings | `/api/admin/defaults`, `/api/admin/settings`, `/api/admin/comment-footer` |
 | Skill library and rule sets: write, install, copy, delete | `/api/admin/skills`, `/api/admin/skill-fetches`, `/api/admin/rule-sets` |
 | Sign-in | `/api/admin/sign-in` |

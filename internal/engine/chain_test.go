@@ -14,12 +14,18 @@ import (
 // teamOwning makes a team that owns acme/widgets and returns its ID.
 func teamOwning(t *testing.T, env *testEnv, name string) int64 {
 	t.Helper()
+	return teamOwningRepo(t, env, name, testInstance, testProjectPath)
+}
+
+// teamOwningRepo creates a team that owns the repository project on instance.
+func teamOwningRepo(t *testing.T, env *testEnv, name, instance, project string) int64 {
+	t.Helper()
 	tm, err := env.Store.CreateTeam(env.ctx, name, env.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	ok, err := env.Store.UpdateTeam(env.ctx, tm.ID, func(team *store.Team) error {
-		team.Repos = append(team.Repos, store.TeamRepo{Instance: testInstance, Project: testProjectPath, Owner: true})
+		team.Repos = append(team.Repos, store.TeamRepo{Instance: instance, Project: project, Owner: true})
 		return nil
 	})
 	if err != nil || !ok {

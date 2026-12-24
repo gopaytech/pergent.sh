@@ -717,6 +717,23 @@ func TestHeldSecretsFailClosed(t *testing.T) {
 			t.Errorf("the error holds a secret: %v", err)
 		}
 	})
+	t.Run("a knowledge source's header value that can't be opened", func(t *testing.T) {
+		st := newStore(t)
+		for name, box := range map[string]*secretbox.Box{"Wiki": newBox(t, 2), "Docs": newBox(t, 1)} {
+			if _, err := st.CreateKnowledgeSource(ctx, store.KnowledgeSource{Name: name, URL: "https://mcp.example.com/mcp",
+				HeaderName: "Authorization", HeaderSealed: box.Seal([]byte("Bearer header-" + name)),
+				CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := New(testConfig(), st, newBox(t, 2)).HeldSecrets(ctx) // opens only Wiki's
+		if err == nil {
+			t.Fatalf("HeldSecrets = %v, nil; want an error", got)
+		}
+		if text := err.Error(); !strings.Contains(text, `knowledge source "Docs"`) || strings.Contains(text, "Wiki") || strings.Contains(text, "header-") {
+			t.Errorf("the error is %q; want the name of the one source and no value", text)
+		}
+	})
 	t.Run("the store can't be read", func(t *testing.T) {
 		st := newStore(t)
 		box := newBox(t, 1)
@@ -885,6 +902,34 @@ func TestHeldSecretsHoldsTheStoredSignInClientSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, err := other.HeldSecrets(ctx); err == nil || strings.Contains(err.Error(), "stored-oidc-client-secret") {
+		t.Errorf("HeldSecrets with the wrong key = %v, %v; want an error without the secret", got, err)
+	}
+}
+
+// The header value of a knowledge source is held, and so is its part after
+// the first space. A value that can't be opened fails the check closed.
+func TestHeldSecretsKnowledge(t *testing.T) {
+	t.Parallel()
+	st := newStore(t)
+	box := newBox(t, 1)
+	now := time.Now()
+	if _, err := st.CreateKnowledgeSource(ctx, store.KnowledgeSource{Name: "Docs", URL: "https://docs.example.com/mcp",
+		HeaderName: "Authorization", HeaderSealed: box.Seal([]byte("Bearer docs-token")), CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	reg := New(testConfig(), st, box)
+	if err := reg.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reg.HeldSecrets(ctx)
+	if err != nil || !slices.Contains(got, "Bearer docs-token") || !slices.Contains(got, "docs-token") {
+		t.Errorf("HeldSecrets = %v, %v; want the header value and its token", got, err)
+	}
+	other := New(testConfig(), st, newBox(t, 2)) // another key
+	if err := other.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := other.HeldSecrets(ctx); err == nil || strings.Contains(err.Error(), "docs-token") {
 		t.Errorf("HeldSecrets with the wrong key = %v, %v; want an error without the secret", got, err)
 	}
 }

@@ -404,6 +404,11 @@ func (s *Store) DeleteTeam(ctx context.Context, id int64, check func(Team) error
 	if _, err := tx.Exec(ctx, `DELETE FROM model_entry_marks WHERE source = $1 AND model_id = ANY($2)`, SourceTeam, modelIDs); err != nil {
 		return false, err
 	}
+	// Its knowledge sources go with it, in no set order: lock them by ID
+	// first, as SetRunKnowledge and SetKnowledgeOff do.
+	if _, err := tx.Exec(ctx, `SELECT id FROM knowledge_sources WHERE team_id = $1 ORDER BY id FOR UPDATE`, id); err != nil {
+		return false, err
+	}
 	// team_models and the team's chain go with the team (ON DELETE CASCADE).
 	if _, err := tx.Exec(ctx, `DELETE FROM teams WHERE id = $1`, id); err != nil {
 		return false, err

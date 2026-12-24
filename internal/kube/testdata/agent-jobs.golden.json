@@ -892,6 +892,10 @@
                     "path": "security-findings.md"
                   },
                   {
+                    "key": "knowledge-base.md",
+                    "path": "knowledge-base.md"
+                  },
+                  {
                     "key": "rules.json",
                     "path": "rules.json"
                   }
@@ -1087,6 +1091,10 @@
                 {
                   "name": "PERGENT_SECURITY_FINDINGS",
                   "value": "/in/security-findings.md"
+                },
+                {
+                  "name": "PERGENT_KNOWLEDGE_BASE",
+                  "value": "/in/knowledge-base.md"
                 },
                 {
                   "name": "PERGENT_GRAPH",

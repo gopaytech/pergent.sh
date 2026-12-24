@@ -31,6 +31,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/forge"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/instances"
+	"github.com/gopaytech/pergent.sh/internal/mcp"
 	"github.com/gopaytech/pergent.sh/internal/modelcheck"
 	"github.com/gopaytech/pergent.sh/internal/security"
 	"github.com/gopaytech/pergent.sh/internal/settings"
@@ -106,6 +107,10 @@ type Options struct {
 	// returns the attempt (engine.SendCallback with the engine's client). Nil
 	// answers Send test callback 503.
 	SendCallback func(ctx context.Context, url string, body []byte, delivery string, secrets ...string) store.CallbackAttempt
+	// MCP asks the MCP servers of the knowledge base, for Connect, Test and
+	// Save. The engine reads with the same one. Nil means a client that names
+	// no version.
+	MCP *mcp.Client
 }
 
 // Readiness is the engine's side of the Setup tab. RequestScan returns
@@ -259,9 +264,12 @@ type Dashboard struct {
 	// both, as their servers listen on 127.0.0.1 at random ports.
 	memberClient *http.Client
 	memberPort   func(*http.Request) error
-	// modelTests holds the accounts that have a model test running: one at a
-	// time per person. A handler adds its account and removes it with defer,
-	// so a crash or a request that ends early cannot hold it.
+	// mcp is Options.MCP.
+	mcp *mcp.Client
+	// modelTests holds the accounts that have a model test, or a Connect, Test
+	// or Save of a knowledge source, running: one at a time per person. A
+	// handler adds its account and removes it with defer, so a crash or a
+	// request that ends early cannot hold it.
 	modelTestsMu sync.Mutex
 	modelTests   map[int64]bool
 	// builtInRules is pergent's built-in path rule list, rule.Builtin; tests
@@ -306,6 +314,9 @@ func New(o Options) (*Dashboard, error) {
 	if o.HTTPClient == nil {
 		o.HTTPClient = &http.Client{}
 	}
+	if o.MCP == nil {
+		o.MCP = mcp.NewClient("")
+	}
 	d := &Dashboard{Auth: auth, Repos: repos, Store: o.Store, Log: o.Log,
 		cfg: o.Config, registry: o.Instances, connector: o.Connector,
 		sources: o.Sources, catalogs: o.Catalogs, fetcher: o.Fetcher, readiness: o.Readiness, securityScans: o.SecurityScans, graphs: o.Graphs, deleteJob: o.DeleteJob, sendCallback: o.SendCallback, substrateProblems: o.SubstrateProblems,
@@ -314,6 +325,7 @@ func New(o Options) (*Dashboard, error) {
 		idp: idpClient(o.HTTPClient), oidc: &oidcCache{},
 		modelClient: modelcheck.Client(o.HTTPClient), modelTests: map[int64]bool{},
 		memberClient: modelcheck.PublicOnly(o.HTTPClient), memberPort: modelcheck.CheckPort,
+		mcp:          o.MCP,
 		inputs:       &inputsCache{entries: map[string]inputsEntry{}, flights: map[string]*inputsFlight{}},
 		builtInRules: rule.Builtin,
 		catalog:      &catalogCache{entries: map[string]catalogEntry{}, flights: map[string]*catalogFlight{}}}

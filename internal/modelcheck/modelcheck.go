@@ -187,7 +187,9 @@ func jsonText(s string, html bool) string {
 	return t[1 : len(t)-1]
 }
 
-func redact(text, key string) string {
+// Redact replaces every copy of key in text, in the forms a copy may take, with
+// [REDACTED]. An empty key changes nothing.
+func Redact(text, key string) string {
 	if key == "" {
 		return text
 	}
@@ -199,7 +201,7 @@ func redact(text, key string) string {
 
 // dropKeyTail removes the longest tail that is a prefix (4 bytes or more) of
 // any form of the key. Such a tail is what is left of a copy of the key that
-// the read limit cut in half, and redact cannot see it.
+// the read limit cut in half, and Redact cannot see it.
 func dropKeyTail(text, key string) string {
 	if key == "" {
 		return text
@@ -263,7 +265,7 @@ func Run(ctx context.Context, client *http.Client, req *http.Request, key string
 		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
 			reason = reasonTimeout
 		}
-		return Result{MS: elapsed(), Body: redact(err.Error(), key), Reason: reason}
+		return Result{MS: elapsed(), Body: Redact(err.Error(), key), Reason: reason}
 	}
 	defer resp.Body.Close()
 	// Read extra bytes so a key that crosses the cut is whole when redacted.
@@ -278,6 +280,6 @@ func Run(ctx context.Context, client *http.Client, req *http.Request, key string
 		OK:     resp.StatusCode >= 200 && resp.StatusCode < 300,
 		Status: resp.StatusCode,
 		MS:     elapsed(),
-		Body:   dropKeyTail(cut(redact(string(data), key), maxBody), key),
+		Body:   dropKeyTail(cut(Redact(string(data), key), maxBody), key),
 	}
 }

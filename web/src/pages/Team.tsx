@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 import { api, isStatus, paths, type TeamPageView, type TeamTab } from "../api";
+import { KnowledgeSources } from "../KnowledgeSources";
 import { useMe } from "../layout/me";
 import { useWrite } from "../layout/write";
 import { skillUsersWarning } from "../skillScope";
@@ -22,7 +23,7 @@ import TeamUsage from "./TeamUsage";
 import { useTeamSave } from "./teamSave";
 
 // Team is one team's page in the user area: its repositories, members,
-// models, skills, limits and usage. Members and admins see it; anyone else gets Not
+// models, skills, knowledge base, limits and usage. Members and admins see it; anyone else gets Not
 // found. Limits and Usage are for maintainers and admins. The tab is in the
 // address (?tab=), and Repositories is the default.
 export default function Team() {
@@ -45,6 +46,7 @@ export default function Team() {
     ["members", "Members"],
     ["models", "Models"],
     ["skills", "Skills"],
+    ["knowledge", "Knowledge base"],
   ];
   // A viewer of the team sees no limits and no usage: the server answers 403.
   const maintains = v.role !== "viewer";
@@ -76,6 +78,8 @@ export default function Team() {
         {tab === "members" && <TeamMembers view={v} />}
         {tab === "models" && <TeamModelsTab team={v.team.id} />}
         {tab === "skills" && <TeamSkills team={v.team.id} />}
+        {/* By team: a form, with what was typed in it, never moves to another team. */}
+        {tab === "knowledge" && <KnowledgeSources key={v.team.id} scope={{ team: v.team.id }} />}
         {tab === "limits" && <TeamLimits team={v.team.id} role={v.role} canEdit={maintains} />}
         {tab === "usage" && <TeamUsage team={v.team.id} />}
       </div>

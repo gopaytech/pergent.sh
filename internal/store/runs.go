@@ -205,6 +205,10 @@ type Run struct {
 	FallbackClass                             string
 	ModelTeamID                               *int64
 	StatusRef                                 int64
+	// KnowledgeRecorded says that an earlier dispatch of the run recorded what
+	// it read of the linked docs, or why it read none (SetRunKnowledge). Only
+	// ClaimQueued sets it.
+	KnowledgeRecorded bool
 }
 
 // What a run reviews (Run.Kind).
@@ -873,11 +877,17 @@ func (s *Store) ClaimQueued(ctx context.Context, limit int, now time.Time, skip 
 						AND (x.state = 'running' OR (x.state = 'waiting' AND x.skip_reason = 'review_members')))
 					<= (SELECT c.max_in_flight FROM api_clients c WHERE c.id = q.api_client_id))
 			ORDER BY created_at, id LIMIT $1 FOR NO KEY UPDATE OF runs SKIP LOCKED)
-		RETURNING `+runColumns, limit, now, skip)
+		RETURNING `+runColumns+`,
+			knowledge_note <> '' OR EXISTS (SELECT 1 FROM run_knowledge k WHERE k.run_id = runs.id)`, limit, now, skip)
 	if err != nil {
 		return nil, err
 	}
-	runs, err := scanRuns(rows)
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) {
+		var recorded bool
+		run, err := scanRun(tailScanner{row, []any{&recorded}})
+		run.KnowledgeRecorded = recorded
+		return run, err
+	})
 	if err != nil {
 		return nil, err
 	}

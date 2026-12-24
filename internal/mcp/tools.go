@@ -1,0 +1,306 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	maxTools = 1000
+	// maxPages stops a list of empty pages, each with a new cursor.
+	maxPages = 1000
+	// maxList is the most bytes of all pages of one list. Each page has its own
+	// limit, and this one stops many large pages.
+	maxList = 8 << 20
+
+	// The most characters of a server's texts. A source stores them, and they
+	// are loaded with it, so they are cut where they enter. A name is sent back
+	// to the server as it is: a longer one is a Problem.
+	maxName             = 200 // also of a version
+	maxType             = 20  // of the type of an input: the known ones have at most 7
+	maxInstructions     = 2000
+	maxToolDescription  = 1000
+	maxInputDescription = 500
+	maxInputs           = 100
+
+	headerKey          = "x-mcp-header"
+	problemHeader      = "pergent.sh can't send this tool's inputs (x-mcp-header)"
+	problemInput       = "pergent.sh can't send this tool's inputs"
+	problemDestructive = "this tool can change or delete data"
+	problemName        = "this tool's name has more than 200 characters"
+	problemInputs      = "this tool has more than 100 inputs"
+	problemInputName   = "this tool has an input name of more than 200 characters"
+)
+
+// Tool is one tool of a server.
+type Tool struct {
+	Name, Description string
+	// ReadOnly and Destructive are the server's hints, true only when it says
+	// so.
+	ReadOnly, Destructive bool
+	Inputs                []Input // by name
+	Problem               string  // why the tool can't be offered, or empty
+}
+
+// Input is one input of a tool.
+type Input struct {
+	Name, Type, Description string
+	Required                bool
+	Header                  string // its x-mcp-header name
+}
+
+type wireTool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+	Annotations struct {
+		ReadOnlyHint    bool `json:"readOnlyHint"`
+		DestructiveHint bool `json:"destructiveHint"`
+	} `json:"annotations"`
+}
+
+// Tools lists the tools of the server: 1,000 at most, from 1,000 pages at
+// most. A tool that can't be read is left out.
+func (s *Session) Tools(ctx context.Context) ([]Tool, error) {
+	var tools []Tool
+	cursor, size := "", 0
+	seen := map[string]bool{"": true} // no next cursor is the end too
+	for pages := 1; ; pages++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		result, _, err := s.request(ctx, "tools/list", params, "", nil)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			// Each tool is decoded on its own: one bad tool is left out alone.
+			Tools      []json.RawMessage `json:"tools"`
+			NextCursor string            `json:"nextCursor"`
+		}
+		if json.Unmarshal(result, &page) != nil || page.Tools == nil {
+			return nil, &failure{kind: notMCP, status: http.StatusOK}
+		}
+		for _, raw := range page.Tools {
+			if len(tools) == maxTools {
+				break
+			}
+			var w wireTool
+			if json.Unmarshal(raw, &w) != nil {
+				continue
+			}
+			if t, ok := s.tool(w); ok {
+				tools = append(tools, t)
+			}
+		}
+		cursor, size = page.NextCursor, size+len(result)
+		if seen[cursor] || len(tools) == maxTools || size > maxList || pages == maxPages {
+			return tools, nil
+		}
+		seen[cursor] = true
+	}
+}
+
+// property is what the client reads of the schema of one input.
+type property struct {
+	Type        json.RawMessage `json:"type"`
+	Description string          `json:"description"`
+	AnyOf       []struct {
+		Type json.RawMessage `json:"type"`
+	} `json:"anyOf"`
+	Header json.RawMessage `json:"x-mcp-header"`
+}
+
+// jsonType is the type of the input that is not "null", from type (a name or a
+// list) or from anyOf.
+func (p property) jsonType() string {
+	types := []json.RawMessage{p.Type}
+	for _, a := range p.AnyOf {
+		types = append(types, a.Type)
+	}
+	for _, raw := range types {
+		var one string
+		var list []string
+		if json.Unmarshal(raw, &one) == nil {
+			list = []string{one}
+		} else {
+			_ = json.Unmarshal(raw, &list)
+		}
+		for _, t := range list {
+			if t != "" && t != "null" {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+// tool is w as it leaves the package. It is false for a tool whose name can't
+// be shown as it is, because it could not be called by the shown name. A name
+// that is too long is cut, but only for a tool with a Problem. Such a tool has
+// only its first 100 inputs.
+func (s *Session) tool(w wireTool) (Tool, bool) {
+	t := Tool{
+		Name: Shorten(s.plain(w.Name, ""), maxName), Description: Shorten(s.plain(w.Description, "\n\t"), maxToolDescription),
+		ReadOnly: w.Annotations.ReadOnlyHint, Destructive: w.Annotations.DestructiveHint,
+	}
+	if t.Name == "" || !s.shown(w.Name) {
+		return Tool{}, false
+	}
+	// A schema that is not as expected gives the parts that can be read.
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	_ = json.Unmarshal(w.InputSchema, &schema)
+	headers := map[string]bool{}
+	badInput, longInput, badHeader := false, false, false
+	names := slices.Sorted(maps.Keys(schema.Properties))
+	for _, name := range names[:min(len(names), maxInputs)] {
+		var p property
+		_ = json.Unmarshal(schema.Properties[name], &p) // a schema may be just true
+		in := Input{
+			Name: Shorten(s.plain(name, ""), maxName), Type: Shorten(s.plain(p.jsonType(), ""), maxType),
+			Description: Shorten(s.plain(p.Description, "\n\t"), maxInputDescription), Required: slices.Contains(schema.Required, name),
+		}
+		// The server knows the input by its own name only.
+		badInput = badInput || !s.shown(name)
+		longInput = longInput || utf8.RuneCountInString(name) > maxName
+		if p.Header != nil {
+			var header string
+			_ = json.Unmarshal(p.Header, &header)
+			key := strings.ToLower(header)
+			sendable := in.Type == "string" || in.Type == "integer" || in.Type == "boolean"
+			if !sendable || !isToken(header) || len(header) > maxName || s.plain(header, "") != header || headers[key] {
+				badHeader = true
+			} else {
+				in.Header, headers[key] = header, true
+			}
+		}
+		t.Inputs = append(t.Inputs, in)
+	}
+	switch {
+	case t.Destructive:
+		t.Problem = problemDestructive
+	case utf8.RuneCountInString(w.Name) > maxName:
+		t.Problem = problemName
+	case len(names) > maxInputs:
+		t.Problem = problemInputs
+	case longInput:
+		t.Problem = problemInputName
+	case badInput:
+		t.Problem = problemInput
+	case badHeader || nestedHeader(w.InputSchema):
+		t.Problem = problemHeader
+	}
+	return t, true
+}
+
+// isToken reports whether s can be a part of a header name.
+func isToken(s string) bool {
+	return s != "" && strings.Trim(s, "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == ""
+}
+
+// nestedHeader reports an x-mcp-header anywhere but on an input at the top
+// level.
+func nestedHeader(schema json.RawMessage) bool {
+	var root map[string]any
+	_ = json.Unmarshal(schema, &root)
+	for key, below := range root {
+		inputs, ok := below.(map[string]any)
+		if key != "properties" || !ok {
+			if holdsHeader(map[string]any{key: below}) {
+				return true
+			}
+			continue
+		}
+		for _, input := range inputs {
+			fields, _ := input.(map[string]any)
+			for field, v := range fields {
+				if field != headerKey && holdsHeader(map[string]any{field: v}) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// holdsHeader reports whether a part of a schema holds x-mcp-header at any
+// depth.
+func holdsHeader(node any) bool {
+	switch node := node.(type) {
+	case map[string]any:
+		for key, below := range node {
+			if key == headerKey {
+				return true
+			}
+			switch key {
+			case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas":
+				// The keys below are names that the server chose, not keywords.
+				if named, ok := below.(map[string]any); ok {
+					below = slices.Collect(maps.Values(named))
+				}
+			}
+			if holdsHeader(below) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(node, holdsHeader)
+	}
+	return false
+}
+
+// Call calls a tool and returns its text: the text parts of the answer, and of
+// the resources in it, with a blank line between them. headers holds the
+// arguments that a current server also wants as headers, by their
+// x-mcp-header names.
+func (s *Session) Call(ctx context.Context, tool string, args map[string]json.RawMessage, headers map[string]string) (string, error) {
+	if args == nil {
+		args = map[string]json.RawMessage{}
+	}
+	result, _, err := s.request(ctx, "tools/call", map[string]any{"name": tool, "arguments": args}, tool, headers)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Content []struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Resource struct {
+				Text string `json:"text"`
+			} `json:"resource"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if json.Unmarshal(result, &out) != nil {
+		return "", &failure{kind: notMCP, status: http.StatusOK}
+	}
+	var parts []string
+	for _, c := range out.Content {
+		switch {
+		case c.Type == "text" && c.Text != "":
+			parts = append(parts, c.Text)
+		case c.Type == "resource" && c.Resource.Text != "":
+			parts = append(parts, c.Resource.Text)
+		}
+	}
+	text := s.redact(strings.Join(parts, "\n\n"))
+	switch {
+	case out.IsError:
+		if text == "" {
+			text = "the tool failed"
+		}
+		return "", &failure{kind: serverSaid, status: http.StatusOK, detail: s.oneLine(text)}
+	case text == "":
+		return "", &failure{kind: noText, status: http.StatusOK}
+	}
+	return text, nil
+}

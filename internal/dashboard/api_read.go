@@ -744,6 +744,12 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "loading a multi review", err)
 		return
 	}
+	rows, note, err := d.Store.RunKnowledge(ctx, run.ID)
+	if err != nil {
+		d.failed(w, r, "loading what a review read", err)
+		return
+	}
+	view.Knowledge = runKnowledgeView(rows, note)
 	// The change's dismissals are applied to its newest decided review only,
 	// the one a dismissal or restore decides again; an older run shows what
 	// was published for it.
@@ -1218,12 +1224,13 @@ func (d *Dashboard) repositoryViews(ctx context.Context, se Session, repos []set
 // /skill-results its Skill results, with a trailing /skill-results/tokens
 // (admins only) what each skill used on the changes those count, with a
 // trailing /teams (admins only)
-// the teams that cover it, or with a trailing /usage (admins only) what it
+// the teams that cover it, with a trailing /knowledge the sources and tools of
+// its knowledge base, or with a trailing /usage (admins only) what it
 // used, and the security routes (securityRoute). A repository whose own path
 // is the one asked for wins over the /inputs, /readiness, /past-dismissals,
-// /skill-results, /skill-results/tokens, /teams, /usage or /security of
-// another; the security routes come next, as .../security/chain ends in
-// /chain.
+// /skill-results, /skill-results/tokens, /teams, /knowledge, /usage or
+// /security of another; the security routes come next, as .../security/chain
+// ends in /chain.
 func (d *Dashboard) repository(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
 	instance, rest := r.PathValue("instance"), r.PathValue("rest")
@@ -1312,6 +1319,12 @@ func (d *Dashboard) repository(w http.ResponseWriter, r *http.Request) {
 	if project, ok := strings.CutSuffix(rest, "/ci-job-names"); ok {
 		if repo, ok := find(project); ok {
 			d.ciJobNames(w, r, repo)
+			return
+		}
+	}
+	if project, ok := strings.CutSuffix(rest, "/knowledge"); ok {
+		if repo, ok := find(project); ok {
+			d.repositoryKnowledge(w, r, se, repo)
 			return
 		}
 	}

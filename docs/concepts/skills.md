@@ -27,7 +27,7 @@ Repository skills and instructions are read from the target branch at the merge 
 | A repository skill that was turned on is gone from the target branch | The run fails: `skill "x" is turned on but not found in the repository`. |
 | A repository skill that runs is malformed (one in `.pergent/skills`, or a turned-on one in another folder: its frontmatter doesn't parse, its name is invalid or taken twice in the folder, or it is over 128 KiB) | The run fails, and the message names the file and the problem, as `<path>: <problem>`. A skill that is turned off is ignored even when malformed. |
 | A config repository names a skill the library lacks | Startup does not stop, so the dashboard stays up to fix it. The repository's runs fail with the message above, and "Needs attention" says why, until the skill exists. |
-| The skills and instructions are over 900 KiB together | The previous review is dropped first. If the skills and instructions alone are too large, the run fails with a comment and no Job starts. |
+| The Job's inputs are over 900 KiB together | The [linked docs](knowledge-base.md), the security findings, the CI results, the past dismissals, the change's description and the previous review are dropped, in that order, until the rest fits. If the skills, instructions and [path rules](rules.md) alone are too large, the run fails with a comment and no Job starts. |
 | The repository has no skills at all | See [No skills, no review](#no-skills-no-review). |
 
 ## The skill library

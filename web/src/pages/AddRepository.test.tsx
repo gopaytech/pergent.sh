@@ -454,7 +454,7 @@ describe("Add repository", () => {
       expect(post.body).toEqual({ team: payments.id });
       const keys = () => spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown[] }).queryKey));
       await vi.waitFor(() => expect(keys()).toContain('["repositories"]'));
-      for (const k of ['["available"]', '["my-teams"]', '["teams"]']) expect(keys()).toContain(k);
+      for (const k of ['["available"]', '["my-teams"]', '["teams"]', '["repo-knowledge"]']) expect(keys()).toContain(k);
     });
 
     it("Claim and Resume stay on the page", async () => {

@@ -60,9 +60,9 @@ const (
 
 var instanceNamePattern = regexp.MustCompile(`^[a-z0-9-]+$`)
 
-// operatorRoutes adds the instances, models and defaults API to mux, every
-// route through adminRoute: a session (X-CSRF-Token on writes), and 404 for
-// anyone who is not an admin.
+// operatorRoutes adds the instances, models, defaults and knowledge base API to
+// mux, every route through adminRoute: a session (X-CSRF-Token on writes), and
+// 404 for anyone who is not an admin.
 func (d *Dashboard) operatorRoutes(mux *http.ServeMux) {
 	d.adminRoute(mux, "GET /api/admin/instances", d.listInstances)
 	d.adminRoute(mux, "POST /api/admin/instances", d.addInstance)
@@ -97,6 +97,12 @@ func (d *Dashboard) operatorRoutes(mux *http.ServeMux) {
 	d.adminRoute(mux, "PUT /api/admin/comment-footer", d.putCommentFooter)
 	d.adminRoute(mux, "GET /api/admin/security-scans", d.getSecurityScansSwitch)
 	d.adminRoute(mux, "PUT /api/admin/security-scans", d.putSecurityScansSwitch)
+	d.adminRoute(mux, "GET /api/admin/knowledge", d.globalKnowledge(d.listKnowledge))
+	d.adminRoute(mux, "POST /api/admin/knowledge", d.globalKnowledge(d.saveKnowledge))
+	d.adminRoute(mux, "PUT /api/admin/knowledge/{id}", d.globalKnowledge(d.saveKnowledge))
+	d.adminRoute(mux, "DELETE /api/admin/knowledge/{id}", d.globalKnowledge(d.deleteKnowledge))
+	d.adminRoute(mux, "POST /api/admin/knowledge/connect", d.globalKnowledge(d.connectKnowledge))
+	d.adminRoute(mux, "POST /api/admin/knowledge/test", d.globalKnowledge(d.testKnowledge))
 	d.substrateRoutes(mux)
 	d.adminRoute(mux, "GET /api/admin/usage", d.usageOverview)
 	d.adminRoute(mux, "GET /api/admin/usage.csv", d.usageCSV)

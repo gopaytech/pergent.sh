@@ -452,7 +452,8 @@
     "ModelEntryName": "anthropic/claude-sonnet-4",
     "FallbackClass": "",
     "ModelTeamID": null,
-    "StatusRef": 0
+    "StatusRef": 0,
+    "KnowledgeRecorded": false
   },
   "runTimes": {
     "dispatched_at": "0s",

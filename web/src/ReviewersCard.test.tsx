@@ -12,6 +12,7 @@ import {
   entryTeamQwen,
   librarySkills,
   repoDetail,
+  repoKnowledge,
   repoPayments,
   repoTeams,
   reviewersNone,
@@ -33,6 +34,7 @@ const routes = (reviewers: ReviewersView = reviewersNone, me = ssoAdmin) => ({
   [`GET ${payments}/teams`]: { body: repoTeams },
   [`GET ${payments}/chain`]: { body: chainRepoInherit },
   [`GET ${reviewersPath}`]: { body: reviewers },
+  [`GET ${payments}/knowledge`]: { body: repoKnowledge },
 });
 const card = () => screen.findByRole("region", { name: "Review models" });
 const group = (box: HTMLElement, name: string) => within(box).findByRole("group", { name });

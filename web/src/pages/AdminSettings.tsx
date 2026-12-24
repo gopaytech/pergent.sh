@@ -39,6 +39,7 @@ import { modelHelp } from "../modelSummary";
 import LimitField from "../LimitField";
 import CommentLayoutEditor from "../CommentLayoutEditor";
 import { FoldCard, openFoldOf } from "../Fold";
+import { KnowledgeSources } from "../KnowledgeSources";
 import { useWrite } from "../layout/write";
 import RuleSetPicker from "../RuleSetPicker";
 import MarkBanner, { markText } from "../MarkBanner";
@@ -67,8 +68,8 @@ const hint = "text-muted-foreground text-sm";
 
 // AdminSettings is the global settings, what an admin sets for the whole of
 // pergent.sh: the settings a repository starts with until it sets its own,
-// the comment footer, the models reviews run on, and security scans. The
-// cards come in the order every settings page uses.
+// the comment footer, the models reviews run on, the knowledge base, and
+// security scans. The cards come in the order every settings page uses.
 export default function AdminSettings() {
   const defaults = useQuery({ queryKey: ["admin-defaults"], queryFn: () => api.get<DefaultsView>("/api/admin/defaults") });
   const footer = useQuery({ queryKey: ["admin-comment-footer"], queryFn: () => api.get<CommentFooterView>("/api/admin/comment-footer") });
@@ -88,6 +89,11 @@ export default function AdminSettings() {
       {models.isPending && <Loading />}
       {models.isError && <ErrorBox error={models.error} />}
       {models.isSuccess && <Models v={models.data} />}
+      <FoldCard label="Knowledge base" title="Knowledge base">
+        <div className="p-4">
+          <KnowledgeSources scope="global" />
+        </div>
+      </FoldCard>
       <GlobalScan />
       <SubstrateCard />
     </div>

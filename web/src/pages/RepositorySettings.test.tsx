@@ -19,6 +19,7 @@ import {
   myTeams,
   repoDetail,
   repoGadgets,
+  repoKnowledge,
   repoPayments,
   repoTeams,
   repoWidgets,
@@ -53,9 +54,23 @@ const base = {
   "GET /api/repositories/main/acme/widgets/chain": { body: chainRepoInherit },
   "GET /api/repositories/main/acme/payments/reviewers": { body: reviewersNone },
   "GET /api/repositories/main/acme/widgets/reviewers": { body: reviewersNone },
+  "GET /api/repositories/main/acme/payments/knowledge": { body: repoKnowledge },
+  "GET /api/repositories/main/acme/widgets/knowledge": { body: repoKnowledge },
 };
 
 const teamsSection = () => screen.findByRole("region", { name: "Teams" });
+
+describe("RepositorySettings: Knowledge base", () => {
+  it("has a folded card after the review models, with a switch for each source", async () => {
+    fakeApi(base);
+    renderApp("/repos/main/acme/payments?tab=settings");
+    const card = await screen.findByRole("region", { name: "Knowledge base" });
+    const labels = [...document.querySelectorAll("[data-fold-card]")].map((c) => c.getAttribute("aria-label"));
+    expect(labels.indexOf("Knowledge base")).toBe(labels.indexOf("Review models") + 1);
+    await userEvent.click(within(card).getByRole("button", { name: "Knowledge base" }));
+    expect(await within(card).findByRole("switch", { name: "get_issue of Issue tracker" })).toBeChecked();
+  });
+});
 
 describe("RepositorySettings: Teams", () => {
   it("shows an admin every team, ticked when it lists the repository, and the whole-instance ones as such", async () => {
@@ -95,6 +110,8 @@ describe("RepositorySettings: Teams", () => {
     await vi.waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: ["repositories"] }));
     expect(spy).toHaveBeenCalledWith({ queryKey: ["repo", "main", "acme/payments"] });
     expect(spy).toHaveBeenCalledWith({ queryKey: ["my-teams"] });
+    // The owner team can change, and the knowledge base is its.
+    expect(spy).toHaveBeenCalledWith({ queryKey: ["repo-knowledge"] });
   });
 
   it("can take the repository off every team", async () => {

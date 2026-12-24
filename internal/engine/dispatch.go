@@ -87,9 +87,10 @@ var settleTimeout = 10 * time.Second
 // failure reason; a GitLab or Kubernetes error requeues it with backoff until
 // the fifth attempt, which reports it. Waiting for GitLab to compute the diff,
 // and a pass cut short by a cancelled ctx, postpone the run without counting
-// an attempt. An API review shares the queue and the limit, and is started by
-// dispatchAPI. One run's trouble never stops the others. The returned error
-// joins store failures only.
+// an attempt. A run or reviewer that waits for its linked docs keeps its place
+// in the limit (knowledge). An API review shares the queue and the limit, and is
+// started by dispatchAPI. One run's trouble never stops the others. The returned
+// error joins store failures only.
 func (e *Engine) DispatchOnce(ctx context.Context) error {
 	if !e.registry().HasAnyModel() {
 		// Nothing can be reviewed: runs stay queued, not claimed, until an
@@ -101,7 +102,7 @@ func (e *Engine) DispatchOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("dispatch: count running runs: %w", err)
 	}
-	limit := e.Config.Jobs.MaxRunning - running
+	limit := e.Config.Jobs.MaxRunning - running - e.knowledgeReads.held(e.now())
 	if limit <= 0 {
 		return nil
 	}
@@ -582,6 +583,13 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	d.provider, d.model = llm.Provider, llm.Model
 	d.secrets = append(d.secrets, string(gitToken), llmKey)
 
+	// The run is ready but for its docs, and it may wait for them once. All
+	// above is checked again after that wait.
+	docs, waiting, err := d.knowledge(ctx, plat, repo, mr)
+	if err != nil || waiting {
+		return err
+	}
+
 	var previous []byte
 	last, havePrev, err := e.Store.LastReview(ctx, run.MR, run.ID)
 	if err != nil {
@@ -681,8 +689,12 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	withImpact := d.mayLink(plat, repo)
 	in.Dismissals, dismissalCounts = d.pastDismissals(ctx, repo, in, mr.AuthorID, withImpact)
 	in.AddDescription(mr.Title, mr.Description)
+	// The linked docs are added before Fit, which drops them first.
+	if len(docs) > 0 {
+		in.KnowledgeBase = []byte(d.redact(e.redact(string(docs))))
+	}
 	// The CI results are read now, with their text, and added before Fit,
-	// which drops them first.
+	// which drops them after the security findings.
 	if ciApplies(run, repo) && d.stage != stageJudge {
 		// The judge Job takes no CI results (forJudge), so none are read for it.
 		if err := d.addCIResults(ctx, plat, repo, in); err != nil {
@@ -694,8 +706,10 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 		}
 	}
 	// The open security findings are added before Fit too, which drops them
-	// before the CI results. Any problem leaves them out.
+	// after the linked docs and before the CI results. Any problem leaves them
+	// out.
 	d.addSecurityFindings(ctx, plat, repo, mr, in)
+	hadDocs := len(in.KnowledgeBase) > 0
 	hadSecurity := len(in.SecurityFindings) > 0
 	hadCI := len(in.CIResults) > 0
 	hadCarried := len(in.Carried) > 0
@@ -729,6 +743,9 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 			return d.fail(ctx, reasonTooLarge)
 		}
 		return d.fail(ctx, err.Error())
+	}
+	if hadDocs && in.KnowledgeBase == nil {
+		d.dropKnowledge(ctx)
 	}
 	if hadSecurity && in.SecurityFindings == nil {
 		d.log.Warn(securityDroppedMsg)
@@ -764,6 +781,11 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 		in.Dismissals, _ = d.pastDismissals(ctx, repo, in, mr.AuthorID, false)
 	}
 	if len(links.Entries) > 0 {
+		if in.Size() > limit && in.KnowledgeBase != nil {
+			// The linked docs go first, as in Fit.
+			in.KnowledgeBase = nil
+			d.dropKnowledge(ctx)
+		}
 		if in.Size() > limit && in.SecurityFindings != nil {
 			// The security findings go before the CI results, as in Fit.
 			in.SecurityFindings = nil

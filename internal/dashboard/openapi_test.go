@@ -32,6 +32,7 @@ import (
 
 	"github.com/gopaytech/pergent.sh/internal/chain"
 	"github.com/gopaytech/pergent.sh/internal/config"
+	"github.com/gopaytech/pergent.sh/internal/knowledge"
 	"github.com/gopaytech/pergent.sh/internal/readiness"
 	"github.com/gopaytech/pergent.sh/internal/result"
 	"github.com/gopaytech/pergent.sh/internal/reviewapi"
@@ -1097,6 +1098,26 @@ var openAPISchemas = map[string]schemaType{
 	"result.MultiJudge":         inputSchema(result.MultiJudge{}),
 	"result.SkillMultiReview":   inputSchema(result.SkillMultiReview{}),
 	"result.FindingMultiReview": inputSchema(result.FindingMultiReview{}),
+
+	"KnowledgeSourcesView":     outputSchema(KnowledgeSourcesView{}),
+	"KnowledgeSourceView":      outputSchema(KnowledgeSourceView{}),
+	"KnowledgeToolView":        outputSchema(KnowledgeToolView{}),
+	"KnowledgeHealthView":      outputSchema(KnowledgeHealthView{}),
+	"KnowledgeConnectView":     outputSchema(KnowledgeConnectView{}),
+	"KnowledgeConnectToolView": outputSchema(KnowledgeConnectToolView{}),
+	"KnowledgeInputView":       outputSchema(KnowledgeInputView{}),
+	"KnowledgeTestView":        outputSchema(KnowledgeTestView{}),
+	"KnowledgeConnectInput":    inputSchema(KnowledgeConnectInput{}),
+	"KnowledgeSourceInput":     inputSchema(KnowledgeSourceInput{}),
+	"KnowledgeToolInput":       inputSchema(KnowledgeToolInput{}),
+	"KnowledgeTestInput":       inputSchema(KnowledgeTestInput{}),
+	"RepoKnowledgeView":        outputSchema(RepoKnowledgeView{}),
+	"RepoKnowledgeSourceView":  outputSchema(RepoKnowledgeSourceView{}),
+	"RepoKnowledgeToolView":    outputSchema(RepoKnowledgeToolView{}),
+	"RepoKnowledgeInput":       inputSchema(RepoKnowledgeInput{}),
+	"RepoKnowledgeTestInput":   inputSchema(RepoKnowledgeTestInput{}),
+	"RunKnowledgeView":         outputSchema(RunKnowledgeView{}),
+	"RunKnowledgeLinkView":     outputSchema(RunKnowledgeLinkView{}),
 }
 
 // Schemas with no Go type to compare with: the error body, and the request
@@ -1543,6 +1564,10 @@ func TestOpenAPIEnumsMatchCode(t *testing.T) {
 		{"MyTeamView", "role", roles},
 		{"TeamPageView", "role", roles},
 		{"TeamModelsView", "role", roles},
+		{"KnowledgeTestView", "result", []string{string(knowledge.ResultRead), string(knowledge.ResultFailed), string(knowledge.ResultOff),
+			string(knowledge.ResultIgnored)}},
+		{"RunKnowledgeLinkView", "result", []string{string(knowledge.ResultRead), string(knowledge.ResultFailed), string(knowledge.ResultOff),
+			string(knowledge.ResultOverLimit), string(knowledge.ResultIgnored), string(knowledge.ResultDropped)}},
 		{"MarkView", "class", []string{store.ClassQuota, store.ClassBilling, store.ClassAuth}},
 		{"AttemptView", "reason", []string{"", store.ClassQuota, store.ClassBilling, store.ClassAuth, store.OutcomeJudgeFailed}},
 		{"MemberAttemptView", "state", memberStates},
@@ -1685,6 +1710,11 @@ func TestOpenAPIDocumentIsValid(t *testing.T) {
 				}
 			}
 			for k, c := range x {
+				// In {a: one, two} the comma ends the value, and "two" is a
+				// key with none. Checked for the knowledge base.
+				if c == nil && strings.Contains(path, "nowledge") {
+					t.Errorf("%s/%s: no value; quote a text with a comma in {...}", path, k)
+				}
 				walk(path+"/"+k, c)
 			}
 		case []any:
