@@ -1,6 +1,6 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.38.0
 
 - **Knowledge base: a review can read the docs that a merge request links to,** such as a ticket, a PRD or an RFC. Admins and team maintainers add sources (MCP servers) on the admin **Global settings** page and on a team's page. A repository can switch tools off. See [Knowledge base](concepts/knowledge-base.md).
 - **Nothing happens until someone adds a source.** There is no new config key and no new Helm value.
@@ -19,7 +19,7 @@
 - **GitLab webhooks that GitLab switched off show on the dashboard** as a `webhook_disabled` item under the repository's **Setup** tab ([Dashboard](concepts/dashboard.md#logs-and-needs-attention)).
 - **One migration, `0065`, only adds columns.** The previous release does not read them, so rolling back is safe. There is no new config key and no new Helm value.
 - **The engine runs under a lease in Postgres.** The engine is the part that starts Jobs, posts reviews and answers commands. The pod takes the lease when it starts, renews it while it runs, and releases it when it stops. There is nothing to set up: no new Helm value and no new config key. Keep one replica, as before.
-- **One migration, `0064`, only adds.** It adds the table `engine_lease` with one row. The previous release does not read it, so rolling back to 0.36.0 works.
+- **One migration, `0064`, only adds.** It adds the table `engine_lease` with one row. The previous release does not read it, so rolling back to 0.37.0 works.
 - **After a crash, the engine of the new pod waits up to about 17 seconds for the old lease to run out.** The dashboard and the webhooks do not wait: a review that is asked for in that time is queued. After a normal stop the lease is free, so the engine starts at once.
 - **The pod gets 60 seconds to stop** (`terminationGracePeriodSeconds`, it was the Kubernetes default of 30), so the engine can finish the step it is in and release the lease. Most stops take a few seconds.
 - **The pod opens one more database connection,** for the lease only. It can be two for up to 30 minutes, after the first one stopped answering. They come on top of `pool_max_conns` in `DATABASE_URL`.
