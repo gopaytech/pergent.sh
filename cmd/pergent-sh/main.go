@@ -44,6 +44,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -59,8 +60,10 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/engine"
 	"github.com/gopaytech/pergent.sh/internal/forge/githubforge"
 	"github.com/gopaytech/pergent.sh/internal/instances"
+	"github.com/gopaytech/pergent.sh/internal/knowledge"
 	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/lease"
+	"github.com/gopaytech/pergent.sh/internal/mcp"
 	"github.com/gopaytech/pergent.sh/internal/reviewapi"
 	"github.com/gopaytech/pergent.sh/internal/secretbox"
 	"github.com/gopaytech/pergent.sh/internal/server"
@@ -317,6 +320,8 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	// Always there, also with the switch off or the dashboard off: a run that
 	// started on Substrate is watched and ended there.
 	substrateRunner, substrateChecks := newSubstrate(cfg, clientset, dyn, st, log)
+	// One client for every request to the MCP servers of the knowledge base.
+	mcpClient := mcp.NewClient(version())
 	eng := &engine.Engine{
 		Store:          st,
 		Config:         cfg,
@@ -326,6 +331,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		Launcher:       launcher,
 		Substrate:      substrateRunner,
 		Box:            box,
+		Knowledge:      &knowledge.Reader{MCP: mcpClient},
 		Log:            log,
 		// An instance removed in the dashboard is taken out of use once the
 		// engine has finished removing it.
@@ -494,6 +500,15 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	lead := leadWith(eng, leaderLoops...)
 	elect := func(ctx context.Context) { elector.Run(ctx, lead) }
 	return serveUntilDone(ctx, ln, handler, elect, together(loops...), log)
+}
+
+// version is the version Go recorded in this binary, which an MCP server sees.
+// It is "(devel)" in a build that knows no tag.
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "(devel)"
 }
 
 // newDashboard builds the dashboard when dashboard.url is set, and returns

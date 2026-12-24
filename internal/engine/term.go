@@ -104,11 +104,14 @@ func (e *Engine) deleteLostJobs(ctx context.Context, ids []string) (failed []str
 // EndTerm ends what the loops of a term left running. Call it after all of them
 // returned, also when the lease was lost. At a clean shutdown it comes before the
 // lease is released. A start on Substrate goes on
-// after its launch returned, and it must not go on next to another leader.
+// after its launch returned, and it must not go on next to another leader. The
+// goroutines that read linked docs end with the context of the term, and EndTerm
+// waits for them: closing their sessions can take 2 seconds.
 func (e *Engine) EndTerm() {
 	if r, ok := e.Substrate.(startStopper); ok {
 		r.StopStarts()
 	}
+	e.knowledgeReads.running.Wait()
 }
 
 // termOver says whether the work on ctx is cut off: pergent.sh stops, or the
@@ -137,6 +140,9 @@ func (e *Engine) forgetLastTerm() {
 	e.blockMu.Lock()
 	e.blockRules, e.blockUnread = nil, nil
 	e.blockMu.Unlock()
+
+	// The runs that wait for a read are due at its deadline, and then read again.
+	e.knowledgeReads.forget()
 
 	e.warnMu.Lock()
 	e.warned = nil
