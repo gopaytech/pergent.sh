@@ -2,7 +2,7 @@
 // team's page. A source's texts, and the errors of its server, are shown as
 // text only.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,24 +42,37 @@ export function KnowledgeSources({ scope }: { scope: KnowledgeScope }) {
   );
 }
 
+// useFormOpen is whether a form is open. When the person closes it, the button
+// that opened it takes the focus back. It closes when the right to edit is
+// lost, and what was typed in it goes with it.
+function useFormOpen(canEdit: boolean) {
+  const [form, setForm] = useState<"shut" | "open" | "closed">("shut");
+  if (!canEdit && form !== "shut") setForm("shut");
+  return { open: canEdit && form === "open", focusBack: form === "closed", show: () => setForm("open"), close: () => setForm("closed") };
+}
+
 function Lists({ scope, v }: { scope: KnowledgeScope; v: KnowledgeSourcesView }) {
-  const [adding, setAdding] = useState(false);
+  const adding = useFormOpen(v.canEdit);
+  const list = useRef<HTMLElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  // The card of a removed source is gone, and the focus with it.
+  const removed = () => (addButton.current ?? list.current)?.focus();
   const team = scope !== "global";
   return (
     <>
       {team && v.canEdit && <div className="bg-muted/40 rounded-md border px-3 py-2">{teamNote}</div>}
-      <section className="grid grid-cols-1 gap-3" aria-label={team ? "Team sources" : "Sources"}>
+      <section ref={list} tabIndex={-1} className="grid grid-cols-1 gap-3" aria-label={team ? "Team sources" : "Sources"}>
         {team && <h3 className="m-0 text-sm font-semibold">Team sources</h3>}
         {v.sources.length === 0 && <div className={muted}>No sources yet.</div>}
         {v.sources.map((s) => (
-          <SourceCard key={s.id} scope={scope} source={s} canEdit={v.canEdit} />
+          <SourceCard key={s.id} scope={scope} source={s} canEdit={v.canEdit} onRemoved={removed} />
         ))}
         {v.canEdit &&
-          (adding ? (
-            <KnowledgeForm scope={scope} onClose={() => setAdding(false)} />
+          (adding.open ? (
+            <KnowledgeForm scope={scope} onClose={adding.close} />
           ) : (
             <div>
-              <Button type="button" size="sm" onClick={() => setAdding(true)}>
+              <Button ref={addButton} type="button" size="sm" autoFocus={adding.focusBack} onClick={adding.show}>
                 {team ? "Add team source" : "Add source"}
               </Button>
             </div>
@@ -85,27 +98,31 @@ function SourceCard({
   source,
   canEdit = false,
   global = false,
+  onRemoved,
 }: {
   scope: KnowledgeScope;
   source: KnowledgeSourceView;
   canEdit?: boolean;
   global?: boolean;
+  onRemoved?: () => void;
 }) {
   const write = useWrite();
   const client = useQueryClient();
-  const [editing, setEditing] = useState(false);
+  const editing = useFormOpen(canEdit);
   const remove = useMutation({
     mutationFn: () => write<void>("DELETE", paths.apiKnowledgeSource(scope, source.id)),
-    onSuccess: () =>
-      Promise.all([
+    onSuccess: async () => {
+      await Promise.all([
         client.invalidateQueries({ queryKey: ["knowledge"] }),
         client.invalidateQueries({ queryKey: ["repo-knowledge"] }),
-      ]),
+      ]);
+      onRemoved?.();
+    },
   });
   const confirmRemove = () => {
     if (window.confirm(`Remove ${source.name}? Its header value is deleted, and reviews no longer read docs from it.`)) remove.mutate();
   };
-  if (editing) return <KnowledgeForm scope={scope} source={source} onClose={() => setEditing(false)} />;
+  if (editing.open) return <KnowledgeForm scope={scope} source={source} onClose={editing.close} />;
   return (
     <div className="bg-card grid grid-cols-1 gap-1 rounded-lg border p-4" role="group" aria-label={source.name}>
       <div className="flex flex-wrap items-center gap-2">
@@ -148,7 +165,15 @@ function SourceCard({
       <div className={`${muted} text-xs`}>{healthText(source.health)}</div>
       {canEdit && (
         <div className="mt-2 flex flex-wrap gap-2">
-          <Button type="button" variant="outline" size="sm" aria-label={`Edit ${source.name}`} disabled={remove.isPending} onClick={() => setEditing(true)}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={`Edit ${source.name}`}
+            autoFocus={editing.focusBack}
+            disabled={remove.isPending}
+            onClick={editing.show}
+          >
             Edit
           </Button>
           <Button

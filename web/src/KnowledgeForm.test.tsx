@@ -167,7 +167,7 @@ describe("KnowledgeForm, a saved source", () => {
       headerValue: secret,
       name: "Issue tracker",
       description: "",
-      tools: [{ name: "get_issue", patterns: ["https://tracker.example.com/issue/{key}"], inputs: { key: "{key}" }, checked: true }],
+      tools: [{ name: "get_issue", patterns: ["https://tracker.example.com/issue/{key}"], inputs: { key: "{key}" }, checked: false }],
       teams: [],
     });
   });
@@ -232,9 +232,9 @@ describe("KnowledgeForm, a saved source", () => {
     expect(offer("get_page")).toBeChecked();
     expect(offer("get_page")).toBeEnabled();
     expect(screen.getAllByRole("group", { name: "long…" })).toHaveLength(2);
-    expect(errors).not.toHaveBeenCalled();
     fireEvent.click(offer("constructor"));
     expect(within(tool("constructor")).getByLabelText("toString (string)")).toHaveValue("");
+    expect(errors).not.toHaveBeenCalled();
     type("Reads links like", "https://docs.example.com/c/{id}", tool("constructor"));
 
     // A second Connect keeps what was typed.
@@ -266,5 +266,150 @@ describe("KnowledgeForm, a saved source", () => {
     expect(offer("get_issue")).toBeEnabled();
     fireEvent.click(offer("get_issue"));
     expect(offer("get_issue")).toBeDisabled();
+  });
+});
+
+const movedText = "The address changed. Connect again to see the tools of this server.";
+const addressA = "https://a.example.com/mcp";
+const addressB = "https://b.example.com/mcp";
+const tick = () => within(tool("get_issue")).getByRole("checkbox", { name: "I checked that this tool only reads" });
+
+// noAnswer says that the page shows nothing of what a server answered.
+function noAnswer() {
+  expect(screen.queryByRole("region", { name: "About this server" })).not.toBeInTheDocument();
+  expect(screen.queryByText("3 tools · 2 can be offered")).not.toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "read_ticket" })).not.toBeInTheDocument();
+}
+
+describe("KnowledgeForm, the answer of a Connect belongs to its address", () => {
+  it("counts only at that address, and a failed Connect takes it away", async () => {
+    let answer: (r: Reply) => void = () => undefined;
+    const path = `${teamPath}/connect`;
+    const fake = fakeApi({ [`POST ${path}`]: () => new Promise<Reply>((r) => (answer = r)) });
+    renderPart(<KnowledgeForm scope={{ team: 2 }} onClose={() => undefined} />);
+    const connect = async (times: number, reply: Reply) => {
+      click("Connect and list tools");
+      await vi.waitFor(() => expect(fake.find("POST", path)).toHaveLength(times));
+      return () => answer(reply);
+    };
+    type("MCP server URL", addressA);
+    type("Header value", secret);
+
+    // The address changes while the server of A has not answered yet.
+    const late = await connect(1, { body: knowledgeConnect });
+    type("MCP server URL", addressB);
+    late();
+    expect(await screen.findByText(movedText)).toBeInTheDocument();
+    noAnswer();
+    expect(screen.getByLabelText("Your description (shown to repositories)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+
+    type("MCP server URL", ` ${addressA} `);
+    expect(screen.getByRole("region", { name: "About this server" })).toBeInTheDocument();
+    expect(screen.getByText("3 tools · 2 can be offered")).toBeInTheDocument();
+    expect(screen.queryByText(movedText)).not.toBeInTheDocument();
+
+    // After a change of address only the picked tools stay, with what was typed.
+    fireEvent.click(offer("get_page"));
+    type("Reads links like", "https://docs.example.com/pages/{id}", tool("get_page"));
+    type("pageId (string, required)", "{id}", tool("get_page"));
+    type("MCP server URL", addressB);
+    noAnswer();
+    expect(screen.getByText(movedText)).toBeInTheDocument();
+    expect(within(tool("get_page")).getByLabelText("Reads links like")).toHaveValue("https://docs.example.com/pages/{id}");
+    expect(within(tool("get_page")).getByLabelText("pageId")).toHaveValue("{id}");
+    type("MCP server URL", addressA);
+    expect(tool("read_ticket")).toBeInTheDocument();
+
+    const failed = await connect(2, { status: 400, body: { error: "no MCP server answered at this address" } });
+    failed();
+    expect(await screen.findByText("no MCP server answered at this address")).toBeInTheDocument();
+    noAnswer();
+    expect(screen.queryByText(movedText)).not.toBeInTheDocument();
+    expect(tool("get_page")).toBeInTheDocument();
+    expect(screen.getByLabelText("Your description (shown to repositories)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+  });
+
+  it("sends a read-only tick only to the address where it was made", async () => {
+    const listed: KnowledgeConnectView = {
+      ...knowledgeConnect,
+      tools: [{ name: "get_issue", description: "", readOnly: false, problem: "", inputs: [] }],
+    };
+    const fake = fakeApi({ [`POST ${teamPath}/connect`]: { body: listed }, [`PUT ${teamPath}/src-tracker`]: { body: sourceTracker } });
+    const done = vi.fn();
+    edit(sourceTracker, done);
+    let saves = 0;
+    const sent = async () => {
+      click("Save");
+      saves++;
+      await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(saves));
+      return (fake.find("PUT", `${teamPath}/src-tracker`)[saves - 1].body as { tools: { checked: boolean }[] }).tools[0].checked;
+    };
+    // The stored tick is for the stored address.
+    type("Header value", secret);
+    type("MCP server URL", addressB);
+    expect(tick()).not.toBeChecked();
+    expect(await sent()).toBe(false);
+    type("MCP server URL", sourceTracker.url);
+    expect(tick()).toBeChecked();
+    expect(await sent()).toBe(true);
+
+    // A tick made with the tools of B in view is for B.
+    type("MCP server URL", addressB);
+    click("Connect and list tools");
+    await screen.findByRole("region", { name: "About this server" });
+    expect(tick()).not.toBeChecked();
+    fireEvent.click(tick());
+    expect(await sent()).toBe(true);
+    type("MCP server URL", "https://c.example.com/mcp");
+    expect(tick()).not.toBeChecked();
+    expect(await sent()).toBe(false);
+  });
+});
+
+const twoTools: KnowledgeSourceView = {
+  ...sourceTracker,
+  tools: [
+    { ...sourceTracker.tools[0], name: "b_tool", patterns: ["https://tracker.example.com/b/{key}"], inputs: { key: "{key}", lost: "x" } },
+    { ...sourceTracker.tools[0], name: "a_tool", patterns: ["https://tracker.example.com/a/{key}"] },
+  ],
+};
+const sentTools = (fake: ReturnType<typeof fakeApi>, at: number) =>
+  (fake.find("PUT", `${teamPath}/src-tracker`)[at].body as { tools: { name: string; inputs: Record<string, string> }[] }).tools;
+
+describe("KnowledgeForm, what a Save sends of the tools", () => {
+  it("sends no tool without a row, also when another person removed it", async () => {
+    const fake = fakeApi({ [`PUT ${teamPath}/src-tracker`]: { body: sourceTracker } });
+    const done = vi.fn();
+    const { rerender } = edit(twoTools, done);
+    // The list was read again: the other person's save has no b_tool.
+    rerender(<KnowledgeForm scope={{ team: 2 }} source={{ ...twoTools, tools: [twoTools.tools[1]] }} onClose={done} />);
+    expect(offer("b_tool")).toBeChecked();
+    click("Save");
+    await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+    expect(sentTools(fake, 0).map((t) => t.name)).toEqual(["b_tool", "a_tool"]);
+    fireEvent.click(offer("b_tool"));
+    expect(offer("b_tool")).not.toBeChecked();
+    click("Save");
+    await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(2));
+    expect(sentTools(fake, 1).map((t) => t.name)).toEqual(["a_tool"]);
+  });
+
+  it("sends the saved tools first and in their order, without an input that the server lost", async () => {
+    const tool_ = (name: string) => ({ name, description: "", readOnly: true, problem: "", inputs: [{ name: "key", type: "string", description: "", required: true }] });
+    const listed: KnowledgeConnectView = { ...knowledgeConnect, tools: [tool_("new_tool"), tool_("a_tool"), tool_("b_tool")] };
+    const fake = fakeApi({ [`POST ${teamPath}/connect`]: { body: listed }, [`PUT ${teamPath}/src-tracker`]: { body: sourceTracker } });
+    const done = vi.fn();
+    edit(twoTools, done);
+    click("Connect and list tools");
+    await screen.findByRole("region", { name: "About this server" });
+    fireEvent.click(offer("new_tool"));
+    type("Reads links like", "https://tracker.example.com/new/{key}", tool("new_tool"));
+    click("Save");
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    const tools = sentTools(fake, 0);
+    expect(tools.map((t) => t.name)).toEqual(["b_tool", "a_tool", "new_tool"]);
+    expect(tools[0].inputs).toEqual({ key: "{key}" });
   });
 });

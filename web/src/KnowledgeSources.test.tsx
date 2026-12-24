@@ -84,6 +84,23 @@ describe("KnowledgeSources", () => {
     confirm.mockReturnValue(true);
     fireEvent.click(within(own).getByRole("button", { name: "Remove Issue tracker" }));
     expect(await screen.findByText("No sources yet.")).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Add team source" })).toHaveFocus());
+  });
+
+  it("gives the focus to the list after a Remove while the Add form is open", async () => {
+    let removed = false;
+    fakeApi({
+      "GET /api/teams/2/knowledge": () => ({ body: removed ? { ...knowledgeTeam, sources: [] } : knowledgeTeam }),
+      "DELETE /api/teams/2/knowledge/src-tracker": () => {
+        removed = true;
+        return { status: 204 };
+      },
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderPart(<KnowledgeSources scope={{ team: 2 }} />, maintainer);
+    fireEvent.click(await screen.findByRole("button", { name: "Add team source" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Issue tracker" }));
+    await vi.waitFor(() => expect(screen.getByRole("region", { name: "Team sources" })).toHaveFocus());
   });
 
   it("opens the form for a new and for a saved source, and Cancel closes it", async () => {
@@ -91,13 +108,60 @@ describe("KnowledgeSources", () => {
     renderPart(<KnowledgeSources scope={{ team: 2 }} />, maintainer);
     fireEvent.click(await screen.findByRole("button", { name: "Add team source" }));
     const add = screen.getByRole("form", { name: "Add team source" });
+    expect(within(add).getByLabelText("Name")).toHaveFocus();
     expect(screen.queryByRole("button", { name: "Add team source" })).not.toBeInTheDocument();
     fireEvent.click(within(add).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add team source" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Edit Issue tracker" }));
     const edit = screen.getByRole("form", { name: "Edit Issue tracker" });
+    expect(within(edit).getByLabelText("Name")).toHaveFocus();
     expect(within(edit).getByLabelText("MCP server URL")).toHaveValue("https://tracker.example.com/mcp");
     fireEvent.click(within(edit).getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("group", { name: "Issue tracker" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit Issue tracker" })).toHaveFocus();
+  });
+
+  it("reads the list again after a Save, and gives the focus back to Edit", async () => {
+    let saved = false;
+    fakeApi({
+      "GET /api/teams/2/knowledge": () => ({
+        body: saved ? { ...knowledgeTeam, sources: [{ ...sourceTracker, name: "Renamed tracker" }] } : knowledgeTeam,
+      }),
+      "PUT /api/teams/2/knowledge/src-tracker": () => {
+        saved = true;
+        return { body: sourceTracker };
+      },
+    });
+    renderPart(<KnowledgeSources scope={{ team: 2 }} />, maintainer);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Issue tracker" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed tracker" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await source("Renamed tracker")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit Renamed tracker" })).toHaveFocus();
+  });
+
+  it("closes an open form, and drops its value, when the right to edit is lost", async () => {
+    let canEdit = true;
+    fakeApi({ "GET /api/teams/2/knowledge": () => ({ body: canEdit ? knowledgeTeam : knowledgeTeamViewer }) });
+    const { client } = renderPart(<KnowledgeSources scope={{ team: 2 }} />, maintainer);
+    const readAgain = (may: boolean) => {
+      canEdit = may;
+      return client.invalidateQueries({ queryKey: ["knowledge"] });
+    };
+    for (const [open, form] of [
+      ["Edit Issue tracker", "Edit Issue tracker"],
+      ["Add team source", "Add team source"],
+    ]) {
+      fireEvent.click(await screen.findByRole("button", { name: open }));
+      fireEvent.change(screen.getByLabelText("Header value"), { target: { value: "Bearer secret-token-1234" } });
+      await readAgain(false);
+      await vi.waitFor(() => expect(screen.queryByRole("form", { name: form })).not.toBeInTheDocument());
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+      // With the right back, the form stays closed and takes no focus.
+      await readAgain(true);
+      expect(await screen.findByRole("button", { name: open })).not.toHaveFocus();
+      expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    }
   });
 });

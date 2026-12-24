@@ -37,56 +37,65 @@ const teamsWarning =
 const patternHelp =
   "One pattern per line. In a pattern, {name} takes one part of the path, * skips one, and ** at the end skips the rest.";
 const inputHelp = "The text of an input is {url} (the whole link), {name} (a part of the pattern), or a fixed value.";
+const movedText = "The address changed. Connect again to see the tools of this server.";
 
 // hint is the look of a line of help.
 const hint = "text-muted-foreground text-sm";
 const field = "grid grid-cols-1 gap-2";
 const tick = "accent-primary size-4 shrink-0";
 
-// Pick is what the form holds of one tool: patterns is the text box.
-type Pick = { on: boolean; patterns: string; inputs: Record<string, string>; checked: boolean };
+// Pick is what the form holds of one tool: patterns is the text box, and
+// tickedAt the addresses at which a person ticked that the tool only reads. A
+// tick made for one server says nothing about another one.
+type Pick = { on: boolean; patterns: string; inputs: Record<string, string>; tickedAt: string[] };
 
-const noPick: Pick = { on: false, patterns: "", inputs: {}, checked: false };
+const noPick: Pick = { on: false, patterns: "", inputs: {}, tickedAt: [] };
 
 // textOf is the typed text of an input. The names come from a server, so
 // "constructor" must not find what every object has.
 const textOf = (inputs: Record<string, string>, name: string) => (Object.hasOwn(inputs, name) ? inputs[name] : "");
 
-// Row is one tool in the list: of the server after a Connect, before it of the
-// saved source. gone is a tool that the server no longer has.
+// Row is one tool in the list: of the server after a Connect, before it one
+// that the form holds. gone is a tool that the server no longer has.
 type Row = { key: string; name: string; description: string; tool?: KnowledgeConnectToolView; gone: boolean };
 
-function toolRows(source: KnowledgeSourceView | undefined, server: KnowledgeConnectView | null, picks: Map<string, Pick>): Row[] {
-  const saved = source?.tools ?? [];
-  if (server === null) return saved.map((t) => ({ key: t.name, name: t.name, description: t.description, gone: false }));
+// toolRows has a row for every ticked tool, so a Save sends no tool that the
+// page does not show, and for every tool that was saved when the form opened.
+function toolRows(
+  source: KnowledgeSourceView | undefined,
+  saved: Set<string>,
+  server: KnowledgeConnectView | null,
+  picks: Map<string, Pick>,
+): Row[] {
+  const kept = [...picks].filter(([name, pick]) => pick.on || saved.has(name)).map(([name]) => name);
+  const row = (key: string, name: string, gone: boolean): Row => ({
+    key,
+    name,
+    description: source?.tools.find((t) => t.name === name)?.description ?? "",
+    gone,
+  });
+  if (server === null) return kept.map((name) => row(name, name, false));
   const listed = new Set(server.tools.map((t) => t.name));
-  const gone = [...picks.keys()].filter((name) => !listed.has(name));
   return [
     // First, so they are seen: the server refuses a save with one of them.
-    ...gone.map((name) => ({
-      key: `gone ${name}`,
-      name,
-      description: saved.find((t) => t.name === name)?.description ?? "",
-      gone: true,
-    })),
+    ...kept.filter((name) => !listed.has(name)).map((name) => row(`gone ${name}`, name, true)),
     // 2 tools can have the same shown name, so the place is part of the key.
     ...server.tools.map((t, i) => ({ key: `${i} ${t.name}`, name: t.name, description: t.description, tool: t, gone: false })),
   ];
 }
 
-// toolInputs are the ticked tools as they are sent. The saved ones come first
-// and in their order: with nothing else changed, a Save then needs no server.
-function toolInputs(source: KnowledgeSourceView | undefined, server: KnowledgeConnectView | null, picks: Map<string, Pick>): KnowledgeToolInput[] {
-  const names = new Set([...(source?.tools.map((t) => t.name) ?? []), ...(server?.tools.map((t) => t.name) ?? []), ...picks.keys()]);
-  return [...names].flatMap((name) => {
-    const pick = picks.get(name);
-    if (!pick?.on) return [];
+// toolInputs are the ticked tools as they are sent to address. A Map keeps the
+// order in which its keys came, so the saved tools come first and in their
+// order: with nothing else changed, a Save then needs no server.
+function toolInputs(server: KnowledgeConnectView | null, picks: Map<string, Pick>, address: string): KnowledgeToolInput[] {
+  return [...picks].flatMap(([name, pick]) => {
+    if (!pick.on) return [];
     const tool = server?.tools.find((t) => t.name === name);
     // An input that the server no longer has is not on the page, so it can't be
     // emptied there: it is left out.
     const inputs = Object.entries(pick.inputs).filter(([input, text]) => text !== "" && (!tool || tool.inputs.some((i) => i.name === input)));
     const patterns = pick.patterns.split("\n").map((p) => p.trim()).filter((p) => p !== "");
-    return [{ name, patterns, inputs: Object.fromEntries(inputs), checked: pick.checked }];
+    return [{ name, patterns, inputs: Object.fromEntries(inputs), checked: pick.tickedAt.includes(address) }];
   });
 }
 
@@ -113,22 +122,35 @@ export function KnowledgeForm({
   const [picks, setPicks] = useState(
     () =>
       new Map<string, Pick>(
-        (source?.tools ?? []).map((t) => [t.name, { on: true, patterns: t.patterns.join("\n"), inputs: t.inputs, checked: t.checked }]),
+        (source?.tools ?? []).map((t) => [
+          t.name,
+          { on: true, patterns: t.patterns.join("\n"), inputs: t.inputs, tickedAt: source && t.checked ? [source.url] : [] },
+        ]),
       ),
   );
-  const [server, setServer] = useState<KnowledgeConnectView | null>(null);
+  const [saved] = useState(() => new Set(source?.tools.map((t) => t.name)));
+  // The answer of the last Connect, with the address that was asked.
+  const [answer, setAnswer] = useState<{ url: string; server: KnowledgeConnectView } | null>(null);
+  // A new source shows the rest of the form from the first answer on, and it
+  // stays, so nothing that was typed goes out of sight.
+  const [opened, setOpened] = useState(source !== undefined);
   const [filter, setFilter] = useState("");
   // Which buttons were pressed while the value had to be typed again.
   const [refused, setRefused] = useState({ connect: false, save: false });
   const busy = useIsMutating({ mutationKey: askKey }) > 0;
 
+  const address = url.trim();
+  // An answer counts only while the field has the address that was asked.
+  const server = answer?.url === address ? answer.server : null;
+  const moved = answer !== null && server === null;
+
   // The stored value goes only to the stored URL. The server compares the
   // trimmed text, and has the last word.
-  const needsValue = source !== undefined && url.trim() !== source.url && value === "";
+  const needsValue = source !== undefined && address !== source.url && value === "";
 
   const connectBody = (): KnowledgeConnectInput => ({
     ...(source ? { id: source.id } : {}),
-    url: url.trim(),
+    url: address,
     headerName: headerName.trim(),
     headerValue: value,
   });
@@ -136,7 +158,7 @@ export function KnowledgeForm({
     ...connectBody(),
     name: name.trim(),
     description: description.trim(),
-    tools: toolInputs(source, server, picks),
+    tools: toolInputs(server, picks, address),
     teams: scope === "global" ? teams : [],
   });
 
@@ -145,7 +167,11 @@ export function KnowledgeForm({
     mutationFn: (body: KnowledgeConnectInput) => write<KnowledgeConnectView>("POST", paths.apiKnowledgeConnect(scope), body),
     // The closure holds the header value: drop it with the form.
     gcTime: 0,
-    onSuccess: setServer,
+    onSuccess: (server, body) => {
+      setAnswer({ url: body.url, server });
+      setOpened(true);
+    },
+    onError: () => setAnswer(null),
   });
   const save = useMutation({
     mutationKey: askKey,
@@ -179,11 +205,9 @@ export function KnowledgeForm({
   const patch = (tool: string, change: Partial<Pick>) =>
     setPicks((old) => new Map(old).set(tool, { ...(old.get(tool) ?? noPick), ...change }));
 
-  const rows = toolRows(source, server, picks);
+  const rows = toolRows(source, saved, server, picks);
   const wanted = filter.trim().toLowerCase();
   const shown = rows.filter((r) => `${r.name}\n${r.description}`.toLowerCase().includes(wanted));
-  // A new source shows the rest once its server has answered.
-  const open = source !== undefined || server !== null;
   const title = source ? `Edit ${source.name}` : scope === "global" ? "Add source" : "Add team source";
 
   return (
@@ -191,7 +215,16 @@ export function KnowledgeForm({
       <h3 className="m-0 text-sm font-semibold">{title}</h3>
       <div className={field}>
         <Label htmlFor={`${id}-name`}>Name</Label>
-        <Input id={`${id}-name`} type="text" {...noFill} maxLength={100} value={name} onChange={(e) => setName(e.target.value)} required />
+        <Input
+          id={`${id}-name`}
+          type="text"
+          {...noFill}
+          maxLength={100}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          required
+          autoFocus
+        />
       </div>
       <div className={field}>
         <Label htmlFor={`${id}-url`}>MCP server URL</Label>
@@ -269,7 +302,7 @@ export function KnowledgeForm({
         </section>
       )}
 
-      {open && (
+      {opened && (
         <>
           <div className={field}>
             <Label htmlFor={`${id}-description`}>Your description (shown to repositories)</Label>
@@ -288,7 +321,8 @@ export function KnowledgeForm({
               Offer a tool by saying which links it reads and which input takes the link. Only read-only tools that read one item by
               its link can be offered.
             </div>
-            {!server && <div className={hint}>Connect to see every tool and input of the server.</div>}
+            {moved && <div className="text-warn">{movedText}</div>}
+            {answer === null && <div className={hint}>Connect to see every tool and input of the server.</div>}
             {rows.length > 0 && (
               <div
                 className="flex"
@@ -300,16 +334,21 @@ export function KnowledgeForm({
                 <SearchField label="Filter tools" placeholder="Filter tools" value={filter} onChange={setFilter} />
               </div>
             )}
-            {rows.length === 0 && <div className={hint}>{server ? "The server has no tools." : "No tool is offered."}</div>}
+            {rows.length === 0 && !moved && <div className={hint}>{server ? "The server has no tools." : "No tool is offered."}</div>}
             {rows.length > 0 && shown.length === 0 && <div className={hint}>No tool matches.</div>}
             {shown.map((row) => (
               <ToolRow
                 key={row.key}
                 row={row}
                 pick={picks.get(row.name) ?? noPick}
-                // The tick stays for a tool that was saved with it, also
-                // before a Connect.
-                asksTick={row.tool ? !row.tool.readOnly : (source?.tools.some((t) => t.name === row.name && t.checked) ?? false)}
+                address={address}
+                // Before a Connect, the tick shows for a tool that was saved
+                // with it or ticked since.
+                asksTick={
+                  row.tool
+                    ? !row.tool.readOnly
+                    : (picks.get(row.name)?.tickedAt.length ?? 0) > 0 || !!source?.tools.some((t) => t.name === row.name && t.checked)
+                }
                 onChange={(change) => patch(row.name, change)}
               />
             ))}
@@ -325,7 +364,7 @@ export function KnowledgeForm({
         <Button type="button" variant="outline" size="sm" disabled={save.isPending} onClick={onClose}>
           Cancel
         </Button>
-        {open && (
+        {opened && (
           <Button type="submit" size="sm" disabled={busy}>
             Save
           </Button>
@@ -340,11 +379,13 @@ export function KnowledgeForm({
 function ToolRow({
   row,
   pick,
+  address,
   asksTick,
   onChange,
 }: {
   row: Row;
   pick: Pick;
+  address: string;
   asksTick: boolean;
   onChange: (change: Partial<Pick>) => void;
 }) {
@@ -417,7 +458,14 @@ function ToolRow({
           ))}
           {asksTick && (
             <Label className="font-normal">
-              <input type="checkbox" className={tick} checked={pick.checked} onChange={(e) => onChange({ checked: e.target.checked })} />
+              <input
+                type="checkbox"
+                className={tick}
+                checked={pick.tickedAt.includes(address)}
+                onChange={(e) =>
+                  onChange({ tickedAt: e.target.checked ? [...pick.tickedAt, address] : pick.tickedAt.filter((a) => a !== address) })
+                }
+              />
               <span>I checked that this tool only reads</span>
             </Label>
           )}
