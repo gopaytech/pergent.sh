@@ -919,6 +919,34 @@ describe("RepositoryDetail", () => {
     expect(await screen.findByText(/hasn't set this repository up yet/)).toBeInTheDocument();
   });
 
+  it("shows a viewer the knowledge base after the review models, with nothing to change", async () => {
+    fakeApi({
+      ...base,
+      "GET /api/me": { body: viewer },
+      "GET /api/repositories/main/acme/payments": { body: repoDetail(repoPayments, "viewer") },
+      "GET /api/repositories/main/acme/payments/knowledge": { body: { ...repoKnowledge, canEdit: false } },
+    });
+    renderApp("/repos/main/acme/payments?tab=inputs");
+    const card = await screen.findByRole("region", { name: "Knowledge base" });
+    expect(screen.getByRole("region", { name: "Review models" }).compareDocumentPosition(card)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    // Open at first, as the review models are here.
+    await within(card).findByRole("switch", { name: "Issue tracker" });
+    for (const s of within(card).getAllByRole("switch")) expect(s).toBeDisabled();
+    expect(within(card).queryByLabelText("Test with a link")).not.toBeInTheDocument();
+  });
+
+  it("does not show a maintainer the knowledge base on this tab: it is on Settings", async () => {
+    const fake = fakeApi({
+      ...base,
+      "GET /api/me": { body: viewer },
+      "GET /api/repositories/main/acme/payments": { body: repoDetail(repoPayments, "maintainer") },
+    });
+    renderApp("/repos/main/acme/payments?tab=inputs");
+    await screen.findByRole("region", { name: "Skills" });
+    expect(screen.queryByRole("region", { name: "Knowledge base" })).not.toBeInTheDocument();
+    expect(fake.calls.filter((c) => c.url.endsWith("/knowledge"))).toHaveLength(0);
+  });
+
   it("lists the setup checks, above the Scan card", async () => {
     const readiness = { latest: null, active: null, checklist: null, canScan: true, configRepo: false, followsDefaults: false, applyBase: [], applyBuiltInBase: [] };
     renderAt("/repos/main/acme/payments?tab=setup", { ...base, "GET /api/repositories/main/acme/payments/readiness": { body: readiness } });
