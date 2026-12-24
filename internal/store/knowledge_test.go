@@ -499,6 +499,42 @@ func TestKnowledgeHealth(t *testing.T) {
 	if got, err := s.KnowledgeHealth(ctx, nil, since); err != nil || len(got) != 0 {
 		t.Errorf("KnowledgeHealth of no source = %+v, %v", got, err)
 	}
+
+	// A later attempt and a backup model store the rows of one read again: it
+	// counts once, also when one of the runs dropped the doc. Another link read
+	// at the same time counts on its own, and so does the same link read again
+	// at another time.
+	d := newKnowledgeSource(t, s, knowledgeSource(0, "D", t0))
+	linked := func(n string, result knowledge.Result, after time.Duration, reason string) knowledge.Row {
+		r := row(d, result, t0.Add(after), reason)
+		r.Link = "https://docs.example.com/d/" + n
+		return r
+	}
+	first := []knowledge.Row{
+		linked("1", knowledge.ResultRead, time.Minute, ""),
+		linked("2", knowledge.ResultRead, time.Minute, ""),
+		linked("3", knowledge.ResultFailed, time.Minute, "no such doc"),
+	}
+	again := []knowledge.Row{
+		linked("1", knowledge.ResultRead, 5*time.Minute, ""),
+		linked("3", knowledge.ResultFailed, 5*time.Minute, "gone"),
+	}
+	for i, rows := range [][]knowledge.Row{first, first, again} {
+		id := enqueue(t, s, MRKey{Instance: mr1.Instance, ProjectID: 7, IID: int64(10 + i)}, "d1")
+		if err := s.SetRunKnowledge(ctx, id, rows, ""); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			if err := s.DropRunKnowledge(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, err = s.KnowledgeHealth(ctx, []string{d}, since)
+	want = map[string]KnowledgeHealth{d: {Read: 3, Failed: 2, LastError: "gone"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("rows stored again = %+v, %v; want %+v", got, err, want)
+	}
 }
 
 func TestReleaseKnowledgeWait(t *testing.T) {

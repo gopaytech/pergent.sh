@@ -371,11 +371,13 @@ type KnowledgeHealth struct {
 }
 
 // KnowledgeHealth returns the health of the sources ids from the reads at
-// since or later. A source with no read in that time is not in the map.
+// since or later. A source with no read in that time is not in the map. One
+// read of a link counts once, also when several runs stored it: a later
+// attempt and a backup model store the rows of the read they reuse.
 func (s *Store) KnowledgeHealth(ctx context.Context, ids []string, since time.Time) (map[string]KnowledgeHealth, error) {
 	rows, err := s.pool.Query(ctx, `SELECT source_id,
-			count(*) FILTER (WHERE result IN ('read', 'dropped')),
-			count(*) FILTER (WHERE result = 'failed'),
+			count(DISTINCT (link, read_at)) FILTER (WHERE result IN ('read', 'dropped')),
+			count(DISTINCT (link, read_at)) FILTER (WHERE result = 'failed'),
 			COALESCE((array_agg(reason ORDER BY read_at DESC) FILTER (WHERE result = 'failed'))[1], '')
 		FROM run_knowledge WHERE source_id = ANY($1) AND read_at >= $2
 		GROUP BY source_id`, ids, since)
