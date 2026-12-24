@@ -36,8 +36,8 @@ const (
 	outcomeIgnore     = "ignored"
 )
 
-// fatesRequestTimeout bounds recording the end of a change, which the answer
-// to the webhook waits for.
+// fatesRequestTimeout bounds recording the end of a change, or a CI event, which
+// the answer to the webhook waits for.
 const fatesRequestTimeout = 5 * time.Second
 
 // Queue is the part of the store the handler needs.
@@ -470,10 +470,14 @@ func (h *Handler) ci(w http.ResponseWriter, r *http.Request, log *slog.Logger, i
 	}
 	// No sameProject check: the event is only a signal to read again, and
 	// the API read decides, so a mismatched ID and path cost one read.
+	// Nothing reports the event again, so a platform hanging up must not cancel
+	// the write.
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), fatesRequestTimeout)
+	defer cancel()
 	if iid != 0 {
-		err = h.CI.CIChangedMR(r.Context(), instance, eff.Project, iid)
+		err = h.CI.CIChangedMR(cctx, instance, eff.Project, iid)
 	} else {
-		err = h.CI.CIChanged(r.Context(), instance, eff.Project, head)
+		err = h.CI.CIChanged(cctx, instance, eff.Project, head)
 	}
 	if err != nil {
 		failed("ci_store_error", err)

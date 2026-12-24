@@ -470,7 +470,11 @@ func (h *GitHubHandler) checkRun(w http.ResponseWriter, r *http.Request, log *sl
 		ignore("job_not_chosen")
 		return
 	}
-	if err := h.CI.CIChanged(r.Context(), instance, eff.Project, ev.CheckRun.HeadSHA); err != nil {
+	// Nothing reports the event again, so a platform hanging up must not cancel
+	// the write.
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), fatesRequestTimeout)
+	defer cancel()
+	if err := h.CI.CIChanged(cctx, instance, eff.Project, ev.CheckRun.HeadSHA); err != nil {
 		log.Error("webhook failed", "outcome", "ci_store_error", "err", err)
 		w.WriteHeader(http.StatusOK)
 		return
