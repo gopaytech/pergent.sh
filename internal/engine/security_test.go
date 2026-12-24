@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -997,44 +998,55 @@ func TestSecuritySubstrateDown(t *testing.T) {
 	}
 }
 
-// A cancelled scan on Substrate ends once its actor is deleted: nothing is left
-// to post a result. A delete that fails is tried again by the sweep.
+// The leader's loop ends a cancelled scan on Substrate once its actor is
+// deleted: nothing is left to post a result. The request only records the
+// cancel. A delete that fails is tried again by the sweep, and does not hold up
+// the other scans.
 func TestSecurityCancelEndsActorScan(t *testing.T) {
 	t.Parallel()
 	env, f := secSubstrate(t)
-	cancel := func(id string) store.SecurityScan {
-		t.Helper()
-		sc, err := env.Engine.CancelSecurityScan(env.ctx, testInstance, testProjectPath, id)
+	env.Engine.Config.Security.MaxRunning = 2
+	backend := store.RunnerSubstrate
+	dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: "acme/gadgets", CreatedBy: "alice", RunBackend: &backend})
+	// The loop takes the oldest first, so the scan whose delete fails comes
+	// before the other one.
+	stuck := secQueue(t, env, testProjectPath, testProjectID, 0)
+	other := secQueue(t, env, "acme/gadgets", 9, time.Second)
+	secLaunch(env)
+	f.deleteErr = map[string]error{kube.SecurityJobName(stuck.ID): errors.New("unavailable")}
+	for _, sc := range []store.SecurityScan{stuck, other} {
+		got, err := env.Engine.CancelSecurityScan(env.ctx, testInstance, sc.Project, sc.ID)
 		if err != nil {
 			t.Fatalf("CancelSecurityScan: %v", err)
 		}
-		return sc
+		if got.State != store.SecurityRunning || got.CancelRequestedAt == nil {
+			t.Errorf("scan of %s = %s %q; want it running with the cancel asked\n%s", sc.Project, got.State, got.Reason, env.Logs())
+		}
 	}
-	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
-	secLaunch(env)
-	if got := cancel(sc.ID); got.State != store.SecurityPartial || got.Reason != "cancelled" {
-		t.Errorf("scan = %s %q; want partial, cancelled\n%s", got.State, got.Reason, env.Logs())
+	if d := f.Events("delete"); len(d) != 0 {
+		t.Errorf("deletes = %q; want none in the request", d)
 	}
 
-	sc = secQueue(t, env, testProjectPath, testProjectID, 0)
-	secLaunch(env)
-	f.deleteErr = map[string]error{kube.SecurityJobName(sc.ID): errors.New("unavailable")}
-	if got := cancel(sc.ID); got.State != store.SecurityRunning || got.CancelRequestedAt == nil {
+	env.Engine.stopCancelledScans(env.ctx)
+	if got := secScan(t, env, stuck.ID); got.State != store.SecurityRunning {
 		t.Errorf("scan = %s %q; want it running until its actor is gone", got.State, got.Reason)
 	}
+	if got := secScan(t, env, other.ID); got.State != store.SecurityPartial || got.Reason != "cancelled" {
+		t.Errorf("scan = %s %q; want partial, cancelled\n%s", got.State, got.Reason, env.Logs())
+	}
 	secSweep(env)
-	if got := secScan(t, env, sc.ID); got.State != store.SecurityRunning {
+	if got := secScan(t, env, stuck.ID); got.State != store.SecurityRunning {
 		t.Errorf("scan = %s %q after a second failed delete; want it running", got.State, got.Reason)
 	}
 	f.deleteErr = nil
 	secSweep(env)
-	if got := secScan(t, env, sc.ID); got.State != store.SecurityPartial || got.Reason != "cancelled" {
+	if got := secScan(t, env, stuck.ID); got.State != store.SecurityPartial || got.Reason != "cancelled" {
 		t.Errorf("scan = %s %q; want partial, cancelled", got.State, got.Reason)
 	}
 }
 
-// A cancel that came before the launch made the actor ends the scan, and the
-// actor that the launch then makes is deleted.
+// A cancel that comes during the launch ends the scan after it, and the actor
+// that the launch made is deleted.
 func TestSecurityCancelBeforeActor(t *testing.T) {
 	t.Parallel()
 	env, f := secSubstrate(t)
@@ -1046,11 +1058,101 @@ func TestSecurityCancelBeforeActor(t *testing.T) {
 		}
 	}
 	secLaunch(env)
+	env.Engine.stopCancelledScans(env.ctx)
 	if got := secScan(t, env, sc.ID); got.State != store.SecurityPartial || got.Reason != "cancelled" {
 		t.Errorf("scan = %s %q; want partial, cancelled\n%s", got.State, got.Reason, env.Logs())
 	}
 	if a, found, err := env.Store.ActorRun(env.ctx, name); err != nil || !found || !a.Closed {
 		t.Errorf("actor run = %+v, %v, %v; want it closed\n%s", a, found, err, env.Logs())
+	}
+}
+
+// The cancel arrives on an engine that does not lead. It leaves the actor alone,
+// and the loop of the engine that leads ends the scan.
+func TestSecurityCancelOnAFollower(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	leader := env.Engine
+	leader.Pod, leader.Scans = "a", true
+	// Room for a second scan, whose launch shows that the loop is past its
+	// first pass. That pass also ends cancelled scans, and here the wake must.
+	leader.Config.Security.MaxRunning = 2
+	follower := env.newEngine(leader.Config, leader.Launcher)
+	follower.Pod = "b"
+	followerRunner := &fakeRunner{store: env.Store}
+	follower.Substrate = followerRunner
+
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	backend := store.RunnerSubstrate
+	dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: "acme/gadgets", CreatedBy: "alice", RunBackend: &backend})
+	secQueue(t, env, "acme/gadgets", 9, time.Second)
+	launched := make(chan struct{})
+	f.during = func(string) { close(launched) }
+
+	startTerm(t, leader)
+	hearing(t, env, leader)
+	ctx, stop := context.WithCancel(env.ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		leader.RunSecurityScans(ctx)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ended
+	})
+	select {
+	case <-launched:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the loop launched nothing\n%s", env.Logs())
+	}
+
+	got, err := follower.CancelSecurityScan(env.ctx, testInstance, testProjectPath, sc.ID)
+	if err != nil {
+		t.Fatalf("CancelSecurityScan: %v", err)
+	}
+	if got.State != store.SecurityRunning || got.CancelRequestedAt == nil {
+		t.Errorf("scan = %s %q; want it running with the cancel asked", got.State, got.Reason)
+	}
+	// Sooner than the next pass of the loop: the signal woke it.
+	for end := time.Now().Add(securityPassInterval / 2); ; time.Sleep(10 * time.Millisecond) {
+		if got = secScan(t, env, sc.ID); got.State != store.SecurityRunning {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the leader did not end the scan\n%s", env.Logs())
+		}
+	}
+	if got.State != store.SecurityPartial || got.Reason != "cancelled" {
+		t.Errorf("scan = %s %q; want partial, cancelled", got.State, got.Reason)
+	}
+	if d := followerRunner.Events("delete"); len(d) != 0 {
+		t.Errorf("the follower deleted %q", d)
+	}
+}
+
+// A scan on Kubernetes: a follower deletes the Job itself.
+func TestSecurityCancelOfAJobOnAFollower(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t)
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	if secJob(t, env, sc.ID) == nil {
+		t.Fatalf("no Job\n%s", env.Logs())
+	}
+	// It never starts a term, so it does not lead.
+	follower := env.newEngine(env.Engine.Config, env.Engine.Launcher)
+
+	got, err := follower.CancelSecurityScan(env.ctx, testInstance, testProjectPath, sc.ID)
+	if err != nil {
+		t.Fatalf("CancelSecurityScan: %v", err)
+	}
+	if got.State != store.SecurityRunning || got.CancelRequestedAt == nil {
+		t.Errorf("scan = %s %q; want it running until pergent posts", got.State, got.Reason)
+	}
+	if secJob(t, env, sc.ID) != nil {
+		t.Errorf("the Job is still there\n%s", env.Logs())
 	}
 }
 

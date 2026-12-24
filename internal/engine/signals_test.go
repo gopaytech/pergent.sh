@@ -509,14 +509,14 @@ func TestAResultOnAFollowerWakesTheLeader(t *testing.T) {
 			sc, token := secRunning(t, env)
 			return func() error { return env.Engine.SecurityTooLarge(env.ctx, sc.ID, token) }
 		}},
-		// The scan of an actor ends in the request itself, which frees its slot.
+		// Only the leader ends the scan of an actor, so the request wakes it.
 		"CancelSecurityScan": {"wake security", func(t *testing.T, env *testEnv) func() error {
 			substrateOn(t, env)
 			sc := secQueue(t, env, testProjectPath, testProjectID, 0)
 			secLaunch(env)
 			return func() error {
 				got, err := env.Engine.CancelSecurityScan(env.ctx, testInstance, testProjectPath, sc.ID)
-				if err == nil && got.State != store.SecurityPartial {
+				if err == nil && got.State != store.SecurityRunning {
 					err = fmt.Errorf("the scan is %s", got.State)
 				}
 				return err

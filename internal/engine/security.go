@@ -261,10 +261,11 @@ func (e *Engine) securityQuota(ctx context.Context, now time.Time, repo settings
 // at once as partial, cancelled. A running one records when the cancel was
 // asked for; its log is taken and its Job deleted, so pergent gets SIGTERM
 // and posts what it has (partial); the sweep ends it when no post comes. One on
-// Substrate ends here, once its actor is deleted (stopCancelledScan). A scan
-// that has ended comes back with security.ErrEnded; one that is not of the
-// repository is store.ErrSecurityScanNotFound. The dashboard checks the person
-// is a maintainer or an admin.
+// Substrate is left to the loop of the leader (stopCancelledScans): only the
+// runner of that pod knows which actors it is starting. A scan that has ended
+// comes back with security.ErrEnded; one that is not of the repository is
+// store.ErrSecurityScanNotFound. The dashboard checks the person is a
+// maintainer or an admin.
 func (e *Engine) CancelSecurityScan(ctx context.Context, instance, project, id string) (store.SecurityScan, error) {
 	sc, err := e.Store.SecurityScan(ctx, id)
 	if err != nil {
@@ -282,10 +283,13 @@ func (e *Engine) CancelSecurityScan(ctx context.Context, instance, project, id s
 	}
 	e.log().Info("security scan: cancel asked for", "scan", sc.ID, "instance", sc.Instance, "project", sc.Project,
 		"state", sc.State)
-	if sc.State == store.SecurityRunning && e.stopCancelledScan(ctx, sc) {
-		if again, err := e.Store.SecurityScan(ctx, sc.ID); err == nil {
-			sc = again
-		}
+	switch {
+	case sc.State != store.SecurityRunning:
+	case onActor(sc), sc.JobName == "":
+		// With no Job name yet, the launch may still pick Substrate.
+		e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopSecurity})
+	default:
+		_ = e.stopSecurityJob(ctx, sc) // it logs its error
 	}
 	return sc, nil
 }
@@ -323,11 +327,32 @@ func onActor(sc store.SecurityScan) bool {
 	return sc.Runner == store.RunnerSubstrate && sc.JobName != ""
 }
 
+// stopCancelledScans stops the scans on Substrate that someone cancelled
+// (stopCancelledScan). The loop of the leader calls it, because only the runner
+// of that pod knows which actors it is starting.
+func (e *Engine) stopCancelledScans(ctx context.Context) {
+	scans, err := e.Store.RunningSecurityScans(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			e.log().Error("security scan: listing the running scans failed", "error", e.redact(err.Error()))
+		}
+		return
+	}
+	for _, sc := range scans {
+		if ctx.Err() != nil {
+			return
+		}
+		if sc.CancelRequestedAt != nil && onActor(sc) {
+			e.stopCancelledScan(ctx, sc)
+		}
+	}
+}
+
 // stopCancelledScan stops the Job of a scan someone cancelled (stopSecurityJob)
 // and says whether that ended the scan. A Job still posts what it has, so its
 // scan goes on until then. An actor is gone at once and posts nothing: its scan
 // ends as partial, cancelled, and frees its slot of security.max_running. When
-// the delete fails the scan goes on, and the sweep tries again.
+// the delete fails the scan goes on, and the leader's loop tries again.
 func (e *Engine) stopCancelledScan(ctx context.Context, sc store.SecurityScan) bool {
 	if err := e.stopSecurityJob(ctx, sc); err != nil || !onActor(sc) {
 		return false
@@ -365,9 +390,10 @@ func (e *Engine) securityJob(sc store.SecurityScan) jobLog {
 }
 
 // RunSecurityScans runs the security scans until ctx is done: it claims and
-// launches queued scans on a wake-up and every 10 s, and checks on running
-// ones every minute. It runs in its own goroutine; the review loop never
-// waits on it. Without the dashboard (Scans) it returns at once.
+// launches queued scans on a wake-up and every 10 s, after it stopped the
+// cancelled ones on Substrate, and checks on running ones every minute. It runs
+// in its own goroutine; the review loop never waits on it. Without the
+// dashboard (Scans) it returns at once.
 func (e *Engine) RunSecurityScans(ctx context.Context) {
 	if !e.Scans {
 		return
@@ -384,8 +410,12 @@ func (e *Engine) RunSecurityScans(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-e.securityWakeCh():
+			// First, so that a cancelled scan frees its slot for a queued one.
+			e.stopCancelledScans(ctx)
 			e.launchSecurityScans(ctx)
 		case <-pass.C:
+			// Again here: the signal of a cancel can get lost.
+			e.stopCancelledScans(ctx)
 			e.launchSecurityScans(ctx)
 		case <-sweep.C:
 			e.sweepSecurityScans(ctx)
@@ -466,9 +496,9 @@ func (e *Engine) requeueSecurityScan(ctx context.Context, sc store.SecurityScan,
 }
 
 // endCancelledLaunch ends a scan whose launch failed, if someone asked to cancel
-// it meanwhile, and says whether it is over. On Substrate that cancel stops the
-// launch, so its error is not why the scan ended. The cancel may have ended the
-// scan itself (stopCancelledScan).
+// it meanwhile, and says whether it is over. On Substrate the cancel of a
+// repository switched off (cancelSecurityScanOf) stops the launch, so its error
+// is not why the scan ended. That cancel may have ended the scan itself.
 func (e *Engine) endCancelledLaunch(ctx context.Context, sc store.SecurityScan, log *slog.Logger) bool {
 	again, err := e.Store.SecurityScan(ctx, sc.ID)
 	if err != nil || again.CancelRequestedAt == nil {
@@ -682,8 +712,8 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		log.Info("security scan: couldn't read the scan again after its Job started", "error", e.redact(err.Error()))
 		return
 	}
-	// On Substrate that cancel may have ended the scan already, before there was
-	// an actor to delete.
+	// On Substrate the cancel of a repository switched off (cancelSecurityScanOf)
+	// may have ended the scan already, before there was an actor to delete.
 	if again.CancelRequestedAt != nil && (again.State == store.SecurityRunning || onActor(again)) {
 		log.Info("security scan: cancelled while its Job was being created")
 		e.stopCancelledScan(ctx, again)
@@ -852,8 +882,7 @@ func (e *Engine) endSecurityScan(ctx context.Context, sc store.SecurityScan, sta
 	if ok {
 		e.securitySources.forget(sc.ID)
 		e.log().Info("security scan: ended", "scan", sc.ID, "state", status, "reason", reason)
-		// Not only the loop comes here: a cancel in the dashboard can be on any pod.
-		e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopSecurity})
+		e.wakeSecurity()
 	}
 }
 
@@ -881,18 +910,18 @@ func (e *Engine) sweepSecurityScans(ctx context.Context) {
 
 // sweepSecurityScan checks on one running scan. A cancelled scan that has not
 // posted within securityCancelGrace ends partial, cancelled; one on Substrate
-// as soon as its actor is deleted. A scan with no Job past its deadline
-// (pergent.sh stopped before the Job) fails. A Job that failed or is gone fails
-// the scan with kube.SecurityFailure's reason, once the Job has had
-// securityCancelGrace to post after its SIGTERM (a missing Job counts as gone
-// only once the launch had time to create it); a scan past its deadline with no
-// post fails as too slow. The Job of a scan ended past its deadline, or after a
-// cancel, is deleted after its log is taken. Lost scans are not started again: a
-// person starts a new one.
+// as soon as its actor is deleted, which stopCancelledScans mostly did already.
+// A scan with no Job past its deadline (pergent.sh stopped before the Job)
+// fails. A Job that failed or is gone fails the scan with
+// kube.SecurityFailure's reason, once the Job has had securityCancelGrace to
+// post after its SIGTERM (a missing Job counts as gone only once the launch had
+// time to create it); a scan past its deadline with no post fails as too slow.
+// The Job of a scan ended past its deadline, or after a cancel, is deleted after
+// its log is taken. Lost scans are not started again: a person starts a new one.
 func (e *Engine) sweepSecurityScan(ctx context.Context, sc store.SecurityScan, now time.Time) {
 	log := e.log().With("scan", sc.ID, "job", sc.JobName)
 	if sc.CancelRequestedAt != nil {
-		// The delete failed when the cancel was asked for: try it again.
+		// A delete that failed, or a cancel the loop did not see yet: try it.
 		if (onActor(sc) && e.stopCancelledScan(ctx, sc)) || now.Sub(*sc.CancelRequestedAt) <= securityCancelGrace {
 			return
 		}
