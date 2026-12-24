@@ -31,7 +31,7 @@
 - Limits: first 5 matched links; 10,000 characters per doc; 30 seconds per MCP call and per Test; 60 seconds for the whole read of a review; 1 MiB per answer; 1,000 tools; error texts of a server cut to 200 characters; one Test at a time per account. A link over 2,000 characters is not read. A review page lists at most 50 links.
 - The review model never sees a tool, a token, a URL of a source or a server's own text about itself. A read problem never fails a review.
 - Never store, log or audit doc text or a header value. The text lives in memory and in the Job's inputs only.
-- Address rules, checked on the IP the client connects to, never through an HTTP proxy, no redirects: link-local (`169.254.0.0/16`, `fe80::/10`) and the metadata addresses `100.100.100.200` and `fd00:ec2::254` are refused for every source. `http://` works only when the IP is not public (`modelcheck.IsPublic`). `https://` uses the pod's normal trust store.
+- Address rules, checked on the IP the client connects to, never through an HTTP proxy, no redirects: link-local (`169.254.0.0/16`, `fe80::/10`) and the metadata addresses `100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254` and `fd00:c1::a9fe:a9fe` are refused for every source. A NAT64 address (`64:ff9b::/96`) is judged by the IPv4 address in it. `http://` works only when the IP is not public (`modelcheck.IsPublic`). `https://` uses the pod's normal trust store.
 - Page texts, exact:
   - under each heading: `The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.`
   - `This repository has no owner team, so it uses no source.` · `Knowledge base is off for public repositories`
@@ -174,14 +174,14 @@ func TestLinks(t *testing.T) {
 | `TestOpenVersion` | `initialize` answered with `2025-06-18` works; `2031-01-01` gives the unknown version text |
 | `TestEventStream` | an empty event, a notification, a request of the server, then the answer: the answer's text |
 | `TestCallText` | text, image and embedded text resource give the two texts; only an image gives `the answer has no text`; `isError` gives `the server said: …`; `input_required` gives its text |
-| `TestAddressRules` | the check on `169.254.169.254:80`, `[fe80::1]:443`, `[::ffff:169.254.1.1]:443`, `100.100.100.200:80`, `[fd00:ec2::254]:80` refuses for both schemes; `93.184.216.34:80` only for `http`; `10.0.0.5:8080` and `127.0.0.1:1234` pass |
+| `TestAddressRules` | the check on `169.254.169.254:80`, `[fe80::1]:443`, `[::ffff:169.254.1.1]:443`, `100.100.100.200:80`, `[fd00:ec2::254]:80`, `[fd20:ce::254]:80`, `[fd00:c1::a9fe:a9fe]:80`, `[64:ff9b::a9fe:a9fe]:80` refuses for both schemes; `93.184.216.34:80` and `[64:ff9b::5db8:d822]:80` only for `http`; `10.0.0.5:8080` and `127.0.0.1:1234` pass |
 | `TestNoRedirect` | a 302 is `not an MCP server (HTTP 302)`; the target gets no request |
 | `TestNoProxy` | the `Proxy` of both transports is nil (Go reads the proxy environment once per process, so a test that sets it proves nothing) |
 | `TestLimits` | an answer of 1 MiB + 1 byte gives the too large text; a context deadline gives `no answer in 30 seconds`; a server error of 300 characters is cut to 200 |
 | `TestHeaderValueNeverShown` | a server that repeats `Bearer s3cret` and `s3cret` in its name, a tool description, a text and an error: no answer or error holds `s3cret` |
 | `TestTools` | three pages; it stops at 1,000 tools and when a cursor comes back twice; types from `type`, a list with `null`, and `anyOf`; required inputs; hints; `x-mcp-header` read; a nested or badly named one sets `Problem` to `pergent.sh can't send this tool's inputs (x-mcp-header)`; `destructiveHint: true` sets it to `this tool can change or delete data` |
 | `TestReason` | every cell of the table above |
-| `TestNeedsHeader` | 401, 403, 302, 404, a JSON-RPC error: `true, true`; 408, 429, 500 and 503 (also with a JSON-RPC body), and every other kind: `false, false` |
+| `TestNeedsHeader` | 401, 403, 302, 307, 400, 404, 405 with any body, a JSON-RPC error: `true, true`; 408, 429, 500 and 503 (also with a JSON-RPC body), and every other kind: `false, false` |
 
 - [ ] **Step 2:** `go test ./internal/mcp -count=1 -run '^(TestOpenCurrent|TestOpenOlder|TestOpenVersion|TestEventStream|TestCallText|TestAddressRules|TestNoRedirect|TestNoProxy|TestLimits|TestHeaderValueNeverShown|TestTools|TestReason|TestNeedsHeader)$'` fails: the package does not exist.
 - [ ] **Step 3: Implement.** One transport per scheme, each a copy of `http.DefaultTransport` with no proxy and a dialer whose `Control` checks the connected IP. Redact the whole header value and its part after the first space with `modelcheck.Redact`, on every text that leaves the package, and before any cut: a cut can leave half a value that no redaction finds.
