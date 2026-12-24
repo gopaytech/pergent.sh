@@ -1,0 +1,111 @@
+package knowledge
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestNewPlan(t *testing.T) {
+	t.Parallel()
+	const h = "https://a.example"
+	own := Source{ID: "1", Name: "Own", Tools: []Tool{
+		{Name: "getIssue", Patterns: []string{h + "/browse/{key}"},
+			Inputs: map[string]Input{"key": {Text: "{key}", Type: "string"}}},
+		{Name: "getPage", Patterns: []string{h + "/pages/{id}"},
+			Inputs: map[string]Input{"id": {Text: "{id}", Type: "integer"}}},
+	}}
+	global := Source{ID: "2", Name: "Global", Tools: []Tool{
+		{Name: "getAny", Patterns: []string{h + "/**"},
+			Inputs: map[string]Input{"url": {Text: "{url}", Type: "string"}}},
+	}}
+	issue := h + "/browse/PROJ-1"
+	mine := Row{Link: issue, SourceID: "1", Source: "Own", Tool: "getIssue", Name: "PROJ-1"}
+	theirs := Row{Link: issue, SourceID: "2", Source: "Global", Tool: "getAny", Name: "PROJ-1"}
+	with := func(r Row, result Result, reason string) Row {
+		r.Result, r.Reason = result, reason
+		return r
+	}
+	// long returns a link of n characters. The é is 2 bytes and 1 character.
+	long := func(n int) string { return h + "/x/" + strings.Repeat("é", n-len(h+"/x/")) }
+	tooLong := "the link is longer than 2,000 characters"
+
+	for name, c := range map[string]struct {
+		link  string
+		off   Off
+		want  Row
+		reads int
+	}{
+		"the first source wins": {link: issue, want: mine, reads: 1},
+		"an on tool wins over an earlier off one": {
+			link: issue, off: Off{{Source: "1", Tool: "getIssue"}: true}, want: theirs, reads: 1},
+		"a source that is off": {link: issue, off: Off{{Source: "1"}: true}, want: theirs, reads: 1},
+		"only switched-off tools": {
+			link: issue, off: Off{{Source: "1", Tool: "getIssue"}: true, {Source: "2"}: true},
+			want: with(mine, ResultOff, "")},
+		"nothing matches": {link: "https://b.example/x",
+			want: Row{Link: "https://b.example/x", Result: ResultIgnored}},
+		"an input can't be converted": {link: h + "/pages/abc",
+			want: Row{Link: h + "/pages/abc", SourceID: "1", Source: "Own", Tool: "getPage", Name: "abc",
+				Result: ResultFailed, Reason: `"abc" is not a whole number`}},
+		"2,001 characters": {link: long(2001), want: Row{Link: long(2001), Result: ResultIgnored, Reason: tooLong}},
+		"2,000 characters": {link: long(2000),
+			want:  Row{Link: long(2000), SourceID: "2", Source: "Global", Tool: "getAny", Name: strings.Repeat("é", 79) + "…"},
+			reads: 1},
+		"not valid text": {link: "https://b.example/\xff\x00",
+			want: Row{Link: "https://b.example/\uFFFD\uFFFD", Result: ResultIgnored}},
+	} {
+		p := NewPlan([]string{c.link}, []Source{own, global}, c.off)
+		if got := p.Rows(); !slices.Equal(got, []Row{c.want}) || p.Reads() != c.reads {
+			t.Errorf("%s: %+v with %d reads; want %+v with %d", name, got, p.Reads(), c.want, c.reads)
+		}
+	}
+
+	var links []string
+	for i := range 6 {
+		links = append(links, fmt.Sprintf("%s/browse/P-%d", h, i))
+	}
+	p := NewPlan(links, []Source{own}, nil)
+	rows := p.Rows()
+	if len(rows) != 6 || p.Reads() != 5 || rows[4].Result != "" || rows[5].Result != ResultOverLimit ||
+		rows[5].Tool != "getIssue" || rows[5].Name != "P-5" {
+		t.Errorf("6 matches: %d reads, %+v", p.Reads(), rows)
+	}
+
+	links = nil
+	for i := range 50 {
+		links = append(links, fmt.Sprintf("https://b.example/%d", i))
+	}
+	p = NewPlan(append(links, issue), []Source{own}, nil)
+	if rows := p.Rows(); len(rows) != 50 || p.Reads() != 0 || rows[49].Link != links[49] {
+		t.Errorf("51 links: %d rows, %d reads", len(rows), p.Reads())
+	}
+}
+
+func TestDocName(t *testing.T) {
+	t.Parallel()
+	const h = "https://a.example"
+	e := func(n int) string { return strings.Repeat("é", n) }
+	for name, c := range map[string]struct{ pattern, link, want string }{
+		"placeholder":       {h + "/browse/{key}", h + "/browse/PROJ-1", "PROJ-1"},
+		"the first one":     {h + "/{space}/pages/{id}", h + "/ENG/pages/12", "ENG"},
+		"last part":         {h + "/wiki/**", h + "/wiki/12/Payment%20PRD/?v=2", "Payment PRD"},
+		"control dropped":   {h + "/wiki/**", h + "/wiki/a%00b%0Ac%7F%E2%80%A8d", "abcd"},
+		"nothing left":      {h + "/wiki/**", h + "/wiki/%00", "a.example"},
+		"no path":           {h, h, "a.example"},
+		"not valid UTF-8":   {h + "/wiki/**", h + "/wiki/a%FF", "a\uFFFD"},
+		"80 characters":     {h + "/d/{id}", h + "/d/" + e(80), e(80)},
+		"81 characters":     {h + "/d/{id}", h + "/d/" + e(81), e(79) + "…"},
+		"81 in a last part": {h + "/d/*", h + "/d/" + e(81), e(79) + "…"},
+	} {
+		p := mustParse(t, c.pattern)
+		values, ok := p.Match(c.link)
+		if !ok {
+			t.Fatalf("%s: %s does not match %s", name, c.pattern, c.link)
+		}
+		if got := docName(p, c.link, values); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

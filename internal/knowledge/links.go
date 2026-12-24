@@ -1,6 +1,6 @@
 // Package knowledge finds the links to docs in a change's title and
-// description, and matches them with the link patterns of the knowledge
-// sources. It needs no database and no network.
+// description, matches them with the link patterns of the knowledge sources,
+// and reads the docs through MCP. It needs no database.
 package knowledge
 
 import (
