@@ -278,7 +278,9 @@ func TestConfigWritesSendTheSignal(t *testing.T) {
 		model, err = s.CreateLLMModel(ctx, LLMModel{Provider: "anthropic", Model: "m"}, t0)
 		return err
 	})
-	step("DeleteLLMModel", func() error { return s.DeleteLLMModel(ctx, model.ID, false) })
+	// The only entry is the default, which may go only when the config
+	// file's llm: block shadows it.
+	step("DeleteLLMModel", func() error { return s.DeleteLLMModel(ctx, model.ID, true) })
 	step("CreateTeam", func() (err error) {
 		team, err = s.CreateTeam(ctx, "payments", t0)
 		return err
