@@ -168,8 +168,6 @@ func (s *Session) netError(ctx context.Context, err error) *failure {
 		return &failure{kind: noConnection, detail: ctx.Err().Error()}
 	case errors.As(err, &large):
 		return &failure{kind: tooLarge}
-	case closedIdle(err):
-		return &failure{kind: noConnection, detail: "the server closed the connection"}
 	case isNetwork(err):
 		return &failure{kind: noConnection, detail: s.oneLine(err.Error())}
 	}
@@ -189,18 +187,6 @@ func isNetwork(err error) bool {
 	return errors.As(err, &netErr) || errors.As(err, &cert) || errors.As(err, &record) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, http.ErrSchemeMismatch)
-}
-
-// closedIdle reports Go's error for a kept connection that the server closed.
-// Go does not export it, so its text is matched, and all of it: other errors
-// hold bytes of the server.
-func closedIdle(err error) bool {
-	for ; err != nil; err = errors.Unwrap(err) {
-		if err.Error() == "http: server closed idle connection" {
-			return true
-		}
-	}
-	return false
 }
 
 // redactor returns a function that puts [REDACTED] in place of every copy of

@@ -48,20 +48,7 @@ func TestReason(t *testing.T) {
 			}
 		}
 	}
-	// Go does not export its error for a kept connection that the server
-	// closed. The whole text counts: other texts hold bytes of the server.
 	s := &Session{redact: redactor("")}
-	const idle = "http: server closed idle connection"
-	for _, c := range []struct{ text, want string }{
-		{idle, "cannot reach the server: the server closed the connection"},
-		{"malformed MIME header line: " + idle, "not an MCP server"},
-	} {
-		for _, err := range []error{errors.New(c.text), fmt.Errorf("transport connection broken: %w", errors.New(c.text))} {
-			if got := s.netError(t.Context(), err).Error(); got != c.want {
-				t.Errorf("netError(%q) = %q, want %q", err, got, c.want)
-			}
-		}
-	}
 	// A context that was canceled says so, whatever the read says.
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()

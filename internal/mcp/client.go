@@ -49,8 +49,8 @@ type ServerInfo struct{ Name, Version, Instructions string }
 // Client opens sessions. It is safe to use from several goroutines.
 type Client struct {
 	version string
-	// One transport for each scheme, so that a kept connection never serves a
-	// request with the other scheme's address rule.
+	// One transport for each scheme: the address rule of a connection depends
+	// on the scheme.
 	http, https *http.Transport
 }
 
@@ -275,10 +275,6 @@ func (s *Session) request(ctx context.Context, method string, params map[string]
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	// A read of the body ends with the context, also for a body that Go does
-	// not watch.
-	stop := context.AfterFunc(ctx, func() { resp.Body.Close() })
-	defer stop()
 	result, err := s.result(ctx, resp, id)
 	return result, resp.Header, err
 }

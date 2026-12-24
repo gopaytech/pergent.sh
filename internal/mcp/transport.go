@@ -1,13 +1,15 @@
 package mcp
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
 	"net/netip"
 	"slices"
+	"sync"
 	"syscall"
-	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/modelcheck"
 )
@@ -57,32 +59,94 @@ func checkAddress(scheme, address string) error {
 // only where checkAddress lets it, once for each address it tries. It uses no
 // proxy: a proxy would connect for it, and the check would see only the proxy.
 //
-// It speaks HTTP/1.1 only. There the end of a request's context closes the
-// connection. Over HTTP/2, a server that sends pings and reads nothing can
-// block the client's own writes, under a lock that no context ends.
+// Each request has a connection of its own (a conn), and it speaks HTTP/1.1
+// only. Over HTTP/2, a server that sends pings and reads nothing can block the
+// client's own writes, under a lock that no context ends.
 func transport(scheme string) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DisableKeepAlives = true
 	var http1 http.Protocols
 	http1.SetHTTP1(true)
 	tr.Protocols = &http1
 	tr.TLSNextProto = nil
-	// The copy still offers HTTP/2 to a server, as the default transport set it
-	// up, and Protocols does not change that.
-	if tr.TLSClientConfig != nil {
-		tr.TLSClientConfig.NextProtos = nil
-	}
 	tr.Proxy = nil
 	tr.OnProxyConnectResponse = nil
 	tr.GetProxyConnectHeader = nil
 	// A dial function of the default transport would skip the address check.
-	tr.Dial, tr.DialTLS, tr.DialTLSContext = nil, nil, nil
-	tr.DialContext = (&net.Dialer{
-		Timeout:   requestTimeout,
-		KeepAlive: 30 * time.Second,
+	tr.Dial, tr.DialTLS = nil, nil
+	dialer := &net.Dialer{
+		Timeout: requestTimeout,
 		Control: func(_, address string, _ syscall.RawConn) error {
 			return checkAddress(scheme, address)
 		},
-	}).DialContext
+	}
+	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		raw, err := dialer.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return newConn(raw, raw), nil
+	}
+	// The handshake is done here and not by net/http, so that conn is above TLS.
+	tr.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		raw, err := dialer.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		cfg := &tls.Config{}
+		if tr.TLSClientConfig != nil {
+			cfg = tr.TLSClientConfig.Clone()
+		}
+		cfg.NextProtos = nil // the copy of the default transport offers HTTP/2
+		cfg.ServerName, _, _ = net.SplitHostPort(address)
+		secure := tls.Client(raw, cfg)
+		// The context of a dial has no time limit.
+		ctx, cancel := context.WithTimeout(ctx, tr.TLSHandshakeTimeout)
+		defer cancel()
+		if err := secure.HandshakeContext(ctx); err != nil {
+			raw.Close()
+			return nil, err
+		}
+		return newConn(secure, raw), nil
+	}
 	tr.MaxResponseHeaderBytes = maxHeader
 	return tr
+}
+
+// conn is the connection of one request, and all that net/http reads, writes
+// and closes of it.
+//
+// Close closes the network connection itself, also under TLS. net/http calls it
+// when the context of the request ends, and when the answer is done. A TLS
+// close would first wait for a write that is in progress, and a server that
+// asks for new TLS keys and reads nothing makes that write endless.
+//
+// Nothing is read before the first write. net/http writes what a server says
+// before it is asked into the process log, and a server can say the header
+// value of an earlier request.
+type conn struct {
+	net.Conn               // raw, or TLS over it
+	raw      net.Conn      // the network connection
+	asked    chan struct{} // closed by the first Write or Close
+	ask      func()
+}
+
+func newConn(over, raw net.Conn) *conn {
+	asked := make(chan struct{})
+	return &conn{Conn: over, raw: raw, asked: asked, ask: sync.OnceFunc(func() { close(asked) })}
+}
+
+func (c *conn) Read(b []byte) (int, error) {
+	<-c.asked
+	return c.Conn.Read(b)
+}
+
+func (c *conn) Write(b []byte) (int, error) {
+	c.ask()
+	return c.Conn.Write(b)
+}
+
+func (c *conn) Close() error {
+	c.ask()
+	return c.raw.Close()
 }

@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"reflect"
 	"slices"
 	"strconv"
@@ -199,6 +201,16 @@ func TestOpenCurrent(t *testing.T) {
 	for _, tr := range []*http.Transport{client.http, client.https} {
 		if p := tr.Protocols; p == nil || !p.HTTP1() || p.HTTP2() || p.UnencryptedHTTP2() {
 			t.Errorf("Protocols = %v, want HTTP/1 only", p)
+		}
+	}
+
+	// The certificate is checked, and so is its name.
+	byName := strings.Replace(url, "127.0.0.1", "localhost", 1)
+	for url, c := range map[string]*Client{url: NewClient("1.2.3"), byName: client} {
+		_, err := c.Open(t.Context(), Endpoint{URL: url})
+		const want = "cannot reach the server: tls: failed to verify certificate"
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("Open(%s): %v, want %q", url, err, want)
 		}
 	}
 
@@ -478,28 +490,21 @@ func TestLimits(t *testing.T) {
 
 	// A gzip stream with no end gives no text at all, so only the time limit
 	// ends it, and then the connection is closed.
+	gone := make(chan bool, 1)
 	endless := &mcptest.Server{Current: true, Answer: on("tools/call", func(w http.ResponseWriter, r *http.Request, _ sent) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Content-Encoding", "gzip")
 		zw, out := gzip.NewWriter(w), http.NewResponseController(w)
-		for stop := time.Now().Add(5 * time.Second); r.Context().Err() == nil && time.Now().Before(stop); {
+		for stop := time.Now().Add(5 * time.Second); time.Now().Before(stop); {
 			// A flush with nothing written is an empty block.
-			if zw.Flush() != nil || out.Flush() != nil {
+			if r.Context().Err() != nil || zw.Flush() != nil || out.Flush() != nil {
+				gone <- true
 				return
 			}
 		}
+		gone <- false
 	})}
-	srv := httptest.NewUnstartedServer(endless)
-	gone := make(chan struct{}, 1)
-	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateClosed {
-			select {
-			case gone <- struct{}{}:
-			default:
-			}
-		}
-	}
-	client, url := serveHTTP2(t, srv)
+	client, url := startHTTP2(t, endless)
 	secure, err := client.Open(t.Context(), Endpoint{URL: url})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -509,10 +514,74 @@ func TestLimits(t *testing.T) {
 	if _, err := secure.Call(short, "gzip", nil, nil); err == nil || err.Error() != "no answer in 30 seconds" {
 		t.Errorf("gzip: %v", err)
 	}
-	select {
-	case <-gone:
-	case <-time.After(5 * time.Second):
+	if !<-gone {
 		t.Error("gzip: the connection stayed open")
+	}
+
+	// A server that never finishes the TLS handshake. The dial does not end
+	// with the request, so it has a time limit of its own.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	hungUp := make(chan struct{})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.Copy(io.Discard, conn) // until the client closes
+		close(hungUp)
+	}()
+	slow := NewClient("1.2.3")
+	slow.https.TLSHandshakeTimeout = 50 * time.Millisecond
+	_, err = slow.Open(t.Context(), Endpoint{URL: "https://" + ln.Addr().String()})
+	if err == nil || err.Error() != "cannot reach the server: context deadline exceeded" {
+		t.Errorf("no handshake: %v", err)
+	}
+	select {
+	case <-hungUp:
+	case <-time.After(5 * time.Second):
+		t.Error("no handshake: the connection stayed open")
+	}
+
+	// A server can ask for new TLS keys without end and read nothing. The
+	// client's reply to it is then a write that never ends, and a TLS close
+	// waits for that write.
+	for name, head := range map[string]string{
+		"before any answer": "",
+		"after the headers": "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, url, stalled, gone := keyUpdates(t, head)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ended := make(chan error, 1)
+			go func() {
+				_, err := client.Open(ctx, Endpoint{URL: url})
+				ended <- err
+			}()
+			select {
+			case <-stalled:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the client never stopped reading")
+			}
+			cancel()
+			select {
+			case err := <-ended:
+				if err == nil || err.Error() != "cannot reach the server: context canceled" {
+					t.Error(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("Open did not end with its context")
+			}
+			if !<-gone {
+				t.Error("the connection stayed open")
+			}
+		})
 	}
 }
 
@@ -537,8 +606,18 @@ func serveHTTP2(t *testing.T, srv *httptest.Server) (*Client, string) {
 	return client, srv.URL
 }
 
+// logged returns what the standard logger got while f ran.
+func logged(f func()) string {
+	var out bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&out)
+	f()
+	log.SetOutput(old) // waits for a line that is being written
+	return out.String()
+}
+
+// TestHeaderValueNeverShown is not parallel: it takes the standard logger over.
 func TestHeaderValueNeverShown(t *testing.T) {
-	t.Parallel()
 	const said = "Bearer s3cret and s3cret"
 	fake := &mcptest.Server{Token: token, Current: true,
 		Tools: []mcptest.Tool{{
@@ -647,6 +726,81 @@ func TestHeaderValueNeverShown(t *testing.T) {
 		var f *failure
 		if !errors.As(err, &f) || err.Error() != c.want {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+
+	// net/http prints some bytes of a server to the log, with no redaction.
+	// Bytes after a whole answer: the connection is closed, and they are not
+	// read.
+	closed := make(chan struct{})
+	after := &mcptest.Server{Answer: func(w http.ResponseWriter, r *http.Request) bool {
+		m := readSent(r)
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return false
+		}
+		defer conn.Close()
+		answer := `{"jsonrpc":"2.0","id":` + string(m.ID) + `,"result":{"supportedVersions":["2026-07-28"]}}`
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s\nsaid %s",
+			len(answer), answer, r.Header.Get("Authorization"))
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, _ = io.Copy(io.Discard, conn) // until the client closes
+		close(closed)
+		return true
+	}}
+	afterURL := after.Start(t)
+	if out := logged(func() {
+		mustOpen(t, afterURL, token)
+		<-closed
+	}); strings.Contains(out, "s3cr") {
+		t.Errorf("after an answer, the log holds %q", out)
+	}
+
+	// Bytes before the request: a server can talk first on a new connection,
+	// with the value of an earlier request.
+	cert, roots := testCert(t)
+	for _, scheme := range []string{"http", "https"} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		if scheme == "https" {
+			ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}})
+		}
+		hungUp := make(chan struct{}, 2) // one for discover, one for initialize
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer conn.Close()
+					_, _ = io.WriteString(conn, "said "+token+"\r\n\r\n")
+					_, _ = io.Copy(io.Discard, conn) // until the client closes
+					hungUp <- struct{}{}
+				}()
+			}
+		}()
+		client := NewClient("1.2.3")
+		client.https.TLSClientConfig = &tls.Config{RootCAs: roots}
+		// The request is held back, so that the early bytes always win. A
+		// client that reads them now logs them and hangs up.
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+			select {
+			case <-hungUp:
+			case <-time.After(20 * time.Millisecond):
+			}
+		}})
+		out := logged(func() {
+			_, err = client.Open(ctx, Endpoint{URL: scheme + "://" + ln.Addr().String(), HeaderName: "Authorization", HeaderValue: token})
+		})
+		if strings.Contains(out, "s3cr") {
+			t.Errorf("%s: before a request, the log holds %q", scheme, out)
+		}
+		if err == nil || err.Error() != "not an MCP server" {
+			t.Errorf("%s: %v", scheme, err)
 		}
 	}
 }
