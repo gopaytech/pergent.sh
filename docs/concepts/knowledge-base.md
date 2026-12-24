@@ -8,7 +8,7 @@ It does not search: only full links in the MR title and description are read, so
 
 | You need | Why |
 | --- | --- |
-| pergent `v0.17.0` or newer in `jobs.image`, with a version tag (`vX.Y.Z`) | With an older image, a review reads no doc. **Test with a link** still works. The default `jobs.image` is pergent `v0.16.0`, so reviews read no doc until you set it. |
+| pergent `v0.17.0` or newer in `jobs.image`, with a version tag (`vX.Y.Z`) | With an older image, a review reads no doc. **Test with a link** still works. The default `jobs.image` works. |
 | An MCP server over HTTP (Streamable HTTP) that requires a token | A server that runs as a local process (`npx`) needs its own Deployment first. |
 | A bot account for the token that can read only the docs a review needs | pergent.sh reads with this account, not with the MR author's. |
 | A repository with an [owner team](models.md#the-owner-team) | A repository with no owner team uses no source. |
