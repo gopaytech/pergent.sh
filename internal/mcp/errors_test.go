@@ -66,6 +66,12 @@ func TestNeedsHeader(t *testing.T) {
 		return func(w http.ResponseWriter, m sent) { replyError(w, code, m, -32000, "no") }
 	}
 	type answer = func(http.ResponseWriter, sent)
+	page := func(code int, body string) answer {
+		return func(w http.ResponseWriter, _ sent) {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, body)
+		}
+	}
 	// raw answers with these bytes and ends the connection.
 	raw := func(text string) answer {
 		return func(w http.ResponseWriter, _ sent) {
@@ -81,24 +87,35 @@ func TestNeedsHeader(t *testing.T) {
 		discover, initialize answer // initialize nil: as discover
 		needs                bool
 	}{
-		"401":                   {discover: status(401), needs: true},
-		"403":                   {discover: status(403), needs: true},
-		"302":                   {discover: status(302), needs: true},
-		"404":                   {discover: status(404), needs: true},
-		"a JSON-RPC error":      {discover: jsonRPC(200), needs: true},
-		"a JSON-RPC error, 400": {discover: jsonRPC(400), needs: true},
-		"408":                   {discover: status(408)},
-		"429":                   {discover: status(429)},
-		"500":                   {discover: status(500)},
-		"503":                   {discover: status(503)},
-		"408 with a body":       {discover: jsonRPC(408)},
-		"429 with a body":       {discover: jsonRPC(429)},
-		"500 with a body":       {discover: jsonRPC(500)},
-		"503 with a body":       {discover: jsonRPC(503)},
-		"not MCP":               {discover: status(200)},
-		"a cut connection":      {discover: func(http.ResponseWriter, sent) { panic(http.ErrAbortHandler) }},
-		"503 and then 404":      {discover: status(503), initialize: jsonRPC(404)},
-		"not HTTP and then 404": {discover: raw("hello\r\n\r\n"), initialize: jsonRPC(404)},
+		"401":                           {discover: status(401), needs: true},
+		"403":                           {discover: status(403), needs: true},
+		"302":                           {discover: status(302), needs: true},
+		"404":                           {discover: status(404), needs: true},
+		"307":                           {discover: status(307), needs: true},
+		"400":                           {discover: status(400), needs: true},
+		"405":                           {discover: status(405), needs: true},
+		"400 with plain text":           {discover: page(400, "Bad Request"), needs: true},
+		"404 with a page":               {discover: page(404, "<html>no</html>"), needs: true},
+		"405 with JSON that is not MCP": {discover: page(405, `{"error":"no"}`), needs: true},
+		"302 with a JSON-RPC error":     {discover: jsonRPC(302), needs: true},
+		"400 and then 405":              {discover: status(400), initialize: status(405), needs: true},
+		"503 and then 400":              {discover: status(503), initialize: status(400)},
+		"200 with a page":               {discover: page(200, "<html>no</html>")},
+		"502":                           {discover: status(502)},
+		"a JSON-RPC error":              {discover: jsonRPC(200), needs: true},
+		"a JSON-RPC error, 400":         {discover: jsonRPC(400), needs: true},
+		"408":                           {discover: status(408)},
+		"429":                           {discover: status(429)},
+		"500":                           {discover: status(500)},
+		"503":                           {discover: status(503)},
+		"408 with a body":               {discover: jsonRPC(408)},
+		"429 with a body":               {discover: jsonRPC(429)},
+		"500 with a body":               {discover: jsonRPC(500)},
+		"503 with a body":               {discover: jsonRPC(503)},
+		"not MCP":                       {discover: status(200)},
+		"a cut connection":              {discover: func(http.ResponseWriter, sent) { panic(http.ErrAbortHandler) }},
+		"503 and then 404":              {discover: status(503), initialize: jsonRPC(404)},
+		"not HTTP and then 404":         {discover: raw("hello\r\n\r\n"), initialize: jsonRPC(404)},
 		"a broken body and then 404": {
 			discover:   raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"),
 			initialize: jsonRPC(404),

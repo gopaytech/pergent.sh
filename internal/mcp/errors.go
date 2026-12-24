@@ -114,8 +114,10 @@ func Reason(err error, v View) string {
 }
 
 // NeedsHeader says what the error of a request without the header tells:
-// whether the server needs the header, and whether that is sure. A server that
-// fails, or is too busy, tells nothing.
+// whether the server needs the header, and whether that is sure. A whole answer
+// that turns the request down does: an error of the server, or a 3xx or 4xx
+// status with any body. A server that fails or is too busy tells nothing, and
+// so does no answer.
 func NeedsHeader(err error) (needs, sure bool) {
 	var f *failure
 	if !errors.As(err, &f) || f.unsure || transient(f.status) {
@@ -123,7 +125,7 @@ func NeedsHeader(err error) (needs, sure bool) {
 	}
 	switch {
 	case f.kind == refused, f.kind == serverSaid,
-		f.kind == notMCP && (f.status == http.StatusFound || f.status == http.StatusNotFound):
+		f.kind == notMCP && f.status >= 300 && f.status < 500:
 		return true, true
 	}
 	return false, false

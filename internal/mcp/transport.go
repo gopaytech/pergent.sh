@@ -22,7 +22,13 @@ var (
 var metadata = []netip.Addr{
 	netip.MustParseAddr("100.100.100.200"),
 	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("fd20:ce::254"),
+	netip.MustParseAddr("fd00:c1::a9fe:a9fe"),
 }
+
+// nat64 is the prefix of an address that stands for the IPv4 address in its
+// last 4 bytes: a NAT64 gateway connects to that one.
+var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
 // checkAddress is the address rule for one connection. address is the IP and
 // port that is about to be connected to, after the name was resolved.
@@ -34,6 +40,10 @@ func checkAddress(scheme, address string) error {
 	// A mapped address is the IPv4 address it holds, and a zone would make an
 	// address differ from the ones in the list.
 	addr := ap.Addr().Unmap().WithZone("")
+	if nat64.Contains(addr) {
+		b := addr.As16()
+		addr = netip.AddrFrom4([4]byte(b[12:]))
+	}
 	if addr.IsLinkLocalUnicast() || slices.Contains(metadata, addr) {
 		return errLinkLocal
 	}
