@@ -88,7 +88,8 @@ func TestPublicOnlyRefusesLoopback(t *testing.T) {
 	}))
 	defer srv.Close()
 	byName := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
-	for _, target := range []string{srv.URL, byName} {
+	byTLS := strings.Replace(srv.URL, "http:", "https:", 1)
+	for _, target := range []string{srv.URL, byName, byTLS} {
 		req, err := NewRequest(context.Background(), "custom", "m", target, "sk-public-key")
 		if err != nil {
 			t.Fatal(err)
