@@ -144,28 +144,30 @@ func (s *Store) CIPendingRuns(ctx context.Context) ([]Run, error) {
 
 // CIRunsForHead returns the runs a CI event on head of project (its path,
 // matched ignoring case) concerns: the runs waiting for CI, and the newest
-// published run of each merge request when it is of that head.
+// published or reported run of each merge request when it is of that head. A
+// reported one waits to be published, and the publish decides with the CI jobs
+// that are stored: without it, a change that comes before the publish is lost.
 func (s *Store) CIRunsForHead(ctx context.Context, instance, project, head string) ([]Run, error) {
 	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs
 		WHERE instance = $1 AND lower(project_path) = lower($2) AND head_sha = $3 AND kind = 'mr'
 		  AND ((state = 'waiting' AND skip_reason = $4)
-		    OR (state = 'published' AND id = (SELECT n.id FROM runs n
+		    OR (state IN ('published', 'reported') AND id = (SELECT n.id FROM runs n
 				WHERE n.instance = runs.instance AND n.project_id = runs.project_id AND n.mr_iid = runs.mr_iid
-				  AND n.kind = 'mr' AND n.state = 'published'
+				  AND n.kind = 'mr' AND n.state IN ('published', 'reported')
 				ORDER BY n.created_at DESC, n.id DESC LIMIT 1)))
 		ORDER BY created_at, id`, instance, project, head, WaitCIPending)
 }
 
 // CIRunsForMR is CIRunsForHead for a CI event that names the merge request
 // (a merged-results pipeline, whose sha is the merge commit's): the runs of
-// merge request iid waiting for CI and its newest published run.
+// merge request iid waiting for CI and its newest published or reported run.
 func (s *Store) CIRunsForMR(ctx context.Context, instance, project string, iid int64) ([]Run, error) {
 	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs
 		WHERE instance = $1 AND lower(project_path) = lower($2) AND mr_iid = $3 AND kind = 'mr'
 		  AND ((state = 'waiting' AND skip_reason = $4)
-		    OR (state = 'published' AND id = (SELECT n.id FROM runs n
+		    OR (state IN ('published', 'reported') AND id = (SELECT n.id FROM runs n
 				WHERE n.instance = runs.instance AND n.project_id = runs.project_id AND n.mr_iid = runs.mr_iid
-				  AND n.kind = 'mr' AND n.state = 'published'
+				  AND n.kind = 'mr' AND n.state IN ('published', 'reported')
 				ORDER BY n.created_at DESC, n.id DESC LIMIT 1)))
 		ORDER BY created_at, id`, instance, project, iid, WaitCIPending)
 }

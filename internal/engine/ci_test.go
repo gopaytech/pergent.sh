@@ -782,6 +782,47 @@ func TestCheckCIRedecidesPublished(t *testing.T) {
 	})
 }
 
+// A review that waits to be published is decided again like a published one: a
+// CI event can come before the publish that the last one asked for.
+func TestCheckCIRedecidesReported(t *testing.T) {
+	stored := store.CIJobResult{Name: "test", Result: "passed", Read: "log", Blocks: true}
+	run := publishedRun(stored)
+	run.State = store.Reported
+	for _, tc := range []struct {
+		name  string
+		read  ci.Result
+		calls []string
+	}{
+		{"a result changed", ci.Failed, []string{"republish", "set"}},
+		{"nothing changed", ci.Passed, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := ciEngine()
+			st := &memCI{republish: true}
+			f := &ciForge{snap: snapshot(true, ci.Job{Result: tc.read, Ended: true}, ci.Job{Result: ci.Passed, Ended: true})}
+			if err := e.checkCI(context.Background(), st, f, Platform{}, run, ciJobsSet.Jobs); err != nil {
+				t.Fatal(err)
+			}
+			if got := st.Calls(); !reflect.DeepEqual(got, tc.calls) {
+				t.Fatalf("store calls = %v, want %v", got, tc.calls)
+			}
+			if tc.calls != nil && (len(st.stored) != 1 || st.stored[0].Result != string(tc.read)) {
+				t.Errorf("stored %+v, want the job %s", st.stored, tc.read)
+			}
+			if len(f.reads) != 1 {
+				t.Errorf("%d reads, want 1", len(f.reads))
+			}
+		})
+	}
+	// An API review has no CI.
+	run.Kind = store.KindAPI
+	e, _ := ciEngine()
+	st, f := &memCI{republish: true}, &ciForge{}
+	if err := e.checkCI(context.Background(), st, f, Platform{}, run, ciJobsSet.Jobs); err != nil || len(st.Calls()) != 0 || len(f.reads) != 0 {
+		t.Errorf("an API review: %v, store calls %v, %d reads; want none", err, st.Calls(), len(f.reads))
+	}
+}
+
 // A run in any other state is left alone.
 func TestCheckCILeavesOtherRuns(t *testing.T) {
 	for _, r := range []store.Run{
