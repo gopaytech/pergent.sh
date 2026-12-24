@@ -183,6 +183,7 @@ func (e *Engine) publish(ctx context.Context, run store.Run, log *slog.Logger) e
 		// A backup entry reviewed it: the comment says which, and why.
 		o.FallbackNote = policy.FallbackLine(run.ModelEntryName, run.FallbackClass)
 	}
+	o.KnowledgeNote = e.knowledgeLine(ctx, run, o, log)
 	if policy.Decide(o, failure, blocking).Approve {
 		// Only a review that would be approved depends on whether the
 		// change is a draft and the approve side can reach the repository.

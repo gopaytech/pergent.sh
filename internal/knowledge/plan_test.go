@@ -118,3 +118,41 @@ func TestDocName(t *testing.T) {
 		}
 	}
 }
+
+func TestCommentLine(t *testing.T) {
+	t.Parallel()
+	read := func(name string) Row { return Row{Name: name, Result: ResultRead} }
+	other := func(result Result) Row { return Row{Name: "PROJ-9", Result: result} }
+	e := func(n int) string { return strings.Repeat("é", n) }
+	// named is the line about one doc that was read.
+	named := func(name string) string { return "Knowledge base: read 1 doc: `" + name + "`." }
+
+	for name, c := range map[string]struct {
+		rows []Row
+		want string
+	}{
+		"read and failed": {[]Row{read("PROJ-123"), other(ResultFailed)},
+			"Knowledge base: read 1 doc: `PROJ-123`. 1 failed."},
+		"2 read": {[]Row{read("PROJ-123"), read("Payments PRD")},
+			"Knowledge base: read 2 docs: `PROJ-123`, `Payments PRD`."},
+		"none read": {[]Row{other(ResultFailed), other(ResultOverLimit), other(ResultFailed)},
+			"Knowledge base: read no doc. 2 failed. 1 over the limit."},
+		"dropped": {[]Row{other(ResultDropped), other(ResultDropped)},
+			"Knowledge base: read no doc. 2 dropped: the review inputs are too large."},
+		"every result": {[]Row{other(ResultDropped), other(ResultIgnored), other(ResultOverLimit), read("PROJ-1"), other(ResultOff), other(ResultFailed)},
+			"Knowledge base: read 1 doc: `PROJ-1`. 1 failed. 1 over the limit. 1 dropped: the review inputs are too large."},
+		"off and ignored": {[]Row{other(ResultOff), other(ResultIgnored)}, ""},
+		"no rows":         {nil, ""},
+
+		"backticks and dollars": {[]Row{read("cost $5 `now`")}, named("cost 5 now")},
+		"nothing left":          {[]Row{read("`$`")}, named("doc")},
+		"only spaces":           {[]Row{read(" \u00a0 ")}, named("doc")},
+		"newlines and controls": {[]Row{read("\n a\r\nb\tc\x00d\u2028e \n")}, named("a b c d e")},
+		"60 characters":         {[]Row{read(e(60))}, named(e(60))},
+		"61 characters":         {[]Row{read(e(61))}, named(e(59) + "…")},
+	} {
+		if got := CommentLine(c.rows); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"runtime/debug"
 	"slices"
@@ -13,7 +14,9 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/forge"
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
+	"github.com/gopaytech/pergent.sh/internal/policy"
 	"github.com/gopaytech/pergent.sh/internal/settings"
+	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
 // The knowledge base: a review gets the docs that the description of its change
@@ -245,6 +248,32 @@ func (e *Engine) releaseKnowledge(ctx context.Context) error {
 	}
 	e.knowledgeReads.dropOld(e.now())
 	return errors.Join(errs...)
+}
+
+// knowledgeLine is the line of the comment about the linked docs that run read,
+// "" for none. o is the outcome of the run: only the comment of a review has the
+// line, so for a failure the rows are not read. A line that can't be read is
+// left out, and the comment does not wait for it.
+func (e *Engine) knowledgeLine(ctx context.Context, run store.Run, o policy.Outcome, log *slog.Logger) string {
+	if o.Result == nil || o.Result.Status != "completed" || len(o.Result.Skills) == 0 {
+		return ""
+	}
+	rows, _, err := e.Store.RunKnowledge(ctx, run.ID)
+	if err != nil {
+		log.Warn("couldn't read which linked docs the review read", "error", e.redact(err.Error()))
+		return ""
+	}
+	return commentLine(rows, e.redact)
+}
+
+// commentLine is knowledge.CommentLine of rows, with the names redacted first:
+// the line cuts a long name, and half of a key would pass the redaction of the
+// finished comment.
+func commentLine(rows []knowledge.Row, redact func(string) string) string {
+	for i := range rows {
+		rows[i].Name = redact(rows[i].Name)
+	}
+	return knowledge.CommentLine(rows)
 }
 
 // reviewID is the ID of the first run of the review. A later attempt and a

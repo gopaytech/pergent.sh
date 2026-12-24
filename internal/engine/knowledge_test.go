@@ -18,6 +18,8 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
 	"github.com/gopaytech/pergent.sh/internal/mcp"
 	"github.com/gopaytech/pergent.sh/internal/mcp/mcptest"
+	"github.com/gopaytech/pergent.sh/internal/policy"
+	"github.com/gopaytech/pergent.sh/internal/result"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -180,6 +182,37 @@ func TestKnowledgeReads(t *testing.T) {
 	k.forget()
 	if r, _ := k.take("run-4", "run-4", now); r != nil {
 		t.Error("a read outlived its term")
+	}
+}
+
+// Only the comment of a review has the line about the linked docs, so a failure
+// does not ask the store for the rows: there is none here to ask. [no database]
+func TestKnowledgeLineWithoutAReview(t *testing.T) {
+	t.Parallel()
+	var e Engine
+	run := store.Run{ID: "00000000-0000-0000-0000-000000000001"}
+	for name, o := range map[string]policy.Outcome{
+		"no result":       {},
+		"a failed run":    {FailureReason: "the Job died"},
+		"an error result": {Result: &result.Result{Status: "error", Skills: []result.Skill{{}}}},
+		"unknown status":  {Result: &result.Result{Status: "new", Skills: []result.Skill{{}}}},
+		"no skills":       {Result: &result.Result{Status: "completed"}},
+	} {
+		if got := e.knowledgeLine(context.Background(), run, o, slog.Default()); got != "" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// A name is redacted before the line cuts it, so no half of a key is left for
+// the comment. [no database]
+func TestKnowledgeCommentLineRedacts(t *testing.T) {
+	t.Parallel()
+	pad := strings.Repeat("a", 55)
+	redact := func(s string) string { return strings.ReplaceAll(s, testLLMKey, "***") }
+	got := commentLine([]knowledge.Row{{Name: pad + testLLMKey, Result: knowledge.ResultRead}}, redact)
+	if want := "Knowledge base: read 1 doc: `" + pad + "***`."; got != want {
+		t.Errorf("line = %q, want %q", got, want)
 	}
 }
 
@@ -779,6 +812,13 @@ func TestKnowledgeMultiReview(t *testing.T) {
 	if n := toolCalls(server); n != 1 {
 		t.Errorf("%d calls of the tool, want 1", n)
 	}
+
+	e.postJudge(t, next, clean(t, head))
+	publish(t, env)
+	if body := createdComment(t, env, 1); strings.Count(body, "_Knowledge base: read 1 doc: `PROJ-7`._") != 1 ||
+		strings.Count(body, "Knowledge base") != 1 {
+		t.Errorf("want the line once in the judge's comment:\n%s", body)
+	}
 }
 
 // After a restart the reviewers read again only what their run says it read:
@@ -947,6 +987,61 @@ func TestKnowledgeDropped(t *testing.T) {
 			t.Error("the Job has no linked repository")
 		}
 	})
+}
+
+// The comment of a review has one line about the docs it read, also when it is
+// written again. Rows that can't be read cost the line, not the review.
+func TestPublishKnowledgeLine(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	report := func(iid int64, head string) string {
+		t.Helper()
+		id := env.Report(iid, head, resultFor(t, head, skillWithFinding(t, "has_blocking_issues", "blocking")))
+		servePublish(env, iid, head)
+		rows := []knowledge.Row{
+			{Link: docLink, Source: "Tracker", Tool: "getIssue", Name: "PROJ-7 " + testLLMKey, Result: knowledge.ResultRead},
+			{Link: docLink + "0", Source: "Tracker", Tool: "getIssue", Name: "PROJ-70", Result: knowledge.ResultFailed},
+		}
+		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, ""); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const line = "\n_Knowledge base: read 1 doc: `PROJ-7 ***`. 1 failed._\n\n"
+
+	report(1, sha('a'))
+	publish(t, env)
+	body := createdComment(t, env, 1)
+	if strings.Count(body, line) != 1 || strings.Count(body, "Knowledge base") != 1 {
+		t.Errorf("want the line %q once in:\n%s", line, body)
+	}
+
+	// Written again, as after a dismissal.
+	// An unchanged comment is not written, so the one on the change differs.
+	serveNote(env, 1, createdNote, "something else")
+	env.GitLab.Reply(http.MethodPut, notePath(1, createdNote), http.StatusOK, `{}`)
+	if ok, err := env.Store.RepublishNewest(env.ctx, env.MRKey(1)); err != nil || !ok {
+		t.Fatalf("RepublishNewest = %v, %v", ok, err)
+	}
+	publish(t, env)
+	puts := env.GitLab.Requests(http.MethodPut, notePath(1, createdNote))
+	if len(puts) != 1 {
+		t.Fatalf("got %d note updates, want 1\n%s", len(puts), env.Logs())
+	}
+	if again, _ := puts[0].JSON(t)["body"].(string); strings.Count(again, line) != 1 {
+		t.Errorf("written again without the line:\n%s", again)
+	}
+
+	id := report(2, sha('c'))
+	execSQL(t, env, "ALTER TABLE run_knowledge RENAME TO run_knowledge_gone")
+	publish(t, env)
+	if body := createdComment(t, env, 2); strings.Contains(body, "Knowledge base") {
+		t.Errorf("a line with no rows to read:\n%s", body)
+	}
+	wantPublished(t, env, id)
+	if !strings.Contains(env.Logs(), "couldn't read which linked docs the review read") {
+		t.Errorf("no warning:\n%s", env.Logs())
+	}
 }
 
 // EndTerm returns once the context of the term ended, also with a read that no

@@ -164,6 +164,10 @@ type Outcome struct {
 	// review because its multi review did not start, "" otherwise. It
 	// follows the fallback line.
 	MultiReviewOffNote string
+	// KnowledgeNote says which linked docs the review read
+	// (knowledge.CommentLine), "" for no line. It is render's SummaryNote, so
+	// only the comment of a completed review has it.
+	KnowledgeNote string
 	// MultiReview names the reviewers and the judge of a multi review's
 	// judge run (their entry names): render's header, skip lines and the
 	// findings' multi review lines use them. Nil is a review with no multi
@@ -431,7 +435,7 @@ func renderOptions(o Outcome, r *result.Result, changed []string) render.Options
 		opts.Version = "v" + strings.TrimPrefix(r.PergentVersion, "v")
 	}
 	opts.Short, opts.MetaNote = o.Quiet, metaNote(r.Incremental, o.Quiet)
-	opts.HeaderNote = ci.Line(o.CI)
+	opts.HeaderNote, opts.SummaryNote = ci.Line(o.CI), o.KnowledgeNote
 	if len(o.Layout) > 0 {
 		// A list render refuses is a later release's block: the default
 		// comment is the fallback, and there is nothing to log per render.

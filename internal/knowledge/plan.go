@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -17,6 +18,9 @@ const (
 	maxListed    = 50   // links that get a row
 	maxLinkChars = 2000 // a longer link is not read, and a row keeps no more
 	maxNameChars = 80
+	// maxCommentName is how much of a name the review's comment shows: its line
+	// is never shortened.
+	maxCommentName = 60
 )
 
 // Source is one knowledge source: a server and the tools it offers.
@@ -58,6 +62,63 @@ type Row struct {
 	Chars                              int
 	Reason                             string
 	ReadAt                             time.Time
+}
+
+// CommentLine is the line of the review's comment that says which linked docs
+// the review read, "" when no link was read, failed, over the limit or dropped.
+func CommentLine(rows []Row) string {
+	var names []string
+	count := map[Result]int{}
+	for _, r := range rows {
+		count[r.Result]++
+		if r.Result == ResultRead {
+			names = append(names, codeSpan(r.Name))
+		}
+	}
+	var rest string
+	for _, part := range []struct {
+		result Result
+		words  string
+	}{
+		{ResultFailed, "failed"},
+		{ResultOverLimit, "over the limit"},
+		{ResultDropped, "dropped: the review inputs are too large"},
+	} {
+		if n := count[part.result]; n > 0 {
+			rest += fmt.Sprintf(" %d %s.", n, part.words)
+		}
+	}
+	switch len(names) {
+	case 0:
+		if rest == "" {
+			return ""
+		}
+		return "Knowledge base: read no doc." + rest
+	case 1:
+		return "Knowledge base: read 1 doc: " + names[0] + "." + rest
+	}
+	return fmt.Sprintf("Knowledge base: read %d docs: %s.", len(names), strings.Join(names, ", ")) + rest
+}
+
+// codeSpan is a doc's name as a code span of the comment. The name comes from
+// outside, and in a code span it can't mention anyone or add a link or HTML.
+// pergent keeps the spans of a line only without a "$" and with every backtick
+// in a pair, so a name has neither.
+func codeSpan(name string) string {
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case r == '`' || r == '$':
+			return -1
+		case unicode.IsControl(r):
+			return ' '
+		}
+		return r
+	}, name)
+	// One line, and no space at an end: a span can't start or end with one.
+	if name = strings.Join(strings.Fields(name), " "); name == "" {
+		name = "doc"
+	}
+	return "`" + mcp.Shorten(name, maxCommentName) + "`"
 }
 
 // Plan is what will be read for the links of a change.
