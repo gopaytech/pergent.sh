@@ -1312,9 +1312,38 @@ func (s *Store) EnqueueJudgeRetry(ctx context.Context, from Run) (id string, cre
 // the links, the runner and the change's details. It is never the review's first run as
 // such: a review can fall back on reviewer 1's chain before it is split, and
 // those attempts carry older values. The judge Job writes none of them itself, and its
-// result is checked against them. Any other run is an error.
+// result is checked against them. It takes what the review read of the linked docs
+// too, in place of what the attempt has: its reviewers had them. Any other run is
+// an error.
 func (s *Store) InheritMultiReviewSplit(ctx context.Context, id string) error {
-	return s.mustUpdate(ctx, id, `UPDATE runs a SET base_sha = r.base_sha, start_sha = r.start_sha,
+	if !validUUID(id) {
+		return fmt.Errorf("store: run %q not found", id)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	var from string
+	err = tx.QueryRow(ctx, `SELECT r.id::text FROM runs a, runs r
+		WHERE a.id = $1::uuid AND a.id <> r.id AND (r.id = a.attempt_of OR r.attempt_of = a.attempt_of)
+		  AND (r.created_at, r.id) < (a.created_at, a.id)
+		ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, id).Scan(&from)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("store: run %s not found or in the wrong state", id)
+	}
+	if err != nil {
+		return err
+	}
+	// The sources before the run, the order of locks at the top of knowledge.go.
+	// One that is removed until here has no ID in the rows of from any more.
+	if _, err := tx.Exec(ctx, `SELECT id FROM knowledge_sources
+		WHERE id IN (SELECT source_id FROM run_knowledge WHERE run_id = $1::uuid)
+		ORDER BY id FOR KEY SHARE`, from); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE runs a SET base_sha = r.base_sha, start_sha = r.start_sha,
 			provider = r.provider, model = r.model, max_turns = r.max_turns,
 			skill_sources = r.skill_sources, skill_versions = r.skill_versions, skill_hashes = r.skill_hashes,
 			rules_hash = r.rules_hash, built_in_rules_note = r.built_in_rules_note,
@@ -1323,10 +1352,24 @@ func (s *Store) InheritMultiReviewSplit(ctx context.Context, id string) error {
 			model_source = r.model_source, model_entry_id = r.model_entry_id, model_entry_name = r.model_entry_name,
 			model_team_id = r.model_team_id, chain_position = r.chain_position, chain_length = r.chain_length,
 			fallback_class = r.fallback_class, runner = r.runner,
-			title = r.title, web_url = r.web_url, source_branch = r.source_branch, author = r.author
-		FROM runs r WHERE a.id = $1::uuid AND a.state = 'running' AND a.dispatched_at IS NULL AND a.attempt_of IS NOT NULL
-		  AND r.id = (SELECT x.id FROM runs x
-			WHERE (x.id = a.attempt_of OR x.attempt_of = a.attempt_of) AND x.id <> a.id
-			  AND (x.created_at, x.id) < (a.created_at, a.id)
-			ORDER BY x.created_at DESC, x.id DESC LIMIT 1)`, id)
+			title = r.title, web_url = r.web_url, source_branch = r.source_branch, author = r.author,
+			knowledge_note = r.knowledge_note
+		FROM runs r WHERE a.id = $1::uuid AND r.id = $2::uuid
+		  AND a.state = 'running' AND a.dispatched_at IS NULL AND a.attempt_of IS NOT NULL`, id, from)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("store: run %s not found or in the wrong state", id)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM run_knowledge WHERE run_id = $1::uuid`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO run_knowledge (run_id, position, link, source_id, source, tool, name,
+			result, chars, reason, read_at)
+		SELECT $1::uuid, position, link, source_id, source, tool, name, result, chars, reason, read_at
+		FROM run_knowledge WHERE run_id = $2::uuid`, id, from); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
