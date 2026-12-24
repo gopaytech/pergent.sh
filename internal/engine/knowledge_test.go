@@ -130,6 +130,7 @@ func TestKnowledgeReads(t *testing.T) {
 	if r, wait := k.take("run-2", "member-1", now); r != multi || !wait.IsZero() || string(k.reviewerFile(r)) != "docs" {
 		t.Errorf("a reviewer got %v, %v, %q", r, wait, k.reviewerFile(multi))
 	}
+	// A reviewer gets only what its run records and has.
 	k.recorded(multi, false)
 	if f := k.reviewerFile(multi); f != nil {
 		t.Errorf("a reviewer got %q that its run could not record", f)
@@ -137,6 +138,16 @@ func TestKnowledgeReads(t *testing.T) {
 	k.recorded(multi, true)
 	if f := k.reviewerFile(multi); string(f) != "docs" {
 		t.Errorf("a reviewer got %q after its run recorded the docs", f)
+	}
+	k.dropped("run-2")
+	if f := k.reviewerFile(multi); f != nil {
+		t.Errorf("a reviewer got %q that its run had no room for", f)
+	}
+	k.dropped("no-such-run")
+	// A later attempt records the read again, and may have the room.
+	k.recorded(multi, true)
+	if f := k.reviewerFile(multi); string(f) != "docs" {
+		t.Errorf("a reviewer got %q after a later attempt recorded the docs", f)
 	}
 
 	// At the deadline the slot is free, and what comes later is not used.
@@ -292,8 +303,8 @@ func TestKnowledgeGoroutineEnds(t *testing.T) {
 }
 
 // Nothing is looked up for a judge, without a reader and without a link, and a
-// panic before the read leaves the docs out: the store here is nil, so any use
-// of it panics. [no database]
+// panic before the read leaves the docs out: the store here has no database, so
+// any use of it panics. [no database]
 func TestKnowledgeWithoutARead(t *testing.T) {
 	t.Parallel()
 	reader := readerFunc(func(context.Context, *knowledge.Plan) []knowledge.Doc { return nil })
@@ -305,14 +316,15 @@ func TestKnowledgeWithoutARead(t *testing.T) {
 	}{
 		"judge":     {reader: reader, stage: stageJudge, description: docLink},
 		"no reader": {stage: stageMember, description: docLink},
-		"no link":   {reader: reader, stage: stageMember, description: "Nothing to see."},
+		"no link":   {reader: reader, stage: stageReview, description: "Nothing to see."},
 		"panic":     {reader: reader, stage: stageMember, description: docLink, panics: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var logs strings.Builder
 			d := docsDispatcher(&logs, c.reader)
-			d.stage, d.member = c.stage, store.ReviewMember{ID: "member-1", RunID: "run-1"}
+			d.run.ID = "11111111-1111-1111-1111-111111111111" // the store looks up no other form
+			d.stage, d.member = c.stage, store.ReviewMember{ID: "member-1", RunID: d.run.ID}
 			file, waiting, err := d.knowledge(t.Context(), Platform{}, settings.Effective{}, forge.Change{Description: c.description})
 			if file != nil || waiting || err != nil {
 				t.Errorf("knowledge = %q, %v, %v; want the review to go on without docs", file, waiting, err)
@@ -736,9 +748,10 @@ func TestKnowledgeRestart(t *testing.T) {
 }
 
 // The reviewers of a multi review share the read of their run, and the judge
-// gets no docs. It sets config.PanelMinVersion, so it is not parallel.
+// gets no docs. The judge's next attempt is the run people see, so it names the
+// docs too. It sets config.PanelMinVersion, so it is not parallel.
 func TestKnowledgeMultiReview(t *testing.T) {
-	e := newMultiReviewE2E(t, []string{"team-a"}, [][]string{{"team-b"}}, []string{"team-j"})
+	e := newMultiReviewE2E(t, []string{"team-a"}, [][]string{{"team-b"}}, []string{"team-j", "team-j2"})
 	env := e.env
 	server := serveDocs(t, env)
 	addDocs(t, env, ownerTeam(t, env), server, docHeader)
@@ -765,9 +778,78 @@ func TestKnowledgeMultiReview(t *testing.T) {
 		t.Errorf("the judge got a file:\n%s", file)
 	}
 	wantKnowledge(t, env, id, "", "read")
+
+	e.postJudge(t, id, withRoleError(t, clean(t, head), "quota", roleJudge))
+	publish(t, env)
+	wantFellBack(t, env, id, store.ClassQuota)
+	dispatch(t, env)
+	next := e.nextJudge(t, id)
+	judgeJob(t, env, next)
+	if file := jobDocs(t, env, next); file != "" {
+		t.Errorf("the second judge got a file:\n%s", file)
+	}
+	wantKnowledge(t, env, next, "", "read")
 	if n := toolCalls(server); n != 1 {
 		t.Errorf("%d calls of the tool, want 1", n)
 	}
+}
+
+// After a restart the reviewers read again only what their run says it read:
+// not what failed or was left out, and not a link that came later. It sets
+// config.PanelMinVersion, so it is not parallel.
+func TestKnowledgeReviewersAfterRestart(t *testing.T) {
+	e := newMultiReviewE2E(t, []string{"team-a"}, [][]string{{"team-b"}}, []string{"team-j"})
+	env := e.env
+	server := serveDocs(t, env)
+	addDocs(t, env, ownerTeam(t, env), server, docHeader)
+	link := func(key string) string { return "https://tracker.example.com/browse/" + key }
+	row := func(link string, result knowledge.Result) knowledge.Row {
+		return knowledge.Row{Link: link, Source: "Tracker", Tool: "getIssue", Result: result, ReadAt: env.Now()}
+	}
+	// split is a run whose review was split with no link, so nothing is in
+	// memory. It then gets rows and a description with links.
+	split := func(iid int64, head string, rows ...knowledge.Row) (string, []store.ReviewMember) {
+		t.Helper()
+		id := queueDocs(t, env, iid, head, "No link here.")
+		dispatch(t, env)
+		if r := env.Run(id); r.State != store.Waiting || r.SkipReason != store.WaitReviewers {
+			t.Fatalf("run = %s/%q; want a multi review\n%s", r.State, r.SkipReason, env.Logs())
+		}
+		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, ""); err != nil {
+			t.Fatal(err)
+		}
+		mr := authoredBy(openMR(iid, head), docAuthor)
+		mr.Title, mr.Description = "Export", strings.Join([]string{link("PROJ-1"), link("PROJ-2"), link("PROJ-3"), link("PROJ-4")}, " ")
+		env.GitLab.SetMR(mr)
+		return id, []store.ReviewMember{memberOf(t, env, id, 1), memberOf(t, env, id, 2)}
+	}
+
+	// Nothing that the run read can be read now: its reviewers start at once.
+	_, ms := split(1, sha('a'), row(link("PROJ-2"), knowledge.ResultFailed), row("https://gone.example.com/7", knowledge.ResultRead))
+	dispatch(t, env)
+	for _, m := range ms {
+		if file := jobDocs(t, env, m.ID); file != "" {
+			t.Errorf("reviewer %d got a file:\n%s", m.Reviewer, file)
+		}
+	}
+	if n := len(server.Requests()); n != 0 {
+		t.Errorf("the server got %d requests, want none", n)
+	}
+
+	id, ms := split(2, sha('c'), row(link("PROJ-1"), knowledge.ResultRead), row(link("PROJ-2"), knowledge.ResultFailed),
+		row(link("PROJ-3"), knowledge.ResultDropped))
+	dispatch(t, env)
+	afterRead(t, env)
+	for _, m := range ms {
+		file := jobDocs(t, env, m.ID)
+		if !strings.Contains(file, "## PROJ-1\n") || strings.Count(file, "\n## ") != 1 {
+			t.Errorf("reviewer %d has knowledge-base.md = %q; want PROJ-1 alone", m.Reviewer, file)
+		}
+	}
+	if n := toolCalls(server); n != 1 {
+		t.Errorf("%d calls of the tool, want 1", n)
+	}
+	wantKnowledge(t, env, id, "", "read", "failed", "dropped")
 }
 
 // The next attempt of a review, on a backup model, uses the read of the first.

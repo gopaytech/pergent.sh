@@ -90,9 +90,10 @@ type knowledgeRead struct {
 	done    bool
 	doneAt  time.Time
 	result  knowledgeResult
-	// unrecorded says that the run could not store the rows, so its reviewers get
-	// no file either: the review's page would not name the docs.
-	unrecorded bool
+	// leftOut says that the run could not store the rows, or had no room for the
+	// docs. Its reviewers then get no file either: the review's page does not say
+	// that it read the docs.
+	leftOut bool
 }
 
 // take returns the read of review for id, which no longer waits for it. It is
@@ -159,14 +160,23 @@ func (k *knowledgeReads) resultOf(r *knowledgeRead) knowledgeResult {
 func (k *knowledgeReads) recorded(r *knowledgeRead, ok bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	r.unrecorded = !ok
+	r.leftOut = !ok
+}
+
+// dropped notes that the run of review had no room for the docs.
+func (k *knowledgeReads) dropped(review string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if r := k.byReview[review]; r != nil {
+		r.leftOut = true
+	}
 }
 
 // reviewerFile is the file a reviewer gets of r, which is done.
 func (k *knowledgeReads) reviewerFile(r *knowledgeRead) []byte {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if r.unrecorded {
+	if r.leftOut {
 		return nil
 	}
 	return r.result.file
@@ -246,6 +256,15 @@ func (e *Engine) releaseKnowledge(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// reviewID is the ID of the first run of the review. A later attempt and a
+// backup model are runs of their own.
+func (d *dispatcher) reviewID() string {
+	if d.run.AttemptOf != nil {
+		return *d.run.AttemptOf
+	}
+	return d.run.ID
+}
+
 // knowledge returns the docs that the description of mr links to, as
 // knowledge-base.md, nil without one. With waiting the run, or in stageMember
 // the reviewer, went back to the queue until they are read. What the review
@@ -258,11 +277,7 @@ func (d *dispatcher) knowledge(ctx context.Context, plat Platform, repo settings
 		return nil, false, nil
 	}
 	reads := &e.knowledgeReads
-	// A later attempt and a backup model are runs of their own.
-	review := d.run.ID
-	if d.run.AttemptOf != nil {
-		review = *d.run.AttemptOf
-	}
+	review := d.reviewID()
 	id, release := d.run.ID, d.run.ID
 	if d.isMember() {
 		id, release = d.member.ID, d.member.RunID
@@ -334,6 +349,30 @@ func (d *dispatcher) startKnowledge(ctx context.Context, read *knowledgeRead, li
 	}()
 }
 
+// knowledgeLinks are the links to read: those of the description, and for a
+// reviewer those that its run says it read. A reviewer reads again only when
+// nothing is in memory any more, after a restart or an hour, and the review's
+// page shows the rows of the run. So a reviewer never has a doc that the page
+// does not name, such as one that failed for the run or whose link came later.
+// The other way round is accepted: the page can name a doc that a reviewer does
+// not have, because its own read failed or its own inputs were too large.
+func (d *dispatcher) knowledgeLinks(ctx context.Context, mr forge.Change) ([]string, error) {
+	if !d.isMember() {
+		return knowledge.Links(mr.Title, mr.Description), nil
+	}
+	rows, _, err := d.e.Store.RunKnowledge(ctx, d.run.ID)
+	if err != nil {
+		return nil, err
+	}
+	var links []string
+	for _, r := range rows {
+		if r.Result == knowledge.ResultRead {
+			links = append(links, r.Link)
+		}
+	}
+	return links, nil
+}
+
 // planKnowledge works out what to read. The plan is nil when no link is there,
 // no team owns the repository or the team has no source, and after an error,
 // which is logged. note is set only after a panic: links are text that anyone
@@ -345,7 +384,11 @@ func (d *dispatcher) planKnowledge(ctx context.Context, repo settings.Effective,
 			plan, note = nil, knowledgeNoteInternal
 		}
 	}()
-	links := knowledge.Links(mr.Title, mr.Description)
+	links, err := d.knowledgeLinks(ctx, mr)
+	if err != nil {
+		d.warnKnowledge("reviewing without the linked docs: what the review read can't be read", err)
+		return nil, ""
+	}
 	if len(links) == 0 {
 		return nil, ""
 	}
@@ -431,13 +474,16 @@ func (d *dispatcher) recordKnowledge(ctx context.Context, result knowledgeResult
 	return true
 }
 
-// dropKnowledge notes that the inputs of the Job had no room for the docs. A
-// reviewer writes nothing: the inputs of its run were as large.
+// dropKnowledge notes that the inputs of the Job had no room for the docs. When
+// it is the run's, its reviewers get none either, also when their own inputs
+// have the room: they read some of these again, and the page says dropped. A
+// reviewer notes nothing, because the others may have the room.
 func (d *dispatcher) dropKnowledge(ctx context.Context) {
 	d.log.Warn(knowledgeDroppedMsg)
 	if d.keepsRun() {
 		return
 	}
+	d.e.knowledgeReads.dropped(d.reviewID())
 	if err := d.e.Store.DropRunKnowledge(ctx, d.run.ID); err != nil {
 		d.warnKnowledge("couldn't record that the linked docs were left out", err)
 	}
