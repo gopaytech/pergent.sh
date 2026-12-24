@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { api, paths, type KnowledgeHealthView, type KnowledgeScope, type KnowledgeSourcesView, type KnowledgeSourceView } from "./api";
 import { KnowledgeForm } from "./KnowledgeForm";
 import { useWrite } from "./layout/write";
-import { ErrorBox, Loading } from "./ui";
+import { ErrorBox, Loading, focusLost } from "./ui";
 
 const line = "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.";
 const teamNote =
@@ -42,21 +42,28 @@ export function KnowledgeSources({ scope }: { scope: KnowledgeScope }) {
   );
 }
 
-// useFormOpen is whether a form is open. When the person closes it, the button
-// that opened it takes the focus back. It closes when the right to edit is
-// lost, and what was typed in it goes with it.
+// useFormOpen is whether a form is open. When it closes and takes the focus
+// with it, the button that opened it gets the focus. It closes when the right
+// to edit is lost, and what was typed in it goes with it.
 function useFormOpen(canEdit: boolean) {
   const [form, setForm] = useState<"shut" | "open" | "closed">("shut");
   if (!canEdit && form !== "shut") setForm("shut");
-  return { open: canEdit && form === "open", focusBack: form === "closed", show: () => setForm("open"), close: () => setForm("closed") };
+  return {
+    open: canEdit && form === "open",
+    focusBack: form === "closed",
+    show: () => setForm("open"),
+    close: (focus: boolean) => setForm(focus ? "closed" : "shut"),
+  };
 }
 
 function Lists({ scope, v }: { scope: KnowledgeScope; v: KnowledgeSourcesView }) {
   const adding = useFormOpen(v.canEdit);
   const list = useRef<HTMLElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  // The card of a removed source is gone, and the focus with it.
-  const removed = () => (addButton.current ?? list.current)?.focus();
+  // The card of a removed source goes away, and the focus may go with it.
+  const removed = (card: Element | null) => {
+    if (focusLost(card)) (addButton.current ?? list.current)?.focus();
+  };
   const team = scope !== "global";
   return (
     <>
@@ -104,11 +111,12 @@ function SourceCard({
   source: KnowledgeSourceView;
   canEdit?: boolean;
   global?: boolean;
-  onRemoved?: () => void;
+  onRemoved?: (card: Element | null) => void;
 }) {
   const write = useWrite();
   const client = useQueryClient();
   const editing = useFormOpen(canEdit);
+  const card = useRef<HTMLDivElement>(null);
   const remove = useMutation({
     mutationFn: () => write<void>("DELETE", paths.apiKnowledgeSource(scope, source.id)),
     onSuccess: async () => {
@@ -116,7 +124,7 @@ function SourceCard({
         client.invalidateQueries({ queryKey: ["knowledge"] }),
         client.invalidateQueries({ queryKey: ["repo-knowledge"] }),
       ]);
-      onRemoved?.();
+      onRemoved?.(card.current);
     },
   });
   const confirmRemove = () => {
@@ -124,7 +132,7 @@ function SourceCard({
   };
   if (editing.open) return <KnowledgeForm scope={scope} source={source} onClose={editing.close} />;
   return (
-    <div className="bg-card grid grid-cols-1 gap-1 rounded-lg border p-4" role="group" aria-label={source.name}>
+    <div ref={card} className="bg-card grid grid-cols-1 gap-1 rounded-lg border p-4" role="group" aria-label={source.name}>
       <div className="flex flex-wrap items-center gap-2">
         <b className="min-w-0 font-semibold">{source.name}</b>
         {global && <Badge variant="grey">Global</Badge>}

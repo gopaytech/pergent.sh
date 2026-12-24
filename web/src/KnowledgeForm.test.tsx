@@ -378,6 +378,51 @@ const twoTools: KnowledgeSourceView = {
 const sentTools = (fake: ReturnType<typeof fakeApi>, at: number) =>
   (fake.find("PUT", `${teamPath}/src-tracker`)[at].body as { tools: { name: string; inputs: Record<string, string> }[] }).tools;
 
+describe("KnowledgeForm, errors and ticks over a change", () => {
+  it("shows the error of a Connect or a Save only for the address that was asked", async () => {
+    fakeApi({
+      [`POST ${teamPath}/connect`]: { status: 400, body: { error: "no MCP server answered at this address" } },
+      [`PUT ${teamPath}/src-tracker`]: { status: 400, body: { error: "could not check that this server needs the header; try again" } },
+    });
+    edit();
+    type("Header value", secret);
+    for (const [button, text] of [
+      ["Connect and list tools", "no MCP server answered at this address"],
+      ["Save", "could not check that this server needs the header; try again"],
+    ]) {
+      type("MCP server URL", sourceTracker.url);
+      click(button);
+      expect(await screen.findByText(text)).toBeInTheDocument();
+      type("MCP server URL", "https://other.example.com/mcp");
+      expect(screen.queryByText(text)).not.toBeInTheDocument();
+      // The text of the field is trimmed, as what is sent.
+      type("MCP server URL", ` ${sourceTracker.url} `);
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
+  });
+
+  it("keeps the read-only tick box when the last tick is taken away before a Connect", async () => {
+    let reply: Reply = { body: knowledgeConnect };
+    fakeApi({ [`POST ${teamPath}/connect`]: () => reply });
+    edit();
+    type("Header value", secret);
+    click("Connect and list tools");
+    await screen.findByRole("region", { name: "About this server" });
+    fireEvent.click(offer("read_ticket"));
+    const box = () => within(tool("read_ticket")).getByRole("checkbox", { name: "I checked that this tool only reads" });
+    fireEvent.click(box());
+
+    reply = { status: 400, body: { error: "no MCP server answered at this address" } };
+    click("Connect and list tools");
+    await screen.findByText("no MCP server answered at this address");
+    expect(box()).toBeChecked();
+    fireEvent.click(box());
+    expect(box()).not.toBeChecked();
+    fireEvent.click(box());
+    expect(box()).toBeChecked();
+  });
+});
+
 describe("KnowledgeForm, what a Save sends of the tools", () => {
   it("sends no tool without a row, also when another person removed it", async () => {
     const fake = fakeApi({ [`PUT ${teamPath}/src-tracker`]: { body: sourceTracker } });

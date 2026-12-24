@@ -4,7 +4,7 @@
 // text only.
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,7 @@ import {
 } from "./api";
 import { askKey, KnowledgeTest } from "./KnowledgeTest";
 import { useWrite } from "./layout/write";
-import { ErrorBox, Loading, SearchField, noFill, secretFill } from "./ui";
+import { ErrorBox, Loading, SearchField, focusLost, noFill, secretFill } from "./ui";
 
 const newURLText = "Type the header value again to use a new URL.";
 const brokenText = "Type the header value again.";
@@ -46,10 +46,11 @@ const tick = "accent-primary size-4 shrink-0";
 
 // Pick is what the form holds of one tool: patterns is the text box, and
 // tickedAt the addresses at which a person ticked that the tool only reads. A
-// tick made for one server says nothing about another one.
-type Pick = { on: boolean; patterns: string; inputs: Record<string, string>; tickedAt: string[] };
+// tick made for one server says nothing about another one. asked is whether
+// the tool was ticked at all: its tick box then stays before a Connect.
+type Pick = { on: boolean; patterns: string; inputs: Record<string, string>; tickedAt: string[]; asked: boolean };
 
-const noPick: Pick = { on: false, patterns: "", inputs: {}, tickedAt: [] };
+const noPick: Pick = { on: false, patterns: "", inputs: {}, tickedAt: [], asked: false };
 
 // textOf is the typed text of an input. The names come from a server, so
 // "constructor" must not find what every object has.
@@ -100,7 +101,8 @@ function toolInputs(server: KnowledgeConnectView | null, picks: Map<string, Pick
 }
 
 // KnowledgeForm adds a source to a scope, or changes source. onClose is called
-// after a Save and on Cancel.
+// after a Save and on Cancel; focus says whether the focus goes away with the
+// form.
 export function KnowledgeForm({
   scope,
   source,
@@ -108,9 +110,11 @@ export function KnowledgeForm({
 }: {
   scope: KnowledgeScope;
   source?: KnowledgeSourceView;
-  onClose: () => void;
+  onClose: (focus: boolean) => void;
 }) {
   const id = useId();
+  const form = useRef<HTMLFormElement>(null);
+  const close = () => onClose(focusLost(form.current));
   const write = useWrite();
   const client = useQueryClient();
   const [name, setName] = useState(source?.name ?? "");
@@ -124,7 +128,7 @@ export function KnowledgeForm({
       new Map<string, Pick>(
         (source?.tools ?? []).map((t) => [
           t.name,
-          { on: true, patterns: t.patterns.join("\n"), inputs: t.inputs, tickedAt: source && t.checked ? [source.url] : [] },
+          { on: true, patterns: t.patterns.join("\n"), inputs: t.inputs, tickedAt: source && t.checked ? [source.url] : [], asked: t.checked },
         ]),
       ),
   );
@@ -185,7 +189,7 @@ export function KnowledgeForm({
         client.invalidateQueries({ queryKey: ["knowledge"] }),
         client.invalidateQueries({ queryKey: ["repo-knowledge"] }),
       ]);
-      onClose();
+      close();
     },
   });
 
@@ -211,7 +215,12 @@ export function KnowledgeForm({
   const title = source ? `Edit ${source.name}` : scope === "global" ? "Add source" : "Add team source";
 
   return (
-    <form className="bg-card grid grid-cols-1 gap-4 rounded-lg border p-4 text-sm wrap-anywhere" aria-label={title} onSubmit={submit}>
+    <form
+      ref={form}
+      className="bg-card grid grid-cols-1 gap-4 rounded-lg border p-4 text-sm wrap-anywhere"
+      aria-label={title}
+      onSubmit={submit}
+    >
       <h3 className="m-0 text-sm font-semibold">{title}</h3>
       <div className={field}>
         <Label htmlFor={`${id}-name`}>Name</Label>
@@ -288,7 +297,8 @@ export function KnowledgeForm({
         )}
       </div>
       {refused.connect && needsValue && <ErrorBox error={new ApiError(0, newURLText)} />}
-      {connect.isError && <ErrorBox error={connect.error} />}
+      {/* An error is about the address that was asked. */}
+      {connect.isError && connect.variables.url === address && <ErrorBox error={connect.error} />}
 
       {server && (
         <section className="bg-muted/40 grid grid-cols-1 gap-1 rounded-md border px-3 py-2" aria-label="About this server">
@@ -344,11 +354,7 @@ export function KnowledgeForm({
                 address={address}
                 // Before a Connect, the tick shows for a tool that was saved
                 // with it or ticked since.
-                asksTick={
-                  row.tool
-                    ? !row.tool.readOnly
-                    : (picks.get(row.name)?.tickedAt.length ?? 0) > 0 || !!source?.tools.some((t) => t.name === row.name && t.checked)
-                }
+                asksTick={row.tool ? !row.tool.readOnly : (picks.get(row.name)?.asked ?? false)}
                 onChange={(change) => patch(row.name, change)}
               />
             ))}
@@ -359,9 +365,9 @@ export function KnowledgeForm({
       )}
 
       {refused.save && needsValue && <ErrorBox error={new ApiError(0, newURLText)} />}
-      {save.isError && <ErrorBox error={save.error} />}
+      {save.isError && save.variables.url === address && <ErrorBox error={save.error} />}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={save.isPending} onClick={onClose}>
+        <Button type="button" variant="outline" size="sm" disabled={save.isPending} onClick={close}>
           Cancel
         </Button>
         {opened && (
@@ -463,7 +469,10 @@ function ToolRow({
                 className={tick}
                 checked={pick.tickedAt.includes(address)}
                 onChange={(e) =>
-                  onChange({ tickedAt: e.target.checked ? [...pick.tickedAt, address] : pick.tickedAt.filter((a) => a !== address) })
+                  onChange({
+                    asked: true,
+                    tickedAt: e.target.checked ? [...pick.tickedAt, address] : pick.tickedAt.filter((a) => a !== address),
+                  })
                 }
               />
               <span>I checked that this tool only reads</span>

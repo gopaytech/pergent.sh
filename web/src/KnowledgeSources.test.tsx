@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { KnowledgeSources } from "./KnowledgeSources";
-import { fakeApi } from "./test/fakeApi";
+import { fakeApi, type Reply } from "./test/fakeApi";
 import { knowledgeGlobal, knowledgeTeam, knowledgeTeamViewer, maintainer, sourceTracker, viewer } from "./test/fixtures";
 import { renderPart } from "./test/renderPart";
 
@@ -99,8 +99,65 @@ describe("KnowledgeSources", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     renderPart(<KnowledgeSources scope={{ team: 2 }} />, maintainer);
     fireEvent.click(await screen.findByRole("button", { name: "Add team source" }));
-    fireEvent.click(screen.getByRole("button", { name: "Remove Issue tracker" }));
+    const remove = screen.getByRole("button", { name: "Remove Issue tracker" });
+    // A browser gives the focus to the button that is pressed.
+    remove.focus();
+    fireEvent.click(remove);
     await vi.waitFor(() => expect(screen.getByRole("region", { name: "Team sources" })).toHaveFocus());
+  });
+
+  it("leaves the focus in another form when a slow Save or Remove is answered", async () => {
+    const answers: ((r: Reply) => void)[] = [];
+    const hold = () => new Promise<Reply>((r) => answers.push(r));
+    const fake = fakeApi({
+      "GET /api/admin/knowledge": { body: knowledgeGlobal },
+      "GET /api/teams": { body: [] },
+      "PUT /api/admin/knowledge/src-tracker": hold,
+      "POST /api/admin/knowledge": hold,
+      "DELETE /api/admin/knowledge/src-tracker": hold,
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderPart(<KnowledgeSources scope="global" />);
+    const form = (name: string) => within(screen.getByRole("form", { name }));
+    const answer = async (times: number, reply: Reply) => {
+      await vi.waitFor(() => expect(answers).toHaveLength(times));
+      answers[times - 1](reply);
+    };
+
+    // A Save of a saved source, while the person types a new one.
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Issue tracker" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    fireEvent.click(form("Edit Issue tracker").getByRole("button", { name: "Save" }));
+    const newName = form("Add source").getByLabelText("Name");
+    newName.focus();
+    await answer(1, { body: sourceTracker });
+    await vi.waitFor(() => expect(screen.queryByRole("form", { name: "Edit Issue tracker" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Edit Issue tracker" })).not.toHaveFocus();
+    expect(newName).toHaveFocus();
+
+    // A Save of a new source, while the person changes a saved one.
+    fireEvent.click(screen.getByRole("button", { name: "Edit Issue tracker" }));
+    fireEvent.change(newName, { target: { value: "Another wiki" } });
+    fireEvent.change(form("Add source").getByLabelText("MCP server URL"), { target: { value: "https://mcp.example.com/other" } });
+    fireEvent.submit(screen.getByRole("form", { name: "Add source" }));
+    const oldName = form("Edit Issue tracker").getByLabelText("Name");
+    oldName.focus();
+    await answer(2, { status: 201, body: sourceTracker });
+    await vi.waitFor(() => expect(screen.queryByRole("form", { name: "Add source" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Add source" })).not.toHaveFocus();
+    expect(oldName).toHaveFocus();
+    fireEvent.click(form("Edit Issue tracker").getByRole("button", { name: "Cancel" }));
+
+    // A Remove, while the person changes another source.
+    fireEvent.click(screen.getByRole("button", { name: "Edit Team wiki" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Issue tracker" }));
+    const wikiName = form("Edit Team wiki").getByLabelText("Name");
+    wikiName.focus();
+    const reads = fake.find("GET", "/api/admin/knowledge").length;
+    await answer(3, { status: 204 });
+    await vi.waitFor(() => expect(fake.find("GET", "/api/admin/knowledge").length).toBeGreaterThan(reads));
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Remove Issue tracker" })).toBeEnabled());
+    expect(wikiName).toHaveFocus();
   });
 
   it("opens the form for a new and for a saved source, and Cancel closes it", async () => {
