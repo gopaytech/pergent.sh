@@ -130,11 +130,21 @@ type Result struct {
 	Reason string
 }
 
-// Client returns a copy of base with the test time limit and no redirects.
+// Client returns a copy of base with the test time limit and no redirects. Each
+// test has a connection of its own (see ownConnection), unless base has a
+// RoundTripper that is not an *http.Transport.
 func Client(base *http.Client) *http.Client {
 	c := *base
 	c.Timeout = timeout
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if c.Transport == nil {
+		c.Transport = http.DefaultTransport
+	}
+	if tr, ok := c.Transport.(*http.Transport); ok {
+		tr = tr.Clone()
+		ownConnection(tr)
+		c.Transport = tr
+	}
 	return &c
 }
 
@@ -218,7 +228,8 @@ func cut(text string, n int) string {
 }
 
 // Run sends req and reports the answer. Every copy of key is replaced by
-// [REDACTED] in the body and in the error text.
+// [REDACTED] in the body and in the error text. It ends at the time limit of
+// client, whatever the server does.
 func Run(ctx context.Context, client *http.Client, req *http.Request, key string) Result {
 	start := time.Now()
 	elapsed := func() int64 {
@@ -228,13 +239,24 @@ func Run(ctx context.Context, client *http.Client, req *http.Request, key string
 		}
 		return ms
 	}
-	resp, err := client.Do(req.WithContext(ctx))
+	var cancel context.CancelFunc
+	if client.Timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, client.Timeout)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
+	defer cancel() // closes the connection
+	resp, err := client.Do(req.WithContext(context.WithValue(ctx, runKey{}, ctx)))
 	if err != nil {
 		if errors.Is(err, errNotPublic) {
 			return Result{MS: elapsed(), Reason: reasonNotPublic}
 		}
 		if errors.Is(err, errNotPort) {
 			return Result{MS: elapsed(), Reason: reasonNotPort}
+		}
+		// The end of ctx closes the connection, and err may tell only of that.
+		if ctx.Err() != nil {
+			err = ctx.Err()
 		}
 		reason := reasonNoReach
 		var ne net.Error
