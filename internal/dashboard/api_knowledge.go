@@ -633,6 +633,8 @@ func (d *Dashboard) saveKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// Before the write, which can still end in 409 or 404.
+		d.logKnowledge(r, sc, "save", e.URL, "ok")
 		after.URL, after.HeaderName, after.Tools = in.URL, in.HeaderName, tools
 		after.ServerName, after.ServerVersion = server.info.Name, server.info.Version
 		if in.HeaderValue != "" {

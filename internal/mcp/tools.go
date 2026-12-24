@@ -21,7 +21,8 @@ const (
 	// The most characters of a server's texts. A source stores them, and they
 	// are loaded with it, so they are cut where they enter. A name is sent back
 	// to the server as it is: a longer one is a Problem.
-	maxName             = 200 // also of a version and of the type of an input
+	maxName             = 200 // also of a version
+	maxType             = 20  // of the type of an input: the known ones have at most 7
 	maxInstructions     = 2000
 	maxToolDescription  = 1000
 	maxInputDescription = 500
@@ -165,7 +166,7 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 		var p property
 		_ = json.Unmarshal(schema.Properties[name], &p) // a schema may be just true
 		in := Input{
-			Name: Shorten(s.plain(name, ""), maxName), Type: Shorten(s.plain(p.jsonType(), ""), maxName),
+			Name: Shorten(s.plain(name, ""), maxName), Type: Shorten(s.plain(p.jsonType(), ""), maxType),
 			Description: Shorten(s.plain(p.Description, "\n\t"), maxInputDescription), Required: slices.Contains(schema.Required, name),
 		}
 		// The server knows the input by its own name only.

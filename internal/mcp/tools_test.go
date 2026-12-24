@@ -253,7 +253,7 @@ func TestServerTextsAreCut(t *testing.T) {
 			return tool.Description
 		}},
 		"input description": {500, func(text string) string { return input(map[string]any{"description": text}).Description }},
-		"input type":        {200, func(text string) string { return input(map[string]any{"type": text}).Type }},
+		"input type":        {20, func(text string) string { return input(map[string]any{"type": text}).Type }},
 	} {
 		a := func(n int) string { return strings.Repeat("a", n) }
 		for what, text := range map[string][2]string{

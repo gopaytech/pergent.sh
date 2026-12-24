@@ -665,6 +665,22 @@ func TestKnowledgeLog(t *testing.T) {
 			t.Errorf("%s, %s: log %q\nwant %q", tc.what, tc.result, line, want)
 		}
 	}
+	// A Save that passed the server and the tools logs that before it writes:
+	// the write can still end in 409 or 404, and the line holds the host. This
+	// dashboard has no store, so the write panics here.
+	written := len(logs.String())
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the Save did not reach the store")
+			}
+		}()
+		callKnowledge(t, d, callAdd, adminScope, sourceBody(address, nil))
+	}()
+	_, line, _ := strings.Cut(logs.String()[written:], " ")
+	if want := `level=INFO msg="dashboard: knowledge server asked" for=save team=0 host=` + hostOf(t, address) + " result=ok by=someone\n"; line != want {
+		t.Errorf("a Save that passed: log %q\nwant %q", line, want)
+	}
 	// Refused before anything is sent: no line.
 	before := logs.String()
 	callKnowledge(t, d, callConnect, maintainerScope, map[string]any{"url": address, "headerName": "Authorization"})
