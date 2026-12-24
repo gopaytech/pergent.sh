@@ -1,6 +1,6 @@
 # Knowledge base: give a review the docs behind a change
 
-Status: design, approved by the owner and grilled in 2 rounds (answers folded in). Not built.
+Status: design, approved by the owner and grilled in 2 rounds (answers folded in). Small calls made while planning are marked "from planning". Not built.
 
 ## Why
 
@@ -70,7 +70,7 @@ Removing a source removes its repository switches. Past review rows keep the sou
 ## Setting up a source
 
 1. Enter a name, the MCP server URL, a header name (default `Authorization`) and its value.
-2. Press **Connect**. pergent.sh does the MCP `initialize` and `tools/list` calls and shows:
+2. Press **Connect**. pergent.sh connects to the MCP server, lists its tools and shows:
    - the server's name, version and its own description, if it sends one;
    - every tool with its description, its inputs, and its read-only and destructive hints.
    The page says that the server wrote this text, and that the review model never sees it. The tool list has a filter box. pergent.sh follows `tools/list` pages, up to 1,000 tools, because some servers list hundreds.
@@ -82,7 +82,7 @@ Removing a source removes its repository switches. Past review rows keep the sou
 6. **Test with a link** (below), then **Save**.
 
 Rules checked on Save:
-- **The server must require the header.** On Connect, pergent.sh also tries `initialize` and `tools/list` without the header. If both work, Save is refused: `this server answers without a token; make it require one`. A server that answers `initialize` without a token but checks it from the next call is accepted. This keeps a team from using another team's self-hosted server by typing its address.
+- **The server must require the header.** On Connect, on Save and on a Test from the form, pergent.sh also connects and lists the tools without the header. If both work, it refuses: `this server answers without a token; make it require one`. A server that lets anyone connect but checks the token from the next call is accepted. This keeps a team from using another team's self-hosted server by typing its address. When pergent.sh can't tell (no answer, HTTP 429 or 5xx), it refuses too: `could not check that this server needs the header; try again`. A Save that changes only the name, the description or the teams does not call the server. (My call, from planning.)
 - A tool can be offered only when every required input has a mapping.
 - **A new URL needs the header value typed again**, for Connect, Test and Save: `type the header value again to use a new URL`. Without it, a maintainer could point a team source at their own server, and pergent.sh would send the stored token there. This is the same rule as a model's base URL.
 - A tool with `destructiveHint: true` can't be offered. A tool without `readOnlyHint: true` needs a tick: `I checked that this tool only reads`. Hints come from the server and are not trusted on their own.
@@ -100,9 +100,9 @@ What keeps this safe:
 - For maintainers, `cannot reach` and `not an MCP server` are one message: `no MCP server answered at this address`. Admins see the exact reason. The response time still gives a hint about the address; this is accepted.
 - Once a source is saved, an HTTP 401 or 403 on a later read shows as `the server refused the header value (HTTP 401)` to everyone, so a rotated or expired token is easy to spot. Connect on a new URL still gives maintainers the single message above. (My call.)
 - No redirects are followed. An answer over 1 MiB is refused. Each call has a 30-second limit.
-- Link-local addresses (`169.254.0.0/16`, `fe80::/10`), where cloud metadata services live, are refused for every source, checked on the IP pergent.sh connects to. No MCP server lives there. (My call.)
+- Link-local addresses (`169.254.0.0/16`, `fe80::/10`), where cloud metadata services live, are refused for every source, checked on the IP pergent.sh connects to. No MCP server lives there. Two metadata addresses outside that range are refused as well: `100.100.100.200` and `fd00:ec2::254`. The client never uses an HTTP proxy, because then it could not see the address it reaches. (My call.)
 - `http://` is allowed only when the address pergent.sh connects to is internal, by the same public-address check the model Test uses for maintainers. `https://` certificates are always checked against the pod's normal trust store. Version 1 has no private-CA setting; one can come later.
-- The client follows the Streamable HTTP transport: it sends `initialize`, keeps the `Mcp-Session-Id` if the server returns one, and reads a JSON or a `text/event-stream` answer. One session per source per review, or per test.
+- The client follows the Streamable HTTP transport and reads a JSON or a `text/event-stream` answer. It speaks both forms of MCP. The current revision, `2026-07-28`, has no `initialize` and no session, so pergent.sh asks `server/discover` first. A server that does not know it gets `initialize`, and pergent.sh then sends the `Mcp-Session-Id` it returned. One connection per source per review, or per test. (My call, from planning.)
 
 ## Platforms that need more than one call or OAuth
 
@@ -135,9 +135,11 @@ Before the Job starts, the server:
 
 The step runs only when at least one link matched; a review with no matching link waits for nothing. It blocks the Job's start for at most 60 seconds, a hard limit. A read that fails never fails the review. The review runs with what it has.
 
-Each review reads the docs again, with no cache. Docs change, and nothing is stored. A re-run (`@<bot> review`, `review failed`) also reads them again.
+The review waits in the queue while pergent.sh reads in the background, so other reviews go on, and it holds its place among the running ones. If pergent.sh restarts during a read, the docs are read again, which can add up to 60 seconds. (My call, from planning.)
 
-pergent.sh stores, on the run, one row per link: the link, the source, the tool, the result (`read`, `failed`, `off for this repository`, `over the limit`, `ignored`), the number of characters and a short reason. It never stores the text.
+Each review reads the docs again, with no cache. Docs change, and nothing is stored. A re-run (`@<bot> review`, `review failed`) also reads them again. The text stays in pergent.sh's memory for up to 1 hour, for the other reviewers and a second attempt of the same review. (My call, from planning.)
+
+pergent.sh stores, on the run, one row per link: the link, the source, the tool, the result (`read`, `failed`, `off for this repository`, `over the limit`, `ignored`), the number of characters and a short reason. It never stores the text. My call, from planning: the page lists the first 50 links, and pergent.sh does not read a link that is longer than 2,000 characters.
 
 ## What the model gets
 
@@ -159,8 +161,8 @@ Cost: every batch run and the cross-batch run gets the file, as they get the cha
 - **Team page:** a Knowledge base tab. The team's own sources, and the global sources assigned to the team (read only).
 - **Repository:** Settings › Knowledge base. Each source with an on/off switch, each offered tool with an on/off switch and its link pattern. Tools start on; a maintainer turns them off. A **Test with a link** box.
 - **Review page:** a Knowledge base table: each link, its source and tool, and the result.
-- **Source health:** every list that shows a source (Global settings, the team tab) shows its last 7 days from the stored review rows, for example `Last 7 days: 120 read, 30 failed · last error: the server refused the header value (HTTP 401)`. So an expired token is visible without opening review pages.
-- **MR comment:** one line, for example `Knowledge base: read 1 doc (PROJ-123). 1 failed.` No line when the description has no matching link. The line goes in the comment's Summary block, not in a new Comment layout block. The name in it is the doc's name from step 6.
+- **Source health:** every list that shows a source (Global settings, the team tab) shows its last 7 days from the stored review rows, for example `Last 7 days: 120 read, 30 failed · last error: the server refused the header value (HTTP 401)`. So an expired token is visible without opening review pages. On a team, the last error of a global source leaves out the server's own words, because they can name another team's doc. (My call, from planning.)
+- **MR comment:** one line, for example `Knowledge base: read 1 doc (PROJ-123). 1 failed.` No line when no link was read, failed, over the limit or dropped. The line goes in the comment's Summary block (pergent's new `render.Options.SummaryNote`), not in a new Comment layout block. The name in it is the doc's name from step 6.
 
 Text under the Knowledge base headings: "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored."
 
