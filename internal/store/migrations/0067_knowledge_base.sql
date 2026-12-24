@@ -5,6 +5,11 @@
 --
 -- It only adds. The previous release reads none of it: it ignores the new
 -- tables, and the new column of runs has a default.
+--
+-- The column of runs comes first: after the foreign key to runs, adding it
+-- would raise a lock on runs, which can deadlock during a rollout.
+ALTER TABLE runs ADD COLUMN knowledge_note text NOT NULL DEFAULT '';
+
 CREATE TABLE knowledge_sources (
     id             text        PRIMARY KEY DEFAULT gen_random_uuid()::text,
     team_id        bigint      REFERENCES teams (id) ON DELETE CASCADE, -- NULL: a global source
@@ -50,5 +55,3 @@ CREATE TABLE run_knowledge (
     PRIMARY KEY (run_id, position)
 );
 CREATE INDEX run_knowledge_source_idx ON run_knowledge (source_id, read_at);
-
-ALTER TABLE runs ADD COLUMN knowledge_note text NOT NULL DEFAULT '';

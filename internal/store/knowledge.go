@@ -1,11 +1,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +19,10 @@ import (
 // The knowledge base: the sources a review reads linked docs from, what a
 // repository switched off and what each review read. No text of a doc is
 // stored, and a header value only sealed.
+//
+// Locks are taken in one order: teams by ID, then sources by ID, then the
+// rows that name a source. A removal of a team or a source holds it and then
+// removes or changes those rows, so a write locks what it names first.
 
 // KnowledgeSource is a knowledge source as it is stored. A team's source
 // serves that team's repositories. A global one (TeamID 0) serves the
@@ -112,6 +119,31 @@ func knowledgeToolsParam(tools []knowledge.Tool) ([]byte, error) {
 	return b, nil
 }
 
+// lockKnowledgeTeams takes KEY SHARE, by ID, on every team a write of the
+// source sourceID ("" for a new one) can meet: teams, the teams it is assigned
+// to now and the team that owns it. A removal of a team holds the team and then
+// removes its sources and assignments. A team that isn't there is left to the
+// foreign key.
+func lockKnowledgeTeams(ctx context.Context, tx pgx.Tx, sourceID string, teams []int64) error {
+	_, err := tx.Exec(ctx, `SELECT id FROM teams WHERE id = ANY($1)
+			OR id IN (SELECT team_id FROM knowledge_source_teams WHERE source_id = $2)
+			OR id IN (SELECT team_id FROM knowledge_sources WHERE id = $2)
+		ORDER BY id FOR KEY SHARE`, teams, sourceID)
+	return err
+}
+
+// lockKnowledgeSources takes KEY SHARE, by ID, on those of the sources ids
+// that are there, and returns them. A removal of a source, also with its team,
+// holds the source and then writes the rows that name it, so whoever writes
+// such rows takes this first.
+func lockKnowledgeSources(ctx context.Context, tx pgx.Tx, ids []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT id FROM knowledge_sources WHERE id = ANY($1) ORDER BY id FOR KEY SHARE`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // writeKnowledgeTeams assigns the source to teams; a team named twice is
 // assigned once.
 func writeKnowledgeTeams(ctx context.Context, tx pgx.Tx, sourceID string, teams []int64) error {
@@ -135,6 +167,9 @@ func (s *Store) CreateKnowledgeSource(ctx context.Context, k KnowledgeSource) (i
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
+	if err := lockKnowledgeTeams(ctx, tx, "", append(slices.Clone(k.Teams), k.TeamID)); err != nil {
+		return "", err
+	}
 	err = tx.QueryRow(ctx, `INSERT INTO knowledge_sources (team_id, name, description, url, header_name, header_sealed,
 			server_name, server_version, tools, created_at, updated_at)
 		VALUES (NULLIF($1::bigint, 0), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
@@ -156,9 +191,9 @@ func (s *Store) CreateKnowledgeSource(ctx context.Context, k KnowledgeSource) (i
 }
 
 // UpdateKnowledgeSource replaces the source k.ID and its teams with k. Its
-// team and creation time never change, and with no HeaderSealed the stored
-// value stays. found is false when there is no such source. A name taken is
-// ErrNameTaken.
+// team and creation time never change, and with an empty HeaderSealed the
+// stored value stays. found is false when there is no such source. A name
+// taken is ErrNameTaken.
 func (s *Store) UpdateKnowledgeSource(ctx context.Context, k KnowledgeSource) (found bool, err error) {
 	tools, err := knowledgeToolsParam(k.Tools)
 	if err != nil {
@@ -170,10 +205,17 @@ func (s *Store) UpdateKnowledgeSource(ctx context.Context, k KnowledgeSource) (f
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
+	if err := lockKnowledgeTeams(ctx, tx, k.ID, k.Teams); err != nil {
+		return false, err
+	}
+	sealed := k.HeaderSealed
+	if len(sealed) == 0 {
+		sealed = nil // NULL: an empty value is no value
+	}
 	tag, err := tx.Exec(ctx, `UPDATE knowledge_sources SET name = $2, description = $3, url = $4, header_name = $5,
 			header_sealed = COALESCE($6, header_sealed), server_name = $7, server_version = $8, tools = $9, updated_at = $10
 		WHERE id = $1`, k.ID, k.Name, k.Description, k.URL, k.HeaderName,
-		k.HeaderSealed, k.ServerName, k.ServerVersion, tools, k.UpdatedAt)
+		sealed, k.ServerName, k.ServerVersion, tools, k.UpdatedAt)
 	if isUniqueViolation(err) {
 		return false, ErrNameTaken
 	}
@@ -236,20 +278,29 @@ func (s *Store) KnowledgeOff(ctx context.Context, instance, project string) (kno
 }
 
 // SetKnowledgeOff replaces what the repository switched off of the given
-// sources with what off has for them. The switches of other sources stay.
+// sources with what off has for them. The switches of other sources stay, and
+// those of a source that was removed are left out.
 func (s *Store) SetKnowledgeOff(ctx context.Context, instance, project string, sources []string, off knowledge.Off) error {
-	var ids, tools []string
-	for sw, isOff := range off {
-		if isOff && slices.Contains(sources, sw.Source) {
-			ids, tools = append(ids, sw.Source), append(tools, sw.Tool)
-		}
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
+	there, err := lockKnowledgeSources(ctx, tx, sources)
+	if err != nil {
+		return err
+	}
+	// In one order: 2 first saves at once would else wait for each other.
+	switches := slices.SortedFunc(maps.Keys(off), func(a, b knowledge.Switch) int {
+		return cmp.Or(strings.Compare(a.Source, b.Source), strings.Compare(a.Tool, b.Tool))
+	})
+	var ids, tools []string
+	for _, sw := range switches {
+		if off[sw] && slices.Contains(there, sw.Source) {
+			ids, tools = append(ids, sw.Source), append(tools, sw.Tool)
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM knowledge_repo_off
 		WHERE instance = $1 AND lower(project) = lower($2) AND source_id = ANY($3)`, instance, project, sources); err != nil {
 		return err
@@ -283,13 +334,7 @@ func (s *Store) SetRunKnowledge(ctx context.Context, runID string, rows []knowle
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
 	// The lock keeps these sources until the rows that name them are stored.
-	// It comes first: a removal of a source holds the source, then writes
-	// the rows.
-	locked, err := tx.Query(ctx, `SELECT id FROM knowledge_sources WHERE id = ANY($1) FOR KEY SHARE`, named)
-	if err != nil {
-		return err
-	}
-	there, err := pgx.CollectRows(locked, pgx.RowTo[string])
+	there, err := lockKnowledgeSources(ctx, tx, named)
 	if err != nil {
 		return err
 	}

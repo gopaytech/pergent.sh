@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -157,13 +158,16 @@ func TestKnowledgeSourceCRUD(t *testing.T) {
 	change.Tools = []knowledge.Tool{{Name: "search", Patterns: []string{"https://docs2.example.com/*"},
 		Inputs: map[string]knowledge.Input{"q": {Text: "{url}", Type: "string"}}}}
 	change.Teams = []int64{other}
-	change.HeaderSealed, change.CreatedAt, change.UpdatedAt = nil, t0.Add(30*time.Minute), t0.Add(time.Hour)
-	if ok, err := s.UpdateKnowledgeSource(ctx, change); err != nil || !ok {
-		t.Fatalf("UpdateKnowledgeSource = %v, %v", ok, err)
+	change.CreatedAt, change.UpdatedAt = t0.Add(30*time.Minute), t0.Add(time.Hour)
+	for _, none := range [][]byte{nil, {}} {
+		change.HeaderSealed = none
+		if ok, err := s.UpdateKnowledgeSource(ctx, change); err != nil || !ok {
+			t.Fatalf("UpdateKnowledgeSource = %v, %v", ok, err)
+		}
+		want = change
+		want.HeaderSealed, want.CreatedAt = []byte("sealed Docs"), t0
+		check(fmt.Sprintf("changed with the value %#v", none), knowledgeSourceByID(t, s, id))
 	}
-	want = change
-	want.HeaderSealed, want.CreatedAt = []byte("sealed Docs"), t0
-	check("changed", knowledgeSourceByID(t, s, id))
 
 	change.HeaderSealed = []byte("sealed again")
 	if ok, err := s.UpdateKnowledgeSource(ctx, change); err != nil || !ok {
@@ -284,6 +288,10 @@ func TestKnowledgeOff(t *testing.T) {
 
 	set("acme/widgets", []string{a}, nil)
 	wantOff("main", "acme/widgets", knowledge.Off{{Source: b, Tool: "search"}: true})
+
+	// A source that was removed meanwhile is left out.
+	set("acme/widgets", []string{a, "no-such-source"}, knowledge.Off{{Source: a}: true, {Source: "no-such-source"}: true})
+	wantOff("main", "acme/widgets", knowledge.Off{{Source: a}: true, {Source: b, Tool: "search"}: true})
 }
 
 func TestKnowledgeRemovals(t *testing.T) {
