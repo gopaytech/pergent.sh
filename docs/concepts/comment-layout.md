@@ -6,7 +6,7 @@ A review comment has a fixed top and bottom, and five blocks between them. A rep
 
 | Block | What it shows |
 |---|---|
-| `summary` | What the model looked at and concluded. With several skills, one section per skill. |
+| `summary` | What the model looked at and concluded. With several skills, one section per skill. Also the [knowledge base](knowledge-base.md#what-people-see) line, which says what linked docs the review read. |
 | `findings` | The findings. Blocking ones are always open. Required: every layout has it. |
 | `dismissed` | The findings people dismissed, with who and why. |
 | `checks` | The checklist results, grouped by area. |
@@ -53,7 +53,7 @@ The last line of a review comment starts with a short text. By default it is `Re
 **Leaving a block out.**
 
 - Leave out `checks`, and the failed checks still show. The passed and n/a checks do not.
-- Leave out `summary`, and no summary shows anywhere.
+- Leave out `summary`, and no summary shows anywhere. The knowledge base line goes with it.
 - Leave out `dismissed`, and the list is gone. A clean review that has dismissed blocking findings still says `(2 dismissed)` in its headline. On a review with blocking issues, or for dismissed suggestions, nothing shows.
 - Leave out `files`, and there is no list. A skipped file that stopped the approval is still named in the note.
 
