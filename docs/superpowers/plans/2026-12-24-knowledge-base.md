@@ -171,7 +171,7 @@ func TestLinks(t *testing.T) {
 | `TestCallText` | text, image and embedded text resource give the two texts; only an image gives `the answer has no text`; `isError` gives `the server said: …`; `input_required` gives its text |
 | `TestAddressRules` | the check on `169.254.169.254:80`, `[fe80::1]:443`, `[::ffff:169.254.1.1]:443`, `100.100.100.200:80`, `[fd00:ec2::254]:80` refuses for both schemes; `93.184.216.34:80` only for `http`; `10.0.0.5:8080` and `127.0.0.1:1234` pass |
 | `TestNoRedirect` | a 302 is `not an MCP server (HTTP 302)`; the target gets no request |
-| `TestNoProxy` | with `HTTP_PROXY` and `HTTPS_PROXY` set, both transports have no proxy |
+| `TestNoProxy` | the `Proxy` of both transports is nil (Go reads the proxy environment once per process, so a test that sets it proves nothing) |
 | `TestLimits` | an answer of 1 MiB + 1 byte gives the too large text; a context deadline gives `no answer in 30 seconds`; a server error of 300 characters is cut to 200 |
 | `TestHeaderValueNeverShown` | a server that repeats `Bearer s3cret` and `s3cret` in its name, a tool description, a text and an error: no answer or error holds `s3cret` |
 | `TestTools` | three pages; it stops at 1,000 tools and when a cursor comes back twice; types from `type`, a list with `null`, and `anyOf`; required inputs; hints; `x-mcp-header` read; a nested or badly named one sets `Problem` to `pergent.sh can't send this tool's inputs (x-mcp-header)`; `destructiveHint: true` sets it to `this tool can change or delete data` |
@@ -179,7 +179,7 @@ func TestLinks(t *testing.T) {
 | `TestNeedsHeader` | 401, 403, 302, 404, a JSON-RPC error: `true, true`; 408, 429, 500 and 503 (also with a JSON-RPC body), and every other kind: `false, false` |
 
 - [ ] **Step 2:** `go test ./internal/mcp -count=1 -run '^(TestOpenCurrent|TestOpenOlder|TestOpenVersion|TestEventStream|TestCallText|TestAddressRules|TestNoRedirect|TestNoProxy|TestLimits|TestHeaderValueNeverShown|TestTools|TestReason|TestNeedsHeader)$'` fails: the package does not exist.
-- [ ] **Step 3: Implement.** One transport per scheme, each a copy of `http.DefaultTransport` with no proxy and a dialer whose `Control` checks the connected IP. Redact the whole header value and its part after the first space with `modelcheck.Redact`, on every text that leaves the package.
+- [ ] **Step 3: Implement.** One transport per scheme, each a copy of `http.DefaultTransport` with no proxy and a dialer whose `Control` checks the connected IP. Redact the whole header value and its part after the first space with `modelcheck.Redact`, on every text that leaves the package, and before any cut: a cut can leave half a value that no redaction finds.
 - [ ] **Step 4:** The command of Step 2 prints `ok`; `go vet ./internal/mcp ./internal/modelcheck` is clean.
 - [ ] **Step 5:** Commit `feat(mcp): a small client that reads through an MCP server`.
 
@@ -419,7 +419,7 @@ ALTER TABLE runs ADD COLUMN knowledge_note text NOT NULL DEFAULT '';
 
 **Interfaces:**
 - Consumes: Tasks 1 to 5.
-- Produces: `func (d *dispatcher) knowledge(ctx context.Context, plat Platform, repo settings.Effective, mr forge.Change) (file []byte, waiting bool, err error)`; `func (e *Engine) releaseKnowledge(ctx context.Context) error`; `var knowledgeLimit = 60 * time.Second`. `Engine.Knowledge` is an interface with the method `Read(ctx context.Context, p *knowledge.Plan) []knowledge.Doc`, so a test can pass one that blocks or panics. Nil turns the step off.
+- Produces: `func (d *dispatcher) knowledge(ctx context.Context, plat Platform, repo settings.Effective, mr forge.Change) (file []byte, waiting bool, err error)`; `func (e *Engine) releaseKnowledge(ctx context.Context) error`; `Engine.knowledgeLimit time.Duration`, where zero means 60 seconds (a field and not a package variable, because the tests run in parallel). `Engine.Knowledge` is an interface with the method `Read(ctx context.Context, p *knowledge.Plan) []knowledge.Doc`, so a test can pass one that blocks or panics. Nil turns the step off.
 
 **The rules:**
 1. `knowledge` runs in `dispatch` right after the clone-token check, for `stageReview` and `stageMember`. Never for the judge, an API review or a scan.
@@ -435,7 +435,7 @@ ALTER TABLE runs ADD COLUMN knowledge_note text NOT NULL DEFAULT '';
 11. The file goes in next to `AddDescription`, through `d.redact(d.e.redact(…))`. When `Fit` or the linked repositories' size check drops it, the run's rows become `dropped`. That size check drops it before the security findings.
 12. `forgetLastTerm` empties the map. `EndTerm` waits for the goroutines, whose context ends with the term.
 
-- [ ] **Step 1: Write the failing tests** (CI runs them). A helper `docsReview(t, env, iid, head, description)` enqueues, dispatches, waits for the goroutines, runs `releaseKnowledge` and dispatches again. The server is `mcptest`; `internal` visibility and Developer access come from the fake GitLab.
+- [ ] **Step 1: Write the failing tests** (CI runs them). A helper `docsReview(t, env, iid, head, description)` enqueues, dispatches, waits for the goroutines, runs `releaseKnowledge` and dispatches again. The server is `mcptest`; `internal` visibility and Developer access come from the fake GitLab. The tests set `jobs.image` to a `v0.17.0` image, because the default one is older.
 
 | Test | Asserts |
 |---|---|
@@ -452,7 +452,7 @@ ALTER TABLE runs ADD COLUMN knowledge_note text NOT NULL DEFAULT '';
 | `TestKnowledgeDropped` | inputs over the limit: a Job without the file, the rows `dropped` |
 | `TestKnowledgeEndTerm` | `EndTerm` returns after the term's context ends, with a read in progress |
 
-- [ ] **Step 2:** `go vet ./internal/engine` fails: `undefined: knowledgeLimit`.
+- [ ] **Step 2:** `go vet ./internal/engine` fails: `env.Engine.Knowledge undefined`.
 - [ ] **Step 3: Implement** the rules in `knowledge.go`. `main.go` builds one `mcp.Client` for the engine's `knowledge.Reader` and the dashboard.
 - [ ] **Step 4:** `go vet ./internal/engine ./cmd/pergent-sh` is clean. The tests run on CI.
 - [ ] **Step 5:** Commit `feat(engine): give a review the docs its description links to`.
