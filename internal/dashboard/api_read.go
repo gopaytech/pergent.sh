@@ -47,7 +47,8 @@ const (
 	day               = 24 * time.Hour
 
 	// inputsTTL is how long a repository's resolved skills and
-	// instructions are kept.
+	// instructions are kept at most. A running pod forgets them earlier, at
+	// each reload (ForgetInputs), which comes about every minute.
 	inputsTTL = 5 * time.Minute
 
 	msgLoadFailed   = "could not load the data, please try again"

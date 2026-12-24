@@ -847,8 +847,9 @@ func (r *Registry) LoadTeamModels(ctx context.Context) error {
 }
 
 // LoadLLM reads the list of models, and every team's entries
-// (LoadTeamModels), from the store again: at startup, and after the
-// dashboard changed it. A key that can't be opened, because
+// (LoadTeamModels), from the store again: at startup, after the dashboard
+// changed it, and at each reload of the pod, for the changes made in other
+// pods. A key that can't be opened, because
 // PERGENT_SH_SECRET_KEY changed, counts as not set.
 func (r *Registry) LoadLLM(ctx context.Context) error {
 	if err := r.loadGlobal(ctx); err != nil {

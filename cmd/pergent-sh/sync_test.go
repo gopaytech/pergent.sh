@@ -74,9 +74,12 @@ func (d *memoryData) Secrets(_ context.Context, name string) (instances.Secrets,
 	return d.secrets[name], d.unopened[name], nil
 }
 
-func (d *memoryData) SetAttention(_ context.Context, instance, _, _, message string) error {
+func (d *memoryData) SetAttention(ctx context.Context, instance, _, _, message string) error {
 	if d.onSet != nil {
 		d.onSet(instance)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -896,6 +899,53 @@ func TestAnInstanceThatHangsHoldsUpNoOther(t *testing.T) {
 		t.Error("no item for the instance that hangs")
 	}
 	inUse(t, c, "b-works", newHook)
+}
+
+// The caller limits the whole Sync, and the pod goes on after it. An instance
+// that was not connected by then failed, and Sync says that it did not end. What
+// was connected before stays in use.
+func TestSyncCutOffByItsLimit(t *testing.T) {
+	gl := newFakeGitLab(t)
+	c, d, logs := syncConnector(t, &config.Config{})
+	for _, name := range []string{"changed", "same"} {
+		c.reg.Put(dashboardGitLab(name, gl.URL))
+		d.put(name, oldSecrets, "v1")
+	}
+	mustSync(t, c)
+	before, _ := c.platforms.Get("changed")
+
+	release := gl.hold(newReview)
+	setConnectTimeout(t, time.Hour)
+	d.put("changed", newSecrets, "v2")
+	for range 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		err := c.Sync(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Sync = %v, want that its time was over", err)
+		}
+		if _, ok := d.item("changed"); !ok {
+			t.Error("no item for the instance that was cut off")
+		}
+		_ = d.ClearAttention(context.Background(), "changed", "", attInstanceUnreachable)
+	}
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 1 {
+		t.Errorf("%d Error lines, want 1:\n%s", n, logs)
+	}
+	inUse(t, c, "same", oldHook)
+	inUse(t, c, "changed", newHook) // its webhook secret is taken first
+	if p, _ := c.platforms.Get("changed"); p.Forge != before.Forge {
+		t.Error("the platform in use was replaced")
+	}
+
+	release()
+	mustSync(t, c)
+	if p, _ := c.platforms.Get("changed"); p.Forge == before.Forge {
+		t.Error("the next Sync did not connect the instance")
+	}
+	if msg, ok := d.item("changed"); ok {
+		t.Errorf("the item is still there: %q", msg)
+	}
 }
 
 // Only a failed read of the versions is an error of Sync, and it changes

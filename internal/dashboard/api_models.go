@@ -215,14 +215,14 @@ func (d *Dashboard) storedModel(ctx context.Context, id string) (m store.LLMMode
 
 // reloadModels reads the list into the registry again after a change was
 // saved. A failure doesn't undo the change: the engine uses the earlier list
-// until pergent.sh restarts or the list changes again. It is logged, with any
-// key in the message hidden.
+// until the next reload, within about a minute. It is logged, with any key in
+// the message hidden.
 func (d *Dashboard) reloadModels(ctx context.Context, hide string) {
 	err := d.loadLLM(ctx)
 	if err == nil {
 		return
 	}
-	d.Log.Error("dashboard: the models were saved but reading them back failed; changing the list again tries again",
+	d.Log.Error("dashboard: the models were saved but reading them back failed; pergent.sh tries again within about a minute",
 		"error", d.registry.Redact(redactKey(err.Error(), hide)))
 }
 

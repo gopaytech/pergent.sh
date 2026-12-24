@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -20,10 +21,15 @@ var connectTimeout = 30 * time.Second
 
 // staleUnreachable is the age from which an "unreachable" item of an instance
 // that works here is deleted. A pod that fails on the instance records the item
-// again at every Sync: about every 60 seconds, plus up to connectTimeout until
-// the try ends. No item of a pod that still runs and still fails gets as old as
-// 3 minutes.
+// again at every Sync: reloadEvery after the last reload ended, plus up to
+// connectTimeout for the slowest instance of the last Sync and for this try. That
+// is about 2 minutes, so no item of a pod that still runs, still fails and
+// reaches the database gets as old as 3 minutes.
 const staleUnreachable = 3 * time.Minute
+
+// lateItemTimeout is the time a failure gets to be recorded after the limit of
+// the whole Sync ended.
+const lateItemTimeout = 5 * time.Second
 
 // connection is what the connector remembers of an instance. Every attempt to
 // connect takes a number, and only the attempt with the newest number may
@@ -237,8 +243,9 @@ func (c *connector) takeOut(name string) {
 // are never touched.
 //
 // An instance that can't be connected is logged and recorded as an "unreachable"
-// item, at every Sync, and the old items of those that work are deleted. Only a
-// failed read of the versions is an error.
+// item, at every Sync, and the old items of those that work are deleted. The
+// caller can limit the time of ctx: an instance not connected by then failed, and
+// what is in use stays. Only that and a failed read of the versions are errors.
 func (c *connector) Sync(ctx context.Context) error {
 	// Read before the registry: an instance that is added meanwhile is then
 	// never taken for one that is gone.
@@ -281,12 +288,19 @@ func (c *connector) Sync(ctx context.Context) error {
 		}()
 	}
 	wg.Wait()
-	// When ctx ended the pod stops, and the next one does this.
-	if ctx.Err() == nil {
-		c.clearStale(ctx, db, all, fromConfig)
+	if err := ctx.Err(); err != nil {
+		if stopping(ctx) {
+			return nil // the next pod does the rest
+		}
+		return fmt.Errorf("the time was over before every instance was done: %w", err)
 	}
+	c.clearStale(ctx, db, all, fromConfig)
 	return nil
 }
+
+// stopping reports whether ctx ended because the pod stops, and not because its
+// time was over.
+func stopping(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
 
 // clearStale deletes the old "unreachable" items of the instances of the
 // dashboard among all that work here. Connecting clears the item, but another
@@ -365,8 +379,9 @@ func (c *connector) connectFromDashboard(ctx context.Context, name string, versi
 	if installed {
 		c.clearUnreachable(ctx, name)
 	}
-	// When ctx ended the pod stops, which says nothing about the instance.
-	if err == nil || ctx.Err() != nil {
+	// A pod that stops says nothing about the instance. After the limit of the
+	// whole Sync the pod goes on without the instance, which is a failure.
+	if err == nil || stopping(ctx) {
 		return
 	}
 	msg := redactSecrets(err.Error(), s)
@@ -380,6 +395,11 @@ func (c *connector) connectFromDashboard(ctx context.Context, name string, versi
 	}
 	logf("couldn't connect an instance added in the dashboard; pergent.sh tries again",
 		"instance", name, "error", msg)
+	if ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), lateItemTimeout)
+		defer cancel()
+	}
 	// Recorded at every try: another pod may have cleared the item.
 	if err := c.db().SetAttention(ctx, name, "", attInstanceUnreachable, msg); err != nil {
 		c.log.Warn("couldn't record that an instance is unreachable", "instance", name, "error", redactSecrets(err.Error(), s))

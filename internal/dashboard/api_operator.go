@@ -428,8 +428,9 @@ const AttInstanceUnreachable = "instance_unreachable"
 
 // connect puts inst in use after it was stored. The credentials were just
 // checked, so a failure now is a platform that went away meanwhile: it is
-// logged and recorded as an "Needs attention" item (without the secrets),
-// the instance stays stored and saving it again connects it.
+// logged and recorded as a "Needs attention" item (without the secrets), and
+// the instance stays stored. Every pod tries again by itself about every minute,
+// and saving the instance again tries at once.
 func (d *Dashboard) connect(ctx context.Context, inst instances.Instance, s instances.Secrets) {
 	if d.connector == nil {
 		return
@@ -439,7 +440,7 @@ func (d *Dashboard) connect(ctx context.Context, inst instances.Instance, s inst
 		return
 	}
 	msg := redactSecrets(err.Error(), s)
-	d.Log.Error("dashboard: couldn't connect an instance that passed its check; saving it again tries again",
+	d.Log.Error("dashboard: couldn't connect an instance that passed its check; pergent.sh tries again about every minute",
 		"instance", inst.Name, "error", msg)
 	if err := d.Store.SetAttention(context.WithoutCancel(ctx), inst.Name, "", AttInstanceUnreachable, msg); err != nil {
 		d.Log.Warn("dashboard: couldn't record that an instance is unreachable", "instance", inst.Name,
