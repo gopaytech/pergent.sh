@@ -25,10 +25,11 @@ type connection struct {
 	last int64 // the number of the newest attempt
 
 	// connected is set while a platform is in use. version, secrets and target
-	// are those that platform was connected with. A nil version is not known:
-	// the dashboard connects without one.
+	// are those that platform was connected with. version is the store's digest
+	// of the secrets, "" for none. A nil version is not known: the dashboard
+	// connects without one.
 	connected bool
-	version   *time.Time
+	version   *string
 	secrets   instances.Secrets
 	target    string
 
@@ -41,7 +42,7 @@ type connection struct {
 
 // connectorData is what the connector reads and writes in the database.
 type connectorData interface {
-	InstanceSecretVersions(ctx context.Context) (map[string]time.Time, error)
+	InstanceSecretVersions(ctx context.Context) (map[string]string, error)
 	Secrets(ctx context.Context, name string) (s instances.Secrets, unopened []string, err error)
 	SetAttention(ctx context.Context, instance, project, kind, message string) error
 	ClearAttention(ctx context.Context, instance, project, kind string) error
@@ -117,7 +118,7 @@ func (c *connector) newest(name string, n int64) *connection {
 // attempt is attempt n to put inst in use: first its webhook secret, then its
 // platform. installed is false when it failed or is not the newest any more.
 // version is that of the secrets, nil when the caller doesn't know it.
-func (c *connector) attempt(ctx context.Context, n int64, inst instances.Instance, s instances.Secrets, version *time.Time) (installed bool, err error) {
+func (c *connector) attempt(ctx context.Context, n int64, inst instances.Instance, s instances.Secrets, version *string) (installed bool, err error) {
 	if !c.takeHook(n, inst, s) {
 		return false, nil
 	}
@@ -269,21 +270,19 @@ func (c *connector) attempts() map[string]int64 {
 }
 
 // unchanged reports whether inst is connected with the secrets of version and
-// nothing failed since. Versions are only compared for being equal: the pods'
-// clocks differ, so a newer change can have an older time. The zero version is
-// an instance with no secrets.
-func (c *connector) unchanged(inst instances.Instance, version time.Time) bool {
+// nothing failed since.
+func (c *connector) unchanged(inst instances.Instance, version string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	conn := c.conns[inst.Name]
 	return conn != nil && conn.connected && conn.failure == "" && conn.target == targetOf(inst) &&
-		conn.version != nil && conn.version.Equal(version)
+		conn.version != nil && *conn.version == version
 }
 
 // connectFromDashboard connects one instance of the dashboard with its stored
 // secrets, recording a failure instead of returning it. version is that of the
 // secrets, read before them.
-func (c *connector) connectFromDashboard(ctx context.Context, name string, version time.Time) {
+func (c *connector) connectFromDashboard(ctx context.Context, name string, version string) {
 	n := c.begin(name)
 	// The secrets and the instance are read after the number was taken, so an
 	// attempt with a newer number never has older ones. The instance may be gone
@@ -360,12 +359,13 @@ func (c *connector) newlyUnopened(name string, n int64, fields []string) bool {
 	return news
 }
 
-// keep notes the version when inst is already connected with the secrets s;
-// same is then true and there is nothing to connect. The webhook secret is set
-// again and a failure forgotten, for a change that failed may have come in
-// between; hadFailed reports one. An attempt that is not the newest any more has
-// nothing to connect either.
-func (c *connector) keep(n int64, inst instances.Instance, s instances.Secrets, version time.Time) (same, hadFailed bool) {
+// keep notes the version when inst is already connected with the secrets s, for
+// the same secret sealed again has another version; same is then true and there
+// is nothing to connect. The webhook secret is set again and a failure
+// forgotten, for a change that failed may have come in between; hadFailed
+// reports one. An attempt that is not the newest any more has nothing to connect
+// either.
+func (c *connector) keep(n int64, inst instances.Instance, s instances.Secrets, version string) (same, hadFailed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	conn := c.newest(inst.Name, n)

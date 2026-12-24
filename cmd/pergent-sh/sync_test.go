@@ -31,13 +31,12 @@ const (
 var (
 	oldSecrets = instances.Secrets{ReviewToken: oldReview, ApproveToken: approveToken, WebhookSecret: oldHook}
 	newSecrets = instances.Secrets{ReviewToken: newReview, ApproveToken: approveToken, WebhookSecret: newHook}
-	syncT0     = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 )
 
 // memoryData is the connector's part of the database, in memory.
 type memoryData struct {
 	mu       sync.Mutex
-	versions map[string]time.Time
+	versions map[string]string
 	secrets  map[string]instances.Secrets
 	unopened map[string][]string
 	items    map[string]string // the "unreachable" item by instance
@@ -50,11 +49,11 @@ type memoryData struct {
 }
 
 func newMemoryData() *memoryData {
-	return &memoryData{versions: map[string]time.Time{}, secrets: map[string]instances.Secrets{},
+	return &memoryData{versions: map[string]string{}, secrets: map[string]instances.Secrets{},
 		unopened: map[string][]string{}, items: map[string]string{}}
 }
 
-func (d *memoryData) InstanceSecretVersions(context.Context) (map[string]time.Time, error) {
+func (d *memoryData) InstanceSecretVersions(context.Context) (map[string]string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return maps.Clone(d.versions), d.err
@@ -87,7 +86,7 @@ func (d *memoryData) ClearAttention(_ context.Context, instance, _, _ string) er
 	return nil
 }
 
-func (d *memoryData) put(name string, s instances.Secrets, version time.Time) {
+func (d *memoryData) put(name string, s instances.Secrets, version string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.secrets[name], d.versions[name] = s, version
@@ -290,8 +289,9 @@ func TestSyncFollowsTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The pod that saves has a clock that is behind.
 	if found, err := st.UpdateInstance(ctx, "lab", nil,
-		map[string][]byte{instances.FieldWebhookSecret: box.Seal([]byte(newHook))}, time.Now().Add(time.Second)); err != nil || !found {
+		map[string][]byte{instances.FieldWebhookSecret: box.Seal([]byte(newHook))}, time.Now().Add(-time.Hour)); err != nil || !found {
 		t.Fatalf("UpdateInstance = %v, %v", found, err)
 	}
 	follow()
@@ -315,12 +315,12 @@ func TestSyncFollowsWhatIsStored(t *testing.T) {
 	fromConfig, _ := c.platforms.Get("corp")
 
 	c.reg.Put(dashboardGitLab("lab", gl.URL))
-	d.put("lab", oldSecrets, syncT0)
+	d.put("lab", oldSecrets, "v1")
 	mustSync(t, c)
 	inUse(t, c, "lab", oldHook)
 
-	// An older time is a change too: the pods' clocks differ.
-	d.put("lab", newSecrets, syncT0.Add(-time.Minute))
+	// A version has no order: any other one is a change.
+	d.put("lab", newSecrets, "v0")
 	mustSync(t, c)
 	inUse(t, c, "lab", newHook)
 
@@ -350,7 +350,7 @@ func TestSyncNeverTouchesAConfigInstance(t *testing.T) {
 		clash := dashboardGitLab("corp", "https://gitlab.example.com")
 		clash.Removing = removing
 		c.reg.Put(clash)
-		d.put("corp", newSecrets, syncT0)
+		d.put("corp", newSecrets, "v1")
 		mustSync(t, c)
 	}
 	c.reg.Remove("corp")
@@ -380,7 +380,7 @@ func TestSyncLeavesAnUnchangedInstanceAlone(t *testing.T) {
 	}
 
 	c.reg.Put(dashboardGitLab("lab", gl.URL))
-	d.put("lab", oldSecrets, syncT0)
+	d.put("lab", oldSecrets, "v1")
 	if err := c.connectAll(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -388,15 +388,15 @@ func TestSyncLeavesAnUnchangedInstanceAlone(t *testing.T) {
 	alone("after the start")
 
 	// Stored, then connected by the dashboard, which does not know the version.
-	d.put("lab", newSecrets, syncT0.Add(time.Minute))
+	d.put("lab", newSecrets, "v2")
 	if err := c.Connect(ctx, dashboardGitLab("lab", gl.URL), newSecrets); err != nil {
 		t.Fatal(err)
 	}
 	alone("after the dashboard's Connect")
 	inUse(t, c, "lab", newHook)
 
-	// The same secrets were stored again.
-	d.put("lab", newSecrets, syncT0.Add(2*time.Minute))
+	// The same secrets were stored again: sealing them anew changes the version.
+	d.put("lab", newSecrets, "v3")
 	alone("after a new version of the same secrets")
 }
 
@@ -405,7 +405,7 @@ func TestSyncTriesAFailedInstanceAgain(t *testing.T) {
 	gl.know(oldReview, 0)
 	c, d, logs := syncConnector(t, &config.Config{})
 	c.reg.Put(dashboardGitLab("lab", gl.URL))
-	d.put("lab", oldSecrets, syncT0)
+	d.put("lab", oldSecrets, "v1")
 	d.unopened["lab"] = []string{instances.FieldOAuthClientSecret}
 	for range 3 {
 		mustSync(t, c)
@@ -450,11 +450,11 @@ func TestSyncFailedChangeKeepsThePlatform(t *testing.T) {
 	gl.know(newReview, 0)
 	c, d, _ := syncConnector(t, &config.Config{})
 	c.reg.Put(dashboardGitLab("lab", gl.URL))
-	d.put("lab", oldSecrets, syncT0)
+	d.put("lab", oldSecrets, "v1")
 	mustSync(t, c)
 	before, _ := c.platforms.Get("lab")
 
-	d.put("lab", newSecrets, syncT0.Add(time.Minute))
+	d.put("lab", newSecrets, "v2")
 	for range 2 {
 		n := gl.count()
 		mustSync(t, c)
@@ -470,7 +470,7 @@ func TestSyncFailedChangeKeepsThePlatform(t *testing.T) {
 		}
 	}
 
-	d.put("lab", oldSecrets, syncT0.Add(2*time.Minute))
+	d.put("lab", oldSecrets, "v3")
 	n := gl.count()
 	mustSync(t, c)
 	inUse(t, c, "lab", oldHook)
@@ -485,13 +485,13 @@ func TestSyncNewAddressDropsTheOldPlatform(t *testing.T) {
 	old, now := newFakeGitLab(t), newFakeGitLab(t)
 	c, d, _ := syncConnector(t, &config.Config{})
 	c.reg.Put(dashboardGitLab("lab", old.URL))
-	d.put("lab", oldSecrets, syncT0)
+	d.put("lab", oldSecrets, "v1")
 	mustSync(t, c)
 	inUse(t, c, "lab", oldHook)
 
 	now.know(oldReview, 0)
 	c.reg.Put(dashboardGitLab("lab", now.URL))
-	d.put("lab", oldSecrets, syncT0.Add(time.Minute))
+	d.put("lab", oldSecrets, "v2")
 	mustSync(t, c)
 	if _, ok := c.platforms.Get("lab"); ok {
 		t.Error("the platform of the old address is still in use")
@@ -535,14 +535,14 @@ func TestSyncSkipsAnInstanceBeingRemoved(t *testing.T) {
 	gl := newFakeGitLab(t)
 	c, d, _ := syncConnector(t, &config.Config{})
 	for _, name := range []string{"new", "old"} {
-		d.put(name, oldSecrets, syncT0)
+		d.put(name, oldSecrets, "v1")
 	}
 	c.reg.Put(dashboardGitLab("old", gl.URL))
 	mustSync(t, c)
 	c.reg.Put(dashboardGitLab("new", gl.URL))
 	c.reg.SetRemoving("new")
 	c.reg.SetRemoving("old")
-	d.put("old", newSecrets, syncT0.Add(time.Minute))
+	d.put("old", newSecrets, "v2")
 	n := gl.count()
 	mustSync(t, c)
 	notInUse(t, c, "new")
@@ -559,7 +559,7 @@ func TestSyncStopsForAnInstanceThatIsGone(t *testing.T) {
 		gl := newFakeGitLab(t)
 		c, d, logs := syncConnector(t, &config.Config{})
 		c.reg.Put(dashboardGitLab("lab", gl.URL))
-		d.put("lab", instances.Secrets{}, syncT0) // deleted with the instance: it fails
+		d.put("lab", instances.Secrets{}, "v1") // deleted with the instance: it fails
 		d.onSecrets = func(string) {
 			c.reg.Remove("lab")
 			if disconnected {
@@ -585,7 +585,7 @@ func TestSyncClearsTheItemOfAGoneInstance(t *testing.T) {
 	gl.know(oldReview, 0)
 	c, d, _ := syncConnector(t, &config.Config{})
 	c.reg.Put(dashboardGitLab("lab", gl.URL))
-	d.put("lab", oldSecrets, syncT0)
+	d.put("lab", oldSecrets, "v1")
 	mustSync(t, c)
 	if _, ok := d.item("lab"); !ok {
 		t.Fatal("no item for the failure")
@@ -629,7 +629,7 @@ func TestTheNewerConnectionWins(t *testing.T) {
 			c, d, logs := syncConnector(t, &config.Config{})
 			lab := dashboardGitLab("lab", gl.URL)
 			c.reg.Put(lab)
-			d.put("lab", oldSecrets, syncT0)
+			d.put("lab", oldSecrets, "v1")
 			done := make(chan error, 1)
 			go func() { done <- c.Sync(context.Background()) }()
 			receive(t, gl.arrived, "request with the old token")
@@ -694,7 +694,7 @@ func TestSyncLateItemDoesNotStay(t *testing.T) {
 	c, d, _ := syncConnector(t, &config.Config{})
 	lab := dashboardGitLab("lab", gl.URL)
 	c.reg.Put(lab)
-	d.put("lab", oldSecrets, syncT0)
+	d.put("lab", oldSecrets, "v1")
 	d.onSet = func(string) { connectNew(t, c, lab) }
 	mustSync(t, c)
 	newInUse(t, c)
@@ -717,9 +717,9 @@ func TestAnInstanceThatHangsHoldsUpNoOther(t *testing.T) {
 	gl.hold(oldReview)
 	c, d, logs := syncConnector(t, &config.Config{})
 	c.reg.Put(dashboardGitLab("a-hangs", gl.URL))
-	d.put("a-hangs", oldSecrets, syncT0)
+	d.put("a-hangs", oldSecrets, "v1")
 	c.reg.Put(dashboardGitLab("b-works", gl.URL))
-	d.put("b-works", newSecrets, syncT0)
+	d.put("b-works", newSecrets, "v1")
 
 	// With no limit in sight, b-works is connected while a-hangs still waits.
 	setConnectTimeout(t, time.Hour)
@@ -758,7 +758,7 @@ func TestSyncVersionsUnreadable(t *testing.T) {
 	gl := newFakeGitLab(t)
 	c, d, _ := syncConnector(t, &config.Config{})
 	c.reg.Put(dashboardGitLab("lab", gl.URL))
-	d.put("lab", oldSecrets, syncT0)
+	d.put("lab", oldSecrets, "v1")
 	mustSync(t, c)
 	d.err = errors.New("the database is away")
 	if err := c.Sync(context.Background()); !errors.Is(err, d.err) {

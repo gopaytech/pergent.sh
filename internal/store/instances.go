@@ -241,22 +241,30 @@ func (s *Store) InstanceSecrets(ctx context.Context, name string) (map[string]Se
 	return out, rows.Err()
 }
 
-// InstanceSecretVersions returns, by instance, the newest time one of its
-// secrets was stored. An instance with no secrets is not in the map.
-func (s *Store) InstanceSecretVersions(ctx context.Context) (map[string]time.Time, error) {
-	rows, err := s.pool.Query(ctx, `SELECT instance, max(updated_at) FROM instance_secrets GROUP BY instance`)
+// InstanceSecretVersions returns, by instance, a digest of its secrets as they
+// are stored: it changes when one is replaced, added or deleted. It is not a
+// time, because the pods' clocks differ and a newer change can have an older
+// one. An instance with no secrets is not in the map.
+//
+// Postgres makes the digest, so the sealed values stay there. Each field and
+// value is in hex, which has no ':' and no ',', so two different sets of
+// secrets never give the same text.
+func (s *Store) InstanceSecretVersions(ctx context.Context) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT instance, encode(sha256(convert_to(
+			string_agg(encode(convert_to(field, 'UTF8'), 'hex') || ':' || encode(sealed, 'hex'), ',' ORDER BY field COLLATE "C"),
+			'UTF8')), 'hex')
+		FROM instance_secrets GROUP BY instance`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]time.Time{}
+	out := map[string]string{}
 	for rows.Next() {
-		var name string
-		var at time.Time
-		if err := rows.Scan(&name, &at); err != nil {
+		var name, version string
+		if err := rows.Scan(&name, &version); err != nil {
 			return nil, err
 		}
-		out[name] = at
+		out[name] = version
 	}
 	return out, rows.Err()
 }
