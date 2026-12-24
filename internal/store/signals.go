@@ -54,14 +54,24 @@ const (
 	listenCloseTimeout   = 5 * time.Second
 )
 
-// Notify sends sig to every listener. Under a term it is fenced like any
-// write, so a pod that lost the lease sends nothing.
-func (s *Store) Notify(ctx context.Context, sig Signal) error {
-	payload, err := json.Marshal(sig)
-	if err != nil {
-		return fmt.Errorf("store: notify: %w", err)
+// Notify sends sigs to every listener, in their order and in one statement, so
+// either all of them are sent or none. Without any it does nothing. Under a term
+// it is fenced like any write, so a pod that lost the lease sends nothing.
+func (s *Store) Notify(ctx context.Context, sigs ...Signal) error {
+	if len(sigs) == 0 {
+		return nil
 	}
-	if _, err := s.pool.Exec(ctx, `SELECT pg_notify('`+signalChannel+`', $1)`, string(payload)); err != nil {
+	payloads := make([]string, len(sigs))
+	for i, sig := range sigs {
+		payload, err := json.Marshal(sig)
+		if err != nil {
+			return fmt.Errorf("store: notify: %w", err)
+		}
+		payloads[i] = string(payload)
+	}
+	// Each signal is a message of its own: Postgres takes less than 8000 bytes
+	// in one.
+	if _, err := s.pool.Exec(ctx, `SELECT pg_notify('`+signalChannel+`', p) FROM unnest($1::text[]) AS p`, payloads); err != nil {
 		return fmt.Errorf("store: notify: %w", err)
 	}
 	return nil

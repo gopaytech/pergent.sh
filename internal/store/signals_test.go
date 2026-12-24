@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,6 +86,33 @@ func TestNotifyReachesEveryListener(t *testing.T) {
 	}
 	wantHeard(t, heardA, want)
 	wantHeard(t, heardB, want)
+}
+
+// A request about many repositories is one statement. Each signal comes as a
+// message of its own, whatever a path has in it.
+func TestNotifySendsManySignals(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	heard, _ := listen(t, s)
+
+	var want []Signal
+	for _, project := range []string{"acme/widgets", `acme/a "b",{c}\d`, "NULL", ""} {
+		want = append(want, Signal{Kind: SignalRecheck, Instance: "main", Project: project, From: "pod-a"})
+	}
+	if err := s.Notify(ctx, want...); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	if got := heardUntilMarker(t, s, heard, "many"); !slices.Equal(got, want) {
+		t.Errorf("heard %+v, want %+v", got, want)
+	}
+}
+
+// [no database]
+func TestNotifyWithoutSignalsAsksNothing(t *testing.T) {
+	t.Parallel()
+	if err := (&Store{}).Notify(ctx); err != nil {
+		t.Errorf("Notify = %v, want nil", err)
+	}
 }
 
 func TestNotifyInATransactionWaitsForTheCommit(t *testing.T) {

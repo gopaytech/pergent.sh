@@ -3,11 +3,15 @@ package engine
 import (
 	"context"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/gopaytech/pergent.sh/internal/readiness"
 	"github.com/gopaytech/pergent.sh/internal/security"
@@ -98,6 +102,150 @@ var frontAsks = []struct {
 	{"WantGraph",
 		func(f *Front) { f.WantGraph(testInstance, testProjectPath) },
 		func(e *Engine) { e.WantGraph(testInstance, testProjectPath) }},
+}
+
+// someRepos are the repositories of a request about more than one.
+var someRepos = []store.RepoRef{{Instance: testInstance, Project: testProjectPath},
+	{Instance: testInstance, Project: "acme/gadgets"}, {Instance: "other", Project: "acme/tools"}}
+
+// frontBatches are the requests of Front about many repositories.
+var frontBatches = []struct {
+	name   string
+	front  func(*Front, []store.RepoRef)
+	engine func(*Engine, []store.RepoRef)
+}{
+	{"ReconcileReposSoon", (*Front).ReconcileReposSoon, (*Engine).ReconcileReposSoon},
+	{"RecheckRepos", (*Front).RecheckRepos, (*Engine).RecheckRepos},
+}
+
+// The leader acts for every repository, a follower remembers every one, and no
+// repository means no request. [no database]
+func TestFrontForManyRepositories(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for _, c := range frontBatches {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			direct := signalEngine(t, "direct", &now)
+			c.engine(direct, someRepos)
+			want := asked(direct)
+			if len(want) != len(someRepos)+1 {
+				t.Fatalf("the engine was asked for %q, want a wake-up and %d repositories", want, len(someRepos))
+			}
+			leader, follower := signalEngine(t, "a", &now), signalEngine(t, "b", &now)
+			startTerm(t, leader)
+
+			for _, e := range []*Engine{leader, follower} {
+				c.front(NewFront(context.Background(), e), nil)
+				wantAsked(t, e)
+				c.front(NewFront(context.Background(), e), someRepos)
+			}
+
+			wantAsked(t, leader, want...)
+			wantAsked(t, follower)
+			startTerm(t, follower)
+			wantAsked(t, follower, want...)
+		})
+	}
+}
+
+// hangingStore is a store whose database takes each statement with arguments and
+// never answers it. statements is how many came.
+func hangingStore(t *testing.T) (st *store.Store, statements *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	statements = &atomic.Int32{}
+	serve := func(conn net.Conn) {
+		defer conn.Close()
+		server := pgproto3.NewBackend(conn, conn)
+		if msg, err := server.ReceiveStartupMessage(); err != nil {
+			return
+		} else if _, ok := msg.(*pgproto3.StartupMessage); !ok {
+			return // it asks to cancel a statement
+		}
+		server.Send(&pgproto3.AuthenticationOk{})
+		server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		for server.Flush() == nil {
+			msg, err := server.Receive()
+			if err != nil {
+				return
+			}
+			switch msg.(type) {
+			case *pgproto3.Query: // a ping
+				server.Send(&pgproto3.EmptyQueryResponse{})
+				server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+			case *pgproto3.Parse:
+				statements.Add(1)
+			}
+		}
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn)
+		}
+	}()
+	st, err = store.Open(context.Background(), "postgres://test@"+ln.Addr().String()+"/test?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	return st, statements
+}
+
+// The server cuts an answer off after a minute, so a request about many
+// repositories must not wait for each of them. The leader has acted by then, and
+// a follower remembers. Not parallel: it changes a package variable. [no database]
+func TestManySignalsShareOneLimit(t *testing.T) {
+	old := tellTimeout
+	tellTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { tellTimeout = old })
+	now := time.Now()
+	var repos []store.RepoRef
+	for i := range 40 {
+		repos = append(repos, store.RepoRef{Instance: testInstance, Project: fmt.Sprintf("acme/p%d", i)})
+	}
+	for _, c := range frontBatches {
+		for _, leads := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, leads %v", c.name, leads), func(t *testing.T) {
+				var logs strings.Builder
+				e := signalEngine(t, "a", &now)
+				if leads {
+					startTerm(t, e)
+				}
+				e.Log = actorEngine(nil, &now, &logs).Log
+				st, statements := hangingStore(t)
+				e.Store = st
+
+				began := time.Now()
+				c.front(NewFront(context.Background(), e), repos)
+				took := time.Since(began)
+
+				if took < tellTimeout || took > 10*tellTimeout {
+					t.Errorf("the request took %v, want about one limit of %v", took, tellTimeout)
+				}
+				if n := statements.Load(); n != 1 {
+					t.Errorf("%d statements for %d repositories, want 1", n, len(repos))
+				}
+				if n := strings.Count(logs.String(), "level=WARN"); n != 1 {
+					t.Errorf("%d warnings, want 1:\n%s", n, &logs)
+				}
+				if !leads {
+					startTerm(t, e)
+				}
+				if n := len(asked(e)); n != len(repos)+1 {
+					t.Errorf("asked for %d things, want a wake-up and %d repositories", n, len(repos))
+				}
+			})
+		}
+	}
 }
 
 // A request on the pod that leads needs no signal. [no database]
@@ -436,6 +584,13 @@ func TestFrontOfAFollowerWakesTheLeader(t *testing.T) {
 	for _, c := range frontAsks {
 		c.front(front)
 		c.engine(direct)
+
+		heardB()
+		wantAsked(t, b, asked(direct)...)
+	}
+	for _, c := range frontBatches {
+		c.front(front, someRepos)
+		c.engine(direct, someRepos)
 
 		heardB()
 		wantAsked(t, b, asked(direct)...)

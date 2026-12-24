@@ -938,6 +938,13 @@ func (e *Engine) RecheckReadiness(instance, project string) {
 	}
 }
 
+// RecheckRepos is RecheckReadiness for each of repos.
+func (e *Engine) RecheckRepos(repos []store.RepoRef) {
+	for _, r := range repos {
+		e.RecheckReadiness(r.Instance, r.Project)
+	}
+}
+
 // RecheckAllReadiness asks the scan loop to re-judge every repository's last
 // done scan against its skills now, with no Job and no platform call: the
 // dashboard calls it when a library skill's text changes (an edit, or an

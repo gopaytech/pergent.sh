@@ -283,6 +283,13 @@ func (e *Engine) ReconcileSoon(instance, project string) {
 	e.wakeReconcile()
 }
 
+// ReconcileReposSoon is ReconcileSoon for each of repos.
+func (e *Engine) ReconcileReposSoon(repos []store.RepoRef) {
+	for _, r := range repos {
+		e.ReconcileSoon(r.Instance, r.Project)
+	}
+}
+
 // wakeReconcile asks the loop to look at soonKeys. It never blocks.
 func (e *Engine) wakeReconcile() {
 	select {

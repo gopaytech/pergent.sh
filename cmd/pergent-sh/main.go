@@ -389,6 +389,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	dash, err := newDashboard(dashboard.Options{
 		Config: cfg, Instances: reg, Connector: conn, Store: st, SecretKey: key, Log: log,
 		Sources: conn.sources, Catalogs: conn.catalogs, ReconcileSoon: front.ReconcileSoon,
+		ReconcileReposSoon: front.ReconcileReposSoon,
 		// The engine queues the readiness scans (eng.Scans is on whenever
 		// the dashboard is) and rechecks them after a skill setting is saved.
 		Wake: front.Wake, Fetcher: fetcher, Readiness: front, Graphs: front,

@@ -19,9 +19,11 @@ const (
 	heardFor = time.Minute
 	// maxHeard is how many requests such a pod remembers at most.
 	maxHeard = 1000
-	// tellTimeout is how long a request waits at most until its signal is sent.
-	tellTimeout = 3 * time.Second
 )
+
+// tellTimeout is how long a request waits at most until its signals are sent,
+// all of them together. It is a variable only so that a test can shorten it.
+var tellTimeout = 3 * time.Second
 
 // heardSignal is a request that came at a time when this pod did not lead.
 type heardSignal struct {
@@ -55,13 +57,21 @@ func (e *Engine) WakeAll() {
 	e.wakeCI()
 }
 
-// tell does what sig asks for at once when this pod leads, and sends it to the
+// tell does what sigs ask for at once when this pod leads, and sends them to the
 // other pods in any case: a pod that lost the lease can think for up to 10 s that
-// it leads. A signal that can't be sent never fails the request. The loops look
+// it leads. Signals that can't be sent never fail the request. The loops look
 // for most work themselves, only later.
-func (e *Engine) tell(ctx context.Context, sig store.Signal) {
-	if e.doOrRemember(sig) {
-		sig.From = e.Pod
+//
+// A request about many repositories is one call, with sigs of one kind: they
+// share one statement and one tellTimeout, so it never waits for each of them.
+func (e *Engine) tell(ctx context.Context, sigs ...store.Signal) {
+	if len(sigs) == 0 {
+		return
+	}
+	if e.doOrRemember(sigs...) {
+		for i := range sigs {
+			sigs[i].From = e.Pod
+		}
 	}
 	if e.Store == nil {
 		return
@@ -69,28 +79,36 @@ func (e *Engine) tell(ctx context.Context, sig store.Signal) {
 	// The one who asked can be gone already, and the work is still there.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tellTimeout)
 	defer cancel()
-	if err := e.Store.Notify(ctx, sig); err != nil {
-		e.warnEvery("signal/"+sig.Kind, "couldn't tell the other pods about a request; if another pod leads, it can do it later than usual",
-			"kind", sig.Kind, "error", e.redact(err.Error()))
+	if err := e.Store.Notify(ctx, sigs...); err != nil {
+		e.warnEvery("signal/"+sigs[0].Kind, "couldn't tell the other pods about a request; if another pod leads, it can do it later than usual",
+			"kind", sigs[0].Kind, "error", e.redact(err.Error()))
 	}
 }
 
-// doOrRemember does sig when this pod leads, and says so. Otherwise it remembers
-// it. Both are under signalMu, as are the start and the end of a term, so that no
-// request falls in between.
-func (e *Engine) doOrRemember(sig store.Signal) (done bool) {
+// doOrRemember does sigs when this pod leads, and says so. Otherwise it remembers
+// them. Both are under signalMu, as are the start and the end of a term, so that
+// no request falls in between.
+func (e *Engine) doOrRemember(sigs ...store.Signal) (done bool) {
 	now := e.now()
 	e.signalMu.Lock()
 	defer e.signalMu.Unlock()
-	if e.leads {
-		e.do(sig)
-		return true
+	for _, sig := range sigs {
+		if e.leads {
+			e.do(sig)
+		} else {
+			e.remember(sig, now)
+		}
 	}
+	return e.leads
+}
+
+// remember keeps sig for the next minute. The caller holds signalMu.
+func (e *Engine) remember(sig store.Signal, now time.Time) {
 	switch sig.Kind {
 	case store.SignalReconcileSoon, store.SignalRecheck, store.SignalWantGraph:
 	default:
 		// The first passes of a new leader do what a wake-up asks for.
-		return false
+		return
 	}
 	// A request made here comes back as a signal. It is one request, not two.
 	e.heard = slices.DeleteFunc(e.heard, func(h heardSignal) bool { return h.sig == sig || now.Sub(h.at) > heardFor })
@@ -98,7 +116,6 @@ func (e *Engine) doOrRemember(sig store.Signal) (done bool) {
 		e.heard = slices.Delete(e.heard, 0, n-maxHeard+1)
 	}
 	e.heard = append(e.heard, heardSignal{sig, now})
-	return false
 }
 
 // startLeading makes this pod do what it hears from now on, and what it heard in
@@ -151,11 +168,20 @@ func (e *Engine) do(sig store.Signal) {
 	}
 }
 
+// signalsFor makes a signal of kind for each of repos.
+func signalsFor(kind string, repos []store.RepoRef) []store.Signal {
+	sigs := make([]store.Signal, len(repos))
+	for i, r := range repos {
+		sigs[i] = store.Signal{Kind: kind, Instance: r.Instance, Project: r.Project}
+	}
+	return sigs
+}
+
 // Front is the engine as the HTTP handlers see it. Its own methods have the names
 // of methods of Engine that act in this process only, and make them reach the
 // leader. The loops go on with those of Engine.
 //
-// Each of them waits until the signal is sent, for tellTimeout at most.
+// Each of them waits until its signals are sent, for tellTimeout at most.
 type Front struct {
 	*Engine
 	// ctx is for the signals: the handlers call these methods without one.
@@ -176,9 +202,21 @@ func (f *Front) ReconcileSoon(instance, project string) {
 	f.tell(f.ctx, store.Signal{Kind: store.SignalReconcileSoon, Instance: instance, Project: project})
 }
 
+// ReconcileReposSoon is Engine.ReconcileReposSoon on the leader. It is one
+// request, however many repos there are.
+func (f *Front) ReconcileReposSoon(repos []store.RepoRef) {
+	f.tell(f.ctx, signalsFor(store.SignalReconcileSoon, repos)...)
+}
+
 // RecheckReadiness is Engine.RecheckReadiness on the leader.
 func (f *Front) RecheckReadiness(instance, project string) {
 	f.tell(f.ctx, store.Signal{Kind: store.SignalRecheck, Instance: instance, Project: project})
+}
+
+// RecheckRepos is Engine.RecheckRepos on the leader. It is one request, however
+// many repos there are.
+func (f *Front) RecheckRepos(repos []store.RepoRef) {
+	f.tell(f.ctx, signalsFor(store.SignalRecheck, repos)...)
 }
 
 // RecheckAllReadiness is Engine.RecheckAllReadiness on the leader.
