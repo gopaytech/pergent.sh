@@ -65,6 +65,39 @@ func TestCreateInstanceAndSecrets(t *testing.T) {
 	}
 }
 
+// The version of an instance's secrets is the newest time one of them was
+// stored; an instance with no secrets has none.
+func TestInstanceSecretVersions(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	if got, err := s.InstanceSecretVersions(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("InstanceSecretVersions with no instance = %v, %v", got, err)
+	}
+	for name, secrets := range map[string]map[string][]byte{
+		"lab":  {"review_token": []byte("a"), "webhook_secret": []byte("b")},
+		"corp": {"review_token": []byte("c")},
+		"bare": nil,
+	} {
+		if err := s.CreateInstance(ctx, InstanceRow{Name: name, Platform: "gitlab"}, secrets, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t1 := t0.Add(time.Hour)
+	if found, err := s.UpdateInstance(ctx, "lab", nil, map[string][]byte{"review_token": []byte("d")}, t1); err != nil || !found {
+		t.Fatalf("UpdateInstance = %v, %v", found, err)
+	}
+	got, err := s.InstanceSecretVersions(ctx)
+	if err != nil || len(got) != 2 || !got["lab"].Equal(t1) || !got["corp"].Equal(t0) {
+		t.Fatalf("InstanceSecretVersions = %v, %v; want lab at %v and corp at %v", got, err, t1, t0)
+	}
+	if err := s.DeleteInstance(ctx, "lab"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.InstanceSecretVersions(ctx); err != nil || len(got) != 1 {
+		t.Fatalf("InstanceSecretVersions after the delete = %v, %v; want corp alone", got, err)
+	}
+}
+
 // A GitLab instance's review bot approving is stored and read back.
 func TestCreateInstanceApproveWithReviewBot(t *testing.T) {
 	t.Parallel()

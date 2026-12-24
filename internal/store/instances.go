@@ -241,6 +241,26 @@ func (s *Store) InstanceSecrets(ctx context.Context, name string) (map[string]Se
 	return out, rows.Err()
 }
 
+// InstanceSecretVersions returns, by instance, the newest time one of its
+// secrets was stored. An instance with no secrets is not in the map.
+func (s *Store) InstanceSecretVersions(ctx context.Context) (map[string]time.Time, error) {
+	rows, err := s.pool.Query(ctx, `SELECT instance, max(updated_at) FROM instance_secrets GROUP BY instance`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var name string
+		var at time.Time
+		if err := rows.Scan(&name, &at); err != nil {
+			return nil, err
+		}
+		out[name] = at
+	}
+	return out, rows.Err()
+}
+
 // MarkInstanceRemoving flags the instance as being removed; found is false
 // when there is no such instance.
 func (s *Store) MarkInstanceRemoving(ctx context.Context, name string) (bool, error) {
