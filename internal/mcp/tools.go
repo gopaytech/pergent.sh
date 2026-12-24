@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -17,10 +18,22 @@ const (
 	// limit, and this one stops many large pages.
 	maxList = 8 << 20
 
+	// The most characters of a server's texts. A source stores them, and they
+	// are loaded with it, so they are cut where they enter. A name is sent back
+	// to the server as it is: a longer one is a Problem.
+	maxName             = 200 // also of a version and of the type of an input
+	maxInstructions     = 2000
+	maxToolDescription  = 1000
+	maxInputDescription = 500
+	maxInputs           = 100
+
 	headerKey          = "x-mcp-header"
 	problemHeader      = "pergent.sh can't send this tool's inputs (x-mcp-header)"
 	problemInput       = "pergent.sh can't send this tool's inputs"
 	problemDestructive = "this tool can change or delete data"
+	problemName        = "this tool's name has more than 200 characters"
+	problemInputs      = "this tool has more than 100 inputs"
+	problemInputName   = "this tool has an input name of more than 200 characters"
 )
 
 // Tool is one tool of a server.
@@ -128,10 +141,12 @@ func (p property) jsonType() string {
 }
 
 // tool is w as it leaves the package. It is false for a tool whose name can't
-// be shown as it is, because it could not be called by the shown name.
+// be shown as it is, because it could not be called by the shown name. A name
+// that is too long is cut, but only for a tool with a Problem. Such a tool has
+// only its first 100 inputs.
 func (s *Session) tool(w wireTool) (Tool, bool) {
 	t := Tool{
-		Name: s.plain(w.Name, ""), Description: s.plain(w.Description, "\n\t"),
+		Name: Shorten(s.plain(w.Name, ""), maxName), Description: Shorten(s.plain(w.Description, "\n\t"), maxToolDescription),
 		ReadOnly: w.Annotations.ReadOnlyHint, Destructive: w.Annotations.DestructiveHint,
 	}
 	if t.Name == "" || !s.shown(w.Name) {
@@ -144,22 +159,24 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 	}
 	_ = json.Unmarshal(w.InputSchema, &schema)
 	headers := map[string]bool{}
-	badInput, badHeader := false, false
-	for _, name := range slices.Sorted(maps.Keys(schema.Properties)) {
+	badInput, longInput, badHeader := false, false, false
+	names := slices.Sorted(maps.Keys(schema.Properties))
+	for _, name := range names[:min(len(names), maxInputs)] {
 		var p property
 		_ = json.Unmarshal(schema.Properties[name], &p) // a schema may be just true
 		in := Input{
-			Name: s.plain(name, ""), Type: s.plain(p.jsonType(), ""), Description: s.plain(p.Description, "\n\t"),
-			Required: slices.Contains(schema.Required, name),
+			Name: Shorten(s.plain(name, ""), maxName), Type: Shorten(s.plain(p.jsonType(), ""), maxName),
+			Description: Shorten(s.plain(p.Description, "\n\t"), maxInputDescription), Required: slices.Contains(schema.Required, name),
 		}
 		// The server knows the input by its own name only.
 		badInput = badInput || !s.shown(name)
+		longInput = longInput || utf8.RuneCountInString(name) > maxName
 		if p.Header != nil {
 			var header string
 			_ = json.Unmarshal(p.Header, &header)
 			key := strings.ToLower(header)
 			sendable := in.Type == "string" || in.Type == "integer" || in.Type == "boolean"
-			if !sendable || !isToken(header) || s.plain(header, "") != header || headers[key] {
+			if !sendable || !isToken(header) || len(header) > maxName || s.plain(header, "") != header || headers[key] {
 				badHeader = true
 			} else {
 				in.Header, headers[key] = header, true
@@ -170,6 +187,12 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 	switch {
 	case t.Destructive:
 		t.Problem = problemDestructive
+	case utf8.RuneCountInString(w.Name) > maxName:
+		t.Problem = problemName
+	case len(names) > maxInputs:
+		t.Problem = problemInputs
+	case longInput:
+		t.Problem = problemInputName
 	case badInput:
 		t.Problem = problemInput
 	case badHeader || nestedHeader(w.InputSchema):

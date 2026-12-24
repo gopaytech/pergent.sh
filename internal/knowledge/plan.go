@@ -86,7 +86,7 @@ func NewPlan(links []string, sources []Source, off Off) *Plan {
 	for _, link := range links[:min(len(links), maxListed)] {
 		// Anyone can write a huge link, so the row keeps only its start. The
 		// match and the read use the whole link.
-		row := Row{Link: shorten(clean(link), maxLinkChars)}
+		row := Row{Link: mcp.Shorten(clean(link), maxLinkChars)}
 		if utf8.RuneCountInString(link) > maxLinkChars {
 			row.Result, row.Reason = ResultIgnored, "the link is longer than 2,000 characters"
 			p.rows = append(p.rows, row)
@@ -234,15 +234,7 @@ func docName(p Pattern, link string, values map[string]string) string {
 	if name = strings.TrimSpace(name); name == "" {
 		name = clean(host)
 	}
-	return shorten(name, maxNameChars)
-}
-
-// shorten keeps at most n characters of s. The last one is … when it was cut.
-func shorten(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	return string([]rune(s)[:n-1]) + "…"
+	return mcp.Shorten(name, maxNameChars)
 }
 
 // clean makes a text safe to store: valid UTF-8 without NUL.

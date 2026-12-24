@@ -223,3 +223,104 @@ func TestTools(t *testing.T) {
 		}
 	})
 }
+
+// A server's texts are cut where they enter, so nobody has to store or load a
+// long one.
+func TestServerTextsAreCut(t *testing.T) {
+	t.Parallel()
+	const token = "secret-token-12345"
+	s := &Session{redact: redactor("Bearer " + token)}
+	input := func(schema map[string]any) Input {
+		raw, err := json.Marshal(map[string]any{"properties": map[string]any{"a": schema}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tool, ok := s.tool(wireTool{Name: "t", InputSchema: raw})
+		if !ok || len(tool.Inputs) != 1 {
+			t.Fatalf("tool = %+v, %v", tool, ok)
+		}
+		return tool.Inputs[0]
+	}
+	for name, c := range map[string]struct {
+		limit int
+		read  func(text string) string
+	}{
+		"server name":    {200, func(text string) string { s.setServer(text, "", ""); return s.Server().Name }},
+		"server version": {200, func(text string) string { s.setServer("", text, ""); return s.Server().Version }},
+		"instructions":   {2000, func(text string) string { s.setServer("", "", text); return s.Server().Instructions }},
+		"tool description": {1000, func(text string) string {
+			tool, _ := s.tool(wireTool{Name: "t", Description: text})
+			return tool.Description
+		}},
+		"input description": {500, func(text string) string { return input(map[string]any{"description": text}).Description }},
+		"input type":        {200, func(text string) string { return input(map[string]any{"type": text}).Type }},
+	} {
+		a := func(n int) string { return strings.Repeat("a", n) }
+		for what, text := range map[string][2]string{
+			"at the limit":               {strings.Repeat("é", c.limit), strings.Repeat("é", c.limit)},
+			"one over":                   {strings.Repeat("é", c.limit+1), strings.Repeat("é", c.limit-1) + "…"},
+			"4 bytes at the limit":       {a(c.limit-1) + "😀", a(c.limit-1) + "😀"},
+			"4 bytes over the limit":     {a(c.limit) + "😀", a(c.limit-1) + "…"},
+			"4 bytes before the cut":     {a(c.limit-2) + "😀bb", a(c.limit-2) + "😀…"},
+			"the token on the edge":      {a(c.limit-5) + token + "b", a(c.limit-5) + "[RED…"},
+			"the token before the limit": {a(c.limit-10) + token, a(c.limit-10) + "[REDACTED]"},
+		} {
+			if got := c.read(text[0]); got != text[1] {
+				t.Errorf("%s, %s: %d characters, ending in %q; want %d", name, what, len([]rune(got)), got[max(0, len(got)-20):], len([]rune(text[1])))
+			}
+		}
+	}
+}
+
+// A name is sent back to the server as it is, so a long one is a problem and
+// not cut and used. What is shown of it is short.
+func TestLongNames(t *testing.T) {
+	t.Parallel()
+	s := &Session{redact: redactor("")}
+	schema := func(inputs map[string]any) json.RawMessage {
+		raw, err := json.Marshal(map[string]any{"type": "object", "properties": inputs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	inputs := func(n int) map[string]any {
+		out := map[string]any{}
+		for i := range n {
+			out[fmt.Sprintf("i%03d", i)] = true
+		}
+		return out
+	}
+	long := func(n int) string { return strings.Repeat("é", n) }
+	header := func(n int) map[string]any {
+		return map[string]any{"a": map[string]any{"type": "string", "x-mcp-header": strings.Repeat("h", n)}}
+	}
+	for name, c := range map[string]struct {
+		tool    wireTool
+		problem string
+		inputs  int
+	}{
+		"tool name at the limit":   {wireTool{Name: long(200)}, "", 0},
+		"long tool name":           {wireTool{Name: long(201)}, "this tool's name has more than 200 characters", 0},
+		"100 inputs":               {wireTool{Name: "t", InputSchema: schema(inputs(100))}, "", 100},
+		"101 inputs":               {wireTool{Name: "t", InputSchema: schema(inputs(101))}, "this tool has more than 100 inputs", 100},
+		"input name at the limit":  {wireTool{Name: "t", InputSchema: schema(map[string]any{long(200): true})}, "", 1},
+		"long input name":          {wireTool{Name: "t", InputSchema: schema(map[string]any{long(201): true})}, "this tool has an input name of more than 200 characters", 1},
+		"header name at the limit": {wireTool{Name: "t", InputSchema: schema(header(200))}, "", 1},
+		"long header name":         {wireTool{Name: "t", InputSchema: schema(header(201))}, problemHeader, 1},
+	} {
+		tool, ok := s.tool(c.tool)
+		if !ok || tool.Problem != c.problem || len(tool.Inputs) != c.inputs {
+			t.Errorf("%s: %v, problem %q, %d inputs; want %q, %d", name, ok, tool.Problem, len(tool.Inputs), c.problem, c.inputs)
+		}
+		texts := []string{tool.Name}
+		for _, in := range tool.Inputs {
+			texts = append(texts, in.Name, in.Header)
+		}
+		for _, text := range texts {
+			if len([]rune(text)) > 200 {
+				t.Errorf("%s: a text of %d characters is left", name, len([]rune(text)))
+			}
+		}
+	}
+}

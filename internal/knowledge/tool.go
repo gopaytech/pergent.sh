@@ -72,18 +72,18 @@ func (i Input) Value(link string, values map[string]string) (json.RawMessage, er
 	case "integer":
 		n, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("%q is not a whole number", shorten(text, maxQuoteChars))
+			return nil, fmt.Errorf("%q is not a whole number", mcp.Shorten(text, maxQuoteChars))
 		}
 		return strconv.AppendInt(nil, n, 10), nil
 	case "number":
 		// A float takes null too, and keeps its value.
 		var f float64
 		if text == "null" || json.Unmarshal([]byte(text), &f) != nil {
-			return nil, fmt.Errorf("%q is not a number", shorten(text, maxQuoteChars))
+			return nil, fmt.Errorf("%q is not a number", mcp.Shorten(text, maxQuoteChars))
 		}
 	case "boolean":
 		if text != "true" && text != "false" {
-			return nil, fmt.Errorf("%q is not true or false", shorten(text, maxQuoteChars))
+			return nil, fmt.Errorf("%q is not true or false", mcp.Shorten(text, maxQuoteChars))
 		}
 	case "array", "object":
 		open := "["

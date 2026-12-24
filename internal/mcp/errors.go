@@ -233,3 +233,19 @@ func (s *Session) oneLine(text string) string {
 	}
 	return text
 }
+
+// Shorten keeps at most n characters of text. The last one is … when it was cut.
+// Remove a secret from the text first: a cut could leave half of it.
+func Shorten(text string, n int) string {
+	count, end := 0, 0
+	for i := range text {
+		if count == n {
+			return text[:end] + "…"
+		}
+		if count == n-1 {
+			end = i
+		}
+		count++
+	}
+	return text
+}

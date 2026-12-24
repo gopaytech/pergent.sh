@@ -169,7 +169,8 @@ func (s *Session) initialize(ctx context.Context) error {
 }
 
 func (s *Session) setServer(name, version, instructions string) {
-	s.server = ServerInfo{Name: s.plain(name, ""), Version: s.plain(version, ""), Instructions: s.plain(instructions, "\n\t")}
+	s.server = ServerInfo{Name: Shorten(s.plain(name, ""), maxName), Version: Shorten(s.plain(version, ""), maxName),
+		Instructions: Shorten(s.plain(instructions, "\n\t"), maxInstructions)}
 }
 
 // Close ends the session of an older server, as far as the server lets it.
