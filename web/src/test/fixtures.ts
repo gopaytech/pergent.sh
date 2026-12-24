@@ -17,6 +17,8 @@ import type {
   KnowledgeSourcesView,
   KnowledgeSourceView,
   KnowledgeTestView,
+  RepoKnowledgeView,
+  RunKnowledgeView,
   LibrarySkill,
   LinkableView,
   Me,
@@ -1598,4 +1600,64 @@ export const knowledgeRead: KnowledgeTestView = {
   chars: 6120,
   text: "# Checkout\n\n<b>Refunds</b> need a second approver.",
   ms: 840,
+};
+
+// The knowledge base of a repository: the team's own source first, then a
+// global one that the repository switched off.
+export const repoKnowledge: RepoKnowledgeView = {
+  team: { id: 2, name: "Payments" },
+  note: "",
+  imageNote: "",
+  canEdit: true,
+  sources: [
+    {
+      id: "src-tracker",
+      name: "Issue tracker",
+      description: "",
+      global: false,
+      on: true,
+      tools: [{ name: "get_issue", description: "Get one issue.", patterns: ["https://tracker.example.com/issue/{key}"], on: true }],
+    },
+    {
+      id: "src-wiki",
+      name: "Team wiki",
+      description: "Product docs of the platform team",
+      global: true,
+      on: false,
+      tools: [
+        {
+          name: "get_page",
+          description: "Get one page as markdown.",
+          patterns: ["https://docs.example.com/pages/{id}", "https://docs.example.com/p/{id}/**"],
+          on: true,
+        },
+        { name: "get_comment", description: "", patterns: ["https://docs.example.com/comments/{id}"], on: false },
+      ],
+    },
+  ],
+};
+
+export const runKnowledge: RunKnowledgeView = {
+  note: "",
+  links: [
+    {
+      link: "https://docs.example.com/pages/884",
+      source: "Team wiki",
+      tool: "get_page",
+      name: "<b>Checkout</b> PRD",
+      result: "read",
+      chars: 6120,
+      reason: "",
+    },
+    {
+      link: "https://tracker.example.com/issue/HR-9",
+      source: "Issue tracker",
+      tool: "get_issue",
+      name: "",
+      result: "failed",
+      chars: 0,
+      reason: "<i>403</i>: the bot account cannot read it",
+    },
+    { link: "https://files.example.com/d/1", source: "", tool: "", name: "", result: "ignored", chars: 0, reason: "" },
+  ],
 };

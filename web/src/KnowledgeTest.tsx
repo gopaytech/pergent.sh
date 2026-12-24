@@ -32,15 +32,35 @@ export function resultText(result: string): string {
   return results.find(([stored]) => stored === result)?.[1] ?? result;
 }
 
+// ResultBadge is resultText in the tone of the result. It wraps: one of the
+// texts is long.
+export function ResultBadge({ result }: { result: string }) {
+  return (
+    <Badge variant={results.find(([stored]) => stored === result)?.[2] ?? "grey"} className="whitespace-normal">
+      {resultText(result)}
+    </Badge>
+  );
+}
+
 // KnowledgeTest has a field for one link and posts it to path. body gives what
 // else to send, or a text to show in place of sending anything; it is called
-// while rendering too, so it must change nothing. A result shows only while
-// what would be sent is still what was sent.
-export function KnowledgeTest({ path, body }: { path: string; body?: () => Record<string, unknown> | string }) {
+// while rendering too, so it must change nothing. stamp is what the answer
+// depends on beside what is sent. A result shows only while what would be sent
+// and the stamp are still as they were.
+export function KnowledgeTest({
+  path,
+  body,
+  stamp = "",
+}: {
+  path: string;
+  body?: () => Record<string, unknown> | string;
+  stamp?: string;
+}) {
   const write = useWrite();
   const id = useId();
   const [link, setLink] = useState("");
   const [refused, setRefused] = useState(false);
+  const [sentStamp, setSentStamp] = useState(stamp);
   const busy = useIsMutating({ mutationKey: askKey }) > 0;
   const test = useMutation({
     mutationKey: askKey,
@@ -53,11 +73,12 @@ export function KnowledgeTest({ path, body }: { path: string; body?: () => Recor
     return typeof rest === "string" ? rest : { ...rest, link: link.trim() };
   };
   const next = now();
-  const current = test.variables !== undefined && JSON.stringify(test.variables) === JSON.stringify(next);
+  const current = test.variables !== undefined && JSON.stringify(test.variables) === JSON.stringify(next) && sentStamp === stamp;
   const run = () => {
     if (busy) return;
     const sent = now();
     setRefused(typeof sent === "string");
+    setSentStamp(stamp);
     if (typeof sent === "string") test.reset();
     else test.mutate(sent);
   };
@@ -106,7 +127,7 @@ function TestResult({ r }: { r: KnowledgeTestView }) {
     <div className="bg-muted/40 grid grid-cols-1 gap-2 rounded-md border px-3 py-2 text-sm">
       <div className="grid grid-cols-1 gap-1" role="status">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <Badge variant={results.find(([stored]) => stored === r.result)?.[2] ?? "grey"}>{resultText(r.result)}</Badge>
+          <ResultBadge result={r.result} />
           <span className="text-muted-foreground min-w-0">{facts.join(" · ")}</span>
         </div>
         {r.reason !== "" && <div>{r.reason}</div>}

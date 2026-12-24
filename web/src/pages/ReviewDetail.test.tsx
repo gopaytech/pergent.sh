@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Can, CIJobResult, FindingView, ReviewDetailView, RunDetailView } from "../api";
 import { fakeApi } from "../test/fakeApi";
-import { allCan, ssoAdmin, fiveParts, reviewDetail, runDetail, runKubernetes, tok } from "../test/fixtures";
+import { allCan, ssoAdmin, fiveParts, reviewDetail, runDetail, runKnowledge, runKubernetes, tok } from "../test/fixtures";
 import { renderApp } from "../test/render";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -30,6 +30,18 @@ const tokenRows = (scope: HTMLElement) =>
     .map((r) => Array.from(r.children, (c) => c.textContent).join(" "));
 
 describe("ReviewDetail", () => {
+  it("has a knowledge base card after the CI jobs, and none for a run with no link and no note", async () => {
+    const { unmount } = renderAndWait({ ...runDetail, ciJobs: [], knowledge: runKnowledge });
+    const card = await screen.findByRole("region", { name: "Knowledge base" });
+    expect(within(card).getByRole("link", { name: "https://docs.example.com/pages/884" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "CI jobs" }).compareDocumentPosition(card)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    unmount();
+
+    renderAndWait();
+    await screen.findByRole("region", { name: "Skills" });
+    expect(screen.queryByRole("region", { name: "Knowledge base" })).not.toBeInTheDocument();
+  });
+
   it("writes where each skill came from: library with its version, or the repository folder", async () => {
     const run = structuredClone(runDetail);
     run.skills = [

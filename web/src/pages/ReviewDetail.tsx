@@ -30,6 +30,7 @@ import { cn } from "@/lib/utils";
 
 import { useWrite } from "../layout/write";
 import RunLog from "../RunLog";
+import { RunKnowledge } from "../RunKnowledge";
 import {
   Ago,
   CopyButton,
@@ -829,6 +830,7 @@ function RunBody({ id, actions: allowed }: { id: string; actions: Actions }) {
         </div>
       </Card>
       {(view.ciJobs !== null || view.ciDeadline !== null) && <CIJobs jobs={view.ciJobs ?? []} deadline={view.ciDeadline} />}
+      {view.knowledge && <RunKnowledge knowledge={view.knowledge} />}
       {view.multiReview && <MultiReview runId={id} review={view.multiReview} />}
     </>
   );
