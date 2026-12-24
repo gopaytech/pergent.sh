@@ -2507,3 +2507,28 @@ func TestRepositoryViewRunBackend(t *testing.T) {
 		t.Error("substrateAvailable = false with the switch on")
 	}
 }
+
+// After ForgetInputs, the next read of a repository's inputs asks the
+// platform again.
+func TestForgetInputs(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.skill("a", "Text a.")
+	if err := e.st.UpsertProject(ctx, store.Project{Instance: "main", ProjectID: testID("acme/widgets"), Path: "acme/widgets"}); err != nil {
+		t.Fatal(err)
+	}
+	c := e.userOnMain(false, "acme/widgets")
+	src := e.src["main"]
+
+	getJSON[InputsView](e, c, "/api/repositories/main/acme/widgets/inputs")
+	calls := src.callCount()
+	getJSON[InputsView](e, c, "/api/repositories/main/acme/widgets/inputs")
+	if src.callCount() != calls {
+		t.Fatal("a second view read the repository again")
+	}
+	e.d.ForgetInputs()
+	getJSON[InputsView](e, c, "/api/repositories/main/acme/widgets/inputs")
+	if src.callCount() == calls {
+		t.Error("after ForgetInputs the kept view was used")
+	}
+}

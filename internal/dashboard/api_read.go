@@ -1637,6 +1637,10 @@ func (c *inputsCache) invalidate() {
 	clear(c.flights)
 }
 
+// ForgetInputs drops the kept skills and instructions of every repository,
+// for a change that another pod saved.
+func (d *Dashboard) ForgetInputs() { d.inputs.invalidate() }
+
 type inputsEntry struct {
 	view InputsView
 	at   time.Time

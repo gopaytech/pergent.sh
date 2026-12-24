@@ -215,3 +215,148 @@ func TestListenEndsWithItsContext(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// heardUntilMarker sends a marker and gives what was heard before it.
+// Signals arrive in the order of their commits, so these are all the signals
+// of the writes that ended before the call.
+func heardUntilMarker(t *testing.T, s *Store, heard <-chan Signal, mark string) []Signal {
+	t.Helper()
+	marker := Signal{Kind: SignalWake, From: mark}
+	if err := s.Notify(ctx, marker); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	var out []Signal
+	for {
+		select {
+		case got := <-heard:
+			if got == marker {
+				return out
+			}
+			out = append(out, got)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the marker %q was not heard", mark)
+		}
+	}
+}
+
+// Every write of what a pod keeps in memory tells all pods.
+func TestConfigWritesSendTheSignal(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	heard, _ := listen(t, s)
+
+	var model LLMModel
+	var team Team
+	var steps []struct {
+		name  string
+		write func() error
+	}
+	step := func(name string, write func() error) {
+		steps = append(steps, struct {
+			name  string
+			write func() error
+		}{name, write})
+	}
+	step("CreateInstance", func() error {
+		return s.CreateInstance(ctx, InstanceRow{Name: "lab", Platform: "gitlab", URL: "https://gitlab.example.com"},
+			map[string][]byte{"review_token": []byte("sealed")}, t0)
+	})
+	step("UpdateInstance", func() error {
+		_, err := s.UpdateInstance(ctx, "lab", nil, map[string][]byte{"review_token": []byte("sealed-2")}, t0)
+		return err
+	})
+	step("SetInstanceTrustMode", func() error {
+		_, err := s.SetInstanceTrustMode(ctx, "lab", "on")
+		return err
+	})
+	step("MarkInstanceRemoving", func() error {
+		_, err := s.MarkInstanceRemoving(ctx, "lab")
+		return err
+	})
+	step("DeleteInstance", func() error { return s.DeleteInstance(ctx, "lab") })
+	step("CreateLLMModel", func() (err error) {
+		model, err = s.CreateLLMModel(ctx, LLMModel{Provider: "anthropic", Model: "m"}, t0)
+		return err
+	})
+	step("DeleteLLMModel", func() error { return s.DeleteLLMModel(ctx, model.ID, false) })
+	step("CreateTeam", func() (err error) {
+		team, err = s.CreateTeam(ctx, "payments", t0)
+		return err
+	})
+	step("CreateTeamModel", func() error {
+		_, err := s.CreateTeamModel(ctx, TeamModel{TeamID: team.ID, Name: "theirs", Provider: "anthropic", Model: "m"}, t0)
+		return err
+	})
+	step("UpdateTeam", func() error {
+		_, err := s.UpdateTeam(ctx, team.ID, func(tm *Team) error { tm.Name = "billing"; return nil })
+		return err
+	})
+	step("CreateLibrarySkill", func() error {
+		_, err := s.CreateLibrarySkill(ctx, GlobalLibrary, NewSkill{Name: "review", Content: "Review.", At: t0})
+		return err
+	})
+	step("CreateLibrarySkill of a team", func() error {
+		_, err := s.CreateLibrarySkill(ctx, TeamLibrary(team.ID), NewSkill{Name: "ours", Content: "Ours.", At: t0})
+		return err
+	})
+	step("DeleteTeam", func() error {
+		_, err := s.DeleteTeam(ctx, team.ID, nil)
+		return err
+	})
+	step("CreateRuleSet", func() error { return s.CreateRuleSet(ctx, "style", "Be short.", t0) })
+	step("PutRepoDefaults", func() error { return s.PutRepoDefaults(ctx, RepoDefaults{}) })
+	step("UpsertDashboardRepo", func() error {
+		return s.UpsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: "acme/widgets"})
+	})
+	// A write of several tables sends the message once, so the steps above
+	// can't show that each table has its trigger. A statement that changes no
+	// row fires it too.
+	for _, table := range []string{"instances", "instance_secrets", "llm_models", "team_models", "teams", "team_repos",
+		"library_skills", "team_skills", "rule_sets", "repo_defaults", "dashboard_repos"} {
+		step("a delete on "+table, func() error {
+			_, err := s.pool.Exec(ctx, `DELETE FROM `+table+` WHERE false`)
+			return err
+		})
+	}
+
+	for _, st := range steps {
+		if err := st.write(); err != nil {
+			t.Fatalf("%s: %v", st.name, err)
+		}
+		got := heardUntilMarker(t, s, heard, st.name)
+		if len(got) == 0 {
+			t.Errorf("%s sent no signal", st.name)
+		}
+		for _, sig := range got {
+			if sig != (Signal{Kind: SignalConfig}) {
+				t.Errorf("%s sent %+v", st.name, sig)
+			}
+		}
+	}
+}
+
+// The writes an idle install makes again and again must not reload every pod.
+func TestOtherWritesSendNoConfigSignal(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	generation, ok, err := s.AcquireLease(ctx, "pod-a", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("AcquireLease = %v, %v", ok, err)
+	}
+	heard, _ := listen(t, s)
+
+	if ok, err := s.RenewLease(ctx, "pod-a", generation, time.Minute); err != nil || !ok {
+		t.Fatalf("RenewLease = %v, %v", ok, err)
+	}
+	if _, ok, err := s.ClaimSecurityScan(ctx, 5, t0, t0.Add(time.Hour)); err != nil || ok {
+		t.Fatalf("ClaimSecurityScan = %v, %v; want nothing queued", ok, err)
+	}
+	if err := s.AddCIEvent(ctx, CIEvent{Instance: "main", Project: "acme/widgets", Head: "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range heardUntilMarker(t, s, heard, "idle") {
+		if sig.Kind == SignalConfig {
+			t.Errorf("heard %+v", sig)
+		}
+	}
+}
