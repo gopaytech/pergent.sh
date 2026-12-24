@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -235,18 +236,25 @@ func (s *Session) post(ctx context.Context, method string, message map[string]an
 	if err != nil {
 		return nil, s.netError(ctx, err)
 	}
+	// Go hands the raw connection over for 101 Switching Protocols, and no
+	// context ends a read of it. No 1xx status is an answer.
+	if resp.StatusCode < http.StatusOK {
+		resp.Body.Close()
+		return nil, &failure{kind: notMCP, status: resp.StatusCode, unsure: true}
+	}
 	return resp, nil
 }
 
 // headerValue is v as a header carries it: as it is when it is visible ASCII,
-// and else in base64.
+// and else in base64. A value that looks like base64 of this kind is encoded
+// too, so that the server does not decode it.
 func headerValue(v string) string {
-	for i := range len(v) {
-		if v[i] < '!' || v[i] > '~' {
-			return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(v)) + "?="
-		}
+	const start, end = "=?base64?", "?="
+	hidden := strings.ContainsFunc(v, func(r rune) bool { return r < '!' || r > '~' })
+	if !hidden && !(strings.HasPrefix(v, start) && strings.HasSuffix(v, end)) {
+		return v
 	}
-	return v
+	return start + base64.StdEncoding.EncodeToString([]byte(v)) + end
 }
 
 // request sends one request and returns the result of its answer, and the
@@ -267,6 +275,10 @@ func (s *Session) request(ctx context.Context, method string, params map[string]
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
+	// A read of the body ends with the context, also for a body that Go does
+	// not watch.
+	stop := context.AfterFunc(ctx, func() { resp.Body.Close() })
+	defer stop()
 	result, err := s.result(ctx, resp, id)
 	return result, resp.Header, err
 }

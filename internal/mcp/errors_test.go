@@ -1,11 +1,15 @@
 package mcp
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/gopaytech/pergent.sh/internal/mcp/mcptest"
@@ -47,6 +51,35 @@ func TestReason(t *testing.T) {
 			}
 		}
 	}
+	// Errors of net/http that have no exported type. Their texts may hold bytes
+	// of the server, so none is quoted.
+	s := &Session{redact: redactor("")}
+	const lost = "cannot reach the server: the server closed the connection"
+	const goAway = "http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=\"stream error: s\""
+	for _, c := range []struct{ text, want string }{
+		{"http: server closed idle connection", lost},
+		{"stream error: stream ID 1; INTERNAL_ERROR; received from peer", lost},
+		{"connection error: PROTOCOL_ERROR", lost},
+		{goAway, lost},
+		{"http2: Transport received Server's graceful shutdown GOAWAY", lost},
+		{"http2: client connection lost", lost},
+		{`malformed HTTP response "stream error: "`, "not an MCP server"},
+		{"malformed MIME header line: http: server closed idle connection", "not an MCP server"},
+		{"http2: response header list larger than advertised limit", "not an MCP server"},
+	} {
+		for _, err := range []error{errors.New(c.text), fmt.Errorf("transport connection broken: %w", errors.New(c.text))} {
+			if got := s.netError(t.Context(), err).Error(); got != c.want {
+				t.Errorf("netError(%q) = %q, want %q", err, got, c.want)
+			}
+		}
+	}
+	// A context that was canceled says so, whatever the read says.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := s.netError(canceled, errors.New("read on closed response body")).Error(); got != "cannot reach the server: context canceled" {
+		t.Errorf("canceled: %q", got)
+	}
+
 	var zero View
 	if zero != ViewSaved || Reason(nil, ViewAdmin) != "" {
 		t.Error("the zero View is not ViewSaved, or no error has a reason")
@@ -83,6 +116,7 @@ func TestNeedsHeader(t *testing.T) {
 			_, _ = io.WriteString(conn, text)
 		}
 	}
+	const switching = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n"
 	for name, c := range map[string]struct {
 		discover, initialize answer // initialize nil: as discover
 		needs                bool
@@ -114,6 +148,8 @@ func TestNeedsHeader(t *testing.T) {
 		"503 with a body":               {discover: jsonRPC(503)},
 		"not MCP":                       {discover: status(200)},
 		"a cut connection":              {discover: func(http.ResponseWriter, sent) { panic(http.ErrAbortHandler) }},
+		"101":                           {discover: raw(switching)},
+		"101 and then 404":              {discover: raw(switching), initialize: jsonRPC(404)},
 		"503 and then 404":              {discover: status(503), initialize: jsonRPC(404)},
 		"not HTTP and then 404":         {discover: raw("hello\r\n\r\n"), initialize: jsonRPC(404)},
 		"a broken body and then 404": {
@@ -150,6 +186,38 @@ func TestNeedsHeader(t *testing.T) {
 			}
 		})
 	}
+	// A reset of HTTP/2 is a lost connection: it ends Open, and initialize is
+	// not asked.
+	t.Run("an HTTP/2 reset", func(t *testing.T) {
+		t.Parallel()
+		reset := func(w http.ResponseWriter, r *http.Request) bool {
+			if r.ProtoMajor != 2 {
+				t.Errorf("the request came over %s", r.Proto)
+			}
+			panic(http.ErrAbortHandler)
+		}
+		fake := &mcptest.Server{Current: true, Answer: reset}
+		client, url := startHTTP2(t, fake)
+		_, err := client.Open(t.Context(), Endpoint{URL: url})
+		const want = "cannot reach the server: the server closed the connection"
+		if err == nil || err.Error() != want {
+			t.Fatalf("Open: %v", err)
+		}
+		if needs, sure := NeedsHeader(err); needs || sure || len(fake.Requests()) != 1 {
+			t.Errorf("NeedsHeader = %v, %v after %d requests", needs, sure, len(fake.Requests()))
+		}
+		calls := &mcptest.Server{Current: true, Answer: on("tools/call", func(http.ResponseWriter, *http.Request, sent) {
+			panic(http.ErrAbortHandler)
+		})}
+		client, url = startHTTP2(t, calls)
+		s, err := client.Open(t.Context(), Endpoint{URL: url})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if _, err := s.Call(t.Context(), "getPage", nil, nil); err == nil || err.Error() != want {
+			t.Errorf("Call: %v", err)
+		}
+	})
 	// A server may let anyone connect and check the token after that.
 	t.Run("on tools/list", func(t *testing.T) {
 		t.Parallel()
@@ -171,4 +239,18 @@ func TestNeedsHeader(t *testing.T) {
 			t.Errorf("NeedsHeader(%v) = %v, %v", err, needs, sure)
 		}
 	}
+}
+
+// startHTTP2 serves fake over HTTPS with HTTP/2, and returns a client that
+// trusts its certificate.
+func startHTTP2(t *testing.T, fake *mcptest.Server) (*Client, string) {
+	srv := httptest.NewUnstartedServer(fake)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	client := NewClient("1.2.3")
+	client.https.TLSClientConfig = &tls.Config{RootCAs: roots}
+	return client, srv.URL
 }

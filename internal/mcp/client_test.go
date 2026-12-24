@@ -3,14 +3,18 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,6 +166,15 @@ func TestOpenCurrent(t *testing.T) {
 	if p := decode(t, got[1].Params); !reflect.DeepEqual(p, call) {
 		t.Errorf("call params = %v", p)
 	}
+
+	// A value that looks encoded is encoded too, and so is such a tool name.
+	const lookalike = "=?base64?eA==?="
+	wrapped := "=?base64?" + base64.StdEncoding.EncodeToString([]byte(lookalike)) + "?="
+	_, _ = s.Call(t.Context(), lookalike, nil, map[string]string{"Region": lookalike, "Start": "=?base64?x", "End": "x?="})
+	got = fake.Requests()
+	checkHeaders(t, "lookalike", got[len(got)-1].Header, map[string]string{
+		"Mcp-Name": wrapped, "Mcp-Param-Region": wrapped, "Mcp-Param-Start": "=?base64?x", "Mcp-Param-End": "x?=",
+	})
 
 	// Without a header value no header is sent.
 	bare := &mcptest.Server{}
@@ -360,9 +373,22 @@ func TestLimits(t *testing.T) {
 			}
 		}
 	}
+	// closed says whether the client closed the connection of the 101 answer.
+	closed := make(chan bool, 1)
 	fake := &mcptest.Server{Current: true,
 		Answer: on("tools/call", func(w http.ResponseWriter, r *http.Request, m sent) {
 			switch m.Params.Name {
+			case "switches protocols":
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n")
+				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+				_, err = conn.Read(make([]byte, 1))
+				var timeout net.Error
+				closed <- err != nil && !(errors.As(err, &timeout) && timeout.Timeout())
 			case "fits":
 				_, _ = w.Write(answer(m, 1<<20))
 			case "over":
@@ -407,6 +433,14 @@ func TestLimits(t *testing.T) {
 			t.Errorf("%s: %.300v, want %q", name, err, want)
 		}
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := s.Call(ctx, "switches protocols", nil, nil); err == nil || err.Error() != "not an MCP server (HTTP 101)" {
+		t.Errorf("101: %v", err)
+	}
+	if !<-closed {
+		t.Error("101: the connection stayed open")
+	}
 	for _, name := range []string{"no answer", "stream stops"} {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 		_, err := s.Call(ctx, name, nil, nil)
@@ -424,6 +458,8 @@ func TestHeaderValueNeverShown(t *testing.T) {
 		Tools: []mcptest.Tool{{
 			Name: "getPage", Description: said,
 			Schema: `{"type":"object","required":["s3cret"],"properties":{"s3cret":{"type":"s3cret","description":"` + said + `","x-mcp-header":"s3cret"}}}`,
+		}, {
+			Name: "getDoc", Schema: `{"type":"object","properties":{"key s3cret":{"type":"string"}}}`,
 		}, {Name: "s3cret"}},
 		Answer: func(w http.ResponseWriter, r *http.Request) bool {
 			switch m := readSent(r); {
@@ -476,6 +512,12 @@ func TestHeaderValueNeverShown(t *testing.T) {
 	}
 	data, _ := json.Marshal(tools)
 	clean("tools", string(data))
+	for _, tool := range tools {
+		// A changed name of an input is not one that the server knows.
+		if len(tool.Inputs) > 0 && tool.Problem != "pergent.sh can't send this tool's inputs" {
+			t.Errorf("%s: problem %q", tool.Name, tool.Problem)
+		}
+	}
 
 	text, err := s.Call(t.Context(), "text", nil, nil)
 	if err != nil || text != "[REDACTED] and [REDACTED]" {
@@ -520,5 +562,33 @@ func TestHeaderValueNeverShown(t *testing.T) {
 		if !errors.As(err, &f) || err.Error() != c.want {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
+	}
+}
+
+func TestParallelCalls(t *testing.T) {
+	t.Parallel()
+	for name, older := range map[string]bool{"2026-07-28": false, "initialize": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := &mcptest.Server{Current: !older, Older: older, Tools: []mcptest.Tool{{
+				Name: "getPage",
+				Text: func(args map[string]any) (string, bool) { return "page " + args["id"].(string), false },
+			}}}
+			s := mustOpen(t, fake.Start(t), "")
+			defer s.Close()
+			var wg sync.WaitGroup
+			for i := range 8 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					id := strconv.Itoa(i)
+					args := map[string]json.RawMessage{"id": json.RawMessage(strconv.Quote(id))}
+					if text, err := s.Call(t.Context(), "getPage", args, map[string]string{"Id": id}); err != nil || text != "page "+id {
+						t.Errorf("Call %s = %q, %v", id, text, err)
+					}
+				}()
+			}
+			wg.Wait()
+		})
 	}
 }

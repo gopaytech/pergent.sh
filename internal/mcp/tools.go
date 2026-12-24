@@ -11,12 +11,15 @@ import (
 
 const (
 	maxTools = 1000
+	// maxPages stops a list of empty pages, each with a new cursor.
+	maxPages = 1000
 	// maxList is the most bytes of all pages of one list. Each page has its own
 	// limit, and this one stops many large pages.
 	maxList = 8 << 20
 
 	headerKey          = "x-mcp-header"
 	problemHeader      = "pergent.sh can't send this tool's inputs (x-mcp-header)"
+	problemInput       = "pergent.sh can't send this tool's inputs"
 	problemDestructive = "this tool can change or delete data"
 )
 
@@ -47,12 +50,13 @@ type wireTool struct {
 	} `json:"annotations"`
 }
 
-// Tools lists the tools of the server, 1,000 at most.
+// Tools lists the tools of the server: 1,000 at most, from 1,000 pages at
+// most. A tool that can't be read is left out.
 func (s *Session) Tools(ctx context.Context) ([]Tool, error) {
 	var tools []Tool
 	cursor, size := "", 0
 	seen := map[string]bool{"": true} // no next cursor is the end too
-	for {
+	for pages := 1; ; pages++ {
 		params := map[string]any{}
 		if cursor != "" {
 			params["cursor"] = cursor
@@ -62,22 +66,27 @@ func (s *Session) Tools(ctx context.Context) ([]Tool, error) {
 			return nil, err
 		}
 		var page struct {
-			Tools      []wireTool `json:"tools"`
-			NextCursor string     `json:"nextCursor"`
+			// Each tool is decoded on its own: one bad tool is left out alone.
+			Tools      []json.RawMessage `json:"tools"`
+			NextCursor string            `json:"nextCursor"`
 		}
 		if json.Unmarshal(result, &page) != nil || page.Tools == nil {
 			return nil, &failure{kind: notMCP, status: http.StatusOK}
 		}
-		for _, w := range page.Tools {
+		for _, raw := range page.Tools {
 			if len(tools) == maxTools {
 				break
+			}
+			var w wireTool
+			if json.Unmarshal(raw, &w) != nil {
+				continue
 			}
 			if t, ok := s.tool(w); ok {
 				tools = append(tools, t)
 			}
 		}
 		cursor, size = page.NextCursor, size+len(result)
-		if seen[cursor] || len(tools) == maxTools || size > maxList {
+		if seen[cursor] || len(tools) == maxTools || size > maxList || pages == maxPages {
 			return tools, nil
 		}
 		seen[cursor] = true
@@ -135,6 +144,7 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 	}
 	_ = json.Unmarshal(w.InputSchema, &schema)
 	headers := map[string]bool{}
+	badInput, badHeader := false, false
 	for _, name := range slices.Sorted(maps.Keys(schema.Properties)) {
 		var p property
 		_ = json.Unmarshal(schema.Properties[name], &p) // a schema may be just true
@@ -142,24 +152,28 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 			Name: s.plain(name, ""), Type: s.plain(p.jsonType(), ""), Description: s.plain(p.Description, "\n\t"),
 			Required: slices.Contains(schema.Required, name),
 		}
+		// The server knows the input by its own name only.
+		badInput = badInput || in.Name != name
 		if p.Header != nil {
 			var header string
 			_ = json.Unmarshal(p.Header, &header)
 			key := strings.ToLower(header)
 			sendable := in.Type == "string" || in.Type == "integer" || in.Type == "boolean"
 			if !sendable || !isToken(header) || s.plain(header, "") != header || headers[key] {
-				t.Problem = problemHeader
+				badHeader = true
 			} else {
 				in.Header, headers[key] = header, true
 			}
 		}
 		t.Inputs = append(t.Inputs, in)
 	}
-	if nestedHeader(w.InputSchema) {
-		t.Problem = problemHeader
-	}
-	if t.Destructive {
+	switch {
+	case t.Destructive:
 		t.Problem = problemDestructive
+	case badInput:
+		t.Problem = problemInput
+	case badHeader || nestedHeader(w.InputSchema):
+		t.Problem = problemHeader
 	}
 	return t, true
 }

@@ -103,6 +103,7 @@ func TestTools(t *testing.T) {
 		"a cursor twice": {func(c string) ([]any, string) {
 			return named("t", 1), map[string]string{"": "a", "a": "b", "b": "a"}[c]
 		}, 3, 3},
+		"1,000 pages": {func(c string) ([]any, string) { return []any{}, c + "x" }, 0, 1000},
 		"large pages": {func(c string) ([]any, string) {
 			return []any{map[string]any{"name": "t", "description": strings.Repeat("x", 900_000)}}, c + "x"
 		}, 10, 10},
@@ -128,8 +129,27 @@ func TestTools(t *testing.T) {
 		}
 	})
 
+	t.Run("one bad tool", func(t *testing.T) {
+		t.Parallel()
+		_, s := listServer(t, func(string) ([]any, string) {
+			return []any{
+				map[string]any{"name": "a"},
+				map[string]any{"name": "b", "annotations": map[string]any{"readOnlyHint": "true"}},
+				map[string]any{"name": 5},
+				"not a tool", nil,
+				map[string]any{"name": "c", "description": 7},
+				map[string]any{"name": "d"},
+			}, ""
+		})
+		tools, err := s.Tools(t.Context())
+		if want := []Tool{{Name: "a"}, {Name: "d"}}; err != nil || !reflect.DeepEqual(tools, want) {
+			t.Errorf("Tools = %+v, %v", tools, err)
+		}
+	})
+
 	const badHeader = "pergent.sh can't send this tool's inputs (x-mcp-header)"
 	const destructive = "this tool can change or delete data"
+	const badInput = "pergent.sh can't send this tool's inputs"
 	yes, no := true, false
 	object := func(properties string) string { return `{"type":"object","properties":{` + properties + `}}` }
 	problems := map[string]struct {
@@ -146,6 +166,8 @@ func TestTools(t *testing.T) {
 		"a number":                             {mcptest.Tool{Schema: object(`"a":{"type":"number","x-mcp-header":"A"}`)}, badHeader},
 		"an object":                            {mcptest.Tool{Schema: object(`"a":{"type":"object","x-mcp-header":"A"}`)}, badHeader},
 		"the same twice":                       {mcptest.Tool{Schema: object(`"a":{"type":"string","x-mcp-header":"Region"},"b":{"type":"string","x-mcp-header":"region"}`)}, badHeader},
+		"a control character in an input":      {mcptest.Tool{Schema: object(`"a\u0000b":{"type":"string"}`)}, badInput},
+		"a line break in an input":             {mcptest.Tool{Schema: object(`"a\nb":{"type":"string","x-mcp-header":"A B"}`)}, badInput},
 		"destructive":                          {mcptest.Tool{Destructive: &yes}, destructive},
 		"destructive first":                    {mcptest.Tool{Destructive: &yes, Schema: object(`"a":{"type":"string","x-mcp-header":"A B"}`)}, destructive},
 		"a property named like the annotation": {mcptest.Tool{Schema: object(`"x-mcp-header":{"type":"string"},"o":{"type":"object","properties":{"x-mcp-header":{"type":"string"}}}`)}, ""},

@@ -164,8 +164,12 @@ func (s *Session) netError(ctx context.Context, err error) *failure {
 		return &failure{kind: badAddress, detail: errPublicHTTP.Error()}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return &failure{kind: timedOut}
+	case ctx.Err() != nil:
+		return &failure{kind: noConnection, detail: ctx.Err().Error()}
 	case errors.As(err, &large):
 		return &failure{kind: tooLarge}
+	case lostConnection(err):
+		return &failure{kind: noConnection, detail: "the server closed the connection"}
 	case isNetwork(err):
 		return &failure{kind: noConnection, detail: s.oneLine(err.Error())}
 	}
@@ -182,7 +186,23 @@ func isNetwork(err error) bool {
 	var record tls.RecordHeaderError
 	return errors.As(err, &netErr) || errors.As(err, &cert) || errors.As(err, &record) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, http.ErrSchemeMismatch) || errors.Is(err, context.Canceled)
+		errors.Is(err, http.ErrSchemeMismatch)
+}
+
+// lostConnection reports the errors of net/http for a connection that the
+// server ended in its own way: an idle one that it closed, and a reset or a
+// GOAWAY of HTTP/2. They have no exported type, and some of their texts hold
+// bytes of the server, so only the whole text or its start is matched.
+func lostConnection(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		text := err.Error()
+		if text == "http: server closed idle connection" || text == "http2: client connection lost" ||
+			strings.HasPrefix(text, "stream error: ") || strings.HasPrefix(text, "connection error: ") ||
+			strings.HasPrefix(text, "http2: ") && strings.Contains(text, "GOAWAY") {
+			return true
+		}
+	}
+	return false
 }
 
 // redactor returns a function that puts [REDACTED] in place of every copy of
