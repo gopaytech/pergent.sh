@@ -1115,7 +1115,6 @@ var openAPISchemas = map[string]schemaType{
 	"RepoKnowledgeSourceView":  outputSchema(RepoKnowledgeSourceView{}),
 	"RepoKnowledgeToolView":    outputSchema(RepoKnowledgeToolView{}),
 	"RepoKnowledgeInput":       inputSchema(RepoKnowledgeInput{}),
-	"KnowledgeSwitchInput":     inputSchema(KnowledgeSwitchInput{}),
 	"RepoKnowledgeTestInput":   inputSchema(RepoKnowledgeTestInput{}),
 	"RunKnowledgeView":         outputSchema(RunKnowledgeView{}),
 	"RunKnowledgeLinkView":     outputSchema(RunKnowledgeLinkView{}),

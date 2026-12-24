@@ -179,6 +179,36 @@ func TestRepoKnowledgeRead(t *testing.T) {
 	}
 }
 
+// A save names one switch and its new value, with all 3 fields.
+func TestRepoKnowledgeInput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		body   string
+		sw     knowledge.Switch
+		on, ok bool
+	}{
+		{body: `{"source":"own","tool":"","on":false}`, sw: knowledge.Switch{Source: "own"}, ok: true},
+		{body: `{"source":"own","tool":"getPage","on":true}`, sw: knowledge.Switch{Source: "own", Tool: "getPage"}, on: true, ok: true},
+		{body: `{}`},
+		{body: `null`},
+		{body: `{"tool":"","on":true}`},
+		{body: `{"source":"own","on":true}`},
+		{body: `{"source":"own","tool":""}`},
+		{body: `{"source":null,"tool":"","on":true}`},
+		{body: `{"source":"own","tool":null,"on":true}`},
+		{body: `{"source":"own","tool":"","on":null}`},
+	} {
+		var in RepoKnowledgeInput
+		if err := decodeStrict(httptest.NewRequest("PUT", "/", strings.NewReader(tc.body)), &in); err != nil {
+			t.Errorf("%s: %v", tc.body, err)
+			continue
+		}
+		if sw, on, ok := switchInput(in); sw != tc.sw || on != tc.on || ok != tc.ok {
+			t.Errorf("%s: %+v, %v, %v; want %+v, %v, %v", tc.body, sw, on, ok, tc.sw, tc.on, tc.ok)
+		}
+	}
+}
+
 // A save takes only the sources that apply and their tools, and the audit log
 // names what went off and on, a team's source after the name of the team.
 func TestRepoKnowledgeSwitches(t *testing.T) {
@@ -187,21 +217,6 @@ func TestRepoKnowledgeSwitches(t *testing.T) {
 		{ID: "own", TeamID: 3, Name: "Docs", Tools: []knowledge.Tool{{Name: "getPage"}, {Name: "getSpace"}}},
 		{ID: "global", Name: "Wiki", Tools: []knowledge.Tool{{Name: "getPage"}}},
 	}
-	got, ok := switchesOf([]KnowledgeSwitchInput{{Source: "own", Tool: "getSpace"}, {Source: "global"}, {Source: "global"}}, sources)
-	if want := (knowledge.Off{{Source: "own", Tool: "getSpace"}: true, {Source: "global"}: true}); !ok || !maps.Equal(got, want) {
-		t.Errorf("switchesOf = %v, %v; want %v", got, ok, want)
-	}
-	for name, sw := range map[string]KnowledgeSwitchInput{
-		"an unknown source":        {Source: "gone"},
-		"an unknown tool":          {Source: "own", Tool: "deletePage"},
-		"a tool of another source": {Source: "global", Tool: "getSpace"},
-		"a tool with no source":    {Tool: "getPage"},
-	} {
-		if _, ok := switchesOf([]KnowledgeSwitchInput{{Source: "own"}, sw}, sources); ok {
-			t.Errorf("%s was taken", name)
-		}
-	}
-
 	shown := []knowledge.Switch{{Source: "own"}, {Source: "own", Tool: "getPage"}, {Source: "own", Tool: "getSpace"},
 		{Source: "global"}, {Source: "global", Tool: "getPage"}}
 	if got := shownSwitches(sources); !slices.Equal(got, shown) {
@@ -289,9 +304,10 @@ func (te *teamsEnv) repoTest(c *http.Cookie, base, link string) KnowledgeTestVie
 	return v
 }
 
-func (te *teamsEnv) switchOff(c *http.Cookie, base string, off ...KnowledgeSwitchInput) *httptest.ResponseRecorder {
+// turn saves one switch of a repository; tool "" is the whole source.
+func (te *teamsEnv) turn(c *http.Cookie, base, source, tool string, on bool) *httptest.ResponseRecorder {
 	te.t.Helper()
-	return te.sendJSON(c, "PUT", base, RepoKnowledgeInput{Off: append([]KnowledgeSwitchInput{}, off...)})
+	return te.sendJSON(c, "PUT", base, RepoKnowledgeInput{Source: &source, Tool: &tool, On: &on})
 }
 
 func (te *teamsEnv) knowledgeOff(project string) knowledge.Off {
@@ -432,9 +448,9 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 		}
 		return out
 	}
-	put := func(what string, want map[string]bool, off ...KnowledgeSwitchInput) {
+	put := func(c *http.Cookie, what string, want map[string]bool, source, tool string, on bool) {
 		t.Helper()
-		v := decode[RepoKnowledgeView](t, te.switchOff(te.maintainer, base, off...), what, http.StatusOK)
+		v := decode[RepoKnowledgeView](t, te.turn(c, base, source, tool, on), what, http.StatusOK)
 		if got := switches(v); !maps.Equal(got, want) {
 			t.Errorf("%s: shown %v, want %v", what, got, want)
 		}
@@ -458,41 +474,54 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 			t.Errorf("%s: knowledge_repo_changed = %q\nwant %q", what, got, want)
 		}
 	}
+	page, source := knowledge.Switch{Source: docs, Tool: "getPage"}, knowledge.Switch{Source: wiki}
 
-	first := []KnowledgeSwitchInput{{Source: docs, Tool: "getPage"}, {Source: wiki}}
+	put(te.maintainer, "a tool off", map[string]bool{"Docs": true, "Docs/getPage": false, "Wiki": true, "Wiki/getPage": true},
+		docs, "getPage", false)
+	wantStored("a tool off", page)
+	one := "off: Payments: Docs tool=getPage"
+	wantAudit("a tool off", one)
 	state := map[string]bool{"Docs": true, "Docs/getPage": false, "Wiki": false, "Wiki/getPage": true}
-	put("2 off", state, first...)
-	wantStored("2 off", knowledge.Switch{Source: docs, Tool: "getPage"}, knowledge.Switch{Source: wiki})
-	one := "off: Payments: Docs tool=getPage, Wiki"
-	wantAudit("2 off", one)
-	put("the same again", state, first...)
-	wantAudit("the same again", one)
+	put(te.maintainer, "a source off", state, wiki, "", false)
+	wantStored("a source off", page, source)
+	two := "off: Wiki"
+	wantAudit("a source off", one, two)
+	put(te.maintainer, "the same again", state, wiki, "", false)
+	wantAudit("the same again", one, two)
 
-	put("the source instead", map[string]bool{"Docs": false, "Docs/getPage": true, "Wiki": true, "Wiki/getPage": true},
-		KnowledgeSwitchInput{Source: docs})
-	wantStored("the source instead", knowledge.Switch{Source: docs})
-	two := "off: Payments: Docs; on: Payments: Docs tool=getPage, Wiki"
-	wantAudit("the source instead", one, two)
+	// An admin switches Docs off after the maintainer read the page. The
+	// maintainer's next switch leaves it so.
+	put(te.admin, "another person", map[string]bool{"Docs": false, "Docs/getPage": false, "Wiki": false, "Wiki/getPage": true},
+		docs, "", false)
+	put(te.maintainer, "a tool on", map[string]bool{"Docs": false, "Docs/getPage": true, "Wiki": false, "Wiki/getPage": true},
+		docs, "getPage", true)
+	wantStored("a tool on", knowledge.Switch{Source: docs}, source)
+	three, four := "off: Payments: Docs", "on: Payments: Docs tool=getPage"
+	wantAudit("a tool on", one, two, three, four)
 
-	for name, sw := range map[string]KnowledgeSwitchInput{
+	for name, sw := range map[string]knowledge.Switch{
 		"a source that is not assigned": {Source: parked},
 		"another team's source":         {Source: other},
 		"an unknown source":             {Source: "no-such-source"},
 		"an unknown tool":               {Source: docs, Tool: "deletePage"},
 		"a tool not offered now":        {Source: docs, Tool: "getOld"},
 	} {
-		wantRefused(t, te.switchOff(te.maintainer, base, KnowledgeSwitchInput{Source: wiki}, sw), name, http.StatusBadRequest, switchGone)
+		wantRefused(t, te.turn(te.maintainer, base, sw.Source, sw.Tool, false), name, http.StatusBadRequest, switchGone)
 	}
-	for _, body := range []string{`{}`, `{"off":null}`, `{"off":[],"on":[]}`, `[]`} {
+	for _, body := range []string{`{}`, `{"source":"x","tool":""}`, `{"source":"x","tool":"","on":null}`, `{"off":[]}`,
+		`{"source":"x","tool":"","on":true,"off":[]}`, `[]`} {
 		wantRefused(t, te.send(te.maintainer, "PUT", base, body), body, http.StatusBadRequest,
-			`the body must be {"off": [{"source": ..., "tool": ...}, ...]}`)
+			`the body must be {"source": ..., "tool": ..., "on": ...}`)
 	}
-	wantStored("after the refused ones", knowledge.Switch{Source: docs})
-	wantAudit("after the refused ones", one, two)
+	wantStored("after the refused ones", knowledge.Switch{Source: docs}, source)
+	wantAudit("after the refused ones", one, two, three, four)
 
-	put("all on", map[string]bool{"Docs": true, "Docs/getPage": true, "Wiki": true, "Wiki/getPage": true})
+	put(te.maintainer, "a source on", map[string]bool{"Docs": true, "Docs/getPage": true, "Wiki": false, "Wiki/getPage": true},
+		docs, "", true)
+	put(te.maintainer, "all on", map[string]bool{"Docs": true, "Docs/getPage": true, "Wiki": true, "Wiki/getPage": true},
+		wiki, "", true)
 	wantStored("all on")
-	wantAudit("all on", one, two, "on: Payments: Docs")
+	wantAudit("all on", one, two, three, four, "on: Payments: Docs", "on: Wiki")
 	for _, entry := range te.auditEntries() {
 		if entry.Action == "knowledge_repo_changed" && (entry.Instance != "main" || entry.Project != "acme/payments") {
 			t.Errorf("the entry is on %s/%s", entry.Instance, entry.Project)
@@ -519,12 +548,12 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 		if v := te.repoKnowledge(c, base); v.CanEdit || len(v.Sources) != 1 {
 			t.Errorf("%s: %+v", who, v)
 		}
-		wantRefused(t, te.switchOff(c, base, KnowledgeSwitchInput{Source: docs}), who+" switches", http.StatusForbidden, refusal)
+		wantRefused(t, te.turn(c, base, docs, "", false), who+" switches", http.StatusForbidden, refusal)
 		wantRefused(t, te.sendJSON(c, "POST", base+"/test", link), who+" tests", http.StatusForbidden, refusal)
 	}
 	for who, c := range map[string]*http.Cookie{"a viewer": te.viewer, "a maintainer": te.maintainer, "another maintainer": te.otherMaintainer} {
 		wantCode(t, te.get(c, hidden), who+" reads an unseen repository", http.StatusNotFound)
-		wantCode(t, te.switchOff(c, hidden), who+" switches an unseen repository", http.StatusNotFound)
+		wantCode(t, te.turn(c, hidden, docs, "", false), who+" switches an unseen repository", http.StatusNotFound)
 		wantCode(t, te.sendJSON(c, "POST", hidden+"/test", link), who+" tests an unseen repository", http.StatusNotFound)
 	}
 	if n := asked(s); n != 0 {
@@ -537,11 +566,11 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 		t.Errorf("%d audit entries for refused requests", got)
 	}
 
-	decode[RepoKnowledgeView](t, te.switchOff(te.maintainer, base, KnowledgeSwitchInput{Source: docs}), "a maintainer switches", http.StatusOK)
+	decode[RepoKnowledgeView](t, te.turn(te.maintainer, base, docs, "", false), "a maintainer switches", http.StatusOK)
 	if got := te.repoTest(te.maintainer, base, docLink); got.Result != "off" {
 		t.Errorf("a maintainer tests = %+v", got)
 	}
-	decode[RepoKnowledgeView](t, te.switchOff(te.admin, base), "an admin switches", http.StatusOK)
+	decode[RepoKnowledgeView](t, te.turn(te.admin, base, docs, "", true), "an admin switches", http.StatusOK)
 	if got := te.repoTest(te.admin, base, docLink); got.Result != "read" {
 		t.Errorf("an admin tests = %+v", got)
 	}
@@ -554,9 +583,9 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 	if v := te.repoKnowledge(te.maintainer, hidden); v.CanEdit || v.Note != noOwnerNote {
 		t.Errorf("a maintainer with no owner team reads %+v", v)
 	}
-	wantRefused(t, te.switchOff(te.maintainer, hidden), "a maintainer switches with no owner team", http.StatusForbidden, noOwner)
+	wantRefused(t, te.turn(te.maintainer, hidden, docs, "", true), "a maintainer switches with no owner team", http.StatusForbidden, noOwner)
 	wantRefused(t, te.sendJSON(te.maintainer, "POST", hidden+"/test", link), "a maintainer tests with no owner team", http.StatusForbidden, noOwner)
-	decode[RepoKnowledgeView](t, te.switchOff(te.admin, hidden), "an admin switches with no owner team", http.StatusOK)
+	wantRefused(t, te.turn(te.admin, hidden, docs, "", true), "an admin switches with no owner team", http.StatusBadRequest, switchGone)
 	if got, want := te.repoTest(te.admin, hidden, docLink), (KnowledgeTestView{Result: "ignored"}); got != want {
 		t.Errorf("an admin tests with no owner team = %+v", got)
 	}
@@ -604,11 +633,12 @@ func TestRepoKnowledgeTest(t *testing.T) {
 
 	off := KnowledgeTestView{Result: "off", Source: "Docs", Tool: "getPage", Name: "42"}
 	before := asked(s)
-	for _, sw := range []KnowledgeSwitchInput{{Source: docs, Tool: "getPage"}, {Source: docs}} {
-		decode[RepoKnowledgeView](t, te.switchOff(te.maintainer, base, sw), "switch off", http.StatusOK)
+	for _, tool := range []string{"getPage", ""} {
+		decode[RepoKnowledgeView](t, te.turn(te.maintainer, base, docs, tool, false), "switch off", http.StatusOK)
 		if got := te.repoTest(te.maintainer, base, page("d")); got != off {
-			t.Errorf("with %+v off = %+v\nwant %+v", sw, got, off)
+			t.Errorf("with %q off = %+v\nwant %+v", tool, got, off)
 		}
+		decode[RepoKnowledgeView](t, te.turn(te.maintainer, base, docs, tool, true), "switch on", http.StatusOK)
 	}
 	if n := asked(s) - before; n != 0 {
 		t.Errorf("the server got %d requests for a tool that is off", n)

@@ -80,7 +80,7 @@ describe("RepoKnowledge", () => {
     expect(container.querySelector("[style]")).toBeNull();
   });
 
-  it("saves a switch at once with all that is off, one at a time, and shows the answer", async () => {
+  it("saves a switch at once, names only that one, and shows the answer", async () => {
     const put = held();
     const fake = fakeApi({ [`GET ${path}`]: { body: repoKnowledge }, [`PUT ${path}`]: put.route });
     render_();
@@ -97,29 +97,17 @@ describe("RepoKnowledge", () => {
     answer.sources[1].on = true;
     await put.answer(1, { body: answer });
     await vi.waitFor(() => expect(pressed).toBeEnabled());
-    expect(fake.find("PUT", path)[0].body).toEqual({
-      off: [
-        { source: "src-tracker", tool: "get_issue" },
-        { source: "src-wiki", tool: "" },
-        { source: "src-wiki", tool: "get_comment" },
-      ],
-    });
+    expect(fake.find("PUT", path)[0].body).toEqual({ source: "src-tracker", tool: "get_issue", on: false });
     expect(pressed).not.toBeChecked();
     expect(toggle("Team wiki")).toBeChecked();
     await vi.waitFor(() => expect(pressed).toHaveFocus());
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(fake.find("GET", path)).toHaveLength(1);
 
-    // A source goes off: the list keeps what its tools have.
-    fireEvent.click(toggle("Issue tracker"));
+    // A whole source has the tool "".
+    fireEvent.click(toggle("Team wiki"));
     await vi.waitFor(() => expect(fake.find("PUT", path)).toHaveLength(2));
-    expect(fake.find("PUT", path)[1].body).toEqual({
-      off: [
-        { source: "src-tracker", tool: "" },
-        { source: "src-tracker", tool: "get_issue" },
-        { source: "src-wiki", tool: "get_comment" },
-      ],
-    });
+    expect(fake.find("PUT", path)[1].body).toEqual({ source: "src-wiki", tool: "", on: false });
   });
 
   it("leaves the focus where the person went while a save runs", async () => {

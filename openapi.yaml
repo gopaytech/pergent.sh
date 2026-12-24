@@ -2385,17 +2385,20 @@ paths:
     put:
       operationId: putRepositoryKnowledge
       tags: [Repositories]
-      summary: Switch sources and tools off or on for a repository
+      summary: Switch one source or tool off or on for a repository
       description: |
         Admins and maintainers of the repository's owner team; 403 for anyone
         else who sees it (a viewer, a maintainer of another team; only admins
         for a repository with no owner team), 404 for anyone who does not. Also
-        for a repository of the config file. `off` is all that is off of the
-        sources that the repository uses now and the tools they offer now; every
-        other switch stays. A source or a tool that is not one of those is 400
+        for a repository of the config file. The body names one switch, a source
+        that the repository uses now or a tool it offers now, and its new value;
+        `tool` empty is the whole source. Every other switch stays as it is,
+        also one that another person changed since the page was read. A body
+        without all 3 fields is 400 `the body must be {"source": ..., "tool":
+        ..., "on": ...}`, and a source or a tool that is not one of those is 400
         `reload the page: this source or tool is gone`. Audited as
-        `knowledge_repo_changed`, with the names of what this save switched off
-        and on; a save that changes nothing is not.
+        `knowledge_repo_changed`, with the name of what this save switched off
+        or on; a save that changes nothing is not.
       x-pergent-access: session
       x-pergent-pattern: PUT /api/repositories/{instance}/{rest...}
       security:
@@ -2411,7 +2414,7 @@ paths:
             schema: {$ref: '#/components/schemas/RepoKnowledgeInput'}
       responses:
         '200':
-          description: The switches saved.
+          description: The sources and their switches after the save.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/RepoKnowledgeView'}
@@ -9723,22 +9726,15 @@ components:
           items: {type: string}
         on: {type: boolean, description: Its own switch. A tool of a source that is off reads nothing either way.}
     RepoKnowledgeInput:
+      description: One switch of a repository, a source or one of its tools, and its new value.
       type: object
       additionalProperties: false
-      required: [off]
-      properties:
-        off:
-          type: array
-          description: All that is off of the sources the repository uses now and the tools they offer now.
-          items: {$ref: '#/components/schemas/KnowledgeSwitchInput'}
-    KnowledgeSwitchInput:
-      description: A source, or one of its tools.
-      type: object
-      additionalProperties: false
-      required: [source]
+      required: [source, tool, on]
       properties:
         source: {type: string, description: The source's id.}
-        tool: {type: string, description: 'The tool''s name. Empty or left out is the whole source.'}
+        tool: {type: string, description: 'The tool''s name. Empty is the whole source.'}
+        on: {type: boolean, description: 'False switches it off, true on again.'}
+      example: {source: 3f2b8c14-9a6d-4e21-8b7a-5c0d1e2f3a4b, tool: getPage, on: false}
     RepoKnowledgeTestInput:
       type: object
       additionalProperties: false

@@ -7,7 +7,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 
-import { api, paths, type KnowledgeSwitchInput, type RepoKnowledgeSourceView, type RepoKnowledgeView } from "./api";
+import { api, paths, type RepoKnowledgeInput, type RepoKnowledgeSourceView, type RepoKnowledgeView } from "./api";
 import { KnowledgeTest } from "./KnowledgeTest";
 import { useWrite } from "./layout/write";
 import { ErrorBox, Loading, focusLost } from "./ui";
@@ -16,25 +16,14 @@ const line = "The review reads the docs linked in the MR description from these 
 
 const muted = "text-muted-foreground";
 
-// Press is one press of a switch: which one, what was asked, and all that is
-// off then.
-type Press = KnowledgeSwitchInput & { on: boolean; off: KnowledgeSwitchInput[] };
+// Which names one switch; tool "" is the source's own.
+type Which = Pick<RepoKnowledgeInput, "source" | "tool">;
 
-const same = (a: KnowledgeSwitchInput, b: KnowledgeSwitchInput) => a.source === b.source && a.tool === b.tool;
+const same = (a: Which, b: Which) => a.source === b.source && a.tool === b.tool;
 
-// switchesOf are all switches of the view; tool "" is the source's own.
-const switchesOf = (v: RepoKnowledgeView) =>
-  v.sources.flatMap((s) => [
-    { source: s.id, tool: "", on: s.on },
-    ...s.tools.map((t) => ({ source: s.id, tool: t.name, on: t.on })),
-  ]);
-
-// offAfter is all that is off once pressed is set to on. The server takes the
-// whole list, also the tools of a source that is off.
-const offAfter = (v: RepoKnowledgeView, pressed: KnowledgeSwitchInput, on: boolean) =>
-  switchesOf(v)
-    .filter((s) => !(same(s, pressed) ? on : s.on))
-    .map(({ source, tool }) => ({ source, tool }));
+// isShown says whether the view has the switch.
+const isShown = (v: RepoKnowledgeView, { source, tool }: Which) =>
+  v.sources.some((s) => s.id === source && (tool === "" || s.tools.some((t) => t.name === tool)));
 
 export function RepoKnowledge({ instance, project }: { instance: string; project: string }) {
   const write = useWrite();
@@ -42,7 +31,7 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
   const queryKey = ["repo-knowledge", instance, project];
   const knowledge = useQuery({ queryKey, queryFn: () => api.get<RepoKnowledgeView>(paths.apiRepoKnowledge(instance, project)) });
   const save = useMutation({
-    mutationFn: ({ off }: Press) => write<RepoKnowledgeView>("PUT", paths.apiRepoKnowledge(instance, project), { off }),
+    mutationFn: (body: RepoKnowledgeInput) => write<RepoKnowledgeView>("PUT", paths.apiRepoKnowledge(instance, project), body),
     // A read that started before the save must not replace its answer.
     onMutate: () => client.cancelQueries({ queryKey }),
     onSuccess: (view) => client.setQueryData(queryKey, view),
@@ -65,16 +54,16 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
   }, [save.isPending, save.submittedAt]);
 
   const v = knowledge.data;
-  const press = (which: KnowledgeSwitchInput, on: boolean, el: HTMLInputElement) => {
+  const press = (which: Which, on: boolean, el: HTMLInputElement) => {
     if (!v) return;
     pressed.current = el;
-    save.mutate({ ...which, on, off: offAfter(v, which, on) });
+    save.mutate({ ...which, on });
   };
   // The error of a refused save shows at the switch that was pressed, and
   // above the list when that switch is gone.
   const refused = save.isError ? save.variables : undefined;
-  const refusedShown = !!refused && !!v && switchesOf(v).some((s) => same(s, refused));
-  const oneSwitch = (which: KnowledgeSwitchInput, label: string, on: boolean, locked: boolean) => (
+  const refusedShown = !!refused && !!v && isShown(v, refused);
+  const oneSwitch = (which: Which, label: string, on: boolean, locked: boolean) => (
     <Switch
       aria-label={label}
       // While its save runs, a switch shows what was asked.
@@ -83,7 +72,7 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
       onChange={(e) => press(which, e.target.checked, e.target)}
     />
   );
-  const under = (which: KnowledgeSwitchInput) => (
+  const under = (which: Which) => (
     <>
       {save.isPending && same(which, save.variables) && (
         <div className={`${muted} text-xs`} role="status">
@@ -139,8 +128,8 @@ function Source({
   under,
 }: {
   source: RepoKnowledgeSourceView;
-  oneSwitch: (which: KnowledgeSwitchInput, label: string, on: boolean, locked: boolean) => ReactNode;
-  under: (which: KnowledgeSwitchInput) => ReactNode;
+  oneSwitch: (which: Which, label: string, on: boolean, locked: boolean) => ReactNode;
+  under: (which: Which) => ReactNode;
 }) {
   const own = { source: source.id, tool: "" };
   return (

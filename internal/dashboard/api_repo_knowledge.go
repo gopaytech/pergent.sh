@@ -28,7 +28,7 @@ const (
 
 	msgRepoKnowledgeWrite   = "only admins and maintainers of the repository's owner team change its knowledge base"
 	msgRepoKnowledgeNoOwner = "only admins change the knowledge base of a repository with no owner team"
-	msgBadRepoKnowledge     = `the body must be {"off": [{"source": ..., "tool": ...}, ...]}`
+	msgBadRepoKnowledge     = `the body must be {"source": ..., "tool": ..., "on": ...}`
 	msgBadRepoKnowledgeTest = `the body must be {"link": ...}`
 	msgSwitchGone           = "reload the page: this source or tool is gone"
 
@@ -212,19 +212,13 @@ func shownSwitches(sources []store.KnowledgeSource) []knowledge.Switch {
 	return out
 }
 
-// switchesOf is the body of a save as switches. It is false when one of them
-// is not one that the page shows (shownSwitches).
-func switchesOf(in []KnowledgeSwitchInput, sources []store.KnowledgeSource) (knowledge.Off, bool) {
-	shown := shownSwitches(sources)
-	off := knowledge.Off{}
-	for _, s := range in {
-		sw := knowledge.Switch{Source: s.Source, Tool: s.Tool}
-		if !slices.Contains(shown, sw) {
-			return nil, false
-		}
-		off[sw] = true
+// switchInput is the switch that the body of a save names, and its new value.
+// It is false when a field is missing or null.
+func switchInput(in RepoKnowledgeInput) (sw knowledge.Switch, on, ok bool) {
+	if in.Source == nil || in.Tool == nil || in.On == nil {
+		return knowledge.Switch{}, false, false
 	}
-	return off, true
+	return knowledge.Switch{Source: *in.Source, Tool: *in.Tool}, *in.On, true
 }
 
 // sourceLabel names a source that a repository of team uses, as the audit log
@@ -268,9 +262,10 @@ func switchChanges(sources []store.KnowledgeSource, team store.Team, before, aft
 	return strings.Join(parts, "; ")
 }
 
-// putRepoKnowledge replaces the switches that the page shows: of the sources
-// that apply to the repository now, and the tools they offer now. Every other
-// switch stays.
+// putRepoKnowledge switches one source or tool off or on: one that the page
+// shows, of a source that applies to the repository now. Every other switch
+// stays as it is stored, also one that another person changed since the page
+// was read.
 func (d *Dashboard) putRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
 	repo, owner, ok := d.repoKnowledgeTarget(w, r, "/knowledge")
@@ -278,7 +273,9 @@ func (d *Dashboard) putRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in RepoKnowledgeInput
-	if err := decodeStrictLimit(r, &in, maxKnowledgeBody); err != nil || in.Off == nil {
+	err := decodeStrict(r, &in)
+	sw, on, named := switchInput(in)
+	if err != nil || !named {
 		writeError(w, http.StatusBadRequest, msgBadRepoKnowledge)
 		return
 	}
@@ -287,12 +284,11 @@ func (d *Dashboard) putRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "reading the knowledge base of a repository", err)
 		return
 	}
-	off, ok := switchesOf(in.Off, rs.sources)
-	if !ok {
+	if !slices.Contains(shownSwitches(rs.sources), sw) {
 		writeError(w, http.StatusBadRequest, msgSwitchGone)
 		return
 	}
-	before, after, err := d.Store.SetKnowledgeOff(ctx, repo.Instance, repo.Project, shownSwitches(rs.sources), off)
+	before, after, err := d.Store.SetKnowledgeOff(ctx, repo.Instance, repo.Project, []knowledge.Switch{sw}, knowledge.Off{sw: !on})
 	if err != nil {
 		d.Log.Error("dashboard: switching knowledge sources failed", "instance", repo.Instance, "project", repo.Project, "error", err.Error())
 		writeError(w, http.StatusInternalServerError, msgWriteFailed)

@@ -2744,8 +2744,8 @@ type KnowledgeTestInput struct {
 // Under /api/repositories/{instance}/{project} (api_repo_knowledge.go):
 //
 //   - GET /knowledge: RepoKnowledgeView, for anyone who sees the repository.
-//   - PUT /knowledge RepoKnowledgeInput: replaces the switches. 200,
-//     RepoKnowledgeView.
+//   - PUT /knowledge RepoKnowledgeInput: switches one source or tool off or
+//     on. 200, RepoKnowledgeView.
 //   - POST /knowledge/test RepoKnowledgeTestInput: reads one link as a review
 //     would. 200, KnowledgeTestView.
 //
@@ -2788,17 +2788,13 @@ type RepoKnowledgeToolView struct {
 	On          bool     `json:"on"`
 }
 
-// RepoKnowledgeInput is all that a repository switches off of what the page
-// shows: the sources it uses now and the tools they offer now.
+// RepoKnowledgeInput is one switch of a repository, a source or one of its
+// tools, and its new value. Tool "" is the whole source. Every field is
+// required.
 type RepoKnowledgeInput struct {
-	Off []KnowledgeSwitchInput `json:"off"`
-}
-
-// KnowledgeSwitchInput is a source or one of its tools; Tool "" is the whole
-// source.
-type KnowledgeSwitchInput struct {
-	Source string `json:"source"`
-	Tool   string `json:"tool"`
+	Source *string `json:"source"`
+	Tool   *string `json:"tool"`
+	On     *bool   `json:"on"`
 }
 
 // RepoKnowledgeTestInput is the body of a repository's Test: one link.

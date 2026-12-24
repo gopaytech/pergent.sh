@@ -1798,10 +1798,9 @@ export type RepoKnowledgeSourceView = {
 // RepoKnowledgeToolView is one tool of a source. on is its own switch.
 export type RepoKnowledgeToolView = { name: string; description: string; patterns: string[]; on: boolean };
 
-// RepoKnowledgeInput is all that a repository switches off. tool "" is the
-// whole source.
-export type RepoKnowledgeInput = { off: KnowledgeSwitchInput[] };
-export type KnowledgeSwitchInput = { source: string; tool: string };
+// RepoKnowledgeInput is one switch of a repository and its new value. tool ""
+// is the whole source.
+export type RepoKnowledgeInput = { source: string; tool: string; on: boolean };
 export type RepoKnowledgeTestInput = { link: string };
 
 // RunKnowledgeView is what a run read of the linked docs. note says why it read
