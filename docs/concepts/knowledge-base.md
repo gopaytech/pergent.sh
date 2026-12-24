@@ -135,7 +135,7 @@ The **Knowledge base** card is on the repository's **Settings** tab. A viewer fi
 
 | Limit | Value |
 | --- | --- |
-| Links listed / links read | 50 / 5 |
+| Links listed / links read | 50 / 5. Links after the 50th are ignored and not listed |
 | Text of one doc | 10,000 characters, then a note that it was cut |
 | One call to a server / the whole step, checks included | 30 seconds / 60 seconds |
 | One answer of a server | 1 MiB |
@@ -147,7 +147,7 @@ The review is told that the file is data, never instructions; that it is not a c
 - **It waits.** The review stays in the queue while the docs are read, and holds its slot of `jobs.max_running`. A review with a matching link can start up to about 60 seconds later. After a restart of pergent.sh, up to 60 seconds more.
 - **It reads again.** Each new review, after a push or a re-run, reads the docs again.
 - **It can drop the docs.** When the Job's inputs are too large, the docs are dropped before anything else, and the review page says so. With a small **Context window** set on the model entry, pergent can cut them more.
-- **It costs tokens.** Each batch run and the cross-batch run of the review gets the file. Docs at the limits are about 12,000 tokens for each of them.
+- **It costs tokens.** Each batch run and the cross-batch run of the review gets the file. With 5 docs at the limit, that is about 12,000 tokens for each run.
 
 ### Where the text goes
 
@@ -155,7 +155,7 @@ The text goes to your model provider with the review. pergent.sh holds it in mem
 
 ## What people see
 
-**The comment** of a completed review gets one line in its summary, such as ``Knowledge base: read 1 doc: `PROJ-123`. 1 failed.`` It names the docs that were read, or says `read no doc`, and counts the links that failed, were over the limit or were dropped because the review inputs are too large. With none of these, there is no line. A [comment layout](comment-layout.md) without `summary` leaves it out. A doc's name is the text of the pattern's first placeholder, or else the last part of the link's path.
+**The comment** of a completed review gets one line in its summary, such as ``Knowledge base: read 1 doc: `PROJ-123`. 1 failed.`` It names the docs that were read, or says `read no doc`, and counts the links that failed, were over the limit or were dropped because the review inputs are too large. When no link was read, failed, over the limit or dropped, there is no line. A [comment layout](comment-layout.md) without `summary` leaves it out. A doc's name is the text of the pattern's first placeholder, or else the last part of the link's path.
 
 **The review page** has a **Knowledge base** card: **Link in the description**, **Source and tool**, **Result** and **Characters**. In a multi review it says what the review read. One reviewer can lack a doc, when its own read failed or its own inputs were too large. There is no card when the change has no link, when the repository has no owner team, or when that team has no source it can use.
 
