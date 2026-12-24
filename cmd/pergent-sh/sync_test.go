@@ -469,9 +469,12 @@ func TestSyncTriesAFailedInstanceAgain(t *testing.T) {
 func TestSyncLogsAFailureOnceWhateverItsText(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		limit  time.Duration
 		answer func(w http.ResponseWriter, n int64)
 	}{
-		{"connection reset", func(w http.ResponseWriter, _ int64) {
+		// The client waits a second before it tries again after a reset. The limit
+		// ends one of its waits, and the error is still the reset.
+		{"connection reset", 2 * time.Second, func(w http.ResponseWriter, _ int64) {
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Error(err)
@@ -480,14 +483,12 @@ func TestSyncLogsAFailureOnceWhateverItsText(t *testing.T) {
 			_ = conn.(*net.TCPConn).SetLinger(0) // closing sends a reset
 			_ = conn.Close()
 		}},
-		{"request ID", func(w http.ResponseWriter, n int64) {
+		{"request ID", connectTimeout, func(w http.ResponseWriter, n int64) {
 			http.Error(w, fmt.Sprintf("denied, request %d", n), http.StatusUnauthorized)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The client waits a second before it tries again after a reset.
-			// The limit ends that wait, and the error is still the reset.
-			setConnectTimeout(t, 500*time.Millisecond)
+			setConnectTimeout(t, tc.limit)
 			var requests atomic.Int64
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				tc.answer(w, requests.Add(1))

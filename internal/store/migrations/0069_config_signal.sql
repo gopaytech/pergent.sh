@@ -1,7 +1,8 @@
 -- Every pod keeps the instances, the models and the skills of the repositories
 -- in memory. These triggers tell all pods that a row changed, inside the
--- transaction that changed it, so no write can forget to do it. Postgres sends
--- equal messages of one transaction only once.
+-- transaction that changed it, so no write can forget to do it. They fire for
+-- each statement, also for one that changed no row. Postgres sends equal messages
+-- of one transaction only once.
 --
 -- It only adds. A message that nobody listens to does nothing, so the previous
 -- release works on this database, and what it writes reaches this release too.

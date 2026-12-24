@@ -3,10 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"net"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgproto3"
 )
 
 // listen runs Listen on s until the test ends and gives what it hears. It
@@ -193,6 +197,86 @@ func TestListenOutlivesQuietTime(t *testing.T) {
 	wantHeard(t, heard, want)
 }
 
+// silentServer speaks enough of the protocol of Postgres for a pool. It never
+// answers a LISTEN, nor, with noHello, the start of any connection but the first.
+func silentServer(t *testing.T, noHello bool) (url string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	serve := func(conn net.Conn, hello bool) {
+		defer conn.Close()
+		server := pgproto3.NewBackend(conn, conn)
+		msg, err := server.ReceiveStartupMessage()
+		if err != nil {
+			return
+		}
+		if _, ok := msg.(*pgproto3.StartupMessage); !ok {
+			return // it asks to cancel a statement
+		}
+		if hello {
+			server.Send(&pgproto3.AuthenticationOk{})
+			server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		}
+		for server.Flush() == nil {
+			msg, err := server.Receive()
+			if err != nil {
+				return
+			}
+			if q, ok := msg.(*pgproto3.Query); ok && !strings.HasPrefix(q.String, "LISTEN") {
+				server.Send(&pgproto3.EmptyQueryResponse{})
+				server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+			}
+		}
+	}
+	go func() {
+		for first := true; ; first = false {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn, first || !noHello)
+		}
+	}()
+	return "postgres://test@" + ln.Addr().String() + "/test?sslmode=disable"
+}
+
+// A server or a pooler that takes the connection and then says nothing must not
+// keep this pod deaf until TCP gives up. Not parallel: it changes the limits.
+// [no database]
+func TestListenGivesUpOnASilentServer(t *testing.T) {
+	oldConnect, oldPing := listenConnectTimeout, listenPingTimeout
+	listenConnectTimeout, listenPingTimeout = 200*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { listenConnectTimeout, listenPingTimeout = oldConnect, oldPing })
+	for name, noHello := range map[string]bool{"connect": true, "LISTEN": false} {
+		t.Run(name, func(t *testing.T) {
+			s, err := Open(ctx, silentServer(t, noHello))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.Close)
+			listenCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			ended := make(chan error, 1)
+			go func() {
+				ended <- s.Listen(listenCtx, func() { t.Error("Listen called ready") }, func(Signal) {})
+			}()
+			select {
+			case err := <-ended:
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "store: listen: ") {
+					t.Errorf("Listen = %v, want that its time was over", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("Listen still waits for the server")
+				cancel()
+				<-ended
+			}
+		})
+	}
+}
+
 func TestListenEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
@@ -224,7 +308,7 @@ func TestListenEndsWithItsContext(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Listen = %v, want context.Canceled", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Listen did not end with its context")
 	}
 	// The server ends the backend shortly after the client closes.

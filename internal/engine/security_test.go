@@ -1068,9 +1068,13 @@ func TestSecurityCancelBeforeActor(t *testing.T) {
 }
 
 // The cancel arrives on an engine that does not lead. It leaves the actor alone,
-// and the loop of the engine that leads ends the scan.
+// and the loop of the engine that leads ends the scan. Not parallel: it changes a
+// package variable.
 func TestSecurityCancelOnAFollower(t *testing.T) {
-	t.Parallel()
+	// The loop makes no pass of its own, so only the signal can end the scan.
+	old := securityPassInterval
+	securityPassInterval = time.Hour
+	t.Cleanup(func() { securityPassInterval = old })
 	env, f := secSubstrate(t)
 	leader := env.Engine
 	leader.Pod, leader.Scans = "a", true
@@ -1115,8 +1119,8 @@ func TestSecurityCancelOnAFollower(t *testing.T) {
 	if got.State != store.SecurityRunning || got.CancelRequestedAt == nil {
 		t.Errorf("scan = %s %q; want it running with the cancel asked", got.State, got.Reason)
 	}
-	// Sooner than the next pass of the loop: the signal woke it.
-	for end := time.Now().Add(securityPassInterval / 2); ; time.Sleep(10 * time.Millisecond) {
+	// Sooner than the next sweep of the loop, which ends the scan too.
+	for end := time.Now().Add(securitySweepInterval / 2); ; time.Sleep(10 * time.Millisecond) {
 		if got = secScan(t, env, sc.ID); got.State != store.SecurityRunning {
 			break
 		}

@@ -267,12 +267,13 @@ func (e *Engine) wakeCh() chan struct{} {
 }
 
 // ReconcileSoon asks the loop to reconcile the repository project on
-// instance ahead of the hourly Reconcile: the dashboard calls it when a
-// repository is switched on or off. Only that repository is reconciled
-// (ReconcileRepos), never all of them. It never blocks; requests that
-// arrive while one is pending are merged into it, their repositories
-// together. The loop starts such a reconcile at most once every 10 s
-// (reconcileSoonGap): one asked for sooner waits for the gap to pass.
+// instance ahead of the hourly Reconcile, because it was switched on or off. It
+// acts in this process only: the dashboard goes through Front, which reaches the
+// leader. Only that repository is reconciled (ReconcileRepos), never all of
+// them. It never blocks; requests that arrive while one is pending are merged
+// into it, their repositories together. The loop starts such a reconcile at most
+// once every 10 s (reconcileSoonGap): one asked for sooner waits for the gap to
+// pass.
 func (e *Engine) ReconcileSoon(instance, project string) {
 	e.soonMu.Lock()
 	if e.soonKeys == nil {

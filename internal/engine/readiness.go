@@ -910,11 +910,12 @@ func (e *Engine) toggleAttention(ctx context.Context, instance, project, kind st
 }
 
 // RecheckReadiness asks the scan loop to re-judge a repository's last scan
-// against its skills now, with no Job and no platform call: the dashboard
-// calls it when a repository's skills are saved. project "" rechecks every
-// repository that follows the default list (its skills are null), on
-// instance or, with instance "", on every instance: the default list was
-// saved. It never blocks; requests are merged until the loop takes them.
+// against its skills now, with no Job and no platform call, because the
+// repository's skills were saved. project "" rechecks every repository that
+// follows the default list (its skills are null), on instance or, with instance
+// "", on every instance: the default list was saved. It acts in this process
+// only: the dashboard goes through Front, which reaches the leader. It never
+// blocks; requests are merged until the loop takes them.
 func (e *Engine) RecheckReadiness(instance, project string) {
 	if !e.Scans {
 		return
@@ -946,10 +947,11 @@ func (e *Engine) RecheckRepos(repos []store.RepoRef) {
 }
 
 // RecheckAllReadiness asks the scan loop to re-judge every repository's last
-// done scan against its skills now, with no Job and no platform call: the
-// dashboard calls it when a library skill's text changes (an edit, or an
-// update from its source), which changes its size for every repository that
-// uses it. It never blocks; requests are merged until the loop takes them.
+// done scan against its skills now, with no Job and no platform call, because a
+// library skill's text changed (an edit, or an update from its source), which
+// changes its size for every repository that uses it. It acts in this process
+// only: the dashboard goes through Front, which reaches the leader. It never
+// blocks; requests are merged until the loop takes them.
 func (e *Engine) RecheckAllReadiness() {
 	if !e.Scans {
 		return

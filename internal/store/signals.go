@@ -44,15 +44,16 @@ type Signal struct {
 }
 
 // The limits of the connection of Listen. listenIdle is the longest quiet time
-// before a ping checks that the connection still works. It is a variable only
-// so that a test can shorten it.
-var listenIdle = 30 * time.Second
-
-const (
+// before a ping checks that the connection still works, and listenPingTimeout is
+// for each statement: LISTEN and that ping. They are variables only so that a
+// test can shorten them.
+var (
+	listenIdle           = 30 * time.Second
 	listenConnectTimeout = 5 * time.Second
 	listenPingTimeout    = 5 * time.Second
-	listenCloseTimeout   = 5 * time.Second
 )
+
+const listenCloseTimeout = 5 * time.Second
 
 // Notify sends sigs to every listener, in their order and in one statement, so
 // either all of them are sent or none. Without any it does nothing. Under a term
@@ -97,7 +98,11 @@ func (s *Store) Listen(ctx context.Context, ready func(), hear func(Signal)) err
 		defer cancel()
 		_ = conn.Close(closeCtx)
 	}()
-	if _, err := conn.Exec(ctx, "LISTEN "+signalChannel); err != nil {
+	// A server or a pooler can take the connection and then hang.
+	startCtx, cancel := context.WithTimeout(ctx, listenPingTimeout)
+	_, err = conn.Exec(startCtx, "LISTEN "+signalChannel)
+	cancel()
+	if err != nil {
 		return fmt.Errorf("store: listen: %w", err)
 	}
 	ready()
