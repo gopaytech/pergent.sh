@@ -2756,13 +2756,16 @@ type KnowledgeTestInput struct {
 
 // RepoKnowledgeView is the sources that a repository uses: those of its owner
 // team, the team's own first. Team is null with no owner team. Note says why
-// nothing is read here, or "". CanEdit is whether the session may switch and
-// test.
+// nothing can be read here, by a review or a Test, or "". ImageNote says that
+// the Job image is too old for a review to read a doc, or ""; a Test still
+// reads, so a source can be set up before the image is changed. Both are "" with
+// no source. CanEdit is whether the session may switch and test.
 type RepoKnowledgeView struct {
-	Team    *TeamRef                  `json:"team"`
-	Note    string                    `json:"note"`
-	CanEdit bool                      `json:"canEdit"`
-	Sources []RepoKnowledgeSourceView `json:"sources"`
+	Team      *TeamRef                  `json:"team"`
+	Note      string                    `json:"note"`
+	ImageNote string                    `json:"imageNote"`
+	CanEdit   bool                      `json:"canEdit"`
+	Sources   []RepoKnowledgeSourceView `json:"sources"`
 }
 
 // RepoKnowledgeSourceView is one source of a repository. Global: an admin's,
@@ -2785,8 +2788,8 @@ type RepoKnowledgeToolView struct {
 	On          bool     `json:"on"`
 }
 
-// RepoKnowledgeInput is all that a repository switches off of the sources it
-// uses now.
+// RepoKnowledgeInput is all that a repository switches off of what the page
+// shows: the sources it uses now and the tools they offer now.
 type RepoKnowledgeInput struct {
 	Off []KnowledgeSwitchInput `json:"off"`
 }

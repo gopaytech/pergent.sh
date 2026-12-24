@@ -1,14 +1,11 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -260,7 +257,14 @@ func (s *Store) KnowledgeHeaders(ctx context.Context) ([][]byte, error) {
 // KnowledgeOff returns what the repository project on instance (matched
 // ignoring case) switched off.
 func (s *Store) KnowledgeOff(ctx context.Context, instance, project string) (knowledge.Off, error) {
-	rows, err := s.pool.Query(ctx, `SELECT source_id, tool FROM knowledge_repo_off
+	return knowledgeOff(ctx, s.pool, instance, project)
+}
+
+// knowledgeOff is KnowledgeOff on the pool or in a transaction.
+func knowledgeOff(ctx context.Context, q interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}, instance, project string) (knowledge.Off, error) {
+	rows, err := q.Query(ctx, `SELECT source_id, tool FROM knowledge_repo_off
 		WHERE instance = $1 AND lower(project) = lower($2)`, instance, project)
 	if err != nil {
 		return nil, err
@@ -277,41 +281,67 @@ func (s *Store) KnowledgeOff(ctx context.Context, instance, project string) (kno
 	return out, rows.Err()
 }
 
-// SetKnowledgeOff replaces what the repository switched off of the given
-// sources with what off has for them. The switches of other sources stay, and
-// those of a source that was removed are left out.
-func (s *Store) SetKnowledgeOff(ctx context.Context, instance, project string, sources []string, off knowledge.Off) error {
+// lockKnowledgeRepo takes a transaction-scoped lock on the switches of one
+// repository, as lockMR does for a merge request, so 2 saves of it run one
+// after the other. There is no row to lock: a repository of the config file has
+// none. It is taken before the locks on the sources, and only here.
+func lockKnowledgeRepo(ctx context.Context, tx pgx.Tx, instance, project string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('knowledge/' || $1::text || '/' || lower($2::text), 0))`,
+		instance, project)
+	return err
+}
+
+// SetKnowledgeOff replaces the switches shown, of the repository project on
+// instance, with what off has for them. Every other switch stays, and those of
+// a source that was removed are left out. It returns all that the repository
+// switched off before and after, so that the caller can tell what this save
+// changed.
+func (s *Store) SetKnowledgeOff(ctx context.Context, instance, project string, shown []knowledge.Switch, off knowledge.Off) (before, after knowledge.Off, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
+	if err := lockKnowledgeRepo(ctx, tx, instance, project); err != nil {
+		return nil, nil, err
+	}
+	sources, tools := make([]string, len(shown)), make([]string, len(shown))
+	for i, sw := range shown {
+		sources[i], tools[i] = sw.Source, sw.Tool
+	}
 	there, err := lockKnowledgeSources(ctx, tx, sources)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	// In one order: 2 first saves at once would else wait for each other.
-	switches := slices.SortedFunc(maps.Keys(off), func(a, b knowledge.Switch) int {
-		return cmp.Or(strings.Compare(a.Source, b.Source), strings.Compare(a.Tool, b.Tool))
-	})
-	var ids, tools []string
-	for _, sw := range switches {
+	if before, err = knowledgeOff(ctx, tx, instance, project); err != nil {
+		return nil, nil, err
+	}
+	var offSources, offTools []string
+	for _, sw := range shown {
 		if off[sw] && slices.Contains(there, sw.Source) {
-			ids, tools = append(ids, sw.Source), append(tools, sw.Tool)
+			offSources, offTools = append(offSources, sw.Source), append(offTools, sw.Tool)
 		}
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM knowledge_repo_off
-		WHERE instance = $1 AND lower(project) = lower($2) AND source_id = ANY($3)`, instance, project, sources); err != nil {
-		return err
+		WHERE instance = $1 AND lower(project) = lower($2)
+			AND (source_id, tool) IN (SELECT u.source, u.tool FROM unnest($3::text[], $4::text[]) AS u(source, tool))`,
+		instance, project, sources, tools); err != nil {
+		return nil, nil, err
 	}
-	// 2 saves at once may insert the same switch.
+	// shown may name a switch twice.
 	if _, err := tx.Exec(ctx, `INSERT INTO knowledge_repo_off (instance, project, source_id, tool)
 		SELECT $1::text, $2::text, u.source, u.tool FROM unnest($3::text[], $4::text[]) AS u(source, tool)
-		ON CONFLICT DO NOTHING`, instance, project, ids, tools); err != nil {
-		return err
+		ON CONFLICT DO NOTHING`, instance, project, offSources, offTools); err != nil {
+		return nil, nil, err
 	}
-	return tx.Commit(ctx)
+	if after, err = knowledgeOff(ctx, tx, instance, project); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	return before, after, nil
 }
 
 // SetRunKnowledge replaces what run runID read, and the note that says why it

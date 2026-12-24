@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -256,42 +258,99 @@ func TestKnowledgeSourcesFor(t *testing.T) {
 	}
 }
 
+// A save replaces the switches it names, and says what was off before it and
+// is off after it.
 func TestKnowledgeOff(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	a := newKnowledgeSource(t, s, knowledgeSource(0, "A", t0))
 	b := newKnowledgeSource(t, s, knowledgeSource(0, "B", t0))
+	whole, search, read := knowledge.Switch{Source: a}, knowledge.Switch{Source: a, Tool: "search"}, knowledge.Switch{Source: a, Tool: "read_doc"}
+	other := knowledge.Switch{Source: b, Tool: "search"}
+	off := func(switches ...knowledge.Switch) knowledge.Off {
+		out := knowledge.Off{}
+		for _, sw := range switches {
+			out[sw] = true
+		}
+		return out
+	}
 	wantOff := func(instance, project string, want knowledge.Off) {
 		t.Helper()
 		got, err := s.KnowledgeOff(ctx, instance, project)
-		if err != nil || len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
+		if err != nil || !maps.Equal(got, want) {
 			t.Errorf("KnowledgeOff(%s, %s) = %v, %v; want %v", instance, project, got, err, want)
 		}
 	}
-	set := func(project string, sources []string, off knowledge.Off) {
+	set := func(project string, shown []knowledge.Switch, to, wantBefore, wantAfter knowledge.Off) {
 		t.Helper()
-		if err := s.SetKnowledgeOff(ctx, "main", project, sources, off); err != nil {
+		before, after, err := s.SetKnowledgeOff(ctx, "main", project, shown, to)
+		if err != nil {
 			t.Fatalf("SetKnowledgeOff: %v", err)
 		}
+		if !maps.Equal(before, wantBefore) || !maps.Equal(after, wantAfter) {
+			t.Errorf("SetKnowledgeOff(%v, %v) = %v, %v; want %v, %v", shown, to, before, after, wantBefore, wantAfter)
+		}
 	}
-	wantOff("main", "acme/widgets", nil)
+	wantOff("main", "acme/widgets", off())
 
-	set("Acme/Widgets", []string{a, b}, knowledge.Off{
-		{Source: a}: true, {Source: b, Tool: "search"}: true, {Source: a, Tool: "is on"}: false})
-	wantOff("main", "acme/widgets", knowledge.Off{{Source: a}: true, {Source: b, Tool: "search"}: true})
-	wantOff("main", "acme/gadgets", nil)
-	wantOff("lab", "acme/widgets", nil)
+	on := knowledge.Switch{Source: a, Tool: "is on"}
+	to := off(whole, other)
+	to[on] = false
+	set("Acme/Widgets", []knowledge.Switch{whole, on, other, other}, to, off(), off(whole, other))
+	wantOff("main", "acme/widgets", off(whole, other))
+	wantOff("main", "acme/gadgets", off())
+	wantOff("lab", "acme/widgets", off())
 
-	// Only the switches of A are replaced, also when off names B.
-	set("ACME/WIDGETS", []string{a}, knowledge.Off{{Source: a, Tool: "read_doc"}: true, {Source: b, Tool: "other"}: true})
-	wantOff("main", "acme/widgets", knowledge.Off{{Source: a, Tool: "read_doc"}: true, {Source: b, Tool: "search"}: true})
-
-	set("acme/widgets", []string{a}, nil)
-	wantOff("main", "acme/widgets", knowledge.Off{{Source: b, Tool: "search"}: true})
+	// Only the switches shown are replaced, also when more are given. The one
+	// of a tool that is not shown now stays.
+	set("ACME/WIDGETS", []knowledge.Switch{whole, search}, off(search, knowledge.Switch{Source: b, Tool: "not shown"}),
+		off(whole, other), off(search, other))
+	set("acme/widgets", []knowledge.Switch{whole, read}, off(read), off(search, other), off(search, read, other))
+	set("acme/widgets", []knowledge.Switch{whole, read}, nil, off(search, read, other), off(search, other))
+	wantOff("main", "acme/widgets", off(search, other))
 
 	// A source that was removed meanwhile is left out.
-	set("acme/widgets", []string{a, "no-such-source"}, knowledge.Off{{Source: a}: true, {Source: "no-such-source"}: true})
-	wantOff("main", "acme/widgets", knowledge.Off{{Source: a}: true, {Source: b, Tool: "search"}: true})
+	gone := knowledge.Switch{Source: "no-such-source"}
+	set("acme/widgets", []knowledge.Switch{whole, gone}, off(whole, gone), off(search, other), off(whole, search, other))
+
+	// Saves of one repository run one after the other: each one finds what the
+	// one before it left, so they make one chain from the state they met.
+	const saves = 8
+	shown := make([]knowledge.Switch, saves)
+	for i := range shown {
+		shown[i] = knowledge.Switch{Source: a, Tool: fmt.Sprintf("tool%d", i)}
+	}
+	var before, after [saves]knowledge.Off
+	var errs [saves]error
+	var wg sync.WaitGroup
+	for i := range saves {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			before[i], after[i], errs[i] = s.SetKnowledgeOff(ctx, "main", "acme/busy", shown, off(shown[i]))
+		}()
+	}
+	wg.Wait()
+	seen := off() // what some save found, by its one switch
+	starts := 0
+	for i := range saves {
+		if errs[i] != nil || !maps.Equal(after[i], off(shown[i])) || len(before[i]) > 1 {
+			t.Fatalf("save %d = %v, %v, %v", i, before[i], after[i], errs[i])
+		}
+		if len(before[i]) == 0 {
+			starts++
+		}
+		maps.Copy(seen, before[i])
+	}
+	last, err := s.KnowledgeOff(ctx, "main", "acme/busy")
+	if err != nil || starts != 1 || len(seen) != saves-1 || len(last) != 1 {
+		t.Fatalf("%d saves found no switch, %d switches were found, last %v, %v", starts, len(seen), last, err)
+	}
+	for sw := range last {
+		if seen[sw] {
+			t.Errorf("the switch left, %v, was also replaced", sw)
+		}
+	}
 }
 
 func TestKnowledgeRemovals(t *testing.T) {
@@ -307,7 +366,7 @@ func TestKnowledgeRemovals(t *testing.T) {
 	wiki := newKnowledgeSource(t, s, k)
 
 	for _, repo := range [][2]string{{"main", "acme/widgets"}, {"main", "acme/gadgets"}, {"lab", "acme/widgets"}, {"lab", "acme/other"}} {
-		if err := s.SetKnowledgeOff(ctx, repo[0], repo[1], []string{own, global, wiki},
+		if _, _, err := s.SetKnowledgeOff(ctx, repo[0], repo[1], []knowledge.Switch{{Source: own}, {Source: global}, {Source: wiki}},
 			knowledge.Off{{Source: own}: true, {Source: global}: true}); err != nil {
 			t.Fatal(err)
 		}

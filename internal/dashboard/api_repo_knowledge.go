@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/forge"
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
 	"github.com/gopaytech/pergent.sh/internal/mcp"
@@ -31,10 +32,8 @@ const (
 	msgBadRepoKnowledgeTest = `the body must be {"link": ...}`
 	msgSwitchGone           = "reload the page: this source or tool is gone"
 
-	// Why nothing is read in a repository. A review's note for a public one is
-	// the same text.
+	// Why nothing is read in a repository; knowledge.NotePublic is one more.
 	noteNoOwner      = "This repository has no owner team, so it uses no source."
-	notePublicRepo   = "Knowledge base is off for public repositories"
 	noteNoVisibility = "could not check the repository's visibility"
 )
 
@@ -65,7 +64,7 @@ func (d *Dashboard) knowledgeVisibilityNote(ctx context.Context, repo settings.E
 	case forge.VisPrivate, forge.VisInternal:
 		return ""
 	case forge.VisPublic:
-		return notePublicRepo
+		return knowledge.NotePublic
 	}
 	return noteNoVisibility
 }
@@ -121,30 +120,38 @@ func (d *Dashboard) repositoryKnowledge(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, view)
 }
 
-// repoKnowledgeView is the knowledge base of repo as se sees it. The platform
-// is asked for the visibility only when there is a source to read.
+// repoKnowledgeView is the knowledge base of repo as se sees it.
 func (d *Dashboard) repoKnowledgeView(ctx context.Context, se Session, repo settings.Effective) (RepoKnowledgeView, error) {
-	v := RepoKnowledgeView{Sources: []RepoKnowledgeSourceView{}}
 	owner, _, err := d.Store.OwnerTeam(ctx, repo.Instance, repo.Project)
 	if err != nil {
-		return v, err
+		return RepoKnowledgeView{}, err
 	}
-	if v.CanEdit, err = d.editsRepoKnowledge(ctx, se, owner); err != nil {
-		return v, err
+	canEdit, err := d.editsRepoKnowledge(ctx, se, owner)
+	if err != nil {
+		return RepoKnowledgeView{}, err
 	}
 	rs, err := d.repoSources(ctx, repo, owner)
 	if err != nil {
-		return v, err
+		return RepoKnowledgeView{}, err
 	}
+	return d.describeRepoKnowledge(ctx, repo, rs, canEdit), nil
+}
+
+// describeRepoKnowledge is the view of what was read for repo. The platform is
+// asked for the visibility, and the Job image is checked, only when there is a
+// source to read.
+func (d *Dashboard) describeRepoKnowledge(ctx context.Context, repo settings.Effective, rs repoSources, canEdit bool) RepoKnowledgeView {
+	v := RepoKnowledgeView{CanEdit: canEdit, Sources: []RepoKnowledgeSourceView{}}
 	if rs.team.ID == 0 {
 		v.Note = noteNoOwner
-		return v, nil
+		return v
 	}
 	v.Team = &TeamRef{ID: rs.team.ID, Name: rs.team.Name}
 	if len(rs.sources) == 0 {
-		return v, nil
+		return v
 	}
 	v.Note = d.knowledgeVisibilityNote(ctx, repo)
+	v.ImageNote = config.KnowledgeBaseImageNote(d.cfg.Jobs.Image)
 	for _, k := range rs.sources {
 		sv := RepoKnowledgeSourceView{ID: k.ID, Name: k.Name, Description: k.Description, Global: k.TeamID == 0,
 			On: !rs.off[knowledge.Switch{Source: k.ID}], Tools: make([]RepoKnowledgeToolView, 0, len(k.Tools))}
@@ -154,7 +161,7 @@ func (d *Dashboard) repoKnowledgeView(ctx context.Context, se Session, repo sett
 		}
 		v.Sources = append(v.Sources, sv)
 	}
-	return v, nil
+	return v
 }
 
 // --- the writes ---
@@ -192,20 +199,27 @@ func (d *Dashboard) repoKnowledgeTarget(w http.ResponseWriter, r *http.Request, 
 
 // --- PUT .../knowledge ---
 
-// switchesOf is the body of a save as switches. It is false when one of them
-// is no source of sources, or no tool of its source.
-func switchesOf(in []KnowledgeSwitchInput, sources []store.KnowledgeSource) (knowledge.Off, bool) {
-	there := map[knowledge.Switch]bool{}
+// shownSwitches are the switches that the page of a repository with these
+// sources shows: each source, and each tool that it offers now.
+func shownSwitches(sources []store.KnowledgeSource) []knowledge.Switch {
+	var out []knowledge.Switch
 	for _, k := range sources {
-		there[knowledge.Switch{Source: k.ID}] = true
+		out = append(out, knowledge.Switch{Source: k.ID})
 		for _, t := range k.Tools {
-			there[knowledge.Switch{Source: k.ID, Tool: t.Name}] = true
+			out = append(out, knowledge.Switch{Source: k.ID, Tool: t.Name})
 		}
 	}
+	return out
+}
+
+// switchesOf is the body of a save as switches. It is false when one of them
+// is not one that the page shows (shownSwitches).
+func switchesOf(in []KnowledgeSwitchInput, sources []store.KnowledgeSource) (knowledge.Off, bool) {
+	shown := shownSwitches(sources)
 	off := knowledge.Off{}
 	for _, s := range in {
 		sw := knowledge.Switch{Source: s.Source, Tool: s.Tool}
-		if !there[sw] {
+		if !slices.Contains(shown, sw) {
 			return nil, false
 		}
 		off[sw] = true
@@ -254,8 +268,9 @@ func switchChanges(sources []store.KnowledgeSource, team store.Team, before, aft
 	return strings.Join(parts, "; ")
 }
 
-// putRepoKnowledge replaces what the repository switched off of the sources
-// that apply to it now. The switches of other sources stay.
+// putRepoKnowledge replaces the switches that the page shows: of the sources
+// that apply to the repository now, and the tools they offer now. Every other
+// switch stays.
 func (d *Dashboard) putRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 	ctx, se := r.Context(), session(r)
 	repo, owner, ok := d.repoKnowledgeTarget(w, r, "/knowledge")
@@ -277,16 +292,14 @@ func (d *Dashboard) putRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msgSwitchGone)
 		return
 	}
-	if changes := switchChanges(rs.sources, rs.team, rs.off, off); changes != "" {
-		ids := make([]string, len(rs.sources))
-		for i, k := range rs.sources {
-			ids[i] = k.ID
-		}
-		if err := d.Store.SetKnowledgeOff(ctx, repo.Instance, repo.Project, ids, off); err != nil {
-			d.Log.Error("dashboard: switching knowledge sources failed", "instance", repo.Instance, "project", repo.Project, "error", err.Error())
-			writeError(w, http.StatusInternalServerError, msgWriteFailed)
-			return
-		}
+	before, after, err := d.Store.SetKnowledgeOff(ctx, repo.Instance, repo.Project, shownSwitches(rs.sources), off)
+	if err != nil {
+		d.Log.Error("dashboard: switching knowledge sources failed", "instance", repo.Instance, "project", repo.Project, "error", err.Error())
+		writeError(w, http.StatusInternalServerError, msgWriteFailed)
+		return
+	}
+	// From what the store saw, as another save may have come first.
+	if changes := switchChanges(rs.sources, rs.team, before, after); changes != "" {
 		d.Log.Info("dashboard: knowledge switches changed", "instance", repo.Instance, "project", repo.Project, "by", se.Username)
 		d.audit(ctx, se, "knowledge_repo_changed", repo.Instance, repo.Project, changes)
 	}

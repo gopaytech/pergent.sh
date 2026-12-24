@@ -38,24 +38,15 @@ const (
 	knowledgeKeep = time.Hour
 )
 
-// The notes of a review that read no doc. knowledgeImageNote is one more.
+// The notes of a review that read no doc. knowledge.NotePublic and
+// config.KnowledgeBaseImageNote are 2 more.
 const (
-	knowledgeNotePublic     = "Knowledge base is off for public repositories"
 	knowledgeNoteVisibility = "No doc was read: could not check the repository's visibility"
 	knowledgeNoteNoAccess   = "No doc was read: the author has no write access"
 	knowledgeNoteAccess     = "No doc was read: could not check the author's access"
 	knowledgeNoteLimit      = "No doc was read: the 60-second limit was reached"
 	knowledgeNoteInternal   = "No doc was read: pergent.sh had an internal error"
 )
-
-// knowledgeImageNote is the note of a review whose image does not read
-// knowledge-base.md, "" for one that does.
-func knowledgeImageNote(image string) string {
-	if ok, _ := config.KnowledgeBaseImage(image); ok {
-		return ""
-	}
-	return "Knowledge base needs pergent " + config.KnowledgeBaseMinVersion + " or newer"
-}
 
 // knowledgeDroppedMsg is logged when the inputs have no room for
 // knowledge-base.md.
@@ -308,7 +299,7 @@ func (d *dispatcher) knowledge(ctx context.Context, plat Platform, repo settings
 		return nil, false, nil
 	}
 	if plan != nil && plan.Reads() > 0 {
-		if note = knowledgeImageNote(e.Config.Jobs.Image); note != "" {
+		if note = config.KnowledgeBaseImageNote(e.Config.Jobs.Image); note != "" {
 			plan = nil
 		}
 	}
@@ -443,7 +434,7 @@ func (d *dispatcher) readKnowledge(ctx context.Context, limit time.Duration, pla
 	switch vis {
 	case forge.VisPrivate, forge.VisInternal:
 	case forge.VisPublic:
-		return knowledgeResult{note: knowledgeNotePublic}
+		return knowledgeResult{note: knowledge.NotePublic}
 	default:
 		return knowledgeResult{note: knowledgeNoteVisibility}
 	}

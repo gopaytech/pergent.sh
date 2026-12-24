@@ -2362,8 +2362,9 @@ paths:
         URL, the header or the inputs of a source. `note` says why nothing is read:
         `This repository has no owner team, so it uses no source.`, `Knowledge base
         is off for public repositories` or `could not check the repository's
-        visibility`. The platform is asked for the visibility only when there is a
-        source.
+        visibility`. `imageNote` says when the Job image is too old for a review
+        to read a doc. The platform is asked for the visibility, and the image is
+        checked, only when there is a source.
       x-pergent-access: session
       x-pergent-pattern: GET /api/repositories/{instance}/{rest...}
       security:
@@ -2390,10 +2391,11 @@ paths:
         else who sees it (a viewer, a maintainer of another team; only admins
         for a repository with no owner team), 404 for anyone who does not. Also
         for a repository of the config file. `off` is all that is off of the
-        sources that the repository uses now; the switches of other sources stay.
-        A source or a tool that is not one of those is 400 `reload the page: this
-        source or tool is gone`. Audited as `knowledge_repo_changed`, with the
-        names of what went off and on; a save that changes nothing is not.
+        sources that the repository uses now and the tools they offer now; every
+        other switch stays. A source or a tool that is not one of those is 400
+        `reload the page: this source or tool is gone`. Audited as
+        `knowledge_repo_changed`, with the names of what this save switched off
+        and on; a save that changes nothing is not.
       x-pergent-access: session
       x-pergent-pattern: PUT /api/repositories/{instance}/{rest...}
       security:
@@ -9679,14 +9681,17 @@ components:
     RepoKnowledgeView:
       description: The sources that reviews of a repository read linked docs from.
       type: object
-      required: [team, note, canEdit, sources]
+      required: [team, note, imageNote, canEdit, sources]
       properties:
         team:
           description: The owner team; null with none.
           oneOf:
             - $ref: '#/components/schemas/TeamRef'
             - type: 'null'
-        note: {type: string, description: 'Why nothing is read here, or empty.'}
+        note: {type: string, description: 'Why nothing can be read here, by a review or a Test, or empty.'}
+        imageNote:
+          type: string
+          description: '`Knowledge base needs pergent v0.17.0 or newer` when `jobs.image` is older, so no review reads a doc; a Test still reads. Else empty, and empty with no source.'
         canEdit: {type: boolean, description: The session may switch and test.}
         sources:
           type: array
@@ -9700,7 +9705,7 @@ components:
         id: {type: string}
         name: {type: string}
         description: {type: string}
-        global: {type: boolean, description: An admin's source, assigned to the owner team.}
+        global: {type: boolean, description: 'An admin''s source, assigned to the owner team.'}
         on: {type: boolean}
         tools:
           type: array
@@ -9724,7 +9729,7 @@ components:
       properties:
         off:
           type: array
-          description: All that is off of the sources the repository uses now.
+          description: All that is off of the sources the repository uses now and the tools they offer now.
           items: {$ref: '#/components/schemas/KnowledgeSwitchInput'}
     KnowledgeSwitchInput:
       description: A source, or one of its tools.

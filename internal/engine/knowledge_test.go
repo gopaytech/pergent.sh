@@ -336,20 +336,6 @@ func TestKnowledgeWithoutARead(t *testing.T) {
 	}
 }
 
-// The note names the version, not why the image was refused. [no database]
-func TestKnowledgeImageNote(t *testing.T) {
-	t.Parallel()
-	for image, want := range map[string]string{
-		docsImage:                           "",
-		"ghcr.io/gopaytech/pergent:v0.16.0": "Knowledge base needs pergent v0.17.0 or newer",
-		"ghcr.io/gopaytech/pergent":         "Knowledge base needs pergent v0.17.0 or newer",
-	} {
-		if got := knowledgeImageNote(image); got != want {
-			t.Errorf("%s: %q, want %q", image, got, want)
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
 // With a database
 
@@ -543,8 +529,9 @@ func TestKnowledgeNothingToRead(t *testing.T) {
 	source := addDocs(t, env, team, server, docHeader)
 	at(3, '3', "No link here.")
 	at(4, '4', "See https://other.example.com/a", string(knowledge.ResultIgnored))
-	if err := env.Store.SetKnowledgeOff(env.ctx, testInstance, testProjectPath, []string{source},
-		knowledge.Off{{Source: source, Tool: "getIssue"}: true}); err != nil {
+	issues := knowledge.Switch{Source: source, Tool: "getIssue"}
+	if _, _, err := env.Store.SetKnowledgeOff(env.ctx, testInstance, testProjectPath, []knowledge.Switch{issues},
+		knowledge.Off{issues: true}); err != nil {
 		t.Fatal(err)
 	}
 	at(5, '6', docLink, string(knowledge.ResultOff))

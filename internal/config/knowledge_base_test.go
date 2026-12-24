@@ -20,3 +20,19 @@ func TestKnowledgeBaseImage(t *testing.T) {
 		}
 	}
 }
+
+// The note names the version, not why the image was refused.
+func TestKnowledgeBaseImageNote(t *testing.T) {
+	t.Parallel()
+	const old = "Knowledge base needs pergent v0.17.0 or newer"
+	for image, want := range map[string]string{
+		"ghcr.io/x/pergent:v0.17.0": "",
+		"ghcr.io/x/pergent:v0.16.0": old,
+		"ghcr.io/x/pergent":         old,
+		"":                          old,
+	} {
+		if got := KnowledgeBaseImageNote(image); got != want {
+			t.Errorf("%q: %q, want %q", image, got, want)
+		}
+	}
+}

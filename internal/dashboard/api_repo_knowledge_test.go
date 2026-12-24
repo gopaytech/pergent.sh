@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/forge"
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
 	"github.com/gopaytech/pergent.sh/internal/mcp"
@@ -21,6 +22,9 @@ import (
 )
 
 const (
+	oldImage         = "ghcr.io/gopaytech/pergent:v0.16.0"
+	newImage         = "ghcr.io/gopaytech/pergent:v0.17.0"
+	imageNeeded      = "Knowledge base needs pergent v0.17.0 or newer"
 	noOwnerNote      = "This repository has no owner team, so it uses no source."
 	publicNote       = "Knowledge base is off for public repositories"
 	noVisibilityNote = "could not check the repository's visibility"
@@ -83,11 +87,43 @@ func TestRepoKnowledgeVisibility(t *testing.T) {
 	}
 }
 
+// The page says why nothing is read here, and apart from that that the Job
+// image is too old for a review: only of a repository that has a source.
+func TestRepoKnowledgeView(t *testing.T) {
+	t.Parallel()
+	d := storelessDashboard(t)
+	d.sources = syncmap.New[RepoSource](nil)
+	d.sources.Set("main", &visSource{vis: forge.VisPrivate})
+	d.sources.Set("open", &visSource{vis: forge.VisPublic})
+	team := store.Team{ID: 3, Name: "Payments"}
+	sources := []store.KnowledgeSource{{ID: "s1", TeamID: 3, Name: "Docs", Tools: []knowledge.Tool{{Name: "getPage"}}}}
+	for _, tc := range []struct {
+		name, image, instance string
+		rs                    repoSources
+		note, imageNote       string
+	}{
+		{"no owner team", oldImage, "main", repoSources{}, noOwnerNote, ""},
+		{"no source", oldImage, "open", repoSources{team: team}, "", ""},
+		{"an old image", oldImage, "main", repoSources{team: team, sources: sources}, "", imageNeeded},
+		{"no image", "", "main", repoSources{team: team, sources: sources}, "", imageNeeded},
+		{"a new image", newImage, "main", repoSources{team: team, sources: sources}, "", ""},
+		{"public, an old image", oldImage, "open", repoSources{team: team, sources: sources}, publicNote, imageNeeded},
+	} {
+		d.cfg.Jobs.Image = tc.image
+		v := d.describeRepoKnowledge(ctx, settings.Effective{Instance: tc.instance, Project: "acme/payments"}, tc.rs, true)
+		if v.Note != tc.note || v.ImageNote != tc.imageNote || !v.CanEdit || v.Sources == nil || len(v.Sources) != len(tc.rs.sources) {
+			t.Errorf("%s: %+v, want the notes %q and %q", tc.name, v, tc.note, tc.imageNote)
+		}
+	}
+}
+
 // What a repository's Test reads: as a review would, with its switches. A
-// server is asked only for a link that is read.
+// server is asked only for a link that is read. The Job image doesn't count, so
+// a source can be set up before the image is changed.
 func TestRepoKnowledgeRead(t *testing.T) {
 	t.Parallel()
 	d := storelessDashboard(t)
+	d.cfg.Jobs.Image = oldImage
 	s := docsServer()
 	address := s.Start(t)
 	source := func(url string) []knowledge.Source {
@@ -164,6 +200,12 @@ func TestRepoKnowledgeSwitches(t *testing.T) {
 		if _, ok := switchesOf([]KnowledgeSwitchInput{{Source: "own"}, sw}, sources); ok {
 			t.Errorf("%s was taken", name)
 		}
+	}
+
+	shown := []knowledge.Switch{{Source: "own"}, {Source: "own", Tool: "getPage"}, {Source: "own", Tool: "getSpace"},
+		{Source: "global"}, {Source: "global", Tool: "getPage"}}
+	if got := shownSwitches(sources); !slices.Equal(got, shown) {
+		t.Errorf("shownSwitches = %v, want %v", got, shown)
 	}
 
 	page := knowledge.Switch{Source: "own", Tool: "getPage"}
@@ -266,7 +308,7 @@ func (te *teamsEnv) knowledgeOff(project string) knowledge.Off {
 // without the URL of a source.
 func TestRepoKnowledge(t *testing.T) {
 	t.Parallel()
-	te := newTeamsEnv(t)
+	te := newTeamsEnvWith(t, func(c *config.Config) { c.Jobs.Image = oldImage })
 	payments, widgets := repoKnowledgeURL("acme/payments"), repoKnowledgeURL("acme/widgets")
 
 	// With no source there is nothing to read, so the note is empty, also for
@@ -278,6 +320,7 @@ func TestRepoKnowledge(t *testing.T) {
 	}
 
 	te.visibility(forge.VisPrivate, nil)
+	te.cfg.Jobs.Image = newImage
 	const address = "https://kb.example.com/PATH-88"
 	// The global one is the older one, and still comes second.
 	wiki := te.storeSource(0, "Wiki", "w", address, te.payments)
@@ -304,6 +347,11 @@ func TestRepoKnowledge(t *testing.T) {
 				t.Errorf("%s reads %q: %s", who, hidden, rec.Body)
 			}
 		}
+	}
+
+	te.cfg.Jobs.Image = oldImage
+	if v := te.repoKnowledge(te.viewer, payments); v.Note != "" || v.ImageNote != imageNeeded || len(v.Sources) != 2 {
+		t.Errorf("an old image = %+v", v)
 	}
 
 	want = RepoKnowledgeView{Note: noOwnerNote, CanEdit: true, Sources: []RepoKnowledgeSourceView{}}
@@ -357,7 +405,7 @@ func TestRepoKnowledgePublic(t *testing.T) {
 }
 
 // A switch is stored and shown, also for a repository of the config file. The
-// switches of a source that does not apply now stay.
+// switches that the page does not show stay, with no audit text.
 func TestRepoKnowledgeSwitch(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
@@ -367,7 +415,10 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 	wiki := te.storeSource(0, "Wiki", "w", address, te.payments)
 	parked := te.storeSource(0, "Parked", "p", address, te.widgets)
 	other := te.storeSource(te.widgets, "Other", "o", address)
-	if err := te.st.SetKnowledgeOff(ctx, "main", "acme/payments", []string{parked}, knowledge.Off{{Source: parked}: true}); err != nil {
+	// Switches that the page does not show: of a source that is not assigned,
+	// and of a tool that Docs does not offer now.
+	hidden := []knowledge.Switch{{Source: parked}, {Source: docs, Tool: "getOld"}}
+	if _, _, err := te.st.SetKnowledgeOff(ctx, "main", "acme/payments", hidden, knowledge.Off{hidden[0]: true, hidden[1]: true}); err != nil {
 		t.Fatal(err)
 	}
 	base := repoKnowledgeURL("acme/payments")
@@ -394,7 +445,7 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 	wantStored := func(what string, want ...knowledge.Switch) {
 		t.Helper()
 		off := knowledge.Off{}
-		for _, sw := range want {
+		for _, sw := range append(want, hidden...) {
 			off[sw] = true
 		}
 		if got := te.knowledgeOff("acme/payments"); !maps.Equal(got, off) {
@@ -411,7 +462,7 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 	first := []KnowledgeSwitchInput{{Source: docs, Tool: "getPage"}, {Source: wiki}}
 	state := map[string]bool{"Docs": true, "Docs/getPage": false, "Wiki": false, "Wiki/getPage": true}
 	put("2 off", state, first...)
-	wantStored("2 off", knowledge.Switch{Source: docs, Tool: "getPage"}, knowledge.Switch{Source: wiki}, knowledge.Switch{Source: parked})
+	wantStored("2 off", knowledge.Switch{Source: docs, Tool: "getPage"}, knowledge.Switch{Source: wiki})
 	one := "off: Payments: Docs tool=getPage, Wiki"
 	wantAudit("2 off", one)
 	put("the same again", state, first...)
@@ -419,7 +470,7 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 
 	put("the source instead", map[string]bool{"Docs": false, "Docs/getPage": true, "Wiki": true, "Wiki/getPage": true},
 		KnowledgeSwitchInput{Source: docs})
-	wantStored("the source instead", knowledge.Switch{Source: docs}, knowledge.Switch{Source: parked})
+	wantStored("the source instead", knowledge.Switch{Source: docs})
 	two := "off: Payments: Docs; on: Payments: Docs tool=getPage, Wiki"
 	wantAudit("the source instead", one, two)
 
@@ -428,6 +479,7 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 		"another team's source":         {Source: other},
 		"an unknown source":             {Source: "no-such-source"},
 		"an unknown tool":               {Source: docs, Tool: "deletePage"},
+		"a tool not offered now":        {Source: docs, Tool: "getOld"},
 	} {
 		wantRefused(t, te.switchOff(te.maintainer, base, KnowledgeSwitchInput{Source: wiki}, sw), name, http.StatusBadRequest, switchGone)
 	}
@@ -435,11 +487,11 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 		wantRefused(t, te.send(te.maintainer, "PUT", base, body), body, http.StatusBadRequest,
 			`the body must be {"off": [{"source": ..., "tool": ...}, ...]}`)
 	}
-	wantStored("after the refused ones", knowledge.Switch{Source: docs}, knowledge.Switch{Source: parked})
+	wantStored("after the refused ones", knowledge.Switch{Source: docs})
 	wantAudit("after the refused ones", one, two)
 
 	put("all on", map[string]bool{"Docs": true, "Docs/getPage": true, "Wiki": true, "Wiki/getPage": true})
-	wantStored("all on", knowledge.Switch{Source: parked})
+	wantStored("all on")
 	wantAudit("all on", one, two, "on: Payments: Docs")
 	for _, entry := range te.auditEntries() {
 		if entry.Action == "knowledge_repo_changed" && (entry.Instance != "main" || entry.Project != "acme/payments") {
@@ -514,7 +566,8 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 // switches, and records that it did, without the text.
 func TestRepoKnowledgeTest(t *testing.T) {
 	t.Parallel()
-	te := newTeamsEnv(t)
+	// A review on this image reads nothing; the Test still reads.
+	te := newTeamsEnvWith(t, func(c *config.Config) { c.Jobs.Image = oldImage })
 	te.visibility(forge.VisPrivate, nil)
 	s := docsServer()
 	address := s.Start(t)

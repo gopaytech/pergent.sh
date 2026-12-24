@@ -12,3 +12,12 @@ var KnowledgeBaseMinVersion = "v0.17.0"
 func KnowledgeBaseImage(image string) (ok bool, reason string) {
 	return imageGate(image, KnowledgeBaseMinVersion)
 }
+
+// KnowledgeBaseImageNote is what a review and the repository's page say when
+// image does not read the knowledge base file, "" when it does.
+func KnowledgeBaseImageNote(image string) string {
+	if ok, _ := KnowledgeBaseImage(image); ok {
+		return ""
+	}
+	return "Knowledge base needs pergent " + KnowledgeBaseMinVersion + " or newer"
+}

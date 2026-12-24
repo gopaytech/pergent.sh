@@ -1711,6 +1711,11 @@ func TestOpenAPIDocumentIsValid(t *testing.T) {
 				}
 			}
 			for k, c := range x {
+				// In {a: one, two} the comma ends the value, and "two" is a
+				// key with none. Checked for the knowledge base.
+				if c == nil && strings.Contains(path, "nowledge") {
+					t.Errorf("%s/%s: no value; quote a text with a comma in {...}", path, k)
+				}
 				walk(path+"/"+k, c)
 			}
 		case []any:

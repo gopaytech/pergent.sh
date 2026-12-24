@@ -47,6 +47,10 @@ const (
 	ResultDropped   Result = "dropped"
 )
 
+// NotePublic is why no doc is read in a public repository, as a review and the
+// repository's page say it.
+const NotePublic = "Knowledge base is off for public repositories"
+
 // Row is what a review keeps about one link. It never holds the text of a doc.
 type Row struct {
 	Link, SourceID, Source, Tool, Name string
