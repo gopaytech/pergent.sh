@@ -40,6 +40,13 @@ func TestPatternMatch(t *testing.T) {
 		{"https://a.example/docs/*-rfc/{id}", "https://a.example/docs/pay-rfc/7", map[string]string{"id": "7"}},
 		{"https://a.example/docs/*-rfc/{id}", "https://a.example/docs/pay-prd/7", nil},
 		{"https://a.example/d/{id}?tab=1", "https://a.example/d/a%2Fb", map[string]string{"id": "a/b"}},
+		{"https://a.example/d/{id}", "https://a.example/d/..", nil},
+		{"https://a.example/d/{id}", "https://a.example/d/%2E%2E", nil},
+		{"https://a.example/d/{id}", "https://a.example/d/a%2F..%2Fb", nil},
+		{"https://a.example/d/{id}", "https://a.example/d/.", nil},
+		{"https://a.example/d/{id}", "https://a.example/d/a%5C..%5Cb", nil},
+		{"https://a.example/d/{id}", "https://a.example/d/..%5C", nil},
+		{"https://a.example/d/{id}", "https://a.example/d/..a.", map[string]string{"id": "..a."}},
 		// A character outside ASCII must not turn %2F back into a path split.
 		{"https://a.example/d/{id}", "https://a.example/d/é%2Fb", map[string]string{"id": "é/b"}},
 		{"https://a.example/a b/a*c*c", "https://a.example/a%20b/acbc", map[string]string{}},
@@ -66,6 +73,7 @@ func TestParsePatternErrors(t *testing.T) {
 	for s, want := range map[string]string{
 		"a.example/{key}":               "a link pattern starts with https:// or http://",
 		"https:///x":                    "a link pattern needs a host",
+		"https://u@a.example/x":         "a link pattern can't hold a user name",
 		"https://*.example/x":           "the host of a link pattern can't hold * or {...}",
 		"https://{h}/x":                 "the host of a link pattern can't hold * or {...}",
 		"https://a.example/x-{key}":     "a placeholder must be a whole part of the path",

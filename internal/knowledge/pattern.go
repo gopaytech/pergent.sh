@@ -39,6 +39,9 @@ func ParsePattern(s string) (Pattern, error) {
 	if host == "" || strings.HasPrefix(host, ":") {
 		return Pattern{}, errors.New("a link pattern needs a host")
 	}
+	if strings.Contains(host, "@") {
+		return Pattern{}, errors.New("a link pattern can't hold a user name")
+	}
 	if strings.ContainsAny(host, "*{}") {
 		return Pattern{}, errors.New("the host of a link pattern can't hold * or {...}")
 	}
@@ -95,10 +98,11 @@ func (p Pattern) Names() []string {
 
 // Match reports whether the pattern matches the link, and returns the text of
 // each placeholder, unescaped. A link with a user name or a password never
-// matches.
+// matches. A link that would give a placeholder a "." or ".." part does not
+// match either: a server could build a path from it.
 func (p Pattern) Match(link string) (values map[string]string, ok bool) {
 	scheme, host, path, ok := splitLink(link)
-	if !ok || scheme != p.scheme || strings.Contains(host, "@") || lowerASCII(host) != p.host {
+	if !ok || scheme != p.scheme || lowerASCII(host) != p.host {
 		return nil, false
 	}
 	// Split before unescaping, so %2F stays inside its part.
@@ -109,7 +113,7 @@ func (p Pattern) Match(link string) (values map[string]string, ok bool) {
 	values = map[string]string{}
 	for i, pt := range p.parts {
 		text := unescape(parts[i])
-		if !pt.match(text) {
+		if !pt.match(text) || (pt.name != "" && hasDotPart(text)) {
 			return nil, false
 		}
 		if pt.name != "" {
@@ -117,6 +121,17 @@ func (p Pattern) Match(link string) (values map[string]string, ok bool) {
 		}
 	}
 	return values, true
+}
+
+// hasDotPart reports whether a part of s is "." or "..". A backslash splits
+// parts too: some servers read it as a slash.
+func hasDotPart(s string) bool {
+	for _, p := range strings.Split(strings.ReplaceAll(s, `\`, "/"), "/") {
+		if p == "." || p == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func (pt part) match(s string) bool {
