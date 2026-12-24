@@ -274,7 +274,7 @@ Everyone who can see the level can read its list. To clear a list, press **Clear
 
 ## Cancel
 
-A maintainer or an admin can press **Cancel** on the tab for a queued or running scan. The tab asks to confirm first. A queued scan ends now. A running scan gets a stop signal and sends what it has, so it ends partial with the reason `cancelled`. A scan on Substrate shows `Cancelling.` until pergent.sh has stopped it, and then ends the same way. A scan whose repository is switched off is cancelled too.
+A maintainer or an admin can press **Cancel** on the tab for a queued or running scan. The tab asks to confirm first. A queued scan ends now. A running scan shows `Cancelling.` until it ends. On Kubernetes it gets a stop signal and sends what it has. On Substrate pergent.sh stops it and it sends nothing, so its findings are lost. In both cases it ends partial with the reason `cancelled`. A scan whose repository is switched off is cancelled too.
 
 ## Settings
 
