@@ -8,9 +8,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/gopaytech/pergent.sh/internal/mcp"
 )
+
+// maxQuoteChars is the most characters of a value that an error quotes. A
+// value can come from a link, and anyone can write a huge one.
+const maxQuoteChars = 80
 
 // Input is what one input of a tool gets.
 type Input struct {
@@ -67,18 +72,18 @@ func (i Input) Value(link string, values map[string]string) (json.RawMessage, er
 	case "integer":
 		n, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("%q is not a whole number", text)
+			return nil, fmt.Errorf("%q is not a whole number", shorten(text, maxQuoteChars))
 		}
 		return strconv.AppendInt(nil, n, 10), nil
 	case "number":
 		// A float takes null too, and keeps its value.
 		var f float64
 		if text == "null" || json.Unmarshal([]byte(text), &f) != nil {
-			return nil, fmt.Errorf("%q is not a number", text)
+			return nil, fmt.Errorf("%q is not a number", shorten(text, maxQuoteChars))
 		}
 	case "boolean":
 		if text != "true" && text != "false" {
-			return nil, fmt.Errorf("%q is not true or false", text)
+			return nil, fmt.Errorf("%q is not true or false", shorten(text, maxQuoteChars))
 		}
 	case "array", "object":
 		open := "["
@@ -119,8 +124,12 @@ func Offer(t Tool, server mcp.Tool) (Tool, error) {
 
 	var patterns []Pattern
 	for _, text := range t.Patterns {
-		if strings.TrimSpace(text) == "" {
+		text = strings.TrimSpace(text)
+		if text == "" {
 			continue
+		}
+		if strings.ContainsFunc(text, unicode.IsControl) {
+			return Tool{}, errors.New("the link pattern has a control character")
 		}
 		p, err := ParsePattern(text)
 		if err != nil {
@@ -149,11 +158,15 @@ func Offer(t Tool, server mcp.Tool) (Tool, error) {
 			}
 			continue
 		}
+		// The database refuses a NUL, and no other control character has a use.
+		if strings.ContainsFunc(input.Text, isOddControl) {
+			return Tool{}, fmt.Errorf("the input %q has a control character", in.Name)
+		}
 		if name, ok := input.placeholder(); !ok || input.takesJSON() {
 			// A fixed value is the same for every link, so it is checked now.
 			// And no link can fill an array or an object.
 			if _, err := input.Value("", nil); err != nil {
-				return Tool{}, err
+				return Tool{}, fmt.Errorf("the input %q: %w", in.Name, err)
 			}
 		} else if name != "url" {
 			for _, p := range patterns {
@@ -165,6 +178,12 @@ func Offer(t Tool, server mcp.Tool) (Tool, error) {
 		out.Inputs[in.Name] = input
 	}
 	return out, nil
+}
+
+// isOddControl reports whether r is a control character other than a tab or a
+// line end.
+func isOddControl(r rune) bool {
+	return unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r'
 }
 
 // Distinct is an error that names two tools whose patterns can match one link.

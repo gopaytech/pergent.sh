@@ -30,6 +30,8 @@ func TestNewPlan(t *testing.T) {
 	// long returns a link of n characters. The é is 2 bytes and 1 character.
 	long := func(n int) string { return h + "/x/" + strings.Repeat("é", n-len(h+"/x/")) }
 	tooLong := "the link is longer than 2,000 characters"
+	// stored is what a row keeps of a link that is too long.
+	stored := func(link string) string { return string([]rune(link)[:1999]) + "…" }
 
 	for name, c := range map[string]struct {
 		link  string
@@ -49,7 +51,10 @@ func TestNewPlan(t *testing.T) {
 		"an input can't be converted": {link: h + "/pages/abc",
 			want: Row{Link: h + "/pages/abc", SourceID: "1", Source: "Own", Tool: "getPage", Name: "abc",
 				Result: ResultFailed, Reason: `"abc" is not a whole number`}},
-		"2,001 characters": {link: long(2001), want: Row{Link: long(2001), Result: ResultIgnored, Reason: tooLong}},
+		"2,001 characters": {link: long(2001),
+			want: Row{Link: stored(long(2001)), Result: ResultIgnored, Reason: tooLong}},
+		"a huge link": {link: long(100000),
+			want: Row{Link: stored(long(100000)), Result: ResultIgnored, Reason: tooLong}},
 		"2,000 characters": {link: long(2000),
 			want:  Row{Link: long(2000), SourceID: "2", Source: "Global", Tool: "getAny", Name: strings.Repeat("é", 79) + "…"},
 			reads: 1},
@@ -95,6 +100,10 @@ func TestDocName(t *testing.T) {
 		"nothing left":      {h + "/wiki/**", h + "/wiki/%00", "a.example"},
 		"no path":           {h, h, "a.example"},
 		"not valid UTF-8":   {h + "/wiki/**", h + "/wiki/a%FF", "a\uFFFD"},
+		"only a space":      {h + "/d/{id}", h + "/d/%20", "a.example"},
+		"only zero-width":   {h + "/d/{id}", h + "/d/%E2%80%8B", "a.example"},
+		"right-to-left":     {h + "/wiki/**", h + "/wiki/a%E2%80%AEb%E2%80%8Dc", "abc"},
+		"space around":      {h + "/wiki/**", h + "/wiki/%20%C2%A0a%20b%E2%80%8B%20", "a b"},
 		"80 characters":     {h + "/d/{id}", h + "/d/" + e(80), e(80)},
 		"81 characters":     {h + "/d/{id}", h + "/d/" + e(81), e(79) + "…"},
 		"81 in a last part": {h + "/d/*", h + "/d/" + e(81), e(79) + "…"},

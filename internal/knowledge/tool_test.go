@@ -3,6 +3,7 @@ package knowledge
 import (
 	"maps"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gopaytech/pergent.sh/internal/mcp"
@@ -11,7 +12,10 @@ import (
 func TestInputValue(t *testing.T) {
 	t.Parallel()
 	const link = "https://a.example/browse/PROJ-1"
-	values := map[string]string{"key": "PROJ-1", "id": "42", "list": `["a"]`}
+	e := func(n int) string { return strings.Repeat("é", n) }
+	values := map[string]string{"key": "PROJ-1", "id": "42", "list": `["a"]`, "long": e(5000)}
+	// An error quotes 80 characters of a value at most.
+	cut := `"` + e(79) + `…"`
 	const needsList = `this input needs JSON text, such as ["a", "b"]`
 	const needsObject = `this input needs JSON text, such as {"a": 1}`
 	for _, c := range []struct{ text, typ, want, fail string }{
@@ -41,6 +45,10 @@ func TestInputValue(t *testing.T) {
 		{text: "x-{key}", typ: "string", want: `"x-{key}"`},
 		{text: "plain", typ: "", want: `"plain"`},
 		{text: "{page}", typ: "string", fail: `the link has no {page}`},
+		{text: e(80), typ: "integer", fail: `"` + e(80) + `" is not a whole number`},
+		{text: e(81), typ: "integer", fail: cut + " is not a whole number"},
+		{text: "{long}", typ: "number", fail: cut + " is not a number"},
+		{text: "{long}", typ: "boolean", fail: cut + " is not true or false"},
 	} {
 		got, err := Input{Text: c.text, Type: c.typ}.Value(link, values)
 		fail := ""
@@ -103,6 +111,15 @@ func TestOffer(t *testing.T) {
 		t.Errorf("{url} needs no placeholder: %v", err)
 	}
 
+	// A tab and a line end are part of a fixed value, and the space around a
+	// pattern is cut off.
+	lines := typed()
+	lines.Patterns = []string{"\thttps://a.example/browse/{key}\r\n"}
+	lines.Inputs["format"] = Input{Text: "a\tb\r\nc"}
+	if got, err := Offer(lines, server()); err != nil || got.Inputs["format"].Text != "a\tb\r\nc" {
+		t.Errorf("tabs and line ends: %+v, %v", got, err)
+	}
+
 	for name, c := range map[string]struct {
 		tool   func(*Tool)
 		server func(*mcp.Tool)
@@ -121,17 +138,25 @@ func TestOffer(t *testing.T) {
 		},
 		"unknown input": {tool: func(t *Tool) { t.Inputs["x"] = Input{Text: "1"} }, want: `the server has no input "x"`},
 		"wrong fixed value": {tool: func(t *Tool) { t.Inputs["expand"] = Input{Text: "yes"} },
-			want: `"yes" is not true or false`},
+			want: `the input "expand": "yes" is not true or false`},
+		"NUL in a pattern": {tool: func(t *Tool) { t.Patterns = []string{"https://a.example/\x00/{key}"} },
+			want: "the link pattern has a control character"},
+		"a tab in a pattern": {tool: func(t *Tool) { t.Patterns = []string{"https://a.example/\t/{key}"} },
+			want: "the link pattern has a control character"},
+		"NUL in a fixed value": {tool: func(t *Tool) { t.Inputs["cloudId"] = Input{Text: "c\x001"} },
+			want: `the input "cloudId" has a control character`},
+		"DEL in a fixed value": {tool: func(t *Tool) { t.Inputs["format"] = Input{Text: "a\x7f"} },
+			want: `the input "format" has a control character`},
 		// A link never gives the shape of an argument, so such a tool can't be saved.
 		"a placeholder in an array": {
 			tool:   func(t *Tool) { t.Inputs["filter"] = Input{Text: "{key}"} },
 			server: func(s *mcp.Tool) { s.Inputs = append(s.Inputs, mcp.Input{Name: "filter", Type: "array"}) },
-			want:   `this input needs JSON text, such as ["a", "b"]`,
+			want:   `the input "filter": this input needs JSON text, such as ["a", "b"]`,
 		},
 		"{url} in an object": {
 			tool:   func(t *Tool) { t.Inputs["filter"] = Input{Text: "{url}"} },
 			server: func(s *mcp.Tool) { s.Inputs = append(s.Inputs, mcp.Input{Name: "filter", Type: "object"}) },
-			want:   `this input needs JSON text, such as {"a": 1}`,
+			want:   `the input "filter": this input needs JSON text, such as {"a": 1}`,
 		},
 		"destructive": {server: func(s *mcp.Tool) { s.Destructive = true }, want: "this tool can change or delete data"},
 		"a problem": {server: func(s *mcp.Tool) { s.Problem = "pergent.sh can't send this tool's inputs" },

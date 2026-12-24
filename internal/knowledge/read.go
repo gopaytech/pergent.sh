@@ -37,8 +37,9 @@ type Doc struct {
 }
 
 // Read reads the plan's links in parallel and sets their rows' results. It
-// returns the docs that were read, in the order of the links. It takes Limit at
-// most, and a panic of a read fails only its own rows.
+// returns the docs that were read, in the order of the links. It stops reading
+// after Limit, and closing the sessions can then take 2 seconds more. A panic
+// of a read fails only its own rows.
 func (r *Reader) Read(ctx context.Context, p *Plan) []Doc {
 	ctx, cancel := context.WithTimeout(ctx, r.limit())
 	defer cancel()

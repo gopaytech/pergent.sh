@@ -3,6 +3,7 @@ package knowledge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -128,6 +129,36 @@ func TestRead(t *testing.T) {
 	if err := json.Unmarshal(call.Params, &sent); err != nil || sent.Arguments["id"] != 7.0 ||
 		sent.Arguments["site"] != "main" || sent.Arguments["draft"] != false {
 		t.Errorf("arguments = %v, %v", sent.Arguments, err)
+	}
+}
+
+func TestReadRedacts(t *testing.T) {
+	t.Parallel()
+	const value, secret = "Bearer s3cret-token", "s3cret-token"
+	// The server repeats what it got, also where a cut would leave half of it.
+	fake := &mcptest.Server{Current: true, Token: value, Tools: []mcptest.Tool{{
+		Name: "getPage",
+		Text: func(args map[string]any) (string, bool) {
+			if args["id"] == 1.0 {
+				return value + " " + secret + strings.Repeat("x", 9962) + value, false
+			}
+			return "you sent " + value + " " + strings.Repeat("x", 160) + secret, true
+		},
+	}}}
+	a := pageSource("a", fake.Start(t))
+	a.HeaderValue = value
+	p := NewPlan([]string{"https://a.example/d/1", "https://a.example/d/2"}, []Source{a}, nil)
+	docs := reader(nil).Read(t.Context(), p)
+
+	rows := p.Rows()
+	if len(docs) != 1 || rows[0].Result != ResultRead || rows[1].Result != ResultFailed ||
+		!strings.Contains(docs[0].Text, "[REDACTED]") || !strings.Contains(rows[1].Reason, "[REDACTED]") {
+		t.Fatalf("rows = %+v, %d docs", rows, len(docs))
+	}
+	// No part of the secret: a cut must not leave the start of it.
+	all := fmt.Sprintf("%+v %+v %s", rows, docs, File(docs))
+	if strings.Contains(all, "s3c") {
+		t.Errorf("the header value got out: %s", all)
 	}
 }
 
