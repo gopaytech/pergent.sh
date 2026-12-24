@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Pattern is a link pattern such as https://docs.example.com/browse/{key}.
@@ -98,8 +99,9 @@ func (p Pattern) Names() []string {
 
 // Match reports whether the pattern matches the link, and returns the text of
 // each placeholder, unescaped. A link with a user name or a password never
-// matches. A link that would give a placeholder a "." or ".." part does not
-// match either: a server could build a path from it.
+// matches. A server could build another path from some links, so these don't
+// match either: a "." or ".." part anywhere in the path, and a placeholder
+// value that isPlain refuses.
 func (p Pattern) Match(link string) (values map[string]string, ok bool) {
 	scheme, host, path, ok := splitLink(link)
 	if !ok || scheme != p.scheme || lowerASCII(host) != p.host {
@@ -110,10 +112,16 @@ func (p Pattern) Match(link string) (values map[string]string, ok bool) {
 	if len(parts) < len(p.parts) || (!p.rest && len(parts) > len(p.parts)) {
 		return nil, false
 	}
+	for i := range parts {
+		parts[i] = unescape(parts[i])
+		if hasDotPart(parts[i]) {
+			return nil, false
+		}
+	}
 	values = map[string]string{}
 	for i, pt := range p.parts {
-		text := unescape(parts[i])
-		if !pt.match(text) || (pt.name != "" && hasDotPart(text)) {
+		text := parts[i]
+		if !pt.match(text) || (pt.name != "" && !isPlain(text)) {
 			return nil, false
 		}
 		if pt.name != "" {
@@ -132,6 +140,13 @@ func hasDotPart(s string) bool {
 		}
 	}
 	return false
+}
+
+// isPlain reports whether a placeholder value holds nothing that a server could
+// read as more than text: no second escape, query, fragment, backslash or
+// control character.
+func isPlain(s string) bool {
+	return !strings.ContainsAny(s, `%?#\`) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
 func (pt part) match(s string) bool {

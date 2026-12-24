@@ -23,10 +23,7 @@ func Links(title, description string) []string {
 			if scheme == 0 || (i > 0 && isASCIIAlnum(text[i-1])) {
 				continue
 			}
-			end := len(text)
-			if n := strings.IndexFunc(text[i:], endsLink); n >= 0 {
-				end = i + n
-			}
+			end := i + linkLen(text[i:])
 			link := trimLink(text[i:end])
 			if len(link) > scheme && !seen[link] {
 				seen[link] = true
@@ -77,27 +74,34 @@ func isASCIIAlnum(c byte) bool {
 	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
 }
 
-func endsLink(r rune) bool {
-	return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("<>\"`[]|，。、；：！？（）「」『』【】《》", r)
+// linkLen returns how far the link that s starts with goes. It ends before a
+// character that no link holds, or before the first ")" that no "(" in the link
+// opens, as in a markdown link.
+func linkLen(s string) int {
+	open := 0
+	for i, r := range s {
+		switch {
+		case endsLink(r):
+			return i
+		case r == '(':
+			open++
+		case r == ')':
+			if open == 0 {
+				return i
+			}
+			open--
+		}
+	}
+	return len(s)
 }
 
-// trimLink cuts the punctuation and markdown marks that follow a link, and each
-// ")" at the end that no "(" in the link opens.
+// endsLink reports whether r ends a link. U+200B is the zero-width space, which
+// is not white space to unicode.IsSpace.
+func endsLink(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("<>\"`[]|\u200b，。、；：！？（）「」『』【】《》“”‘’…", r)
+}
+
+// trimLink cuts the punctuation and markdown marks that follow a link.
 func trimLink(s string) string {
-	// Counted once, so many ")" at the end stay cheap.
-	unmatched := strings.Count(s, ")") - strings.Count(s, "(")
-	for s != "" {
-		switch s[len(s)-1] {
-		case '.', ',', ';', ':', '!', '?', '*', '\'':
-		case ')':
-			if unmatched <= 0 {
-				return s
-			}
-			unmatched--
-		default:
-			return s
-		}
-		s = s[:len(s)-1]
-	}
-	return s
+	return strings.TrimRight(s, ".,;:!?*'")
 }
