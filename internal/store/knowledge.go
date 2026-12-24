@@ -1,0 +1,417 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/gopaytech/pergent.sh/internal/knowledge"
+)
+
+// The knowledge base: the sources a review reads linked docs from, what a
+// repository switched off and what each review read. No text of a doc is
+// stored, and a header value only sealed.
+
+// KnowledgeSource is a knowledge source as it is stored. A team's source
+// serves that team's repositories. A global one (TeamID 0) serves the
+// repositories of the teams in Teams. HeaderSealed is the header value sealed
+// with PERGENT_SH_SECRET_KEY.
+type KnowledgeSource struct {
+	ID                        string
+	TeamID                    int64 // 0: global
+	Name, Description, URL    string
+	HeaderName                string
+	HeaderSealed              []byte
+	ServerName, ServerVersion string
+	Tools                     []knowledge.Tool
+	Teams                     []int64
+	CreatedAt, UpdatedAt      time.Time
+}
+
+// Open is the source as a read takes it, with the header value opened by
+// open. A value that can't be opened sets HeaderBroken.
+func (k KnowledgeSource) Open(open func([]byte) ([]byte, error)) knowledge.Source {
+	out := knowledge.Source{ID: k.ID, Name: k.Name, URL: k.URL, HeaderName: k.HeaderName, Tools: k.Tools}
+	value, err := open(k.HeaderSealed)
+	if err != nil {
+		out.HeaderBroken = true
+		return out
+	}
+	out.HeaderValue = string(value)
+	return out
+}
+
+const knowledgeSourceColumns = `k.id, COALESCE(k.team_id, 0), k.name, k.description, k.url, k.header_name, k.header_sealed,
+	k.server_name, k.server_version, k.tools,
+	ARRAY(SELECT t.team_id FROM knowledge_source_teams t WHERE t.source_id = k.id ORDER BY t.team_id),
+	k.created_at, k.updated_at`
+
+func scanKnowledgeSource(row pgx.Row) (KnowledgeSource, error) {
+	var k KnowledgeSource
+	var tools []byte
+	if err := row.Scan(&k.ID, &k.TeamID, &k.Name, &k.Description, &k.URL, &k.HeaderName, &k.HeaderSealed,
+		&k.ServerName, &k.ServerVersion, &tools, &k.Teams, &k.CreatedAt, &k.UpdatedAt); err != nil {
+		return KnowledgeSource{}, err
+	}
+	if err := json.Unmarshal(tools, &k.Tools); err != nil {
+		return KnowledgeSource{}, fmt.Errorf("store: knowledge source %s tools: %w", k.ID, err)
+	}
+	return k, nil
+}
+
+func (s *Store) knowledgeSources(ctx context.Context, where string, args ...any) ([]KnowledgeSource, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+knowledgeSourceColumns+` FROM knowledge_sources k `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (KnowledgeSource, error) { return scanKnowledgeSource(row) })
+}
+
+// KnowledgeSources returns the sources of team teamID, or with 0 every global
+// one, oldest first.
+func (s *Store) KnowledgeSources(ctx context.Context, teamID int64) ([]KnowledgeSource, error) {
+	return s.knowledgeSources(ctx, `WHERE COALESCE(k.team_id, 0) = $1 ORDER BY k.created_at, k.id`, teamID)
+}
+
+// KnowledgeSourcesFor returns the sources the repositories of team teamID
+// use: the team's own, then the global ones assigned to it, oldest first in
+// each. The order decides which source reads a link that 2 of them match.
+func (s *Store) KnowledgeSourcesFor(ctx context.Context, teamID int64) ([]KnowledgeSource, error) {
+	return s.knowledgeSources(ctx, `WHERE k.team_id = $1
+		OR (k.team_id IS NULL AND EXISTS (SELECT 1 FROM knowledge_source_teams a WHERE a.source_id = k.id AND a.team_id = $1))
+		ORDER BY k.team_id IS NULL, k.created_at, k.id`, teamID)
+}
+
+// KnowledgeSource returns the source id; found is false when there is none.
+func (s *Store) KnowledgeSource(ctx context.Context, id string) (KnowledgeSource, bool, error) {
+	k, err := scanKnowledgeSource(s.pool.QueryRow(ctx, `SELECT `+knowledgeSourceColumns+`
+		FROM knowledge_sources k WHERE k.id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return KnowledgeSource{}, false, nil
+	}
+	if err != nil {
+		return KnowledgeSource{}, false, err
+	}
+	return k, true, nil
+}
+
+// knowledgeToolsParam is the jsonb value of a source's tools.
+func knowledgeToolsParam(tools []knowledge.Tool) ([]byte, error) {
+	if tools == nil {
+		tools = []knowledge.Tool{}
+	}
+	b, err := json.Marshal(tools)
+	if err != nil {
+		return nil, fmt.Errorf("store: knowledge tools: %w", err)
+	}
+	return b, nil
+}
+
+// writeKnowledgeTeams assigns the source to teams; a team named twice is
+// assigned once.
+func writeKnowledgeTeams(ctx context.Context, tx pgx.Tx, sourceID string, teams []int64) error {
+	_, err := tx.Exec(ctx, `INSERT INTO knowledge_source_teams (source_id, team_id)
+		SELECT $1::text, unnest($2::bigint[]) ON CONFLICT DO NOTHING`, sourceID, teams)
+	return err
+}
+
+// CreateKnowledgeSource adds k with its teams and returns its ID; k.ID is
+// ignored, and its times are stored as they are. A name that its team, or
+// for a global source another global one, already uses, ignoring case, is
+// ErrNameTaken.
+func (s *Store) CreateKnowledgeSource(ctx context.Context, k KnowledgeSource) (id string, err error) {
+	tools, err := knowledgeToolsParam(k.Tools)
+	if err != nil {
+		return "", err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	err = tx.QueryRow(ctx, `INSERT INTO knowledge_sources (team_id, name, description, url, header_name, header_sealed,
+			server_name, server_version, tools, created_at, updated_at)
+		VALUES (NULLIF($1::bigint, 0), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+		k.TeamID, k.Name, k.Description, k.URL, k.HeaderName, k.HeaderSealed,
+		k.ServerName, k.ServerVersion, tools, k.CreatedAt, k.UpdatedAt).Scan(&id)
+	if isUniqueViolation(err) {
+		return "", ErrNameTaken
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := writeKnowledgeTeams(ctx, tx, id, k.Teams); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// UpdateKnowledgeSource replaces the source k.ID and its teams with k. Its
+// team and creation time never change, and with no HeaderSealed the stored
+// value stays. found is false when there is no such source. A name taken is
+// ErrNameTaken.
+func (s *Store) UpdateKnowledgeSource(ctx context.Context, k KnowledgeSource) (found bool, err error) {
+	tools, err := knowledgeToolsParam(k.Tools)
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	tag, err := tx.Exec(ctx, `UPDATE knowledge_sources SET name = $2, description = $3, url = $4, header_name = $5,
+			header_sealed = COALESCE($6, header_sealed), server_name = $7, server_version = $8, tools = $9, updated_at = $10
+		WHERE id = $1`, k.ID, k.Name, k.Description, k.URL, k.HeaderName,
+		k.HeaderSealed, k.ServerName, k.ServerVersion, tools, k.UpdatedAt)
+	if isUniqueViolation(err) {
+		return false, ErrNameTaken
+	}
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM knowledge_source_teams WHERE source_id = $1`, k.ID); err != nil {
+		return false, err
+	}
+	if err := writeKnowledgeTeams(ctx, tx, k.ID, k.Teams); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// DeleteKnowledgeSource removes the source, with its teams and the switches
+// repositories set on it. What reviews read from it stays, with its name.
+// found is false when there is no such source.
+func (s *Store) DeleteKnowledgeSource(ctx context.Context, id string) (found bool, err error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM knowledge_sources WHERE id = $1`, id)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// KnowledgeHeaders returns every sealed header value.
+func (s *Store) KnowledgeHeaders(ctx context.Context) ([][]byte, error) {
+	rows, err := s.pool.Query(ctx, `SELECT header_sealed FROM knowledge_sources`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[[]byte])
+}
+
+// KnowledgeOff returns what the repository project on instance (matched
+// ignoring case) switched off.
+func (s *Store) KnowledgeOff(ctx context.Context, instance, project string) (knowledge.Off, error) {
+	rows, err := s.pool.Query(ctx, `SELECT source_id, tool FROM knowledge_repo_off
+		WHERE instance = $1 AND lower(project) = lower($2)`, instance, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := knowledge.Off{}
+	for rows.Next() {
+		var sw knowledge.Switch
+		if err := rows.Scan(&sw.Source, &sw.Tool); err != nil {
+			return nil, err
+		}
+		out[sw] = true
+	}
+	return out, rows.Err()
+}
+
+// SetKnowledgeOff replaces what the repository switched off of the given
+// sources with what off has for them. The switches of other sources stay.
+func (s *Store) SetKnowledgeOff(ctx context.Context, instance, project string, sources []string, off knowledge.Off) error {
+	var ids, tools []string
+	for sw, isOff := range off {
+		if isOff && slices.Contains(sources, sw.Source) {
+			ids, tools = append(ids, sw.Source), append(tools, sw.Tool)
+		}
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	if _, err := tx.Exec(ctx, `DELETE FROM knowledge_repo_off
+		WHERE instance = $1 AND lower(project) = lower($2) AND source_id = ANY($3)`, instance, project, sources); err != nil {
+		return err
+	}
+	// 2 saves at once may insert the same switch.
+	if _, err := tx.Exec(ctx, `INSERT INTO knowledge_repo_off (instance, project, source_id, tool)
+		SELECT $1::text, $2::text, u.source, u.tool FROM unnest($3::text[], $4::text[]) AS u(source, tool)
+		ON CONFLICT DO NOTHING`, instance, project, ids, tools); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// SetRunKnowledge replaces what run runID read, and the note that says why it
+// read nothing. A row whose source was removed is stored with no source ID.
+// An unknown run is an error.
+func (s *Store) SetRunKnowledge(ctx context.Context, runID string, rows []knowledge.Row, note string) error {
+	if !validUUID(runID) {
+		return fmt.Errorf("store: run %q not found", runID)
+	}
+	var named []string
+	for _, r := range rows {
+		if r.SourceID != "" {
+			named = append(named, r.SourceID)
+		}
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	// The lock keeps these sources until the rows that name them are stored.
+	// It comes first: a removal of a source holds the source, then writes
+	// the rows.
+	locked, err := tx.Query(ctx, `SELECT id FROM knowledge_sources WHERE id = ANY($1) FOR KEY SHARE`, named)
+	if err != nil {
+		return err
+	}
+	there, err := pgx.CollectRows(locked, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE runs SET knowledge_note = $2 WHERE id = $1::uuid`, runID, note)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("store: run %s not found", runID)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM run_knowledge WHERE run_id = $1::uuid`, runID); err != nil {
+		return err
+	}
+	for i, r := range rows {
+		var sourceID *string
+		if slices.Contains(there, r.SourceID) {
+			sourceID = &r.SourceID
+		}
+		var readAt *time.Time // NULL for a link that was not read
+		if !r.ReadAt.IsZero() {
+			readAt = &r.ReadAt
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO run_knowledge (run_id, position, link, source_id, source, tool, name,
+				result, chars, reason, read_at)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			runID, i, r.Link, sourceID, r.Source, r.Tool, r.Name, string(r.Result), r.Chars, r.Reason, readAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// RunKnowledge returns what run runID read, in the order of the links, and
+// its note. An unknown run has neither.
+func (s *Store) RunKnowledge(ctx context.Context, runID string) ([]knowledge.Row, string, error) {
+	if !validUUID(runID) {
+		return nil, "", nil
+	}
+	var note string
+	err := s.pool.QueryRow(ctx, `SELECT knowledge_note FROM runs WHERE id = $1::uuid`, runID).Scan(&note)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT link, COALESCE(source_id, ''), source, tool, name, result, chars, reason, read_at
+		FROM run_knowledge WHERE run_id = $1::uuid ORDER BY position`, runID)
+	if err != nil {
+		return nil, "", err
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (knowledge.Row, error) {
+		var r knowledge.Row
+		var readAt *time.Time
+		err := row.Scan(&r.Link, &r.SourceID, &r.Source, &r.Tool, &r.Name, &r.Result, &r.Chars, &r.Reason, &readAt)
+		r.ReadAt = deref(readAt)
+		return r, err
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return out, note, nil
+}
+
+// DropRunKnowledge marks the docs run runID read as dropped: they were too
+// large for the inputs of its Job.
+func (s *Store) DropRunKnowledge(ctx context.Context, runID string) error {
+	if !validUUID(runID) {
+		return fmt.Errorf("store: run %q not found", runID)
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE run_knowledge SET result = 'dropped' WHERE run_id = $1::uuid AND result = 'read'`, runID)
+	return err
+}
+
+// KnowledgeHealth is how the reads of a source went. A dropped doc was read.
+type KnowledgeHealth struct {
+	Read, Failed int
+	LastError    string // the reason of the newest failed read
+}
+
+// KnowledgeHealth returns the health of the sources ids from the reads at
+// since or later. A source with no read in that time is not in the map.
+func (s *Store) KnowledgeHealth(ctx context.Context, ids []string, since time.Time) (map[string]KnowledgeHealth, error) {
+	rows, err := s.pool.Query(ctx, `SELECT source_id,
+			count(*) FILTER (WHERE result IN ('read', 'dropped')),
+			count(*) FILTER (WHERE result = 'failed'),
+			COALESCE((array_agg(reason ORDER BY read_at DESC) FILTER (WHERE result = 'failed'))[1], '')
+		FROM run_knowledge WHERE source_id = ANY($1) AND read_at >= $2
+		GROUP BY source_id`, ids, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]KnowledgeHealth{}
+	for rows.Next() {
+		var id string
+		var h KnowledgeHealth
+		if err := rows.Scan(&id, &h.Read, &h.Failed, &h.LastError); err != nil {
+			return nil, err
+		}
+		out[id] = h
+	}
+	return out, rows.Err()
+}
+
+// ReleaseKnowledgeWait makes these runs and their reviewers due at now, when
+// they are queued for a later time: they waited for their docs.
+func (s *Store) ReleaseKnowledgeWait(ctx context.Context, runIDs []string, now time.Time) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	// Runs before reviewers: the order of locks of a multi review.
+	for _, q := range []string{
+		`UPDATE runs SET not_before = $2 WHERE id = ANY($1::uuid[]) AND state = 'queued' AND not_before > $2`,
+		`UPDATE review_members SET not_before = $2 WHERE run_id = ANY($1::uuid[]) AND state = 'queued' AND not_before > $2`,
+	} {
+		if _, err := tx.Exec(ctx, q, runIDs, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}

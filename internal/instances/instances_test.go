@@ -889,6 +889,34 @@ func TestHeldSecretsHoldsTheStoredSignInClientSecret(t *testing.T) {
 	}
 }
 
+// The header value of a knowledge source is held, and so is its part after
+// the first space. A value that can't be opened fails the check closed.
+func TestHeldSecretsKnowledge(t *testing.T) {
+	t.Parallel()
+	st := newStore(t)
+	box := newBox(t, 1)
+	now := time.Now()
+	if _, err := st.CreateKnowledgeSource(ctx, store.KnowledgeSource{Name: "Docs", URL: "https://docs.example.com/mcp",
+		HeaderName: "Authorization", HeaderSealed: box.Seal([]byte("Bearer docs-token")), CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	reg := New(testConfig(), st, box)
+	if err := reg.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reg.HeldSecrets(ctx)
+	if err != nil || !slices.Contains(got, "Bearer docs-token") || !slices.Contains(got, "docs-token") {
+		t.Errorf("HeldSecrets = %v, %v; want the header value and its token", got, err)
+	}
+	other := New(testConfig(), st, newBox(t, 2)) // another key
+	if err := other.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := other.HeldSecrets(ctx); err == nil || strings.Contains(err.Error(), "docs-token") {
+		t.Errorf("HeldSecrets with the wrong key = %v, %v; want an error without the secret", got, err)
+	}
+}
+
 // Every instance says how it trusts authors; unset in the config is
 // follow_visibility.
 func TestInstanceTrustMode(t *testing.T) {
