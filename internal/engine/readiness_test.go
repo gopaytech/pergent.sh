@@ -83,7 +83,8 @@ func scanOf(t *testing.T, env *testEnv, id string) store.ReadinessScan {
 	return sc
 }
 
-// allScans returns every scan row, oldest queued first.
+// allScans returns every scan row, oldest queued first. A scan that the engine
+// deletes between the list and its load is left out.
 func allScans(t *testing.T, env *testEnv) []store.ReadinessScan {
 	t.Helper()
 	cfg, err := pgx.ParseConfig(env.dbURL)
@@ -106,7 +107,14 @@ func allScans(t *testing.T, env *testEnv) []store.ReadinessScan {
 	}
 	out := make([]store.ReadinessScan, 0, len(ids))
 	for _, id := range ids {
-		out = append(out, scanOf(t, env, id))
+		sc, err := env.Store.ReadinessScan(env.ctx, id)
+		if errors.Is(err, store.ErrReadinessScanNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("ReadinessScan(%s): %v", id, err)
+		}
+		out = append(out, sc)
 	}
 	return out
 }
