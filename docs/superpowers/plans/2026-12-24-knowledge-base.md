@@ -301,7 +301,7 @@ Retry 3 times.
 ```
 
 - [ ] **Step 2:** `go test ./internal/knowledge -count=1 -run '^(TestInputValue|TestOffer|TestDistinct|TestNewPlan|TestDocName|TestRead|TestReadDeadline|TestReadPanics|TestFile)$'` fails to build: `undefined: Input`.
-- [ ] **Step 3: Implement.** A text that is exactly `{name}` is a placeholder; anything else is a fixed value. Characters are runes. Texts are made valid UTF-8. Reasons come from `mcp.Reason(err, r.View)`. Each parallel read recovers its own panic: a `recover` in the caller does not catch it.
+- [ ] **Step 3: Implement.** A text that is exactly `{name}` is a placeholder; anything else is a fixed value. Characters are runes. Every text of a row and a doc is valid UTF-8 without NUL, or the database refuses the row. Reasons come from `mcp.Reason(err, r.View)`. Each parallel read recovers its own panic: a `recover` in the caller does not catch it.
 - [ ] **Step 4:** The command of Step 2 prints `ok`.
 - [ ] **Step 5:** Commit `feat(knowledge): read the linked docs through their sources`.
 
@@ -502,7 +502,7 @@ After it, Test and Save run `Offer` on each tool and `Distinct`. Save then seals
 | `TestKnowledgeSaveProbeFlake` | without the header the server answers 503, then 429, then cuts the connection: each time `could not check that this server needs the header; try again`, nothing stored |
 | `TestKnowledgeNewURLNeedsHeader` | Connect, Test and Save with another URL and no value: the refusal, and the new server gets 0 requests; with the value they work |
 | `TestKnowledgeSaveWithoutServer` | with the server stopped, a new name, description or team list is saved; a new pattern is not |
-| `TestKnowledgeSaveRefusals` | each error of `Offer` and `Distinct`; `the server has no tool "x"`; a bad pattern's text; a header name that pergent.sh sets itself (`Accept`, `Content-Type`, `Host`, `Mcp-*`): `pergent.sh sets the header "Accept" itself`; a value with a line break; a taken name is 409; an unknown team |
+| `TestKnowledgeSaveRefusals` | each error of `Offer` and `Distinct`; `the server has no tool "x"`; a bad pattern's text; a header name that pergent.sh sets itself (`Accept`, `Connection`, `Content-Length`, `Content-Type`, `Host`, `Transfer-Encoding`, `Upgrade`, `Mcp-*`): `pergent.sh sets the header "Accept" itself`; a name that is not a header name; a value with a line break or another control character; a URL with a user name or password: `the URL can't hold a user name or password`; a taken name is 409; an unknown team |
 | `TestKnowledgeTeamRoles` | a maintainer adds, changes, removes and tests on their team; a viewer reads without URL, header name and inputs and gets 403 on a write; another team's maintainer is refused like on the team's models; a global source's id on a team route is 404 |
 | `TestKnowledgeReasonByRole` | a closed port and an HTML page: the admin's exact text, the maintainer's single text; a 401 on the saved URL: the same text for both |
 | `TestKnowledgeFormTest` | the text, name and characters, with the tools of the form; a link that matches nothing is `ignored`; `knowledge_tested` has the source, tool, link and result, not the text; text that is not one link is 400 `paste one http or https link` |
@@ -598,8 +598,8 @@ Needs pergent's `render.Options.SummaryNote` on its default branch. If it is not
 - Produces: `func CommentLine(rows []Row) string`; `policy.Outcome.KnowledgeNote string`.
 
 - [ ] **Step 1: Write the failing tests**
-  - `TestCommentLine`: 1 read and 1 failed: `Knowledge base: read 1 doc (PROJ-123). 1 failed.`; 2 read: `Knowledge base: read 2 docs (PROJ-123, Payments PRD).`; none read, 2 failed, 1 over the limit: `Knowledge base: read no doc. 2 failed. 1 over the limit.`; dropped: `Knowledge base: read no doc. 2 dropped: the review inputs are too large.`; only `off` or `ignored`, or no rows: `""`.
-  - `TestRenderOptionsKnowledge`: the note becomes `SummaryNote`; an empty note leaves the comment byte for byte as it was.
+  - `TestCommentLine`: 1 read and 1 failed: ``Knowledge base: read 1 doc: `PROJ-123`. 1 failed.``; 2 read: ``Knowledge base: read 2 docs: `PROJ-123`, `Payments PRD`.``; each name is a code span without backticks and `$`, and `doc` when nothing is left; none read, 2 failed, 1 over the limit: `Knowledge base: read no doc. 2 failed. 1 over the limit.`; dropped: `Knowledge base: read no doc. 2 dropped: the review inputs are too large.`; only `off` or `ignored`, or no rows: `""`.
+  - `TestRenderOptionsKnowledge`: the note becomes `SummaryNote`; an empty note leaves the comment byte for byte as it was. For the names `#12`, `cost $5`, `a_b_c` and `` x`y ``, the text of `render.Comment` holds each name in its code span: pergent drops every span of a line with a `$`, an odd backtick or a span right after `(`.
   - `TestPublishKnowledgeLine` (CI): a published review with rows has the line once; rows that can't be read give a comment without it and a warning.
 - [ ] **Step 2:** `go vet ./internal/knowledge ./internal/policy ./internal/engine` fails: `undefined: CommentLine`.
 - [ ] **Step 3: Implement.** Check first that only the new option changes between the old pin and the new one: `git -C <pergent> diff v0.12.0 <commit> -- render scope graph rule go.mod`.

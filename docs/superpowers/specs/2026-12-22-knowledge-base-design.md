@@ -162,7 +162,7 @@ Cost: every batch run and the cross-batch run gets the file, as they get the cha
 - **Repository:** Settings › Knowledge base. Each source with an on/off switch, each offered tool with an on/off switch and its link pattern. Tools start on; a maintainer turns them off. A **Test with a link** box.
 - **Review page:** a Knowledge base table: each link, its source and tool, and the result.
 - **Source health:** every list that shows a source (Global settings, the team tab) shows its last 7 days from the stored review rows, for example `Last 7 days: 120 read, 30 failed · last error: the server refused the header value (HTTP 401)`. So an expired token is visible without opening review pages. On a team, the last error of a global source leaves out the server's own words, because they can name another team's doc. (My call, from planning.)
-- **MR comment:** one line, for example `Knowledge base: read 1 doc (PROJ-123). 1 failed.` No line when no link was read, failed, over the limit or dropped. The line goes in the comment's Summary block (pergent's new `render.Options.SummaryNote`), not in a new Comment layout block. The name in it is the doc's name from step 6.
+- **MR comment:** one line, for example ``Knowledge base: read 1 doc: `PROJ-123`. 1 failed.`` No line when no link was read, failed, over the limit or dropped. The line goes in the comment's Summary block (pergent's new `render.Options.SummaryNote`), not in a new Comment layout block. The name in it is the doc's name from step 6.
 
 Text under the Knowledge base headings: "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored."
 
