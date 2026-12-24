@@ -252,8 +252,9 @@ func (e *Engine) releaseKnowledge(ctx context.Context) error {
 
 // knowledgeLine is the line of the comment about the linked docs that run read,
 // "" for none. o is the outcome of the run: only the comment of a review has the
-// line, so for a failure the rows are not read. A line that can't be read is
-// left out, and the comment does not wait for it.
+// line, so for a failure the rows are not read. The publish waits for this read,
+// as for that of the footer's text. When it fails, the comment has no line and
+// the read is not tried again.
 func (e *Engine) knowledgeLine(ctx context.Context, run store.Run, o policy.Outcome, log *slog.Logger) string {
 	if o.Result == nil || o.Result.Status != "completed" || len(o.Result.Skills) == 0 {
 		return ""
@@ -262,16 +263,6 @@ func (e *Engine) knowledgeLine(ctx context.Context, run store.Run, o policy.Outc
 	if err != nil {
 		log.Warn("couldn't read which linked docs the review read", "error", e.redact(err.Error()))
 		return ""
-	}
-	return commentLine(rows, e.redact)
-}
-
-// commentLine is knowledge.CommentLine of rows, with the names redacted first:
-// the line cuts a long name, and half of a key would pass the redaction of the
-// finished comment.
-func commentLine(rows []knowledge.Row, redact func(string) string) string {
-	for i := range rows {
-		rows[i].Name = redact(rows[i].Name)
 	}
 	return knowledge.CommentLine(rows)
 }
@@ -487,7 +478,10 @@ func (d *dispatcher) readKnowledge(ctx context.Context, limit time.Duration, pla
 // fails the Job must not have the docs: the review would not say that it read
 // them.
 func (d *dispatcher) recordKnowledge(ctx context.Context, result knowledgeResult) bool {
-	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, result.rows, result.note); err != nil {
+	// A copy without keys: the store and the review's page get no key that a
+	// link holds. The tools got the link as it is.
+	rows := knowledge.Redact(result.rows, func(s string) string { return d.redact(d.e.redact(s)) })
+	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, rows, result.note); err != nil {
 		d.warnKnowledge("reviewing without the linked docs: what was read can't be stored", err)
 		return false
 	}

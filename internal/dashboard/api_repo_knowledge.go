@@ -348,6 +348,7 @@ func (d *Dashboard) testRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 	row, text := d.testRepoLink(ctx, sources, rs.off, note, link, view)
+	row = knowledge.Redact([]knowledge.Row{row}, d.registry.Redact)[0]
 
 	detail := "link=" + row.Link + ", result=" + string(row.Result)
 	if i := slices.IndexFunc(rs.sources, func(k store.KnowledgeSource) bool { return k.ID == row.SourceID }); i >= 0 {

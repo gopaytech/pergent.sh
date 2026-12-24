@@ -150,9 +150,66 @@ func TestCommentLine(t *testing.T) {
 		"newlines and controls": {[]Row{read("\n a\r\nb\tc\x00d\u2028e \n")}, named("a b c d e")},
 		"60 characters":         {[]Row{read(e(60))}, named(e(60))},
 		"61 characters":         {[]Row{read(e(61))}, named(e(59) + "…")},
+		"invisible characters":  {[]Row{read("a\u202eb\u200bc\u2066d\ufeff")}, named("abcd")},
 	} {
 		if got := CommentLine(c.rows); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+// A key that a link holds is not left in a row, also not a part of it: a name
+// and a quoted value are cut before anyone can redact them.
+func TestRedact(t *testing.T) {
+	t.Parallel()
+	const h = "https://a.example"
+	// Clearly fake, and longer than what a name or a quoted value keeps.
+	key := "not-a-real-key-" + strings.Repeat("example-", 12)
+	const part = "example-example-"
+	redact := func(s string) string { return strings.ReplaceAll(s, key, "***") }
+	tool := func(name, pattern, input, typ string) Tool {
+		return Tool{Name: name, Patterns: []string{h + pattern}, Inputs: map[string]Input{"in": {Text: input, Type: typ}}}
+	}
+	sources := []Source{{ID: "1", Name: "Docs", Tools: []Tool{
+		tool("getWiki", "/wiki/**", "{url}", "string"),
+		tool("getIssue", "/browse/{id}", "{id}", "string"),
+		tool("getPage", "/pages/{id}", "{id}", "integer"),
+	}}}
+	rows := NewPlan([]string{h + "/wiki/" + key, h + "/browse/" + key, h + "/pages/" + key, h + "/other/" + key, h + "/browse/PROJ-1"}, sources, nil).Rows()
+	// What the plan makes does hold parts of the key, which redact can't find.
+	for _, cut := range []string{rows[0].Name, rows[1].Name, rows[2].Name, rows[2].Reason} {
+		if !strings.Contains(cut, part) || strings.Contains(cut, key) {
+			t.Fatalf("%q is not a cut key", cut)
+		}
+	}
+	rows = append(rows,
+		// A link with no key: the rest is redacted as it is.
+		Row{Link: h + "/x", Name: key, Result: ResultFailed, Reason: "the server said: " + key},
+		// Only the reason of a failed read is made from the link.
+		Row{Link: h + "/wiki/" + key, Result: ResultOff, Reason: NotePublic})
+	before := slices.Clone(rows)
+
+	got := Redact(rows, redact)
+
+	of := func(path, tool, name string) Row {
+		return Row{Link: h + path, SourceID: "1", Source: "Docs", Tool: tool, Name: name}
+	}
+	failed := of("/pages/***", "getPage", "***")
+	failed.Result, failed.Reason = ResultFailed, "***"
+	want := []Row{
+		of("/wiki/***", "getWiki", "***"),
+		of("/browse/***", "getIssue", "***"),
+		failed,
+		{Link: h + "/other/***", Result: ResultIgnored}, // no tool, so no name
+		of("/browse/PROJ-1", "getIssue", "PROJ-1"),
+		{Link: h + "/x", Name: "***", Result: ResultFailed, Reason: "the server said: ***"},
+		{Link: h + "/wiki/***", Result: ResultOff, Reason: NotePublic},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Redact = %+v\nwant %+v", got, want)
+	}
+	// The rows of a read are shared between the runs of a review.
+	if !slices.Equal(rows, before) {
+		t.Errorf("the rows changed: %+v", rows)
 	}
 }

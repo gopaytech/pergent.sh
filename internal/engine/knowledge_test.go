@@ -204,18 +204,6 @@ func TestKnowledgeLineWithoutAReview(t *testing.T) {
 	}
 }
 
-// A name is redacted before the line cuts it, so no half of a key is left for
-// the comment. [no database]
-func TestKnowledgeCommentLineRedacts(t *testing.T) {
-	t.Parallel()
-	pad := strings.Repeat("a", 55)
-	redact := func(s string) string { return strings.ReplaceAll(s, testLLMKey, "***") }
-	got := commentLine([]knowledge.Row{{Name: pad + testLLMKey, Result: knowledge.ResultRead}}, redact)
-	if want := "Knowledge base: read 1 doc: `" + pad + "***`."; got != want {
-		t.Errorf("line = %q, want %q", got, want)
-	}
-}
-
 // The goroutine checks who may see a doc before it reads one, always leaves a
 // result and wakes the loop. No text of a panic reaches the log. [no database]
 func TestKnowledgeGoroutine(t *testing.T) {
@@ -537,6 +525,29 @@ func TestKnowledgeReview(t *testing.T) {
 	for where, text := range kept {
 		if strings.Contains(text, docText) || strings.Contains(text, "docs-header-example") {
 			t.Errorf("the doc or the header value is in %s", where)
+		}
+	}
+
+	// A key in a link: the tool gets the link, and no part of the key is
+	// stored or logged, also not in a name that was cut. The run knows one key
+	// as its clone token, the engine the other as a model's.
+	key := "not-a-real-key-" + strings.Repeat("example-", 12)
+	env.SeedProject(func(p *store.Project) { p.DeployTokenSealed = env.Box.Seal([]byte(key)) })
+	const browse = "https://tracker.example.com/browse/"
+	keyed := docsReview(t, env, 2, sha('c'), browse+key+" "+browse+testLLMKey)
+	for _, r := range wantKnowledge(t, env, keyed, "", "read", "read") {
+		if r.Link != browse+"***" || r.Name != "***" {
+			t.Errorf("row = %+v", r)
+		}
+	}
+	if !slices.ContainsFunc(server.Requests(), func(r mcptest.Request) bool { return strings.Contains(string(r.Params), key) }) {
+		t.Error("the tool did not get the real link")
+	}
+	kept = allRows(t, env)
+	kept["the log"] = env.Logs()
+	for where, text := range kept {
+		if strings.Contains(text, "example-example-") || strings.Contains(text, testLLMKey) {
+			t.Errorf("a key or a part of it is in %s", where)
 		}
 	}
 }
@@ -999,7 +1010,7 @@ func TestPublishKnowledgeLine(t *testing.T) {
 		id := env.Report(iid, head, resultFor(t, head, skillWithFinding(t, "has_blocking_issues", "blocking")))
 		servePublish(env, iid, head)
 		rows := []knowledge.Row{
-			{Link: docLink, Source: "Tracker", Tool: "getIssue", Name: "PROJ-7 " + testLLMKey, Result: knowledge.ResultRead},
+			{Link: docLink, Source: "Tracker", Tool: "getIssue", Name: "PROJ-7", Result: knowledge.ResultRead},
 			{Link: docLink + "0", Source: "Tracker", Tool: "getIssue", Name: "PROJ-70", Result: knowledge.ResultFailed},
 		}
 		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, ""); err != nil {
@@ -1007,7 +1018,7 @@ func TestPublishKnowledgeLine(t *testing.T) {
 		}
 		return id
 	}
-	const line = "\n_Knowledge base: read 1 doc: `PROJ-7 ***`. 1 failed._\n\n"
+	const line = "\n_Knowledge base: read 1 doc: `PROJ-7`. 1 failed._\n\n"
 
 	report(1, sha('a'))
 	publish(t, env)

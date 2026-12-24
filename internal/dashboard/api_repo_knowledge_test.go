@@ -644,6 +644,13 @@ func TestRepoKnowledgeTest(t *testing.T) {
 		t.Errorf("the server got %d requests for a tool that is off", n)
 	}
 
+	// A key in a link is in no answer, log or audit entry, also not a part of it.
+	key := te.addKnownKey()
+	keyed := KnowledgeTestView{Result: "failed", Reason: "***", Source: "Docs", Tool: "getPage", Name: "***"}
+	if got := te.repoTest(te.maintainer, base, "https://docs.example.com/d/"+key); got != keyed {
+		t.Errorf("a key in the link = %+v\nwant %+v", got, keyed)
+	}
+
 	for _, link := range []string{"", "see " + docLink, docLink + " " + docLink, "ftp://docs.example.com/d/42"} {
 		wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", map[string]any{"link": link}), "Test of "+link,
 			http.StatusBadRequest, "paste one http or https link")
@@ -669,6 +676,7 @@ func TestRepoKnowledgeTest(t *testing.T) {
 		entry("Stale", "stale", "failed"),
 		entry("Docs", "d", "off"),
 		entry("Docs", "d", "off"),
+		"Payments: Docs, tool=getPage, link=https://docs.example.com/d/***, result=failed",
 	}
 	if got := auditDetails(te.env, "knowledge_tested"); !slices.Equal(got, want) {
 		t.Errorf("knowledge_tested = %q\nwant %q", got, want)
@@ -681,7 +689,7 @@ func TestRepoKnowledgeTest(t *testing.T) {
 	if strings.Contains(te.logs.String(), "DOC-MARKER-31") {
 		t.Error("a log line holds the text")
 	}
-	te.wantNoSecret(docsSecret, hostOf(t, address))
+	te.wantNoSecret(docsSecret, hostOf(t, address), "example-example-")
 }
 
 // A review's page lists the links of its run in order, and why nothing was

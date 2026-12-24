@@ -101,13 +101,14 @@ func CommentLine(rows []Row) string {
 }
 
 // codeSpan is a doc's name as a code span of the comment. The name comes from
-// outside, and in a code span it can't mention anyone or add a link or HTML.
+// outside: in a code span it can't mention anyone or add a link or HTML, and
+// without the characters that are not seen it can't turn the text around.
 // pergent keeps the spans of a line only without a "$" and with every backtick
 // in a pair, so a name has neither.
 func codeSpan(name string) string {
 	name = strings.Map(func(r rune) rune {
 		switch {
-		case r == '`' || r == '$':
+		case r == '`' || r == '$' || unicode.Is(unicode.Cf, r):
 			return -1
 		case unicode.IsControl(r):
 			return ' '
@@ -119,6 +120,31 @@ func codeSpan(name string) string {
 		name = "doc"
 	}
 	return "`" + mcp.Shorten(name, maxCommentName) + "`"
+}
+
+// Redact is a copy of rows with redact applied to what came from outside: the
+// link, the name and the reason. Call it before a row is stored, shown or
+// audited. A name, a quoted value and an error of a server are cut, so they can
+// hold a part of a key that redact can't find: when redact changes the link,
+// the name, and the reason of a failed read, become "***".
+func Redact(rows []Row, redact func(string) string) []Row {
+	out := slices.Clone(rows)
+	for i := range out {
+		r := &out[i]
+		link := redact(r.Link)
+		r.Name, r.Reason = redact(r.Name), redact(r.Reason)
+		if link == r.Link {
+			continue
+		}
+		r.Link = link
+		if r.Name != "" {
+			r.Name = "***"
+		}
+		if r.Result == ResultFailed && r.Reason != "" {
+			r.Reason = "***"
+		}
+	}
+	return out
 }
 
 // Plan is what will be read for the links of a change.

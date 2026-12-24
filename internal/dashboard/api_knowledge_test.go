@@ -1225,11 +1225,20 @@ func TestKnowledgeFormTest(t *testing.T) {
 		t.Errorf("a Test stored the pattern %q", got)
 	}
 
+	// A key in a link is in no answer, log or audit entry, also not a part of
+	// it: a page's number must be a number, and the reason quotes the value cut.
+	key := te.addKnownKey()
+	keyed := KnowledgeTestView{Result: "failed", Reason: "***", Source: "Docs", Tool: "getPage", Name: "***"}
+	if got := test("https://docs.example.com/d/"+key, nil); got != keyed {
+		t.Errorf("a key in the link = %+v\nwant %+v", got, keyed)
+	}
+
 	want := []string{
 		"Payments: Docs, tool=getPage, link=" + docLink + ", result=read",
 		"Payments: Docs, tool=getPage, link=" + missing + ", result=failed",
 		"Payments: Docs, link=" + other + ", result=ignored",
 		"Payments: Docs, tool=getPage, link=" + other + "/42, result=read",
+		"Payments: Docs, tool=getPage, link=https://docs.example.com/d/***, result=failed",
 	}
 	if got := auditDetails(te.env, "knowledge_tested"); !slices.Equal(got, want) {
 		t.Errorf("knowledge_tested = %q\nwant %q", got, want)
@@ -1242,7 +1251,22 @@ func TestKnowledgeFormTest(t *testing.T) {
 	if strings.Contains(te.logs.String(), "DOC-MARKER-31") {
 		t.Error("a log line holds the text")
 	}
-	te.wantNoSecret(docsSecret)
+	te.wantNoSecret(docsSecret, "example-example-")
+}
+
+// addKnownKey adds a model of Payments whose key the dashboard redacts, and
+// returns the key: clearly fake, and longer than what a name keeps.
+func (te *teamsEnv) addKnownKey() string {
+	te.t.Helper()
+	key := "not-a-real-key-" + strings.Repeat("example-", 12)
+	te.addTeamModel(te.maintainer, te.payments, "keyed", key)
+	if err := te.reg.LoadTeamModels(ctx); err != nil {
+		te.t.Fatal(err)
+	}
+	if !slices.Contains(te.reg.LLMKeys(), key) {
+		te.t.Fatal("the key is not one that is redacted")
+	}
+	return key
 }
 
 // Every list shows how the reads of the last 7 days went.

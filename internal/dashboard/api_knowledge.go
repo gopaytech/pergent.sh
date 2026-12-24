@@ -783,6 +783,7 @@ func (d *Dashboard) testKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 		return
 	}
 
+	row = knowledge.Redact([]knowledge.Row{row}, d.registry.Redact)[0]
 	detail := sc.label(in.Name)
 	if row.Tool != "" {
 		detail += ", tool=" + row.Tool
