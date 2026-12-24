@@ -18,6 +18,13 @@ import (
 // that never answers ends too. It is a variable only for the tests.
 var connectTimeout = 30 * time.Second
 
+// staleUnreachable is the age from which an "unreachable" item of an instance
+// that works here is deleted. A pod that fails on the instance records the item
+// again at every Sync: about every 60 seconds, plus up to connectTimeout until
+// the try ends. No item of a pod that still runs and still fails gets as old as
+// 3 minutes.
+const staleUnreachable = 3 * time.Minute
+
 // connection is what the connector remembers of an instance. Every attempt to
 // connect takes a number, and only the attempt with the newest number may
 // change anything: an old one can end late, with secrets that were replaced.
@@ -33,11 +40,27 @@ type connection struct {
 	secrets   instances.Secrets
 	target    string
 
-	// failure is the message of the newest attempt when it failed, and unopened
+	// failure is set while the last attempt that ended had failed, and unopened
 	// names the secrets that couldn't be opened then. Sync tries again and
 	// again, and each is logged once and not at every try.
-	failure  string
+	failure  *failure
 	unopened string
+}
+
+// failure is what a failed attempt tried. Its message is not a part of it: the
+// same failure can have another text at every try, with a local port or the ID
+// of a request in it.
+type failure struct {
+	version *string // nil: tried by the dashboard, which doesn't know it
+	target  string
+}
+
+// sameAs reports whether next is the same failure again: the same secrets on
+// the same target. After a failure of the dashboard, which logs its own, the
+// next one counts as the same.
+func (f *failure) sameAs(next failure) bool {
+	return f != nil && f.target == next.target &&
+		(f.version == nil || next.version == nil || *f.version == *next.version)
 }
 
 // connectorData is what the connector reads and writes in the database.
@@ -46,6 +69,7 @@ type connectorData interface {
 	Secrets(ctx context.Context, name string) (s instances.Secrets, unopened []string, err error)
 	SetAttention(ctx context.Context, instance, project, kind, message string) error
 	ClearAttention(ctx context.Context, instance, project, kind string) error
+	ClearStaleAttention(ctx context.Context, instances []string, kind string, age time.Duration) error
 }
 
 // storedData is the connectorData of the store. The registry opens the
@@ -139,7 +163,7 @@ func (c *connector) attempt(ctx context.Context, n int64, inst instances.Instanc
 	}
 	c.platforms.Set(inst.Name, plat)
 	c.serveDashboard(inst.Name, plat)
-	conn.connected, conn.version, conn.secrets, conn.target, conn.failure = true, version, s, targetOf(inst), ""
+	conn.connected, conn.version, conn.secrets, conn.target, conn.failure = true, version, s, targetOf(inst), nil
 	return true, nil
 }
 
@@ -162,17 +186,18 @@ func (c *connector) takeHook(n int64, inst instances.Instance, s instances.Secre
 	return true
 }
 
-// failed notes that attempt n failed with msg. newest is false when it is not
-// the newest any more; news is true when msg differs from the last failure.
-func (c *connector) failed(name string, n int64, msg string) (newest, news bool) {
+// failed notes that attempt n failed, and what it tried. newest is false when it
+// is not the newest any more; news is true when this is not the same failure as
+// at the last try.
+func (c *connector) failed(name string, n int64, f failure) (newest, news bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	conn := c.newest(name, n)
 	if conn == nil {
 		return false, false
 	}
-	news = conn.failure != msg
-	conn.failure = msg
+	news = !conn.failure.sameAs(f)
+	conn.failure = &f
 	return true, news
 }
 
@@ -187,7 +212,7 @@ func (c *connector) drop(name string, n int64) (hadFailed bool) {
 	}
 	c.takeOut(name)
 	delete(c.conns, name)
-	return conn.failure != ""
+	return conn.failure != nil
 }
 
 // takeOut removes everything of name that is in use. c.mu is held.
@@ -212,7 +237,8 @@ func (c *connector) takeOut(name string) {
 // are never touched.
 //
 // An instance that can't be connected is logged and recorded as an "unreachable"
-// item. Only a failed read of the versions is an error.
+// item, at every Sync, and the old items of those that work are deleted. Only a
+// failed read of the versions is an error.
 func (c *connector) Sync(ctx context.Context) error {
 	// Read before the registry: an instance that is added meanwhile is then
 	// never taken for one that is gone.
@@ -255,7 +281,30 @@ func (c *connector) Sync(ctx context.Context) error {
 		}()
 	}
 	wg.Wait()
+	// When ctx ended the pod stops, and the next one does this.
+	if ctx.Err() == nil {
+		c.clearStale(ctx, db, all, fromConfig)
+	}
 	return nil
+}
+
+// clearStale deletes the old "unreachable" items of the instances of the
+// dashboard among all that work here. Connecting clears the item, but another
+// pod can record it again before it stops, the dashboard can record it late, and
+// the clear itself can fail.
+func (c *connector) clearStale(ctx context.Context, db connectorData, all []instances.Instance, fromConfig map[string]bool) {
+	var names []string
+	for _, inst := range all {
+		if inst.Source == instances.SourceDashboard && !fromConfig[inst.Name] && c.wanted(inst.Name) && c.working(inst.Name) {
+			names = append(names, inst.Name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	if err := db.ClearStaleAttention(ctx, names, attInstanceUnreachable, staleUnreachable); err != nil {
+		c.log.Warn("couldn't clear the old unreachable instance items", "error", err.Error())
+	}
 }
 
 // attempts is the number of the newest attempt of every instance known here.
@@ -275,7 +324,7 @@ func (c *connector) unchanged(inst instances.Instance, version string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	conn := c.conns[inst.Name]
-	return conn != nil && conn.connected && conn.failure == "" && conn.target == targetOf(inst) &&
+	return conn != nil && conn.connected && conn.failure == nil && conn.target == targetOf(inst) &&
 		conn.version != nil && *conn.version == version
 }
 
@@ -321,7 +370,7 @@ func (c *connector) connectFromDashboard(ctx context.Context, name string, versi
 		return
 	}
 	msg := redactSecrets(err.Error(), s)
-	newest, news := c.failed(name, n, msg)
+	newest, news := c.failed(name, n, failure{&version, targetOf(inst)})
 	if !newest || !c.wanted(name) {
 		return
 	}
@@ -336,8 +385,9 @@ func (c *connector) connectFromDashboard(ctx context.Context, name string, versi
 		c.log.Warn("couldn't record that an instance is unreachable", "instance", name, "error", redactSecrets(err.Error(), s))
 	}
 	// The write is outside the lock. If the instance was connected or removed
-	// meanwhile, its item was cleared before this one came, and nothing else
-	// would clear it.
+	// meanwhile, its item was cleared before this one came. clearStale would
+	// delete that of a connected instance only minutes later, and that of a
+	// removed one never.
 	if !c.failing(name) || !c.wanted(name) {
 		c.clearUnreachable(ctx, name)
 	}
@@ -375,9 +425,9 @@ func (c *connector) keep(n int64, inst instances.Instance, s instances.Secrets, 
 	if !conn.connected || conn.secrets != s || conn.target != targetOf(inst) {
 		return false, false
 	}
-	hadFailed = conn.failure != ""
+	hadFailed = conn.failure != nil
 	c.setHook(inst, s)
-	conn.version, conn.failure = &version, ""
+	conn.version, conn.failure = &version, nil
 	return true, hadFailed
 }
 
@@ -386,7 +436,15 @@ func (c *connector) failing(name string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	conn := c.conns[name]
-	return conn != nil && conn.failure != ""
+	return conn != nil && conn.failure != nil
+}
+
+// working reports whether name is connected and its last attempt did not fail.
+func (c *connector) working(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	conn := c.conns[name]
+	return conn != nil && conn.connected && conn.failure == nil
 }
 
 // wanted reports whether the instance called name is still there and not being

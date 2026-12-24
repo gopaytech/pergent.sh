@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +46,8 @@ type memoryData struct {
 	items    map[string]string // the "unreachable" item by instance
 	sets     int               // how often an item was recorded
 	err      error             // what InstanceSecretVersions fails with
+	clearErr error             // what ClearAttention and ClearStaleAttention fail with
+	stale    [][]string        // the instances of each ClearStaleAttention
 	// onSecrets is called before the secrets of an instance are read, and
 	// onSet before an item is recorded.
 	onSecrets func(name string)
@@ -82,8 +88,20 @@ func (d *memoryData) SetAttention(_ context.Context, instance, _, _, message str
 func (d *memoryData) ClearAttention(_ context.Context, instance, _, _ string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	delete(d.items, instance)
-	return nil
+	if d.clearErr == nil {
+		delete(d.items, instance)
+	}
+	return d.clearErr
+}
+
+func (d *memoryData) ClearStaleAttention(_ context.Context, names []string, kind string, age time.Duration) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if kind != attInstanceUnreachable || age != 3*time.Minute {
+		return fmt.Errorf("asked to clear %q older than %v", kind, age)
+	}
+	d.stale = append(d.stale, slices.Clone(names))
+	return d.clearErr
 }
 
 func (d *memoryData) put(name string, s instances.Secrets, version string) {
@@ -439,6 +457,134 @@ func TestSyncTriesAFailedInstanceAgain(t *testing.T) {
 		if strings.Contains(out, secret) {
 			t.Errorf("the logs hold a secret:\n%s", out)
 		}
+	}
+}
+
+// The text of a failure can differ at every try: a reset connection names the
+// local port, and an answer can hold the ID of the request. It is one failure
+// all the same, and so one Error line.
+func TestSyncLogsAFailureOnceWhateverItsText(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer func(w http.ResponseWriter, n int64)
+	}{
+		{"connection reset", func(w http.ResponseWriter, _ int64) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.(*net.TCPConn).SetLinger(0) // closing sends a reset
+			_ = conn.Close()
+		}},
+		{"request ID", func(w http.ResponseWriter, n int64) {
+			http.Error(w, fmt.Sprintf("denied, request %d", n), http.StatusUnauthorized)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The client waits a second before it tries again after a reset.
+			// The limit ends that wait, and the error is still the reset.
+			setConnectTimeout(t, 500*time.Millisecond)
+			var requests atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				tc.answer(w, requests.Add(1))
+			}))
+			t.Cleanup(srv.Close)
+			c, d, logs := syncConnector(t, &config.Config{})
+			c.reg.Put(dashboardGitLab("lab", srv.URL))
+			d.put("lab", oldSecrets, "v1")
+			errorLines := func(want int) {
+				t.Helper()
+				if n := strings.Count(logs.String(), "level=ERROR"); n != want {
+					t.Errorf("%d Error lines, want %d:\n%s", n, want, logs)
+				}
+			}
+			messages := map[string]bool{}
+			for range 3 {
+				mustSync(t, c)
+				msg, _ := d.item("lab")
+				messages[msg] = true
+			}
+			if len(messages) != 3 {
+				t.Fatalf("the messages do not differ, so this test shows nothing: %v", messages)
+			}
+			errorLines(1)
+
+			// New secrets that fail too are news.
+			d.put("lab", newSecrets, "v2")
+			mustSync(t, c)
+			mustSync(t, c)
+			errorLines(2)
+
+			// So is another address.
+			c.reg.Put(dashboardGitLab("lab", srv.URL+"/other"))
+			mustSync(t, c)
+			mustSync(t, c)
+			errorLines(3)
+		})
+	}
+}
+
+// The dashboard logs the failure of its own Connect. The next Sync that fails
+// is the same failure, and a change after that is not.
+func TestSyncAfterTheDashboardsFailedConnect(t *testing.T) {
+	gl := newFakeGitLab(t)
+	gl.know(newReview, 0)
+	c, d, logs := syncConnector(t, &config.Config{})
+	lab := dashboardGitLab("lab", gl.URL)
+	c.reg.Put(lab)
+	d.put("lab", oldSecrets, "v1")
+	mustSync(t, c)
+
+	d.put("lab", newSecrets, "v2")
+	if err := c.Connect(context.Background(), lab, newSecrets); err == nil {
+		t.Fatal("Connect with a token that doesn't work succeeded")
+	}
+	mustSync(t, c)
+	mustSync(t, c)
+	if out := logs.String(); strings.Contains(out, "level=ERROR") {
+		t.Errorf("the dashboard's failure is logged again:\n%s", out)
+	}
+	d.put("lab", newSecrets, "v3")
+	mustSync(t, c)
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 1 {
+		t.Errorf("%d Error lines after new secrets that fail, want 1:\n%s", n, logs)
+	}
+}
+
+// Every Sync asks to clear old items of the instances that work here: another
+// pod may have recorded one and stopped, and an earlier clear may have failed.
+func TestSyncClearsStaleItems(t *testing.T) {
+	gl := newFakeGitLab(t)
+	gl.know("glpat-review-example", 11)
+	gl.know(newReview, 0)
+	c, d, logs := syncConnector(t, gitlabConfig(t, gl.URL))
+	d.clearErr = errors.New("the database is away")
+	if err := c.connectAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.stale) != 0 {
+		t.Errorf("asked for %v with no instance of the dashboard", d.stale)
+	}
+
+	for _, name := range []string{"lab-a", "lab-b", "changed", "removing"} {
+		c.reg.Put(dashboardGitLab(name, gl.URL))
+		d.put(name, oldSecrets, "v1")
+	}
+	mustSync(t, c)
+	c.reg.SetRemoving("removing")
+	d.put("changed", newSecrets, "v2") // fails, and its old platform stays in use
+	c.reg.Put(dashboardGitLab("broken", gl.URL))
+	d.put("broken", newSecrets, "v1")
+	c.reg.Put(dashboardGitLab("corp", gl.URL)) // the config file's name
+	mustSync(t, c)
+	mustSync(t, c)
+	want := [][]string{{"changed", "lab-a", "lab-b", "removing"}, {"lab-a", "lab-b"}, {"lab-a", "lab-b"}}
+	if !slices.EqualFunc(d.stale, want, slices.Equal[[]string]) {
+		t.Errorf("asked for %v, want %v", d.stale, want)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("no warning for a clear that failed:\n%s", logs)
 	}
 }
 

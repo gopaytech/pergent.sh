@@ -81,7 +81,7 @@ func (c *connector) Connect(ctx context.Context, inst instances.Instance, s inst
 	n := c.begin(inst.Name)
 	installed, err := c.attempt(ctx, n, inst, s, nil)
 	if err != nil {
-		if newest, _ := c.failed(inst.Name, n, redactSecrets(err.Error(), s)); !newest {
+		if newest, _ := c.failed(inst.Name, n, failure{target: targetOf(inst)}); !newest {
 			return nil
 		}
 		return err
