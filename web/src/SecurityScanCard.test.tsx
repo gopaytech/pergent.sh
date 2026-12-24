@@ -209,7 +209,10 @@ describe("SecurityScanCard on the repository Settings tab", () => {
     fakeApi(routes(chainRepoCustom));
     renderApp("/repos/main/acme/payments?tab=settings", { unfolded: true });
     const box = await repoCard();
-    expect(box.previousElementSibling).toBe(screen.getByRole("region", { name: "Review models" }));
+    // The order of the cards: Review models, Knowledge base, Security scan.
+    const review = screen.getByRole("region", { name: "Review models" });
+    expect(review.nextElementSibling).toHaveAccessibleName("Knowledge base");
+    expect(review.nextElementSibling?.nextElementSibling).toBe(box);
     expect(screen.getAllByRole("region", { name: /^Security scan/ })).toEqual([box]);
     const list = await within(box).findByRole("list", { name: "Security scan models" });
     const names = await within(box).findAllByText(/^(Max steps, main agent|Max steps, each sub-agent|Timeout \(minutes\)|Use security findings in reviews)$/);

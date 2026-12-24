@@ -1,7 +1,7 @@
 // The knowledge base of one repository, on its settings page: the sources of
 // its owner team with a switch for each source and tool, and a Test with a
 // link. A switch saves at once. The texts of a source are shown as text only.
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -30,11 +30,18 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
   const client = useQueryClient();
   const queryKey = ["repo-knowledge", instance, project];
   const knowledge = useQuery({ queryKey, queryFn: () => api.get<RepoKnowledgeView>(paths.apiRepoKnowledge(instance, project)) });
+  // A save goes on when the section goes away, so the lock is not this
+  // component's own: it counts the saves of the repository.
+  const mutationKey = ["repo-knowledge-save", instance, project];
+  const saving = useIsMutating({ mutationKey }) > 0;
   const save = useMutation({
+    mutationKey,
     mutationFn: (body: RepoKnowledgeInput) => write<RepoKnowledgeView>("PUT", paths.apiRepoKnowledge(instance, project), body),
-    // A read that started before the save must not replace its answer.
-    onMutate: () => client.cancelQueries({ queryKey }),
-    onSuccess: (view) => client.setQueryData(queryKey, view),
+    onSuccess: async (view) => {
+      // A read that is not answered yet can hold the state before the save.
+      await client.cancelQueries({ queryKey });
+      client.setQueryData(queryKey, view);
+    },
     // A source or a tool can be gone: the list is read again, and the switches
     // wait for it.
     onError: () => client.invalidateQueries({ queryKey }),
@@ -47,15 +54,17 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
   const pressed = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     const el = pressed.current;
-    if (save.isPending || el === null) return;
+    if (save.isPending || saving || el === null) return;
     pressed.current = null;
+    // A switch that is gone or still disabled takes no focus: the section does.
     // The person may have scrolled away: the focus must not pull the page back.
-    if (focusLost(el)) (el.isConnected ? el : box.current)?.focus({ preventScroll: true });
-  }, [save.isPending, save.submittedAt]);
+    if (focusLost(el)) (el.isConnected && !el.disabled ? el : box.current)?.focus({ preventScroll: true });
+  }, [save.isPending, save.submittedAt, saving]);
 
   const v = knowledge.data;
   const press = (which: Which, on: boolean, el: HTMLInputElement) => {
-    if (!v) return;
+    // 2 clicks can come before the switches are disabled.
+    if (client.isMutating({ mutationKey }) > 0) return;
     pressed.current = el;
     save.mutate({ ...which, on });
   };
@@ -68,7 +77,7 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
       aria-label={label}
       // While its save runs, a switch shows what was asked.
       checked={save.isPending && same(which, save.variables) ? save.variables.on : on}
-      disabled={locked || !v?.canEdit || save.isPending}
+      disabled={locked || !v?.canEdit || saving}
       onChange={(e) => press(which, e.target.checked, e.target)}
     />
   );
@@ -132,10 +141,12 @@ function Source({
   under: (which: Which) => ReactNode;
 }) {
   const own = { source: source.id, tool: "" };
+  // A global source can have the name of a team's own.
+  const named = source.global ? `${source.name} (global)` : source.name;
   return (
-    <div className="rounded-lg border" role="group" aria-label={source.name}>
+    <div className="rounded-lg border" role="group" aria-label={named}>
       <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-1 p-3">
-        <div className="flex h-5 items-center">{oneSwitch(own, source.name, source.on, false)}</div>
+        <div className="flex h-5 items-center">{oneSwitch(own, named, source.on, false)}</div>
         <div className="flex flex-wrap items-center gap-2">
           <b className="min-w-0 font-semibold">{source.name}</b>
           {source.global && <Badge variant="grey">Global</Badge>}
@@ -148,7 +159,7 @@ function Source({
       {source.tools.length === 0 ? (
         <div className={`${muted} border-t px-3 py-2`}>No tool is offered.</div>
       ) : (
-        <ul aria-label={`Tools of ${source.name}`}>
+        <ul aria-label={`Tools of ${named}`}>
           {source.tools.map((t) => {
             const which = { source: source.id, tool: t.name };
             return (
@@ -156,7 +167,7 @@ function Source({
                 key={t.name}
                 className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-1 border-t p-3 md:grid-cols-[auto_minmax(0,2fr)_minmax(0,3fr)]"
               >
-                <div className="flex h-5 items-center">{oneSwitch(which, `${t.name} of ${source.name}`, t.on, !source.on)}</div>
+                <div className="flex h-5 items-center">{oneSwitch(which, `${t.name} of ${named}`, t.on, !source.on)}</div>
                 <div className="grid grid-cols-1 content-start gap-1">
                   <b className="font-mono text-xs leading-5 font-semibold break-all">{t.name}</b>
                   {t.description !== "" && <div className={`${muted} text-xs`}>{t.description}</div>}

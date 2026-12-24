@@ -110,6 +110,8 @@ describe("RepositorySettings: Teams", () => {
     await vi.waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: ["repositories"] }));
     expect(spy).toHaveBeenCalledWith({ queryKey: ["repo", "main", "acme/payments"] });
     expect(spy).toHaveBeenCalledWith({ queryKey: ["my-teams"] });
+    // The owner team can change, and the knowledge base is its.
+    expect(spy).toHaveBeenCalledWith({ queryKey: ["repo-knowledge"] });
   });
 
   it("can take the repository off every team", async () => {

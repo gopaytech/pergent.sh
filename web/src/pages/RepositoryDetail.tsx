@@ -215,7 +215,11 @@ function OwnerActions({ view, queryKey }: { view: RepositoryDetailView; queryKey
   });
   const release = useMutation({
     mutationFn: () => write<RepositoryDetailView>("POST", paths.apiRepoRelease(repo.instance, repo.project), {}),
-    onSuccess: done,
+    onSuccess: () => {
+      done();
+      // The knowledge base is the owner team's.
+      client.invalidateQueries({ queryKey: ["repo-knowledge"] });
+    },
   });
   const ask = () => {
     const team = ownerTeam?.name ?? "The owner team";

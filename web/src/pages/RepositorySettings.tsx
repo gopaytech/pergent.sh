@@ -380,6 +380,8 @@ function RepoTeamsForm({
       client.invalidateQueries({ queryKey: ["repositories"] });
       client.invalidateQueries({ queryKey: ["repo", instance, project] });
       client.invalidateQueries({ queryKey: ["my-teams"] });
+      // The knowledge base is the owner team's.
+      client.invalidateQueries({ queryKey: ["repo-knowledge"] });
       setSaved(true);
     },
   });

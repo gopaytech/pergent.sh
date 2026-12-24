@@ -1683,12 +1683,15 @@ describe("RepositoryDetail: owner-team buttons follow the actions flags", () => 
     vi.stubGlobal("confirm", confirm);
     const view = flags({ release: true });
     const fake = fakeApi({ ...at(view), "POST /api/repositories/main/acme/payments/release": { body: { ...view, ownerTeam: null } } });
-    renderApp("/repos/main/acme/payments");
+    const { client } = renderApp("/repos/main/acme/payments");
+    const spy = vi.spyOn(client, "invalidateQueries");
     await userEvent.click(await screen.findByRole("button", { name: "Release ownership" }));
     expect(confirm).toHaveBeenCalledWith(
       "Release ownership of acme/payments? Payments keeps access, and the repository has no owner team until a team claims it.",
     );
     expect(fake.find("POST", "/api/repositories/main/acme/payments/release")[0].body).toEqual({});
+    // The knowledge base is the owner team's: it is read again.
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: ["repo-knowledge"] }));
   });
 
   it("Release ownership names the team skills the repository uses", async () => {

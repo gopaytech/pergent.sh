@@ -55,15 +55,15 @@ describe("RepoKnowledge", () => {
     for (const [name, on, enabled] of [
       ["Issue tracker", true, true],
       ["get_issue of Issue tracker", true, true],
-      ["Team wiki", false, true],
+      ["Team wiki (global)", false, true],
       // The tools of a source that is off keep their own switch.
-      ["get_page of Team wiki", true, false],
-      ["get_comment of Team wiki", false, false],
+      ["get_page of Team wiki (global)", true, false],
+      ["get_comment of Team wiki (global)", false, false],
     ] as const) {
       expect(toggle(name)).toHaveProperty("checked", on);
       expect(toggle(name)).toHaveProperty("disabled", !enabled);
     }
-    const wiki = screen.getByRole("group", { name: "Team wiki" });
+    const wiki = screen.getByRole("group", { name: "Team wiki (global)" });
     for (const text of [
       "Global",
       "Product docs of the platform team",
@@ -99,15 +99,117 @@ describe("RepoKnowledge", () => {
     await vi.waitFor(() => expect(pressed).toBeEnabled());
     expect(fake.find("PUT", path)[0].body).toEqual({ source: "src-tracker", tool: "get_issue", on: false });
     expect(pressed).not.toBeChecked();
-    expect(toggle("Team wiki")).toBeChecked();
+    expect(toggle("Team wiki (global)")).toBeChecked();
     await vi.waitFor(() => expect(pressed).toHaveFocus());
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(fake.find("GET", path)).toHaveLength(1);
 
-    // A whole source has the tool "".
-    fireEvent.click(toggle("Team wiki"));
-    await vi.waitFor(() => expect(fake.find("PUT", path)).toHaveLength(2));
-    expect(fake.find("PUT", path)[1].body).toEqual({ source: "src-wiki", tool: "", on: false });
+    // A whole source has the tool "". Off, then on again.
+    fireEvent.click(toggle("Team wiki (global)"));
+    await put.answer(2, { body: repoKnowledge });
+    await vi.waitFor(() => expect(toggle("Team wiki (global)")).toBeEnabled());
+    fireEvent.click(toggle("Team wiki (global)"));
+    await vi.waitFor(() => expect(fake.find("PUT", path)).toHaveLength(3));
+    expect(fake.find("PUT", path).slice(1).map((c) => c.body)).toEqual([
+      { source: "src-wiki", tool: "", on: false },
+      { source: "src-wiki", tool: "", on: true },
+    ]);
+  });
+
+  it("sends one save for two clicks in a row", async () => {
+    const put = held();
+    const fake = fakeApi({ [`GET ${path}`]: { body: repoKnowledge }, [`PUT ${path}`]: put.route });
+    render_();
+    const first = await find("get_issue of Issue tracker");
+    // No render comes between the two, so the second switch is not disabled yet.
+    fireEvent.click(first);
+    fireEvent.click(toggle("Team wiki (global)"));
+    await put.answer(1, { body: changed() });
+    await vi.waitFor(() => expect(first).toBeEnabled());
+    expect(fake.find("PUT", path)).toHaveLength(1);
+    expect(toggle("Team wiki (global)")).not.toBeChecked();
+  });
+
+  it.each([
+    ["saved", { body: changed() }, false],
+    ["refused", { status: 500, body: { error: "could not save" } }, true],
+  ])("stays locked when it comes back during a save, and shows what the server has once it is %s", async (_, reply, checked) => {
+    const put = held();
+    const fake = fakeApi({ [`GET ${path}`]: { body: repoKnowledge }, [`PUT ${path}`]: put.route });
+    const { client, rerender } = render_();
+    const section = <RepoKnowledge instance="main" project="acme/payments" />;
+    fireEvent.click(await find("get_issue of Issue tracker"));
+    await screen.findByRole("status");
+
+    // Another tab, and back.
+    rerender(<></>);
+    rerender(section);
+    for (const s of screen.getAllByRole("switch")) expect(s).toBeDisabled();
+    fireEvent.click(toggle("Team wiki (global)"));
+    expect(fake.find("PUT", path)).toHaveLength(1);
+
+    // The save ends while the section is away.
+    rerender(<></>);
+    await put.answer(1, reply);
+    await vi.waitFor(() => expect(client.isMutating()).toBe(0));
+    rerender(section);
+    const pressed = await find("get_issue of Issue tracker");
+    await vi.waitFor(() => expect(pressed).toBeEnabled());
+    expect(pressed).toHaveProperty("checked", checked);
+    // A refused save reads the list again.
+    await vi.waitFor(() => expect(fake.find("GET", path)).toHaveLength(checked ? 2 : 1));
+  });
+
+  it("keeps the answer of a save over a read that is answered after it", async () => {
+    const put = held();
+    const get = held();
+    let reads = 0;
+    fakeApi({ [`GET ${path}`]: () => (reads++ === 0 ? { body: repoKnowledge } : get.route()), [`PUT ${path}`]: put.route });
+    const { client } = render_();
+    const pressed = await find("get_issue of Issue tracker");
+    fireEvent.click(pressed);
+    await screen.findByRole("status");
+    // A read starts while the save runs, and still has the old state.
+    void client.invalidateQueries({ queryKey: ["repo-knowledge"] });
+    await vi.waitFor(() => expect(reads).toBe(2));
+    await put.answer(1, { body: changed() });
+    await vi.waitFor(() => expect(pressed).toBeEnabled());
+    await get.answer(1, { body: repoKnowledge });
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(client.getQueryData(["repo-knowledge", "main", "acme/payments"])).toEqual(changed());
+    expect(pressed).not.toBeChecked();
+  });
+
+  it("gives the focus to the section when the pressed switch comes back disabled", async () => {
+    const put = held();
+    fakeApi({ [`GET ${path}`]: { body: repoKnowledge }, [`PUT ${path}`]: put.route });
+    render_();
+    const pressed = await find("get_issue of Issue tracker");
+    pressed.focus();
+    fireEvent.click(pressed);
+    await screen.findByRole("status");
+    loseFocus();
+    // Another person switched the whole source off.
+    const answer = changed();
+    answer.sources[0].on = false;
+    await put.answer(1, { body: answer });
+    await vi.waitFor(() => expect(pressed.closest('[tabindex="-1"]')).toHaveFocus());
+    expect(pressed).toBeDisabled();
+  });
+
+  it("tells a global source from a team source of the same name", async () => {
+    const view = structuredClone(repoKnowledge);
+    view.sources[0].name = view.sources[1].name = "Wiki";
+    view.sources[1].tools[0].name = view.sources[0].tools[0].name;
+    fakeApi({ [`GET ${path}`]: { body: view } });
+    render_();
+    for (const name of ["Wiki", "get_issue of Wiki", "Wiki (global)", "get_issue of Wiki (global)"]) {
+      expect(await find(name)).toBeInTheDocument();
+    }
+    for (const name of ["Wiki", "Wiki (global)"]) {
+      expect(screen.getByRole("group", { name })).toBeInTheDocument();
+      expect(screen.getByRole("list", { name: `Tools of ${name}` })).toBeInTheDocument();
+    }
   });
 
   it("leaves the focus where the person went while a save runs", async () => {
@@ -144,9 +246,9 @@ describe("RepoKnowledge", () => {
 
     // The pressed source is gone: the new list has no row for the error.
     view = { ...repoKnowledge, sources: [repoKnowledge.sources[0]] };
-    fireEvent.click(toggle("Team wiki"));
+    fireEvent.click(toggle("Team wiki (global)"));
     await put.answer(2, { status: 400, body: { error: gone } });
-    await vi.waitFor(() => expect(screen.queryByRole("switch", { name: "Team wiki" })).not.toBeInTheDocument());
+    await vi.waitFor(() => expect(screen.queryByRole("switch", { name: "Team wiki (global)" })).not.toBeInTheDocument());
     expect(await screen.findByRole("alert")).toHaveTextContent(gone);
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(toggle("Issue tracker")).toBeEnabled();
