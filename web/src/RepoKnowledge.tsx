@@ -110,18 +110,14 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
             <div>Only admins and maintainers of team {v.team.name} can change these switches.</div>
           )}
           {v.imageNote !== "" && <div className="text-warn rounded-md border px-3 py-2">{v.imageNote}</div>}
+          {v.note !== "" && <div className="bg-muted/40 rounded-md border px-3 py-2">{v.note}</div>}
           {refused && !refusedShown && <ErrorBox error={save.error} />}
           {v.sources.map((s) => (
             <Source key={s.id} source={s} oneSwitch={oneSwitch} under={under} />
           ))}
-          {v.note !== "" ? (
-            <div className="bg-muted/40 rounded-md border px-3 py-2">{v.note}</div>
-          ) : (
-            v.canEdit &&
-            v.sources.length > 0 && (
-              // A switch changes what a Test reads: an old result goes.
-              <KnowledgeTest path={paths.apiRepoKnowledgeTest(instance, project)} stamp={JSON.stringify(v.sources)} />
-            )
+          {v.note === "" && v.canEdit && v.sources.length > 0 && (
+            // A switch changes what a Test reads: an old result goes.
+            <KnowledgeTest path={paths.apiRepoKnowledgeTest(instance, project)} stamp={JSON.stringify(v.sources)} />
           )}
         </>
       )}

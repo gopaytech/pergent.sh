@@ -27,7 +27,6 @@ const (
 	repoVisibilityTimeout = 5 * time.Second
 
 	msgRepoKnowledgeWrite   = "only admins and maintainers of the repository's owner team change its knowledge base"
-	msgRepoKnowledgeNoOwner = "only admins change the knowledge base of a repository with no owner team"
 	msgBadRepoKnowledge     = `the body must be {"source": ..., "tool": ..., "on": ...}`
 	msgBadRepoKnowledgeTest = `the body must be {"link": ...}`
 	msgSwitchGone           = "reload the page: this source or tool is gone"
@@ -189,7 +188,7 @@ func (d *Dashboard) repoKnowledgeTarget(w http.ResponseWriter, r *http.Request, 
 	if !may {
 		msg := msgRepoKnowledgeWrite
 		if owner == 0 {
-			msg = msgRepoKnowledgeNoOwner
+			msg = noteNoOwner
 		}
 		writeError(w, http.StatusForbidden, msg)
 		return repo, 0, false

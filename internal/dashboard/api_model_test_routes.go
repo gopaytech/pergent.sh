@@ -148,8 +148,8 @@ func (d *Dashboard) teamEntry(team int64) func(id string) (instances.Model, bool
 }
 
 // startModelTest marks account as running a test, of a model or of a knowledge
-// source. ok is false when it
-// already runs one; otherwise release ends it and must be deferred.
+// source. ok is false when it already runs one; otherwise release ends it and
+// must be deferred.
 func (d *Dashboard) startModelTest(account int64) (release func(), ok bool) {
 	d.modelTestsMu.Lock()
 	defer d.modelTestsMu.Unlock()

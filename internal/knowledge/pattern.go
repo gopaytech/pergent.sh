@@ -178,7 +178,8 @@ func (pt part) match(s string) bool {
 	return true
 }
 
-// Overlaps reports whether some link matches both patterns.
+// Overlaps reports whether a link may match both patterns. It can say yes when
+// none does: it does not look at the values that Match refuses.
 func (p Pattern) Overlaps(q Pattern) bool {
 	if p.scheme != q.scheme || p.host != q.host {
 		return false

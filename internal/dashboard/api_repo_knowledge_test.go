@@ -429,6 +429,8 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 	const address = "https://kb.example.com/mcp"
 	docs := te.storeSource(te.payments, "Docs", "d", address)
 	wiki := te.storeSource(0, "Wiki", "w", address, te.payments)
+	// Docs has no tool of this name.
+	te.exec(`UPDATE knowledge_sources SET tools = replace(tools::text, 'getPage', 'getSpace')::jsonb WHERE id = $1`, wiki)
 	parked := te.storeSource(0, "Parked", "p", address, te.widgets)
 	other := te.storeSource(te.widgets, "Other", "o", address)
 	// Switches that the page does not show: of a source that is not assigned,
@@ -476,12 +478,12 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 	}
 	page, source := knowledge.Switch{Source: docs, Tool: "getPage"}, knowledge.Switch{Source: wiki}
 
-	put(te.maintainer, "a tool off", map[string]bool{"Docs": true, "Docs/getPage": false, "Wiki": true, "Wiki/getPage": true},
+	put(te.maintainer, "a tool off", map[string]bool{"Docs": true, "Docs/getPage": false, "Wiki": true, "Wiki/getSpace": true},
 		docs, "getPage", false)
 	wantStored("a tool off", page)
 	one := "off: Payments: Docs tool=getPage"
 	wantAudit("a tool off", one)
-	state := map[string]bool{"Docs": true, "Docs/getPage": false, "Wiki": false, "Wiki/getPage": true}
+	state := map[string]bool{"Docs": true, "Docs/getPage": false, "Wiki": false, "Wiki/getSpace": true}
 	put(te.maintainer, "a source off", state, wiki, "", false)
 	wantStored("a source off", page, source)
 	two := "off: Wiki"
@@ -491,9 +493,9 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 
 	// An admin switches Docs off after the maintainer read the page. The
 	// maintainer's next switch leaves it so.
-	put(te.admin, "another person", map[string]bool{"Docs": false, "Docs/getPage": false, "Wiki": false, "Wiki/getPage": true},
+	put(te.admin, "another person", map[string]bool{"Docs": false, "Docs/getPage": false, "Wiki": false, "Wiki/getSpace": true},
 		docs, "", false)
-	put(te.maintainer, "a tool on", map[string]bool{"Docs": false, "Docs/getPage": true, "Wiki": false, "Wiki/getPage": true},
+	put(te.maintainer, "a tool on", map[string]bool{"Docs": false, "Docs/getPage": true, "Wiki": false, "Wiki/getSpace": true},
 		docs, "getPage", true)
 	wantStored("a tool on", knowledge.Switch{Source: docs}, source)
 	three, four := "off: Payments: Docs", "on: Payments: Docs tool=getPage"
@@ -505,6 +507,8 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 		"an unknown source":             {Source: "no-such-source"},
 		"an unknown tool":               {Source: docs, Tool: "deletePage"},
 		"a tool not offered now":        {Source: docs, Tool: "getOld"},
+		"a tool of another source":      {Source: docs, Tool: "getSpace"},
+		"a tool with no source":         {Tool: "getPage"},
 	} {
 		wantRefused(t, te.turn(te.maintainer, base, sw.Source, sw.Tool, false), name, http.StatusBadRequest, switchGone)
 	}
@@ -516,9 +520,9 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 	wantStored("after the refused ones", knowledge.Switch{Source: docs}, source)
 	wantAudit("after the refused ones", one, two, three, four)
 
-	put(te.maintainer, "a source on", map[string]bool{"Docs": true, "Docs/getPage": true, "Wiki": false, "Wiki/getPage": true},
+	put(te.maintainer, "a source on", map[string]bool{"Docs": true, "Docs/getPage": true, "Wiki": false, "Wiki/getSpace": true},
 		docs, "", true)
-	put(te.maintainer, "all on", map[string]bool{"Docs": true, "Docs/getPage": true, "Wiki": true, "Wiki/getPage": true},
+	put(te.maintainer, "all on", map[string]bool{"Docs": true, "Docs/getPage": true, "Wiki": true, "Wiki/getSpace": true},
 		wiki, "", true)
 	wantStored("all on")
 	wantAudit("all on", one, two, three, four, "on: Payments: Docs", "on: Wiki")
@@ -575,16 +579,15 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 		t.Errorf("an admin tests = %+v", got)
 	}
 
-	// With no owner team, only an admin may, also when a maintainer sees the
-	// repository.
+	// With no owner team there is nothing to switch. A maintainer who sees the
+	// repository reads why, and so does the page.
 	te.team("Hub", []store.TeamMember{{AccountID: te.accountID("maintainer@example.com"), Role: store.RoleMaintainer}},
 		store.TeamRepo{Instance: "gh", Project: "acme/widgets"})
-	const noOwner = "only admins change the knowledge base of a repository with no owner team"
 	if v := te.repoKnowledge(te.maintainer, hidden); v.CanEdit || v.Note != noOwnerNote {
 		t.Errorf("a maintainer with no owner team reads %+v", v)
 	}
-	wantRefused(t, te.turn(te.maintainer, hidden, docs, "", true), "a maintainer switches with no owner team", http.StatusForbidden, noOwner)
-	wantRefused(t, te.sendJSON(te.maintainer, "POST", hidden+"/test", link), "a maintainer tests with no owner team", http.StatusForbidden, noOwner)
+	wantRefused(t, te.turn(te.maintainer, hidden, docs, "", true), "a maintainer switches with no owner team", http.StatusForbidden, noOwnerNote)
+	wantRefused(t, te.sendJSON(te.maintainer, "POST", hidden+"/test", link), "a maintainer tests with no owner team", http.StatusForbidden, noOwnerNote)
 	wantRefused(t, te.turn(te.admin, hidden, docs, "", true), "an admin switches with no owner team", http.StatusBadRequest, switchGone)
 	if got, want := te.repoTest(te.admin, hidden, docLink), (KnowledgeTestView{Result: "ignored"}); got != want {
 		t.Errorf("an admin tests with no owner team = %+v", got)

@@ -287,6 +287,17 @@ describe("RepoKnowledge", () => {
     expect(testBox() !== null).toBe(box);
   });
 
+  it("says why nothing is read above the switches, which stay usable", async () => {
+    const notes = { imageNote: "Knowledge base needs pergent v0.17.0 or newer", note: "Knowledge base is off for public repositories" };
+    fakeApi({ [`GET ${path}`]: { body: { ...repoKnowledge, ...notes } } });
+    render_();
+    const first = await find("Issue tracker");
+    for (const text of Object.values(notes)) {
+      expect(screen.getByText(text).compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING, text).toBeTruthy();
+    }
+    expect(first).toBeEnabled();
+  });
+
   it("tests a link, and drops the result when a switch changes", async () => {
     const fake = fakeApi({
       [`GET ${path}`]: { body: repoKnowledge },

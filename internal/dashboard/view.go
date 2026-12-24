@@ -2757,9 +2757,11 @@ type KnowledgeTestInput struct {
 // RepoKnowledgeView is the sources that a repository uses: those of its owner
 // team, the team's own first. Team is null with no owner team. Note says why
 // nothing can be read here, by a review or a Test, or "". ImageNote says that
-// the Job image is too old for a review to read a doc, or ""; a Test still
-// reads, so a source can be set up before the image is changed. Both are "" with
-// no source. CanEdit is whether the session may switch and test.
+// the Job image is too old for a review to read a doc, or has no version as its
+// tag, or ""; a Test still reads, so a source can be set up before the image is
+// changed. When the owner team has no source, both are "". With no owner team,
+// Note says that, and ImageNote is "". CanEdit is whether the session may switch
+// and test.
 type RepoKnowledgeView struct {
 	Team      *TeamRef                  `json:"team"`
 	Note      string                    `json:"note"`
