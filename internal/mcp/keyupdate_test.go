@@ -3,6 +3,7 @@ package mcp
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -12,11 +13,14 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -77,15 +81,19 @@ func (r *records) keyUpdate() []byte {
 
 // keyUpdates serves one request over HTTPS: it sends head, then asks for new
 // keys without end and reads nothing. stalled is closed when the client stops
-// reading too. gone then says whether the client closed the connection.
-func keyUpdates(t *testing.T, head string) (client *Client, url string, stalled chan struct{}, gone chan bool) {
+// reading too. seen then says what the server's writes got.
+//
+// seen is for the log only. With the buffers of both sides full, whether a
+// server learns of a close depends on its system. checkClosed tests the close.
+func keyUpdates(t *testing.T, head string) (client *Client, url string, stalled chan struct{}, seen chan string) {
 	cert, roots := testCert(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	stalled, gone = make(chan struct{}), make(chan bool, 1)
+	stalled, seen = make(chan struct{}), make(chan string, 1)
+	over := t.Context().Done()
 	go func() {
 		raw, err := ln.Accept()
 		if err != nil {
@@ -112,37 +120,96 @@ func keyUpdates(t *testing.T, head string) (client *Client, url string, stalled 
 				r.use(secret)
 			}
 		}
-		// write reports whether the connection is still there, and whether the
-		// client took the bytes.
-		write := func(b []byte, limit time.Duration) (open, taken bool) {
+		write := func(data []byte, limit time.Duration) error {
 			_ = raw.SetWriteDeadline(time.Now().Add(limit))
-			_, err := raw.Write(b)
-			var timeout net.Error
-			return err == nil || errors.As(err, &timeout) && timeout.Timeout(), err == nil
+			_, err := raw.Write(data)
+			return err
 		}
 		if head != "" {
-			write(r.record(23, []byte(head)), time.Second)
+			_ = write(r.record(23, []byte(head)), time.Second)
 		}
-		for open, taken := true, true; open && taken; {
+		for err := error(nil); err == nil; {
 			var batch []byte
 			for range 200 {
 				batch = append(batch, r.keyUpdate()...)
 			}
-			open, taken = write(batch, 200*time.Millisecond)
+			err = write(batch, 200*time.Millisecond) // fails when the client takes no more
 		}
 		close(stalled)
-		for stop := time.Now().Add(5 * time.Second); time.Now().Before(stop); {
-			if open, _ := write([]byte{0}, 20*time.Millisecond); !open {
-				gone <- true
-				return
+		start := time.Now()
+		for time.Since(start) < 500*time.Millisecond {
+			err = write([]byte{0}, 20*time.Millisecond)
+			if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+				break
 			}
 		}
-		gone <- false
+		seen <- fmt.Sprintf("after %v: %v", time.Since(start).Round(time.Millisecond), err)
+		<-over // a close by the server would end the client's reads and writes
 	}()
 	client = NewClient("1.2.3")
 	if client.https.TLSClientConfig == nil {
 		client.https.TLSClientConfig = &tls.Config{}
 	}
 	client.https.TLSClientConfig.RootCAs = roots
-	return client, "https://" + ln.Addr().String(), stalled, gone
+	return client, "https://" + ln.Addr().String(), stalled, seen
+}
+
+// watched is a connection of the client, as net/http holds it.
+type watched struct {
+	*conn
+	running atomic.Int32 // reads and writes that have not returned
+}
+
+func (w *watched) Read(b []byte) (int, error) {
+	w.running.Add(1)
+	defer w.running.Add(-1)
+	return w.conn.Read(b)
+}
+
+func (w *watched) Write(b []byte) (int, error) {
+	w.running.Add(1)
+	defer w.running.Add(-1)
+	return w.conn.Write(b)
+}
+
+// watch hands out each HTTPS connection that client dials.
+func watch(client *Client) <-chan *watched {
+	dialed := make(chan *watched, 1)
+	dial := client.https.DialTLSContext
+	client.https.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		c, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		w := &watched{conn: c.(*conn)}
+		dialed <- w
+		return w, nil
+	}
+	return dialed
+}
+
+// checkClosed fails the test unless the client closes the network connection
+// of w, and every read and write of w returns, within 5 seconds.
+func checkClosed(t *testing.T, w *watched) {
+	t.Helper()
+	limit := time.After(5 * time.Second)
+	for {
+		// A closed net.Conn takes no deadline.
+		open := !errors.Is(w.raw.SetDeadline(time.Time{}), net.ErrClosed)
+		running := w.running.Load()
+		if !open && running == 0 {
+			return
+		}
+		select {
+		case <-limit:
+			if open {
+				t.Error("the client did not close its connection")
+			}
+			if running != 0 {
+				t.Errorf("reads and writes of the client that have not returned: %d", running)
+			}
+			return
+		case <-time.After(time.Millisecond):
+		}
+	}
 }

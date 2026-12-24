@@ -556,7 +556,8 @@ func TestLimits(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			client, url, stalled, gone := keyUpdates(t, head)
+			client, url, stalled, seen := keyUpdates(t, head)
+			dialed := watch(client)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			ended := make(chan error, 1)
@@ -578,9 +579,8 @@ func TestLimits(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Error("Open did not end with its context")
 			}
-			if !<-gone {
-				t.Error("the connection stayed open")
-			}
+			checkClosed(t, <-dialed)
+			t.Logf("the server's writes: %s", <-seen)
 		})
 	}
 }
