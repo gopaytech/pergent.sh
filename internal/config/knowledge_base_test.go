@@ -36,3 +36,11 @@ func TestKnowledgeBaseImageNote(t *testing.T) {
 		}
 	}
 }
+
+// An install that sets no image can read docs.
+func TestDefaultImageReadsKnowledgeBase(t *testing.T) {
+	t.Parallel()
+	if note := KnowledgeBaseImageNote(defaultImage); note != "" {
+		t.Errorf("the default image %s refused: %s", defaultImage, note)
+	}
+}
