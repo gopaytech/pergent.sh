@@ -14,8 +14,10 @@ import (
 const (
 	// reloadEvery is the longest time between the end of a reload and the start
 	// of the next one. A signal can get lost, and behind a pooler in transaction
-	// mode none comes, so this is how late a pod can be. staleUnreachable needs it
-	// to be well under 3 minutes.
+	// mode none comes, so this is about how old the things that a pod keeps in
+	// memory can be. A lost request to a loop is not made up for here: it waits
+	// for the leader's own timers. staleUnreachable needs it to be well under 3
+	// minutes.
 	reloadEvery = time.Minute
 	// listenRetry is how long the listener waits after a failure.
 	listenRetry = 2 * time.Second
@@ -95,7 +97,7 @@ func (p *podSync) listenOn(ctx context.Context, ask func()) {
 		}
 		if !out {
 			out = true
-			p.log.Warn("this pod doesn't hear the other pods; until it does, their changes and requests can take about a minute",
+			p.log.Warn("this pod doesn't hear the other pods; until it does, it learns of their changes and requests later than usual",
 				"error", err.Error())
 		}
 		select {
