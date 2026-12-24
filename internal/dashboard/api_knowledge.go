@@ -52,6 +52,7 @@ const (
 	maxSourcePatterns       = 100 // knowledge.Distinct compares every pair
 	maxPatternChars         = 500
 	maxToolName             = 200
+	maxTeamSources          = 20 // each review and each list loads them all
 	minKnowledgeSecret      = 8
 
 	msgTeamKnowledge        = "only maintainers of this team change its knowledge base"
@@ -71,6 +72,7 @@ const (
 	msgHeaderValueAgain     = "type the header value again"
 	msgKnowledgeNameTaken   = "a source with this name exists already"
 	msgBadToolName          = "a tool's name can have at most 200 characters, and no control character"
+	msgTooManySources       = "a team can have at most 20 sources"
 	msgTeamSourceTeams      = "a team's source serves only that team"
 	msgOneLink              = "paste one http or https link"
 	msgServerError          = "the server answered with an error"
@@ -125,14 +127,31 @@ func (sc knowledgeScope) errorView(address string, before store.KnowledgeSource)
 	return mcp.ViewNew
 }
 
+// ownReasons are the starts of the reasons of a failed read that hold nothing
+// but pergent.sh's own words. A reason that is missing here is hidden, so a new
+// one with a text of the server can't be shown by mistake.
+var ownReasons = []string{
+	"no MCP server answered at this address",
+	"the server refused the header value (HTTP ",
+	"no answer in 30 seconds",
+	"the answer is larger than 1 MiB",
+	"the answer has no text",
+	"the server asked for more input, which a review can't give",
+	"link-local and cloud metadata addresses are refused",
+	"http:// works only for internal addresses",
+	"not read: the ",
+	"type the header value again",
+	"pergent.sh had an internal error",
+}
+
 // lastError is reason, the last error of k, as the list shows it. On a team, a
-// global source keeps the words of its server back: they can name another
-// team's doc.
+// global source shows no words of its server: they can name another team's doc.
 func (sc knowledgeScope) lastError(k store.KnowledgeSource, reason string) string {
-	if !sc.global() && k.TeamID == 0 && strings.HasPrefix(reason, "the server said:") {
-		return msgServerError
+	if reason == "" || sc.global() || k.TeamID != 0 ||
+		slices.ContainsFunc(ownReasons, func(own string) bool { return strings.HasPrefix(reason, own) }) {
+		return reason
 	}
-	return reason
+	return msgServerError
 }
 
 // globalKnowledge serves h on the global sources (admins; the route checks it).
@@ -292,7 +311,7 @@ func offerTools(typed []knowledge.Tool, server []mcp.Tool) ([]knowledge.Tool, er
 		}
 		offered, err := knowledge.Offer(t, server[i])
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("tool %q: %w", t.Name, err)
 		}
 		out = append(out, offered)
 	}
@@ -398,9 +417,16 @@ func refusedServer(err error) bool {
 	return errors.Is(err, errOpenServer) || errors.Is(err, errUnsureServer)
 }
 
-// askForForm is askKnowledge for a Connect or a Save. ok is false when it
-// answered 400 with why the server can't be used.
-func (d *Dashboard) askForForm(w http.ResponseWriter, r *http.Request, e mcp.Endpoint, view mcp.View) (knowledgeServer, bool) {
+// logKnowledge records that a request went to the server of a form, and how it
+// ended: "ok", "refused" (the server answered, but it or a tool can't be used)
+// or "failed". Of the form it holds only the host, and no text of the server.
+func (d *Dashboard) logKnowledge(r *http.Request, sc knowledgeScope, what, address, result string) {
+	d.Log.Info("dashboard: knowledge server asked", "for", what, "team", sc.team.ID, "host", hostOfURL(address), "result", result, "by", session(r).Username)
+}
+
+// askForForm is askKnowledge for a Connect or a Save (what). ok is false when it
+// answered 400 with why the server can't be used, and logged it.
+func (d *Dashboard) askForForm(w http.ResponseWriter, r *http.Request, sc knowledgeScope, what string, e mcp.Endpoint, view mcp.View) (knowledgeServer, bool) {
 	ctx, cancel := context.WithTimeout(r.Context(), knowledgeSaveLimit)
 	defer cancel()
 	server, err := d.askKnowledge(ctx, e)
@@ -408,8 +434,10 @@ func (d *Dashboard) askForForm(w http.ResponseWriter, r *http.Request, e mcp.End
 	case err == nil:
 		return server, true
 	case refusedServer(err):
+		d.logKnowledge(r, sc, what, e.URL, "refused")
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
+		d.logKnowledge(r, sc, what, e.URL, "failed")
 		writeError(w, http.StatusBadRequest, mcp.Reason(err, view))
 	}
 	return knowledgeServer{}, false
@@ -570,6 +598,18 @@ func (d *Dashboard) saveKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 		return
 	}
 	added := before.ID == ""
+	if added && !sc.global() {
+		// 2 adds at once may pass the limit by one.
+		sources, err := d.Store.KnowledgeSources(ctx, sc.team.ID)
+		if err != nil {
+			d.failed(w, r, "reading the knowledge sources", err)
+			return
+		}
+		if len(sources) >= maxTeamSources {
+			writeError(w, http.StatusBadRequest, msgTooManySources)
+			return
+		}
+	}
 
 	// The value that is stored is always the one of this URL: the typed one, or
 	// the one that was read with the URL. If the store kept its own, another save
@@ -583,12 +623,13 @@ func (d *Dashboard) saveKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 			return
 		}
 		defer release()
-		server, ok := d.askForForm(w, r, e, sc.errorView(in.URL, before))
+		server, ok := d.askForForm(w, r, sc, "save", e, sc.errorView(in.URL, before))
 		if !ok {
 			return
 		}
 		tools, err := offerTools(in.typedTools(), server.tools)
 		if err != nil {
+			d.logKnowledge(r, sc, "save", e.URL, "refused")
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -682,10 +723,11 @@ func (d *Dashboard) connectKnowledge(w http.ResponseWriter, r *http.Request, sc 
 		return
 	}
 	defer release()
-	server, ok := d.askForForm(w, r, e, sc.errorView(in.URL, before))
+	server, ok := d.askForForm(w, r, sc, "connect", e, sc.errorView(in.URL, before))
 	if !ok {
 		return
 	}
+	d.logKnowledge(r, sc, "connect", e.URL, "ok")
 	v := KnowledgeConnectView{Name: server.info.Name, Version: server.info.Version, Description: server.info.Instructions,
 		Tools: make([]KnowledgeConnectToolView, 0, len(server.tools))}
 	for _, t := range server.tools {
@@ -734,6 +776,7 @@ func (d *Dashboard) testKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 	source := knowledge.Source{ID: before.ID, Name: in.Name, URL: e.URL, HeaderName: e.HeaderName, HeaderValue: e.HeaderValue, Tools: in.typedTools()}
 	row, text, err := d.readTestLink(r.Context(), source, link, sc.errorView(in.URL, before))
 	if err != nil {
+		d.logKnowledge(r, sc, "test", e.URL, "refused")
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -742,7 +785,7 @@ func (d *Dashboard) testKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 	if row.Tool != "" {
 		detail += ", tool=" + row.Tool
 	}
-	d.Log.Info("dashboard: knowledge source tested", "team", sc.team.ID, "source_id", before.ID, "result", string(row.Result), "by", se.Username)
+	d.Log.Info("dashboard: knowledge source tested", "team", sc.team.ID, "source_id", before.ID, "host", hostOfURL(e.URL), "result", string(row.Result), "by", se.Username)
 	d.audit(r.Context(), se, "knowledge_tested", "", "", detail+", link="+row.Link+", result="+string(row.Result))
 	writeJSON(w, http.StatusOK, KnowledgeTestView{Result: string(row.Result), Reason: row.Reason, Source: row.Source, Tool: row.Tool,
 		Name: row.Name, Chars: row.Chars, Text: text, MS: time.Since(start).Milliseconds()})

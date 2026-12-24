@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,7 +125,8 @@ const closedAddress = "http://127.0.0.1:1/mcp"
 // --- without a database ---
 
 // The handlers below get a dashboard with no store. What they answer comes
-// before anything is stored: a use of the store would crash the test.
+// before the store is used: a use of it would crash the test. So a Save is of a
+// global source here, because one for a team counts the team's sources first.
 
 type knowledgeHandler func(*Dashboard, http.ResponseWriter, *http.Request, knowledgeScope)
 
@@ -208,14 +211,15 @@ func TestKnowledgeOpenServer(t *testing.T) {
 	address := s.Start(t)
 	for what, call := range map[string]struct {
 		h    knowledgeHandler
+		sc   knowledgeScope
 		body map[string]any
 	}{
-		"Connect": {callConnect, connectBody(address)},
-		"Test":    {callTest, testBody(address, docLink, nil)},
-		"Save":    {callAdd, sourceBody(address, nil)},
+		"Connect": {callConnect, maintainerScope, connectBody(address)},
+		"Test":    {callTest, maintainerScope, testBody(address, docLink, nil)},
+		"Save":    {callAdd, adminScope, sourceBody(address, nil)},
 	} {
 		before := asked(s)
-		wantRefused(t, callKnowledge(t, d, call.h, maintainerScope, call.body), what, http.StatusBadRequest, refusal)
+		wantRefused(t, callKnowledge(t, d, call.h, call.sc, call.body), what, http.StatusBadRequest, refusal)
 		if asked(s) == before {
 			t.Errorf("%s did not ask the server, so it proves nothing", what)
 		}
@@ -384,14 +388,14 @@ func TestKnowledgeSaveRefusals(t *testing.T) {
 
 	for _, tc := range []refusal{
 		{"unknown tool", tool(func(m map[string]any) { m["name"] = "x" }), `the server has no tool "x"`},
-		{"a tool that deletes", tool(func(m map[string]any) { m["name"], m["checked"] = "deletePage", true }), "this tool can change or delete data"},
-		{"no tick", tool(func(m map[string]any) { m["name"], m["inputs"] = "getSpace", nil }), readOnlyCheck},
-		{"no pattern", tool(func(m map[string]any) { m["patterns"] = []string{" "} }), "add a link pattern"},
-		{"bad pattern", tool(func(m map[string]any) { m["patterns"] = []string{"docs.example.com/{id}"} }), "a link pattern starts with https:// or http://"},
-		{"unknown input", inputs(map[string]string{"id": "{id}", "page": "1"}), `the server has no input "page"`},
-		{"required input", inputs(nil), `the input "id" needs a value`},
-		{"fixed value of another type", inputs(map[string]string{"id": "one"}), `the input "id": "one" is not a whole number`},
-		{"unknown placeholder", inputs(map[string]string{"id": "{key}"}), "the link pattern https://docs.example.com/d/{id} has no {key}"},
+		{"a tool that deletes", tool(func(m map[string]any) { m["name"], m["checked"] = "deletePage", true }), `tool "deletePage": this tool can change or delete data`},
+		{"no tick", tool(func(m map[string]any) { m["name"], m["inputs"] = "getSpace", nil }), `tool "getSpace": ` + readOnlyCheck},
+		{"no pattern", tool(func(m map[string]any) { m["patterns"] = []string{" "} }), `tool "getPage": add a link pattern`},
+		{"bad pattern", tool(func(m map[string]any) { m["patterns"] = []string{"docs.example.com/{id}"} }), `tool "getPage": a link pattern starts with https:// or http://`},
+		{"unknown input", inputs(map[string]string{"id": "{id}", "page": "1"}), `tool "getPage": the server has no input "page"`},
+		{"required input", inputs(nil), `tool "getPage": the input "id" needs a value`},
+		{"fixed value of another type", inputs(map[string]string{"id": "one"}), `tool "getPage": the input "id": "one" is not a whole number`},
+		{"unknown placeholder", inputs(map[string]string{"id": "{key}"}), `tool "getPage": the link pattern https://docs.example.com/d/{id} has no {key}`},
 		{"one link for 2 tools", set("tools", []any{pageTool(), map[string]any{"name": "getSpace", "checked": true,
 			"patterns": []string{"https://docs.example.com/**"}}}), `"getPage" and "getSpace" can read the same link`},
 	} {
@@ -572,30 +576,100 @@ func TestKnowledgeErrorView(t *testing.T) {
 	}
 }
 
-// A team route shows nothing that a global source's server said: it can name
-// another team's doc.
+// A team's page shows no text of a global source's server: it can name another
+// team's doc. Only a reason that is known to be pergent.sh's own is shown.
 func TestKnowledgeLastError(t *testing.T) {
 	t.Parallel()
+	const hidden = "the server answered with an error"
 	team := store.KnowledgeSource{ID: "a", TeamID: maintainerScope.team.ID}
 	global := store.KnowledgeSource{ID: "b"}
-	const said, own = "the server said: no access to PROJ-9", "the server refused the header value (HTTP 401)"
 	adminOnTeam := knowledgeScope{team: maintainerScope.team, role: RoleAdmin}
-	for _, tc := range []struct {
-		name        string
-		sc          knowledgeScope
-		k           store.KnowledgeSource
-		reason, got string
-	}{
-		{"global page", adminScope, global, said, said},
-		{"team's own", maintainerScope, team, said, said},
-		{"global on a team", maintainerScope, global, said, "the server answered with an error"},
-		{"global on a team, admin", adminOnTeam, global, said, "the server answered with an error"},
-		{"not the server's words", maintainerScope, global, own, own},
-		{"no error", maintainerScope, global, "", ""},
+	for reason, onTeam := range map[string]string{
+		"the server said: no access to PROJ-9":                         hidden,
+		"the server speaks MCP PROJ-9, which pergent.sh does not know": hidden,
+		"a reason that is not in the list: PROJ-9":                     hidden,
+		"":                                       "",
+		"no MCP server answered at this address": "",
+		"the server refused the header value (HTTP 401)":             "",
+		"no answer in 30 seconds":                                    "",
+		"the answer is larger than 1 MiB":                            "",
+		"the answer has no text":                                     "",
+		"the server asked for more input, which a review can't give": "",
+		"link-local and cloud metadata addresses are refused":        "",
+		"http:// works only for internal addresses":                  "",
+		"not read: the 60-second limit was reached":                  "",
+		"type the header value again":                                "",
+		"pergent.sh had an internal error":                           "",
 	} {
-		if got := tc.sc.lastError(tc.k, tc.reason); got != tc.got {
-			t.Errorf("%s: %q, want %q", tc.name, got, tc.got)
+		if onTeam == "" {
+			onTeam = reason
 		}
+		for _, tc := range []struct {
+			name string
+			sc   knowledgeScope
+			k    store.KnowledgeSource
+			want string
+		}{
+			{"the global page", adminScope, global, reason},
+			{"the team's own", maintainerScope, team, reason},
+			{"global on a team", maintainerScope, global, onTeam},
+			{"global on a team, admin", adminOnTeam, global, onTeam},
+		} {
+			if got := tc.sc.lastError(tc.k, reason); got != tc.want {
+				t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+			}
+		}
+	}
+}
+
+// Each time a server was asked and not used, and each Connect, leaves a log
+// line that says who sent a request where. It holds nothing of the form but the
+// host, and nothing that the server said.
+func TestKnowledgeLog(t *testing.T) {
+	t.Parallel()
+	d := storelessDashboard(t)
+	logs := &lockedBuffer{}
+	d.Log = slog.New(slog.NewTextHandler(logs, nil))
+	s, open := docsServer(), docsServer()
+	open.Token = ""
+	address, openURL := s.Start(t)+"/PATH-77?q=QUERY-77", open.Start(t)
+	noPattern := func(m map[string]any) {
+		pt := pageTool()
+		pt["patterns"] = nil
+		m["tools"] = []any{pt}
+	}
+	for _, tc := range []struct {
+		h            knowledgeHandler
+		body         map[string]any
+		address      string
+		what, result string
+	}{
+		{callConnect, connectBody(address), address, "connect", "ok"},
+		{callConnect, connectBody(openURL), openURL, "connect", "refused"},
+		{callConnect, connectBody(closedAddress), closedAddress, "connect", "failed"},
+		{callAdd, sourceBody(openURL, nil), openURL, "save", "refused"},
+		{callAdd, sourceBody(closedAddress, nil), closedAddress, "save", "failed"},
+		{callAdd, sourceBody(address, noPattern), address, "save", "refused"},
+		{callTest, testBody(openURL, docLink, nil), openURL, "test", "refused"},
+		{callTest, testBody(address, docLink, noPattern), address, "test", "refused"},
+	} {
+		before := len(logs.String())
+		sc := maintainerScope
+		if tc.what == "save" {
+			sc = adminScope
+		}
+		callKnowledge(t, d, tc.h, sc, tc.body)
+		_, line, _ := strings.Cut(logs.String()[before:], " ") // the time comes first
+		want := `level=INFO msg="dashboard: knowledge server asked" for=` + tc.what + " team=" + strconv.FormatInt(sc.team.ID, 10) + " host=" + hostOf(t, tc.address) + " result=" + tc.result + " by=someone\n"
+		if line != want {
+			t.Errorf("%s, %s: log %q\nwant %q", tc.what, tc.result, line, want)
+		}
+	}
+	// Refused before anything is sent: no line.
+	before := logs.String()
+	callKnowledge(t, d, callConnect, maintainerScope, map[string]any{"url": address, "headerName": "Authorization"})
+	if logs.String() != before {
+		t.Errorf("a line for a request that was not sent: %s", logs.String()[len(before):])
 	}
 }
 
@@ -1005,6 +1079,30 @@ func TestKnowledgeTeamRoles(t *testing.T) {
 		}
 	}
 	te.wantNoSecret(docsSecret)
+
+	// A team has at most 20 sources, and none of the global ones counts.
+	add := func(team int64, from, to int) {
+		t.Helper()
+		for i := from; i < to; i++ {
+			k := te.storedSource(global.ID)
+			k.TeamID, k.Name, k.Teams = team, "Source "+strconv.Itoa(i), nil
+			if _, err := te.st.CreateKnowledgeSource(ctx, k); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add(te.payments, 0, 19)
+	add(0, 0, 20)
+	last := te.addSource(te.maintainer, base, sourceBody(address, nil))
+	before = asked(s)
+	wantRefused(t, te.sendJSON(te.maintainer, "POST", base, sourceBody(address, func(m map[string]any) { m["name"] = "One more" })),
+		"source 21 of a team", http.StatusBadRequest, "a team can have at most 20 sources")
+	if n := asked(s) - before; n != 0 {
+		t.Errorf("the server got %d requests for it", n)
+	}
+	decode[KnowledgeSourceView](t, te.sendJSON(te.maintainer, "PUT", base+"/"+last.ID,
+		sourceBody(address, without(func(m map[string]any) { m["name"] = "Last" }))), "change one of 20", http.StatusOK)
+	te.addSource(te.admin, knowledgeURL, sourceBody(address, func(m map[string]any) { m["name"] = "Global 23" }))
 }
 
 // An admin reads why a server can't be used. A maintainer at a new address

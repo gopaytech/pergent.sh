@@ -2591,7 +2591,7 @@ type SecurityDefaultsView struct {
 //
 //   - GET: KnowledgeSourcesView.
 //   - POST KnowledgeSourceInput: adds a source. 201, KnowledgeSourceView; 409
-//     for a name that is taken.
+//     for a name that is taken. A team can have at most 20 (400).
 //   - PUT /{source} KnowledgeSourceInput: replaces it. 200,
 //     KnowledgeSourceView. With no headerValue the stored one stays, but a new
 //     URL needs it typed again (400).

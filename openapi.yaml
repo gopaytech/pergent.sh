@@ -4471,8 +4471,8 @@ paths:
         server has, only reads, and has a value for each required input; no two
         tools can read the same link. All of it takes at most 45 seconds. What is
         wrong with the server is a 400 too, with less detail for a maintainer.
-        `teams` must be empty: the source serves this team. The name is unique in
-        the team (409). The header value is sealed and never returned. Audited as
+        `teams` must be empty: the source serves this team. A team can have at
+        most 20 sources (400). The name is unique in the team (409). The header value is sealed and never returned. Audited as
         `knowledge_source_added`, with the name and the host.
       x-pergent-access: session
       security:
@@ -9480,8 +9480,8 @@ components:
         headerBroken:
           type: boolean
           description: The stored header value can't be opened. Nothing is read until it is typed again.
-        serverName: {type: string, description: What the server said at the last save.}
-        serverVersion: {type: string, description: What the server said at the last save.}
+        serverName: {type: string, maxLength: 200, description: What the server said at the last save.}
+        serverVersion: {type: string, maxLength: 200, description: What the server said at the last save.}
         tools:
           type: array
           items: {$ref: '#/components/schemas/KnowledgeToolView'}
@@ -9496,7 +9496,7 @@ components:
       required: [name, description, patterns, inputs, checked]
       properties:
         name: {type: string}
-        description: {type: string, description: The server's text.}
+        description: {type: string, maxLength: 1000, description: The server's text.}
         patterns:
           type: array
           description: The links it reads.
@@ -9517,13 +9517,13 @@ components:
           type: string
           description: Why the newest failed read failed, or empty. On a team, that of a global source leaves out what the server said.
     KnowledgeConnectView:
-      description: What a server says about itself. The server wrote every text in it.
+      description: What a server says about itself. The server wrote every text in it; a longer one is cut and ends with `…`.
       type: object
       required: [name, version, description, tools]
       properties:
-        name: {type: string}
-        version: {type: string}
-        description: {type: string}
+        name: {type: string, maxLength: 200}
+        version: {type: string, maxLength: 200}
+        description: {type: string, maxLength: 2000}
         tools:
           type: array
           items: {$ref: '#/components/schemas/KnowledgeConnectToolView'}
@@ -9532,21 +9532,22 @@ components:
       type: object
       required: [name, description, readOnly, problem, inputs]
       properties:
-        name: {type: string}
-        description: {type: string}
+        name: {type: string, maxLength: 200}
+        description: {type: string, maxLength: 1000}
         readOnly: {type: boolean, description: The server says that the tool only reads.}
         problem: {type: string, description: 'Why a source can''t offer the tool, or empty.'}
         inputs:
           type: array
+          maxItems: 100
           items: {$ref: '#/components/schemas/KnowledgeInputView'}
     KnowledgeInputView:
       description: One input of a tool.
       type: object
       required: [name, type, description, required]
       properties:
-        name: {type: string}
-        type: {type: string, description: Its JSON Schema type.}
-        description: {type: string}
+        name: {type: string, maxLength: 200}
+        type: {type: string, maxLength: 200, description: Its JSON Schema type.}
+        description: {type: string, maxLength: 500}
         required: {type: boolean}
     KnowledgeTestView:
       description: What a Test read.
