@@ -153,17 +153,36 @@ func TestReadDeadline(t *testing.T) {
 		hold(r)
 		return true
 	}}
-	p := NewPlan([]string{"https://a.example/d/1", "https://b.example/d/1"},
-		[]Source{pageSource("a", silent.Start(t)), pageSource("b", stuck.Start(t))}, nil)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if got := reader(func() time.Time { return readTime }).Read(ctx, p); len(got) != 0 {
-		t.Errorf("docs = %+v", got)
-	}
-	for _, r := range p.Rows() {
-		if r.Result != ResultFailed || r.Reason != "not read: the 60-second limit was reached" || r.ReadAt != readTime {
-			t.Errorf("row = %+v", r)
-		}
+	sources := []Source{pageSource("a", silent.Start(t)), pageSource("b", stuck.Start(t))}
+	const short = 50 * time.Millisecond
+	for name, c := range map[string]struct {
+		limit, caller time.Duration // caller: the deadline of the caller, 0 for none
+		reason        string
+	}{
+		"the caller ends first":        {caller: short, reason: "not read: the 60-second limit was reached"},
+		"the caller ends before Limit": {limit: 30 * time.Second, caller: short, reason: "not read: the 30-second limit was reached"},
+		"Limit is the deadline":        {limit: short, reason: "not read: the 0.05-second limit was reached"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			if c.caller != 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, c.caller)
+				defer cancel()
+			}
+			p := NewPlan([]string{"https://a.example/d/1", "https://b.example/d/1"}, sources, nil)
+			r := reader(func() time.Time { return readTime })
+			r.Limit = c.limit
+			if got := r.Read(ctx, p); len(got) != 0 {
+				t.Errorf("docs = %+v", got)
+			}
+			for _, row := range p.Rows() {
+				if row.Result != ResultFailed || row.Reason != c.reason || row.ReadAt != readTime {
+					t.Errorf("row = %+v", row)
+				}
+			}
+		})
 	}
 }
 

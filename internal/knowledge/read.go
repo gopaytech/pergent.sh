@@ -3,6 +3,7 @@ package knowledge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -12,13 +13,12 @@ import (
 )
 
 const (
-	readLimit   = 60 * time.Second // for all links together
+	readLimit   = 60 * time.Second // the Limit of a Reader that has none
 	maxDocChars = 10000
 	cutNote     = "[The rest of this document was cut.]"
 
-	reasonTimeLimit = "not read: the 60-second limit was reached"
-	reasonInternal  = "pergent.sh had an internal error"
-	reasonHeader    = "type the header value again"
+	reasonInternal = "pergent.sh had an internal error"
+	reasonHeader   = "type the header value again"
 )
 
 // Reader reads the links of a plan.
@@ -26,7 +26,8 @@ type Reader struct {
 	MCP *mcp.Client
 	Now func() time.Time // nil is time.Now
 	// View is whose error texts the rows get; a review uses the zero value.
-	View mcp.View
+	View  mcp.View
+	Limit time.Duration // for all links together; zero is 60 seconds
 }
 
 // Doc is a doc that was read. Its text is never stored.
@@ -36,10 +37,10 @@ type Doc struct {
 }
 
 // Read reads the plan's links in parallel and sets their rows' results. It
-// returns the docs that were read, in the order of the links. It takes 60
-// seconds at most, and a panic of a read fails only its own rows.
+// returns the docs that were read, in the order of the links. It takes Limit at
+// most, and a panic of a read fails only its own rows.
 func (r *Reader) Read(ctx context.Context, p *Plan) []Doc {
-	ctx, cancel := context.WithTimeout(ctx, readLimit)
+	ctx, cancel := context.WithTimeout(ctx, r.limit())
 	defer cancel()
 	texts := make([]string, len(p.rows)) // by row; each read writes its own
 	var wg sync.WaitGroup
@@ -129,10 +130,18 @@ func (r *Reader) now() time.Time {
 	return r.Now()
 }
 
-// reason is why a read failed, as the row keeps it.
+func (r *Reader) limit() time.Duration {
+	if r.Limit == 0 {
+		return readLimit
+	}
+	return r.Limit
+}
+
+// reason is why a read failed, as the row keeps it. When the time is over, it
+// names Limit, also when the caller's own deadline came first.
 func (r *Reader) reason(ctx context.Context, err error) string {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return reasonTimeLimit
+		return fmt.Sprintf("not read: the %g-second limit was reached", r.limit().Seconds())
 	}
 	return clean(mcp.Reason(err, r.View))
 }

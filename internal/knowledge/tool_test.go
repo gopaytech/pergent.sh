@@ -122,6 +122,17 @@ func TestOffer(t *testing.T) {
 		"unknown input": {tool: func(t *Tool) { t.Inputs["x"] = Input{Text: "1"} }, want: `the server has no input "x"`},
 		"wrong fixed value": {tool: func(t *Tool) { t.Inputs["expand"] = Input{Text: "yes"} },
 			want: `"yes" is not true or false`},
+		// A link never gives the shape of an argument, so such a tool can't be saved.
+		"a placeholder in an array": {
+			tool:   func(t *Tool) { t.Inputs["filter"] = Input{Text: "{key}"} },
+			server: func(s *mcp.Tool) { s.Inputs = append(s.Inputs, mcp.Input{Name: "filter", Type: "array"}) },
+			want:   `this input needs JSON text, such as ["a", "b"]`,
+		},
+		"{url} in an object": {
+			tool:   func(t *Tool) { t.Inputs["filter"] = Input{Text: "{url}"} },
+			server: func(s *mcp.Tool) { s.Inputs = append(s.Inputs, mcp.Input{Name: "filter", Type: "object"}) },
+			want:   `this input needs JSON text, such as {"a": 1}`,
+		},
 		"destructive": {server: func(s *mcp.Tool) { s.Destructive = true }, want: "this tool can change or delete data"},
 		"a problem": {server: func(s *mcp.Tool) { s.Problem = "pergent.sh can't send this tool's inputs" },
 			want: "pergent.sh can't send this tool's inputs"},

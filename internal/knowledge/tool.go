@@ -30,13 +30,31 @@ func (i Input) placeholder() (name string, ok bool) {
 	return name, ok && isName(name)
 }
 
+// takesJSON reports whether the input is an array or an object. It gets its
+// JSON text from a fixed value only.
+func (i Input) takesJSON() bool { return i.Type == "array" || i.Type == "object" }
+
+// needsJSON is the error of such an input without JSON text of its kind.
+func (i Input) needsJSON() error {
+	example := `["a", "b"]`
+	if i.Type == "object" {
+		example = `{"a": 1}`
+	}
+	return fmt.Errorf("this input needs JSON text, such as %s", example)
+}
+
 // Value is the argument that the tool gets for a link: {url} is the link, {name}
 // is the text of that placeholder, and both are converted to the input's type,
-// as a fixed value is. The error text is shown to people.
+// as a fixed value is. An array or object input takes neither of the two. The
+// error text is shown to people.
 func (i Input) Value(link string, values map[string]string) (json.RawMessage, error) {
 	text := i.Text
 	name, fromLink := i.placeholder()
 	switch {
+	// A link never gives the shape of an argument: its author could ask for
+	// much more than the one doc.
+	case fromLink && i.takesJSON():
+		return nil, i.needsJSON()
 	case fromLink && name == "url":
 		text = link
 	case fromLink:
@@ -63,14 +81,12 @@ func (i Input) Value(link string, values map[string]string) (json.RawMessage, er
 			return nil, fmt.Errorf("%q is not true or false", text)
 		}
 	case "array", "object":
-		open, example := "[", `["a", "b"]`
+		open := "["
 		if i.Type == "object" {
-			open, example = "{", `{"a": 1}`
+			open = "{"
 		}
-		// Only a fixed value is JSON text. A link never gives the shape of an
-		// argument: its author could ask for much more than the one doc.
-		if fromLink || !strings.HasPrefix(strings.TrimSpace(text), open) || !json.Valid([]byte(text)) {
-			return nil, fmt.Errorf("this input needs JSON text, such as %s", example)
+		if !strings.HasPrefix(strings.TrimSpace(text), open) || !json.Valid([]byte(text)) {
+			return nil, i.needsJSON()
 		}
 	default:
 		return json.Marshal(text)
@@ -133,8 +149,9 @@ func Offer(t Tool, server mcp.Tool) (Tool, error) {
 			}
 			continue
 		}
-		if name, ok := input.placeholder(); !ok {
+		if name, ok := input.placeholder(); !ok || input.takesJSON() {
 			// A fixed value is the same for every link, so it is checked now.
+			// And no link can fill an array or an object.
 			if _, err := input.Value("", nil); err != nil {
 				return Tool{}, err
 			}

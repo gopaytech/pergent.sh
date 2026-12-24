@@ -127,7 +127,9 @@ func NewPlan(links []string, sources []Source, off Off) *Plan {
 	return p
 }
 
-// Rows returns a row for each listed link, in the order of the links.
+// Rows returns a row for each listed link, in the order of the links. Call it
+// only after Read has returned, or when Reads is 0: before that the Result of a
+// link to read is empty, and Read writes the rows while it runs.
 func (p *Plan) Rows() []Row { return slices.Clone(p.rows) }
 
 // Reads is how many links Read will read.
