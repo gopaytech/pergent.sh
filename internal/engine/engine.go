@@ -62,6 +62,10 @@ func (p Platform) isGitHub() bool { return p.Kind == config.PlatformGitHub }
 // and WebhookSecrets change while the engine runs, as instances are
 // connected and disconnected.
 type Engine struct {
+	// Pod is the name of this process, the same as the holder of its lease. A
+	// signal with this name is one the engine sent and did itself (tell).
+	Pod string
+	// Store may be nil in a unit test: then no signal is sent.
 	Store  *store.Store
 	Config *config.Config
 	// Instances tells which instances exist (the config's and the
@@ -118,6 +122,14 @@ type Engine struct {
 
 	// Below is what the engine keeps in memory between passes. A new field that
 	// holds what a term did or decided must be emptied in forgetLastTerm.
+
+	// signalMu guards leads and heard. leads says whether this pod is in a term,
+	// from StartTerm to EndTerm. heard holds what was asked for while it was not
+	// (doOrRemember). The locks of the wake-ups below are taken under it, never
+	// the other way round.
+	signalMu sync.Mutex
+	leads    bool
+	heard    []heardSignal
 
 	wakeOnce sync.Once
 	wake     chan struct{}

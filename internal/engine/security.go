@@ -211,7 +211,7 @@ func (e *Engine) RequestSecurityScan(ctx context.Context, s security.Start) (sto
 	e.log().Info("security scan: queued", "scan", sc.ID, "number", sc.Number, "instance", sc.Instance,
 		"project", sc.Project, "commit", sc.Commit, "by", s.Actor, "past_quota", pastQuota,
 		"categories", strings.Join(sc.Categories, ","), "mode", sc.Mode, "continued_from", sc.ContinuedFrom)
-	e.wakeSecurity()
+	e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopSecurity})
 	return sc, nil
 }
 
@@ -852,7 +852,8 @@ func (e *Engine) endSecurityScan(ctx context.Context, sc store.SecurityScan, sta
 	if ok {
 		e.securitySources.forget(sc.ID)
 		e.log().Info("security scan: ended", "scan", sc.ID, "state", status, "reason", reason)
-		e.wakeSecurity()
+		// Not only the loop comes here: a cancel in the dashboard can be on any pod.
+		e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopSecurity})
 	}
 }
 
@@ -1072,7 +1073,7 @@ func (e *Engine) CompleteSecurityScan(ctx context.Context, id, token string, bod
 	e.securitySources.forget(sc.ID)
 	log.Info("security scan: result taken", "status", res.Status, "findings", len(res.Findings),
 		"usage_rows", len(usage))
-	e.wakeSecurity()
+	e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopSecurity})
 	return security.Stored, nil
 }
 
@@ -1112,7 +1113,7 @@ func (e *Engine) failSecurityCaller(ctx context.Context, id, token, reason strin
 	}
 	e.securitySources.forget(sc.ID)
 	e.log().Info("security scan: ended", "scan", sc.ID, "state", store.SecurityFailed, "reason", reason)
-	e.wakeSecurity()
+	e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopSecurity})
 	if stopJob && !onActor(sc) {
 		// Its own time: the log is taken first, within logTimeout.
 		_ = e.stopSecurityJob(context.WithoutCancel(ctx), sc) // it logs its error

@@ -119,7 +119,7 @@ func (e *Engine) RequestScan(ctx context.Context, instance, project, actor strin
 		return sc, &readiness.ScanTooSoonError{Wait: max(scanGap-now.Sub(sc.QueuedAt), time.Second)}
 	}
 	e.log().Info("readiness scan: queued", "scan", sc.ID, "instance", instance, "project", project, "by", actor)
-	e.wakeScans()
+	e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopScans})
 	return sc, nil
 }
 
@@ -644,7 +644,7 @@ func (e *Engine) CompleteScan(ctx context.Context, id, token string, body []byte
 		}
 		return readiness.ScanUnauthorized, nil
 	}
-	e.wakeScans()
+	e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopScans})
 	e.log().Info("readiness scan: result taken", "scan", id, "instance", sc.Instance, "project", sc.Project,
 		"failed", errText != "")
 	if job != nil {
@@ -666,7 +666,7 @@ func (e *Engine) ScanTokenOK(ctx context.Context, id, token string) (bool, error
 func (e *Engine) ScanTooLarge(ctx context.Context, id, token string) error {
 	ok, err := e.Store.FinishReadinessScan(ctx, id, hashToken(token), nil, msgScanBodyLarge, e.now())
 	if ok {
-		e.wakeScans()
+		e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopScans})
 	}
 	return err
 }
@@ -984,8 +984,8 @@ func (e *Engine) recheckCh() chan struct{} {
 // RecheckAllReadiness asked for from
 // their newest done scan, which a failed scan after it keeps; a repository
 // with no done scan is left as it is. When the term ends on the way, all of it
-// is asked for again: nobody else knows what the dashboard asked this process,
-// and to judge a scan twice changes nothing.
+// is asked for again: the other pods remember a request for a minute only, and to
+// judge a scan twice changes nothing.
 func (e *Engine) runRechecks(ctx context.Context) {
 	e.recheckMu.Lock()
 	keys, defaults, all := e.rechecks, e.recheckDefaults, e.recheckAll

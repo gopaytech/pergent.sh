@@ -206,7 +206,8 @@ func (d *Dashboard) scanNow(w http.ResponseWriter, r *http.Request) {
 
 // recheck asks the engine to re-judge the last readiness scan of
 // instance's repository project against its skills now; project "" is
-// every repository that follows the default list. It never blocks.
+// every repository that follows the default list. It does not wait for the
+// recheck.
 func (d *Dashboard) recheck(instance, project string) {
 	if d.readiness != nil {
 		d.readiness.RecheckReadiness(instance, project)
@@ -215,7 +216,7 @@ func (d *Dashboard) recheck(instance, project string) {
 
 // recheckAll asks the engine to re-judge the last readiness scan of every
 // repository: a library skill's text changed, so its size and paths did.
-// It never blocks.
+// It does not wait for the rechecks.
 func (d *Dashboard) recheckAll() {
 	if d.readiness != nil {
 		d.readiness.RecheckAllReadiness()

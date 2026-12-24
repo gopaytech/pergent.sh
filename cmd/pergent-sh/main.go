@@ -322,7 +322,10 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	substrateRunner, substrateChecks := newSubstrate(cfg, clientset, dyn, st, log)
 	// One client for every request to the MCP servers of the knowledge base.
 	mcpClient := mcp.NewClient(version())
+	// The name tells the engine its own signals from those of the other pods.
+	pod := holderName()
 	eng := &engine.Engine{
+		Pod:            pod,
 		Store:          st,
 		Config:         cfg,
 		Instances:      reg,
@@ -337,6 +340,9 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		// engine has finished removing it.
 		OnInstanceRemoved: conn.Disconnect,
 	}
+	// A request can come to any pod, and only the leader runs the loops. What
+	// HTTP asks of a loop goes through front, which reaches the leader.
+	front := engine.NewFront(ctx, eng)
 	var (
 		fetcher      *skillfetch.Fetcher
 		fetchResults callback.FetchResults
@@ -378,14 +384,14 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		// The review API is on with the dashboard: its clients are made there.
 		// Its requests per hour are counted in memory, once for the process
 		// (one replica).
-		api = &reviewapi.Handler{Store: st, Box: box, Models: reg, Wake: eng.Wake, Log: log, Limiter: &reviewapi.Limiter{}}
+		api = &reviewapi.Handler{Store: st, Box: box, Models: reg, Wake: front.Wake, Log: log, Limiter: &reviewapi.Limiter{}}
 	}
 	dash, err := newDashboard(dashboard.Options{
 		Config: cfg, Instances: reg, Connector: conn, Store: st, SecretKey: key, Log: log,
-		Sources: conn.sources, Catalogs: conn.catalogs, ReconcileSoon: eng.ReconcileSoon,
+		Sources: conn.sources, Catalogs: conn.catalogs, ReconcileSoon: front.ReconcileSoon,
 		// The engine queues the readiness scans (eng.Scans is on whenever
 		// the dashboard is) and rechecks them after a skill setting is saved.
-		Wake: eng.Wake, Fetcher: fetcher, Readiness: eng, Graphs: eng,
+		Wake: front.Wake, Fetcher: fetcher, Readiness: front, Graphs: front,
 		// Start scan and Cancel on the Security tab.
 		SecurityScans: eng,
 		// Connect, Test and Save of a knowledge source.
@@ -425,7 +431,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	}
 	handler := server.Routes(server.Deps{
 		Config: cfg, Instances: reg, WebhookSecrets: conn.gitlabHooks, GitHubWebhookSecrets: conn.githubHooks,
-		Store: st, Reviewers: st, Bots: commandBots(conn.platforms), Wake: eng.Wake, CI: eng, Dashboard: dashboardHandler(dash), Pages: dashboardPages(dash),
+		Store: st, Reviewers: st, Bots: commandBots(conn.platforms), Wake: front.Wake, CI: eng, Dashboard: dashboardHandler(dash), Pages: dashboardPages(dash),
 		SkillFetches: fetchResults, ReadinessScans: scanResults, Graphs: graphs, ReviewAPI: api, Log: log,
 		SecurityScans: secResults, SecuritySources: secSources, SecuritySourceLimit: cfg.Security.MaxSourceBytes,
 		Actors: substrateRunner,
@@ -498,7 +504,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		loops = append(loops, func(ctx context.Context) { every(ctx, fetchSweepEvery, sweep) })
 	}
 	// Also with one replica: the engine writes only under a lease.
-	elector := &lease.Elector{Store: leaseStore, Holder: holderName(), Log: log}
+	elector := &lease.Elector{Store: leaseStore, Holder: pod, Log: log}
 	lead := leadWith(eng, leaderLoops...)
 	elect := func(ctx context.Context) { elector.Run(ctx, lead) }
 	return serveUntilDone(ctx, ln, handler, elect, together(loops...), log)

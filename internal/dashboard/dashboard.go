@@ -69,13 +69,14 @@ type Options struct {
 	Catalogs *syncmap.Map[RepoCatalog]
 	// ReconcileSoon asks the engine for an early reconcile of the
 	// repository project on instance after it is switched on or off
-	// (engine.Engine.ReconcileSoon). It must not block. nil leaves it to
-	// the hourly reconcile.
+	// (engine.Front.ReconcileSoon). It may take as long as a short write to
+	// the database, no longer than a few seconds when that fails. nil leaves
+	// it to the hourly reconcile.
 	ReconcileSoon func(instance, project string)
-	// Wake asks the engine to look for work now (engine.Engine.Wake): the
+	// Wake asks the engine to look for work now (engine.Front.Wake): the
 	// re-run, dismiss and restore buttons call it after they queue a run or
-	// ask for a review to be decided again. It must not block. nil leaves
-	// the engine to its next pass.
+	// ask for a review to be decided again. It may take as long as
+	// ReconcileSoon. nil leaves the engine to its next pass.
 	Wake func()
 	// Fetcher reads the skill sources admins install from and check for
 	// updates. Nil answers those routes 503.
@@ -116,10 +117,10 @@ type Options struct {
 // Readiness is the engine's side of the Setup tab. RequestScan returns
 // readiness.ErrScanBusy or a *readiness.ScanTooSoonError with the scan that
 // refused it, and readiness.ErrNotSwitchedOn or readiness.ErrScansOff when
-// there is nothing to scan. RecheckReadiness must not block; project ""
+// there is nothing to scan. RecheckReadiness only asks for a recheck; project ""
 // rechecks every repository that follows the default list.
-// RecheckAllReadiness rechecks every repository (a library skill's text
-// changed); it must not block either.
+// RecheckAllReadiness asks for one of every repository (a library skill's text
+// changed). Both may take as long as Options.ReconcileSoon.
 type Readiness interface {
 	RequestScan(ctx context.Context, instance, project, actor string) (store.ReadinessScan, error)
 	RecheckReadiness(instance, project string)
@@ -144,7 +145,8 @@ type SecurityScans interface {
 
 // Graphs is the engine's side of the Code graph switch: whether the install
 // keeps graphs, a head check after the switch goes on, and deleting the
-// graph after it goes off. WantGraph must not block.
+// graph after it goes off. WantGraph only asks for the check, and may take as long
+// as Options.ReconcileSoon.
 type Graphs interface {
 	GraphsOn() bool
 	WantGraph(instance, project string)
