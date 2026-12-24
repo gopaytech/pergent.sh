@@ -332,6 +332,9 @@ Retry 3 times.
 | `KnowledgeHeaders(ctx) ([][]byte, error)` | every sealed header value |
 
 ```sql
+-- First: after the foreign key to runs it would upgrade a lock during a rollout.
+ALTER TABLE runs ADD COLUMN knowledge_note text NOT NULL DEFAULT '';
+
 CREATE TABLE knowledge_sources (
     id             text        PRIMARY KEY DEFAULT gen_random_uuid()::text,
     team_id        bigint      REFERENCES teams (id) ON DELETE CASCADE, -- NULL: a global source
@@ -377,8 +380,6 @@ CREATE TABLE run_knowledge (
     PRIMARY KEY (run_id, position)
 );
 CREATE INDEX run_knowledge_source_idx ON run_knowledge (source_id, read_at);
-
-ALTER TABLE runs ADD COLUMN knowledge_note text NOT NULL DEFAULT '';
 ```
 
 - [ ] **Step 1: Write the failing tests** (CI runs them)
