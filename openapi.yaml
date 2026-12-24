@@ -7818,7 +7818,7 @@ components:
       properties:
         month: {type: string, description: 'The UTC month, as `2026-11`.'}
         tokens_used: {type: integer, format: int64, description: "All tokens: input, cache read, cache write, output and reasoning."}
-        tokens_left: {type: integer, format: int64, description: What is left of the budget, never below 0.}
+        tokens_left: {type: integer, format: int64, description: "What is left of the budget, never below 0."}
     ReviewApiRequest:
       type: object
       description: |
@@ -8787,9 +8787,9 @@ components:
       additionalProperties: false
       properties:
         enabled: {type: boolean, description: The install switch.}
-        address: {type: string, description: As host:port, no scheme and no path; the host is a DNS name or an IP address. Empty means the default.}
-        atespace: {type: string, maxLength: 63, description: A DNS label (lower case letters, digits and -, starting and ending with a letter or digit). Required to turn the switch on.}
-        callbackUrl: {type: string, description: An http or https URL with a DNS name as host (not an IP address), a port from 1 to 65535, and no user info, query or fragment. Empty means the `callback_url` of the config file, which must then pass the same rule.}
+        address: {type: string, description: "As host:port, no scheme and no path; the host is a DNS name or an IP address. Empty means the default."}
+        atespace: {type: string, maxLength: 63, description: "A DNS label (lower case letters, digits and -, starting and ending with a letter or digit). Required to turn the switch on."}
+        callbackUrl: {type: string, description: "An http or https URL with a DNS name as host (not an IP address), a port from 1 to 65535, and no user info, query or fragment. Empty means the `callback_url` of the config file, which must then pass the same rule."}
         workerLabels:
           type: [object, 'null']
           additionalProperties: {type: string, maxLength: 63}
@@ -10333,7 +10333,7 @@ components:
           type: string
           enum: [starting, review, delivery, unknown]
         reason: {type: string, description: What the caller is told.}
-        detail: {type: string, description: More, for admins. May be empty.}
+        detail: {type: string, description: "More, for admins. May be empty."}
     APIReviewDetailView:
       description: One API review.
       type: object
