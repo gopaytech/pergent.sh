@@ -1,0 +1,777 @@
+package dashboard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/gopaytech/pergent.sh/internal/knowledge"
+	"github.com/gopaytech/pergent.sh/internal/mcp"
+	"github.com/gopaytech/pergent.sh/internal/store"
+)
+
+// The sources of the knowledge base: MCP servers that reviews read linked docs
+// from. A person types the address of a server, and pergent.sh sends it a
+// secret, so 3 rules hold for every request that reaches a server:
+//
+//   - A stored header value goes only to the very URL it was saved with
+//     (knowledgeEndpoint), and is stored again only together with that URL.
+//   - A server that answers without the header is refused before any tool of it
+//     is called (askKnowledge): it may be another team's.
+//   - What went wrong is told with mcp.Reason, for who asks (errorView).
+
+const (
+	// knowledgeSaveLimit is the time for all requests of a Connect or a Save,
+	// and knowledgeTestLimit for those of a Test. Closing the last session can
+	// take knowledgeCloseGrace more. All stay well below the server's 60 s
+	// WriteTimeout.
+	knowledgeSaveLimit  = 45 * time.Second
+	knowledgeTestLimit  = 30 * time.Second
+	knowledgeCloseGrace = 2 * time.Second
+	// knowledgeHealthTime is how far back the health of a source looks.
+	knowledgeHealthTime = 7 * 24 * time.Hour
+
+	// maxKnowledgeBody bounds a form: 100 patterns and the inputs of 50 tools
+	// do not fit in maxWriteBody.
+	maxKnowledgeBody        = 1 << 20
+	maxKnowledgeName        = 100
+	maxKnowledgeDescription = 500
+	maxKnowledgeText        = 2000 // of the URL, and of an input
+	maxKnowledgeTools       = 50
+	maxToolPatterns         = 20
+	maxSourcePatterns       = 100 // knowledge.Distinct compares every pair
+	maxPatternChars         = 500
+	maxToolName             = 200
+	minKnowledgeSecret      = 8
+
+	msgTeamKnowledge        = "only maintainers of this team change its knowledge base"
+	msgBadKnowledgeBody     = `the body must be {"name": ..., "description": ..., "url": ..., "headerName": ..., "headerValue": ..., "tools": [{"name": ..., "patterns": [...], "inputs": {...}, "checked": ...}], "teams": [...]}`
+	msgBadKnowledgeConnect  = `the body must be {"id": ..., "url": ..., "headerName": ..., "headerValue": ...}`
+	msgBadKnowledgeTest     = `the body must be {"id": ..., "name": ..., "description": ..., "url": ..., "headerName": ..., "headerValue": ..., "tools": [...], "teams": [...], "link": ...}`
+	msgBadKnowledgeName     = "the source needs a name of at most 100 characters"
+	msgKnowledgeDescription = "the description can have at most 500 characters"
+	msgNoControl            = "can't hold a line break or another control character"
+	msgBadKnowledgeURL      = "the URL must be an absolute http or https address of at most 2,000 characters"
+	msgKnowledgeURLUser     = "the URL can't hold a user name or password"
+	msgBadHeaderName        = "that is not the name of a header"
+	msgLongHeaderValue      = "the header value can have at most 16 KiB"
+	msgShortHeaderValue     = "the header value is too short to be a secret: use at least 8 characters"
+	msgNoHeaderValue        = "type the header value"
+	msgHeaderValueNewURL    = "type the header value again to use a new URL"
+	msgHeaderValueAgain     = "type the header value again"
+	msgKnowledgeNameTaken   = "a source with this name exists already"
+	msgBadToolName          = "a tool's name can have at most 200 characters, and no control character"
+	msgTeamSourceTeams      = "a team's source serves only that team"
+	msgOneLink              = "paste one http or https link"
+	msgServerError          = "the server answered with an error"
+)
+
+// The refusals of askKnowledge.
+var (
+	errOpenServer   = errors.New("this server answers without a token; make it require one")
+	errUnsureServer = errors.New("could not check that this server needs the header; try again")
+)
+
+// headerNamePattern is a header name: the token of RFC 9110.
+var headerNamePattern = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$")
+
+// ownHeaders are the headers that pergent.sh sets itself, in lower case. So is
+// every Mcp- header.
+var ownHeaders = []string{"accept", "connection", "content-length", "content-type", "host", "transfer-encoding", "upgrade"}
+
+// knowledgeScope is whose sources a request is about, and what the session may
+// do with them.
+type knowledgeScope struct {
+	team   store.Team // with ID 0 the global sources
+	role   Role
+	source string // the source that the path names, or ""
+}
+
+func (sc knowledgeScope) global() bool { return sc.team.ID == 0 }
+
+// label is how the audit log and the log name a source: a team's comes after
+// the name of the team.
+func (sc knowledgeScope) label(name string) string {
+	if sc.global() {
+		return name
+	}
+	return sc.team.Name + ": " + name
+}
+
+// manages reports whether the session may see and change all of k.
+func (sc knowledgeScope) manages(k store.KnowledgeSource) bool {
+	return sc.role == RoleAdmin || (sc.role >= RoleMaintainer && k.TeamID == sc.team.ID)
+}
+
+// errorView is whose text of an error at address the session reads. before is
+// the stored source that the form edits.
+func (sc knowledgeScope) errorView(address string, before store.KnowledgeSource) mcp.View {
+	switch {
+	case sc.role == RoleAdmin:
+		return mcp.ViewAdmin
+	case before.ID != "" && address == before.URL:
+		return mcp.ViewSaved
+	}
+	return mcp.ViewNew
+}
+
+// lastError is reason, the last error of k, as the list shows it. On a team, a
+// global source keeps the words of its server back: they can name another
+// team's doc.
+func (sc knowledgeScope) lastError(k store.KnowledgeSource, reason string) string {
+	if !sc.global() && k.TeamID == 0 && strings.HasPrefix(reason, "the server said:") {
+		return msgServerError
+	}
+	return reason
+}
+
+// globalKnowledge serves h on the global sources (admins; the route checks it).
+func (d *Dashboard) globalKnowledge(h func(http.ResponseWriter, *http.Request, knowledgeScope)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h(w, r, knowledgeScope{role: RoleAdmin, source: r.PathValue("id")})
+	}
+}
+
+// teamKnowledge serves h on the sources of the request's team {id}, once the
+// session may do what need says there.
+func (d *Dashboard) teamKnowledge(need Role, h func(http.ResponseWriter, *http.Request, knowledgeScope)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		t, role, ok := d.teamForMsg(w, r, need, msgTeamKnowledge)
+		if !ok {
+			return
+		}
+		h(w, r, knowledgeScope{team: t, role: role, source: r.PathValue("source")})
+	}
+}
+
+// --- the fields of a form ---
+
+// isLineOrControl reports whether r is a control character or ends a line.
+func isLineOrControl(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
+
+// secretPart is what of a header value is the secret: what comes after the
+// first space ("Bearer <token>"), or the whole value.
+func secretPart(value string) string {
+	if _, token, ok := strings.Cut(value, " "); ok {
+		return strings.TrimSpace(token)
+	}
+	return value
+}
+
+// checkServer trims the fields that say where the server is and checks them. It
+// returns why they are refused, or "". No text holds the header value.
+func (in *KnowledgeConnectInput) checkServer() string {
+	in.URL, in.HeaderName = strings.TrimSpace(in.URL), strings.TrimSpace(in.HeaderName)
+	u, err := url.Parse(in.URL)
+	switch {
+	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "",
+		utf8.RuneCountInString(in.URL) > maxKnowledgeText, strings.ContainsFunc(in.URL, isLineOrControl):
+		return msgBadKnowledgeURL
+	case u.User != nil:
+		return msgKnowledgeURLUser
+	case !headerNamePattern.MatchString(in.HeaderName):
+		return msgBadHeaderName
+	}
+	if name := strings.ToLower(in.HeaderName); slices.Contains(ownHeaders, name) || strings.HasPrefix(name, "mcp-") {
+		return fmt.Sprintf("pergent.sh sets the header %q itself", in.HeaderName)
+	}
+	if in.HeaderValue == "" {
+		return ""
+	}
+	switch {
+	case len(in.HeaderValue) > maxSecretBytes:
+		return msgLongHeaderValue
+	case strings.ContainsFunc(in.HeaderValue, isLineOrControl):
+		return "the header value " + msgNoControl
+	}
+	// pergent.sh hides the value in every team's texts, and a short one would
+	// hide normal words.
+	in.HeaderValue = strings.TrimSpace(in.HeaderValue)
+	if utf8.RuneCountInString(secretPart(in.HeaderValue)) < minKnowledgeSecret {
+		return msgShortHeaderValue
+	}
+	return ""
+}
+
+// check trims the fields and checks what can be told without the server and the
+// database. It returns why the form is refused, or "".
+func (in *KnowledgeSourceInput) check(sc knowledgeScope) string {
+	in.Name, in.Description = strings.TrimSpace(in.Name), strings.TrimSpace(in.Description)
+	switch {
+	case in.Name == "" || utf8.RuneCountInString(in.Name) > maxKnowledgeName:
+		return msgBadKnowledgeName
+	// The name is written into the file that the model reads.
+	case strings.ContainsFunc(in.Name, isLineOrControl):
+		return "the name " + msgNoControl
+	case utf8.RuneCountInString(in.Description) > maxKnowledgeDescription:
+		return msgKnowledgeDescription
+	case strings.ContainsFunc(in.Description, isLineOrControl):
+		return "the description " + msgNoControl
+	}
+	if msg := in.checkServer(); msg != "" {
+		return msg
+	}
+	if len(in.Tools) > maxKnowledgeTools {
+		return "a source can offer at most 50 tools"
+	}
+	names, patterns := map[string]bool{}, 0
+	for i := range in.Tools {
+		t := &in.Tools[i]
+		// A Test puts the name in the audit log, also when the server has no
+		// such tool.
+		if utf8.RuneCountInString(t.Name) > maxToolName || strings.ContainsFunc(t.Name, isLineOrControl) {
+			return msgBadToolName
+		}
+		if names[t.Name] {
+			// A repository switches a tool off by its name.
+			return fmt.Sprintf("the tool %q is in the list twice", t.Name)
+		}
+		names[t.Name] = true
+		var kept []string
+		for _, p := range t.Patterns {
+			if p = strings.TrimSpace(p); p != "" {
+				kept = append(kept, p)
+			}
+		}
+		t.Patterns, patterns = kept, patterns+len(kept)
+		switch {
+		case len(kept) > maxToolPatterns:
+			return "a tool can have at most 20 link patterns"
+		case patterns > maxSourcePatterns:
+			return "a source can have at most 100 link patterns"
+		case slices.ContainsFunc(kept, func(p string) bool { return utf8.RuneCountInString(p) > maxPatternChars }):
+			return "a link pattern can have at most 500 characters"
+		}
+		// An input with no text is not sent.
+		maps.DeleteFunc(t.Inputs, func(_, text string) bool { return text == "" })
+		for _, text := range t.Inputs {
+			if utf8.RuneCountInString(text) > maxKnowledgeText {
+				return "the text of an input can have at most 2,000 characters"
+			}
+		}
+	}
+	if !sc.global() && len(in.Teams) > 0 {
+		return msgTeamSourceTeams
+	}
+	slices.Sort(in.Teams)
+	in.Teams = slices.Compact(in.Teams)
+	return ""
+}
+
+// typedTools are the tools of the form, not checked against the server.
+func (in KnowledgeSourceInput) typedTools() []knowledge.Tool {
+	out := make([]knowledge.Tool, 0, len(in.Tools))
+	for _, t := range in.Tools {
+		inputs := make(map[string]knowledge.Input, len(t.Inputs))
+		for name, text := range t.Inputs {
+			inputs[name] = knowledge.Input{Text: text}
+		}
+		out = append(out, knowledge.Tool{Name: t.Name, Patterns: t.Patterns, Inputs: inputs, Checked: t.Checked})
+	}
+	return out
+}
+
+// offerTools checks the typed tools against the server's and returns them as
+// they are stored. The error text is shown to the person.
+func offerTools(typed []knowledge.Tool, server []mcp.Tool) ([]knowledge.Tool, error) {
+	out := make([]knowledge.Tool, 0, len(typed))
+	for _, t := range typed {
+		i := slices.IndexFunc(server, func(s mcp.Tool) bool { return s.Name == t.Name })
+		if i < 0 {
+			return nil, fmt.Errorf("the server has no tool %q", t.Name)
+		}
+		offered, err := knowledge.Offer(t, server[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, offered)
+	}
+	if err := knowledge.Distinct(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// needsServer reports whether a Save of the form must ask the server. One that
+// changes the name, the description or the teams, and nothing else, does not.
+// One that changes nothing does: it reads the server's tools again.
+func (in KnowledgeSourceInput) needsServer(before store.KnowledgeSource) bool {
+	sameTools := slices.EqualFunc(in.Tools, before.Tools, func(a KnowledgeToolInput, b knowledge.Tool) bool {
+		return a.Name == b.Name && a.Checked == b.Checked && slices.Equal(a.Patterns, b.Patterns) &&
+			maps.EqualFunc(a.Inputs, b.Inputs, func(text string, in knowledge.Input) bool { return text == in.Text })
+	})
+	if in.URL != before.URL || in.HeaderName != before.HeaderName || in.HeaderValue != "" || !sameTools {
+		return true
+	}
+	return in.Name == before.Name && in.Description == before.Description && slices.Equal(in.Teams, before.Teams)
+}
+
+// --- the server ---
+
+// knowledgeEndpoint is what the form asks: its URL and header name, with the
+// value typed in it, or else the stored one. The stored value goes only to the
+// URL it was saved with, compared as text: whoever may edit the source could
+// else have it sent to a server of their own. before is the stored source that
+// the form edits, empty for a new one. The text is why nothing may be sent, or
+// "".
+func (d *Dashboard) knowledgeEndpoint(in KnowledgeConnectInput, before store.KnowledgeSource) (mcp.Endpoint, string) {
+	e := mcp.Endpoint{URL: in.URL, HeaderName: in.HeaderName, HeaderValue: in.HeaderValue}
+	switch {
+	case in.HeaderValue != "":
+		return e, ""
+	case before.ID == "":
+		return mcp.Endpoint{}, msgNoHeaderValue
+	case in.URL != before.URL:
+		return mcp.Endpoint{}, msgHeaderValueNewURL
+	}
+	stored := before.Open(d.Auth.box.Open)
+	if stored.HeaderBroken {
+		return mcp.Endpoint{}, msgHeaderValueAgain
+	}
+	e.HeaderValue = stored.HeaderValue
+	return e, ""
+}
+
+// startKnowledge does what comes before a Connect, a Test or a Save asks the
+// server: it finds the header value and takes the person's one turn. ok is false
+// when it answered; otherwise release ends the turn and must be deferred.
+func (d *Dashboard) startKnowledge(w http.ResponseWriter, r *http.Request, in KnowledgeConnectInput, before store.KnowledgeSource) (e mcp.Endpoint, release func(), ok bool) {
+	e, msg := d.knowledgeEndpoint(in, before)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return e, nil, false
+	}
+	release, ok = d.startModelTest(session(r).AccountID)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, msgTestRunning)
+	}
+	return e, release, ok
+}
+
+// knowledgeServer is what a server says to a client that has the header.
+type knowledgeServer struct {
+	info  mcp.ServerInfo
+	tools []mcp.Tool
+}
+
+// askKnowledge connects and lists the tools, with the header and then without
+// it. It calls no tool. When both work without the header, or it can't tell, the
+// error is errOpenServer or errUnsureServer; any other error is of the request
+// with the header, for mcp.Reason. ctx must have a deadline.
+func (d *Dashboard) askKnowledge(ctx context.Context, e mcp.Endpoint) (knowledgeServer, error) {
+	ask := func(e mcp.Endpoint) (knowledgeServer, error) {
+		s, err := d.mcp.Open(ctx, e)
+		if err != nil {
+			return knowledgeServer{}, err
+		}
+		defer s.Close()
+		tools, err := s.Tools(ctx)
+		return knowledgeServer{info: s.Server(), tools: tools}, err
+	}
+	server, err := ask(e)
+	if err != nil {
+		return knowledgeServer{}, err
+	}
+	e.HeaderValue = "" // no header is sent
+	if _, err = ask(e); err == nil {
+		return knowledgeServer{}, errOpenServer
+	}
+	if needs, sure := mcp.NeedsHeader(err); !needs || !sure {
+		return knowledgeServer{}, errUnsureServer
+	}
+	return server, nil
+}
+
+// refusedServer reports whether err, of askKnowledge, is a refusal of a server
+// that answered.
+func refusedServer(err error) bool {
+	return errors.Is(err, errOpenServer) || errors.Is(err, errUnsureServer)
+}
+
+// askForForm is askKnowledge for a Connect or a Save. ok is false when it
+// answered 400 with why the server can't be used.
+func (d *Dashboard) askForForm(w http.ResponseWriter, r *http.Request, e mcp.Endpoint, view mcp.View) (knowledgeServer, bool) {
+	ctx, cancel := context.WithTimeout(r.Context(), knowledgeSaveLimit)
+	defer cancel()
+	server, err := d.askKnowledge(ctx, e)
+	switch {
+	case err == nil:
+		return server, true
+	case refusedServer(err):
+		writeError(w, http.StatusBadRequest, err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, mcp.Reason(err, view))
+	}
+	return knowledgeServer{}, false
+}
+
+// hostOfURL is the host and port of a source's URL, for the audit log.
+func hostOfURL(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+// --- the stored sources ---
+
+// storedKnowledge is the source id of the scope, empty for no ID. ok is false
+// when it answered: 404 also for a source of another scope, whose value must
+// not be used here.
+func (d *Dashboard) storedKnowledge(w http.ResponseWriter, r *http.Request, sc knowledgeScope, id string) (store.KnowledgeSource, bool) {
+	if id == "" {
+		return store.KnowledgeSource{}, true
+	}
+	k, found, err := d.Store.KnowledgeSource(r.Context(), id)
+	if err != nil {
+		d.failed(w, r, "reading a knowledge source", err)
+		return store.KnowledgeSource{}, false
+	}
+	if !found || k.TeamID != sc.team.ID {
+		notFound(w)
+		return store.KnowledgeSource{}, false
+	}
+	return k, true
+}
+
+// knowledgeViews are the sources as the session may see them.
+func (d *Dashboard) knowledgeViews(ctx context.Context, sc knowledgeScope, sources []store.KnowledgeSource) ([]KnowledgeSourceView, error) {
+	ids := make([]string, len(sources))
+	for i, k := range sources {
+		ids[i] = k.ID
+	}
+	health, err := d.Store.KnowledgeHealth(ctx, ids, d.now().Add(-knowledgeHealthTime))
+	if err != nil {
+		return nil, err
+	}
+	names, err := d.teamNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]KnowledgeSourceView, 0, len(sources))
+	for _, k := range sources {
+		manages, h := sc.manages(k), health[k.ID]
+		v := KnowledgeSourceView{ID: k.ID, Name: k.Name, Description: k.Description,
+			HeaderBroken: k.Open(d.Auth.box.Open).HeaderBroken, ServerName: k.ServerName, ServerVersion: k.ServerVersion,
+			Tools: make([]KnowledgeToolView, 0, len(k.Tools)), Teams: []TeamRef{},
+			Health: KnowledgeHealthView{Read: h.Read, Failed: h.Failed, LastError: sc.lastError(k, h.LastError)}}
+		for _, t := range k.Tools {
+			tv := KnowledgeToolView{Name: t.Name, Description: t.Description, Patterns: nonNilStrings(t.Patterns),
+				Inputs: map[string]string{}, Checked: t.Checked}
+			if manages {
+				for name, in := range t.Inputs {
+					tv.Inputs[name] = in.Text
+				}
+			}
+			v.Tools = append(v.Tools, tv)
+		}
+		if manages {
+			v.URL, v.HeaderName = k.URL, k.HeaderName
+			for _, id := range k.Teams {
+				if name, ok := names[id]; ok { // else removed since the source was read
+					v.Teams = append(v.Teams, TeamRef{ID: id, Name: name})
+				}
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// knowledgeChanges names the fields that a Save changed, for the audit log.
+func knowledgeChanges(before, after store.KnowledgeSource, newValue bool) []string {
+	var changed []string
+	for _, f := range []struct {
+		name string
+		is   bool
+	}{
+		{"name", before.Name != after.Name},
+		{"description", before.Description != after.Description},
+		{"url", before.URL != after.URL},
+		{"header_name", before.HeaderName != after.HeaderName},
+		{"header_value", newValue},
+		{"tools", !reflect.DeepEqual(before.Tools, after.Tools)},
+		{"teams", !slices.Equal(before.Teams, after.Teams)},
+	} {
+		if f.is {
+			changed = append(changed, f.name)
+		}
+	}
+	return changed
+}
+
+// --- GET /api/admin/knowledge, GET /api/teams/{id}/knowledge ---
+
+func (d *Dashboard) listKnowledge(w http.ResponseWriter, r *http.Request, sc knowledgeScope) {
+	ctx := r.Context()
+	read := d.Store.KnowledgeSourcesFor
+	if sc.global() {
+		read = d.Store.KnowledgeSources
+	}
+	sources, err := read(ctx, sc.team.ID)
+	if err != nil {
+		d.failed(w, r, "reading the knowledge sources", err)
+		return
+	}
+	views, err := d.knowledgeViews(ctx, sc, sources)
+	if err != nil {
+		d.failed(w, r, "reading the knowledge sources", err)
+		return
+	}
+	v := KnowledgeSourcesView{CanEdit: sc.role >= RoleMaintainer, Sources: []KnowledgeSourceView{}, Global: []KnowledgeSourceView{}}
+	for i, k := range sources {
+		if k.TeamID == sc.team.ID {
+			v.Sources = append(v.Sources, views[i])
+		} else {
+			v.Global = append(v.Global, views[i])
+		}
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// --- POST .../knowledge, PUT .../knowledge/{source} ---
+
+// saveKnowledge adds a source, or replaces the one that the path names.
+func (d *Dashboard) saveKnowledge(w http.ResponseWriter, r *http.Request, sc knowledgeScope) {
+	ctx, se := r.Context(), session(r)
+	var in KnowledgeSourceInput
+	if err := decodeStrictLimit(r, &in, maxKnowledgeBody); err != nil || (in.ID != "" && in.ID != sc.source) {
+		writeError(w, http.StatusBadRequest, msgBadKnowledgeBody)
+		return
+	}
+	if msg := in.check(sc); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if len(in.Teams) > 0 {
+		names, err := d.teamNames(ctx)
+		if err != nil {
+			d.failed(w, r, "listing teams", err)
+			return
+		}
+		if slices.ContainsFunc(in.Teams, func(id int64) bool { _, ok := names[id]; return !ok }) {
+			writeError(w, http.StatusBadRequest, msgNoTeam)
+			return
+		}
+	}
+	before, ok := d.storedKnowledge(w, r, sc, sc.source)
+	if !ok {
+		return
+	}
+	added := before.ID == ""
+
+	// The value that is stored is always the one of this URL: the typed one, or
+	// the one that was read with the URL. If the store kept its own, another save
+	// in between could have put a new value there, and it would then go to the old
+	// URL.
+	after := before
+	after.TeamID, after.Name, after.Description, after.Teams = sc.team.ID, in.Name, in.Description, in.Teams
+	if added || in.needsServer(before) {
+		e, release, ok := d.startKnowledge(w, r, in.KnowledgeConnectInput, before)
+		if !ok {
+			return
+		}
+		defer release()
+		server, ok := d.askForForm(w, r, e, sc.errorView(in.URL, before))
+		if !ok {
+			return
+		}
+		tools, err := offerTools(in.typedTools(), server.tools)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		after.URL, after.HeaderName, after.Tools = in.URL, in.HeaderName, tools
+		after.ServerName, after.ServerVersion = server.info.Name, server.info.Version
+		if in.HeaderValue != "" {
+			after.HeaderSealed = d.Auth.box.Seal([]byte(in.HeaderValue))
+		}
+	}
+
+	after.UpdatedAt = d.now()
+	found, status, err := true, http.StatusOK, error(nil)
+	if added {
+		after.CreatedAt, status = after.UpdatedAt, http.StatusCreated
+		after.ID, err = d.Store.CreateKnowledgeSource(ctx, after)
+	} else {
+		found, err = d.Store.UpdateKnowledgeSource(ctx, after)
+	}
+	if errors.Is(err, store.ErrNameTaken) {
+		writeError(w, http.StatusConflict, msgKnowledgeNameTaken)
+		return
+	}
+	if err != nil {
+		d.Log.Error("dashboard: saving a knowledge source failed", "team", sc.team.ID, "source_id", before.ID, "error", d.registry.Redact(redactKey(err.Error(), in.HeaderValue)))
+		writeError(w, http.StatusInternalServerError, msgWriteFailed)
+		return
+	}
+	if !found {
+		notFound(w) // removed meanwhile
+		return
+	}
+
+	detail := sc.label(after.Name) + " (" + hostOfURL(after.URL) + ")"
+	if added {
+		d.Log.Info("dashboard: knowledge source added", "team", sc.team.ID, "source_id", after.ID, "by", se.Username)
+		d.audit(ctx, se, "knowledge_source_added", "", "", detail)
+	} else if changed := knowledgeChanges(before, after, in.HeaderValue != ""); len(changed) > 0 {
+		d.Log.Info("dashboard: knowledge source changed", "team", sc.team.ID, "source_id", after.ID, "fields", changed, "by", se.Username)
+		d.audit(ctx, se, "knowledge_source_changed", "", "", detail+" ("+strings.Join(changed, ", ")+")")
+	}
+	views, err := d.knowledgeViews(ctx, sc, []store.KnowledgeSource{after})
+	if err != nil {
+		d.failed(w, r, "reading the knowledge sources", err)
+		return
+	}
+	writeJSON(w, status, views[0])
+}
+
+// --- DELETE .../knowledge/{source} ---
+
+func (d *Dashboard) deleteKnowledge(w http.ResponseWriter, r *http.Request, sc knowledgeScope) {
+	ctx, se := r.Context(), session(r)
+	k, ok := d.storedKnowledge(w, r, sc, sc.source)
+	if !ok {
+		return
+	}
+	found, err := d.Store.DeleteKnowledgeSource(ctx, k.ID)
+	if err != nil {
+		d.Log.Error("dashboard: removing a knowledge source failed", "team", sc.team.ID, "source_id", k.ID, "error", err.Error())
+		writeError(w, http.StatusInternalServerError, msgWriteFailed)
+		return
+	}
+	if !found {
+		notFound(w) // removed meanwhile
+		return
+	}
+	d.Log.Info("dashboard: knowledge source removed", "team", sc.team.ID, "source_id", k.ID, "by", se.Username)
+	d.audit(ctx, se, "knowledge_source_removed", "", "", sc.label(k.Name)+" ("+hostOfURL(k.URL)+")")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- POST .../knowledge/connect ---
+
+// connectKnowledge shows what the server of a form offers. It stores nothing.
+func (d *Dashboard) connectKnowledge(w http.ResponseWriter, r *http.Request, sc knowledgeScope) {
+	var in KnowledgeConnectInput
+	if err := decodeStrict(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, msgBadKnowledgeConnect)
+		return
+	}
+	if msg := in.checkServer(); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	before, ok := d.storedKnowledge(w, r, sc, in.ID)
+	if !ok {
+		return
+	}
+	e, release, ok := d.startKnowledge(w, r, in, before)
+	if !ok {
+		return
+	}
+	defer release()
+	server, ok := d.askForForm(w, r, e, sc.errorView(in.URL, before))
+	if !ok {
+		return
+	}
+	v := KnowledgeConnectView{Name: server.info.Name, Version: server.info.Version, Description: server.info.Instructions,
+		Tools: make([]KnowledgeConnectToolView, 0, len(server.tools))}
+	for _, t := range server.tools {
+		tv := KnowledgeConnectToolView{Name: t.Name, Description: t.Description, ReadOnly: t.ReadOnly, Problem: t.Problem,
+			Inputs: make([]KnowledgeInputView, 0, len(t.Inputs))}
+		for _, in := range t.Inputs {
+			tv.Inputs = append(tv.Inputs, KnowledgeInputView{Name: in.Name, Type: in.Type, Description: in.Description, Required: in.Required})
+		}
+		v.Tools = append(v.Tools, tv)
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// --- POST .../knowledge/test ---
+
+// testKnowledge reads one link as a review would, with the source and the tools
+// of the form, all on. It stores nothing but an audit entry, without the text. A
+// server that can't be used is a failed read, not an error.
+func (d *Dashboard) testKnowledge(w http.ResponseWriter, r *http.Request, sc knowledgeScope) {
+	se := session(r)
+	var in KnowledgeTestInput
+	if err := decodeStrictLimit(r, &in, maxKnowledgeBody); err != nil {
+		writeError(w, http.StatusBadRequest, msgBadKnowledgeTest)
+		return
+	}
+	if msg := in.check(sc); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	link := strings.TrimSpace(in.Link)
+	if !slices.Equal(knowledge.Links(link, ""), []string{link}) {
+		writeError(w, http.StatusBadRequest, msgOneLink)
+		return
+	}
+	before, ok := d.storedKnowledge(w, r, sc, in.ID)
+	if !ok {
+		return
+	}
+	e, release, ok := d.startKnowledge(w, r, in.KnowledgeConnectInput, before)
+	if !ok {
+		return
+	}
+	defer release()
+
+	start := time.Now()
+	source := knowledge.Source{ID: before.ID, Name: in.Name, URL: e.URL, HeaderName: e.HeaderName, HeaderValue: e.HeaderValue, Tools: in.typedTools()}
+	row, text, err := d.readTestLink(r.Context(), source, link, sc.errorView(in.URL, before))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	detail := sc.label(in.Name)
+	if row.Tool != "" {
+		detail += ", tool=" + row.Tool
+	}
+	d.Log.Info("dashboard: knowledge source tested", "team", sc.team.ID, "source_id", before.ID, "result", string(row.Result), "by", se.Username)
+	d.audit(r.Context(), se, "knowledge_tested", "", "", detail+", link="+row.Link+", result="+string(row.Result))
+	writeJSON(w, http.StatusOK, KnowledgeTestView{Result: string(row.Result), Reason: row.Reason, Source: row.Source, Tool: row.Tool,
+		Name: row.Name, Chars: row.Chars, Text: text, MS: time.Since(start).Milliseconds()})
+}
+
+// readTestLink reads link with source, whose tools are as they were typed,
+// after the checks that a Save does. The error is a refusal of the server or of
+// a tool, for the person to read. Any other problem is in the row.
+func (d *Dashboard) readTestLink(ctx context.Context, source knowledge.Source, link string, view mcp.View) (row knowledge.Row, text string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, knowledgeTestLimit+knowledgeCloseGrace)
+	defer cancel()
+	links := []string{link}
+	server, err := d.askKnowledge(ctx, mcp.Endpoint{URL: source.URL, HeaderName: source.HeaderName, HeaderValue: source.HeaderValue})
+	if refusedServer(err) {
+		return row, "", err
+	}
+	if err != nil {
+		// The plan still tells which tool the link is for.
+		row = knowledge.NewPlan(links, []knowledge.Source{source}, nil).Rows()[0]
+		row.Result, row.Reason = knowledge.ResultFailed, mcp.Reason(err, view)
+		return row, "", nil
+	}
+	if source.Tools, err = offerTools(source.Tools, server.tools); err != nil {
+		return row, "", err
+	}
+	plan := knowledge.NewPlan(links, []knowledge.Source{source}, nil)
+	reader := knowledge.Reader{MCP: d.mcp, Now: d.now, View: view, Limit: knowledgeTestLimit}
+	if docs := reader.Read(ctx, plan); len(docs) > 0 {
+		text = docs[0].Text
+	}
+	return plan.Rows()[0], text, nil
+}

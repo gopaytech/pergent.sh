@@ -1570,7 +1570,9 @@ type AuditView struct {
 // model_removed (detail: the name and model), model_mark_cleared,
 // model_tested (detail: the entry, or the provider and model of a form, and
 // status=<n>; it changes nothing, and never holds the key or the answer),
-// chain_changed (detail: the chain and its entry names in order) and
+// chain_changed (detail: the chain and its entry names in order),
+// knowledge_source_added, knowledge_source_changed, knowledge_source_removed,
+// knowledge_tested (all 4 under "The knowledge base") and
 // defaults_updated. The team routes add owner_set, owner_cleared,
 // team_model_added, team_model_updated, team_model_removed and
 // team_models_deleted.
@@ -2577,4 +2579,157 @@ type SecurityDefaultsView struct {
 	MaxSteps         int `json:"maxSteps"`
 	SubagentMaxSteps int `json:"subagentMaxSteps"`
 	TimeoutSeconds   int `json:"timeoutSeconds"`
+}
+
+// --- The knowledge base ---
+//
+// A source is an MCP server that reviews read linked docs from. A global one
+// is the admins' and serves the teams it is assigned to; a team's serves that
+// team, and its maintainers and the admins manage it. The routes are the same
+// for both, under /api/admin/knowledge and /api/teams/{id}/knowledge
+// (api_knowledge.go):
+//
+//   - GET: KnowledgeSourcesView.
+//   - POST KnowledgeSourceInput: adds a source. 201, KnowledgeSourceView; 409
+//     for a name that is taken.
+//   - PUT /{source} KnowledgeSourceInput: replaces it. 200,
+//     KnowledgeSourceView. With no headerValue the stored one stays, but a new
+//     URL needs it typed again (400).
+//   - DELETE /{source}: 204.
+//   - POST /connect KnowledgeConnectInput: asks a server what tools it has.
+//     200, KnowledgeConnectView; nothing is stored.
+//   - POST /test KnowledgeTestInput: reads one link with the values of the
+//     form. 200, KnowledgeTestView, also for a read that failed.
+//
+// Connect, Test and Save ask the server first, with the header and without it:
+// one that answers without it is refused (400). One of them runs at a time per
+// person (429). The header value is sealed and never returned. The audit
+// actions are knowledge_source_added, knowledge_source_changed (with the fields
+// that changed), knowledge_source_removed (each with the source's name and
+// host) and knowledge_tested (the source, the tool, the link and the result),
+// and never hold the header value or the text of a doc.
+
+// KnowledgeSourcesView is the list of a team's own sources, or of the global
+// ones. Global is, on a team, the global sources assigned to it; empty on the
+// global list. CanEdit is whether the session may change Sources.
+type KnowledgeSourcesView struct {
+	CanEdit bool                  `json:"canEdit"`
+	Sources []KnowledgeSourceView `json:"sources"`
+	Global  []KnowledgeSourceView `json:"global"`
+}
+
+// KnowledgeSourceView is one source. Who does not manage it gets URL and
+// HeaderName as "", the Inputs of its tools empty and no Teams. HeaderBroken: the
+// stored header value can't be opened, so nothing is read until it is typed
+// again. ServerName and ServerVersion are what the server said at the last
+// save. Teams are those a global source is assigned to.
+type KnowledgeSourceView struct {
+	ID            string              `json:"id"`
+	Name          string              `json:"name"`
+	Description   string              `json:"description"`
+	URL           string              `json:"url"`
+	HeaderName    string              `json:"headerName"`
+	HeaderBroken  bool                `json:"headerBroken"`
+	ServerName    string              `json:"serverName"`
+	ServerVersion string              `json:"serverVersion"`
+	Tools         []KnowledgeToolView `json:"tools"`
+	Teams         []TeamRef           `json:"teams"`
+	Health        KnowledgeHealthView `json:"health"`
+}
+
+// KnowledgeToolView is one tool that a source offers. Description is the
+// server's. Inputs is the text of each input that has one: {url}, {name} or a
+// fixed value. Checked: a person says that the tool only reads.
+type KnowledgeToolView struct {
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Patterns    []string          `json:"patterns"`
+	Inputs      map[string]string `json:"inputs"`
+	Checked     bool              `json:"checked"`
+}
+
+// KnowledgeHealthView is how the reads of a source went in the last 7 days.
+// LastError is the reason of the newest failed one. On a team, that of a global
+// source leaves out what the server said.
+type KnowledgeHealthView struct {
+	Read      int    `json:"read"`
+	Failed    int    `json:"failed"`
+	LastError string `json:"lastError"`
+}
+
+// KnowledgeConnectView is what a server says about itself. The server wrote
+// every text in it.
+type KnowledgeConnectView struct {
+	Name        string                     `json:"name"`
+	Version     string                     `json:"version"`
+	Description string                     `json:"description"`
+	Tools       []KnowledgeConnectToolView `json:"tools"`
+}
+
+// KnowledgeConnectToolView is one tool of the server. Problem is why a source
+// can't offer it, or "".
+type KnowledgeConnectToolView struct {
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	ReadOnly    bool                 `json:"readOnly"`
+	Problem     string               `json:"problem"`
+	Inputs      []KnowledgeInputView `json:"inputs"`
+}
+
+// KnowledgeInputView is one input of a tool; Type is its JSON Schema type.
+type KnowledgeInputView struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Description string `json:"description"`
+	Required    bool   `json:"required"`
+}
+
+// KnowledgeTestView is what a Test read. Result is a knowledge.Result: "read",
+// "failed" (Reason says why) or "ignored" for a link that no pattern matches.
+// Source, Tool and Name (of the doc) are "" when no tool matched. Text is what a
+// review would get, at most 10,000 characters and a note when it was cut; Chars
+// is its length without the note.
+type KnowledgeTestView struct {
+	Result string `json:"result"`
+	Reason string `json:"reason"`
+	Source string `json:"source"`
+	Tool   string `json:"tool"`
+	Name   string `json:"name"`
+	Chars  int    `json:"chars"`
+	Text   string `json:"text"`
+	MS     int64  `json:"ms"`
+}
+
+// KnowledgeConnectInput is the body of a Connect: a server and the header it
+// wants. ID is the stored source that the form edits. With it and no
+// HeaderValue, the stored value is used, at the stored URL only.
+type KnowledgeConnectInput struct {
+	ID          string `json:"id"`
+	URL         string `json:"url"`
+	HeaderName  string `json:"headerName"`
+	HeaderValue string `json:"headerValue"`
+}
+
+// KnowledgeSourceInput is the body of a Save. ID may be left out; a PUT takes
+// only the one of its path. Teams is for a global source: the teams it serves.
+type KnowledgeSourceInput struct {
+	KnowledgeConnectInput
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	Tools       []KnowledgeToolInput `json:"tools"`
+	Teams       []int64              `json:"teams"`
+}
+
+// KnowledgeToolInput is one tool that a source shall offer.
+type KnowledgeToolInput struct {
+	Name     string            `json:"name"`
+	Patterns []string          `json:"patterns"`
+	Inputs   map[string]string `json:"inputs"`
+	Checked  bool              `json:"checked"`
+}
+
+// KnowledgeTestInput is the body of a Test: the values of the form, and a link.
+type KnowledgeTestInput struct {
+	KnowledgeSourceInput
+	Link string `json:"link"`
 }

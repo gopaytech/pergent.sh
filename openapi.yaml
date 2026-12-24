@@ -4429,6 +4429,229 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/knowledge:
+    get:
+      operationId: listTeamKnowledgeSources
+      tags: [Organization]
+      summary: A team's sources of linked docs
+      description: |
+        Members of the team and admins; anyone else gets 404. `sources` are the
+        team's own, `global` the global ones that are assigned to it. Who does not
+        manage a source gets no `url`, `headerName`, `inputs` or `teams` of it. The
+        last error of a global source leaves out what its server said. Never a
+        header value.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      responses:
+        '200':
+          description: The sources.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeSourcesView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      operationId: createTeamKnowledgeSource
+      tags: [Organization]
+      summary: Add a source to a team
+      description: |
+        Maintainers of the team and admins (a viewer of the team or a
+        maintainer of another team 403, anyone else 404).
+        A source is an MCP server that reviews read linked docs from. Before it is
+        stored, pergent.sh connects to the server and lists its tools with the
+        header, and then does the same without it. A server that works without it
+        is 400 `this server answers without a token; make it require one`; when
+        pergent.sh can't tell, 400 `could not check that this server needs the
+        header; try again`. No tool is called. Each tool must be one that the
+        server has, only reads, and has a value for each required input; no two
+        tools can read the same link. All of it takes at most 45 seconds. What is
+        wrong with the server is a 400 too, with less detail for a maintainer.
+        `teams` must be empty: the source serves this team. The name is unique in
+        the team (409). The header value is sealed and never returned. Audited as
+        `knowledge_source_added`, with the name and the host.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KnowledgeSourceInput'}
+      responses:
+        '201':
+          description: Added.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeSourceView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429':
+          description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/knowledge/{source}:
+    put:
+      operationId: updateTeamKnowledgeSource
+      tags: [Organization]
+      summary: Change a team's source
+      description: |
+        Maintainers of the team and admins (a viewer of the team or a
+        maintainer of another team 403, anyone else 404).
+        As adding one; the body replaces every field. With no `headerValue` the
+        stored one stays. A `url` that differs from the stored one in any character
+        then is 400 `type the header value again to use a new URL`, and nothing is
+        sent. A stored value that can't be opened is 400 `type the header value
+        again`. A change of only the name, the description or the teams does not
+        ask the server. Audited as `knowledge_source_changed`, with the fields that
+        changed. A source of another team, or a global one, is 404.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/TeamKnowledgeSourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KnowledgeSourceInput'}
+      responses:
+        '200':
+          description: Changed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeSourceView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429':
+          description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: deleteTeamKnowledgeSource
+      tags: [Organization]
+      summary: Remove a team's source
+      description: |
+        Maintainers of the team and admins (a viewer of the team or a
+        maintainer of another team 403, anyone else 404).
+        Reviews read nothing from it any more. Past reviews still list what they
+        read. Audited as `knowledge_source_removed`. A source of another team, or a
+        global one, is 404.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+        - $ref: '#/components/parameters/TeamKnowledgeSourceId'
+      responses:
+        '204':
+          description: Removed.
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/knowledge/connect:
+    post:
+      operationId: connectTeamKnowledgeSource
+      tags: [Organization]
+      summary: Ask a server for its tools
+      description: |
+        Maintainers of the team and admins (a viewer of the team or a
+        maintainer of another team 403, anyone else 404).
+        Connects to the server of the form and lists its tools, with the header and
+        then without it, as a Save does, and with the same refusals. Calls no tool
+        and stores nothing. With `id` (the source being edited) and no
+        `headerValue`, the stored value is used, at the stored URL only. A
+        maintainer reads one text for a server that can't be reached and one that
+        is no MCP server.
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KnowledgeConnectInput'}
+      responses:
+        '200':
+          description: What the server says about itself and its tools.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeConnectView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429':
+          description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/teams/{id}/knowledge/test:
+    post:
+      operationId: testTeamKnowledgeSource
+      tags: [Organization]
+      summary: Read one link with the values of the form
+      description: |
+        Maintainers of the team and admins (a viewer of the team or a
+        maintainer of another team 403, anyone else 404).
+        Checks the server and the tools of the form as a Save does, and then reads
+        the link as a review would. A `link` that is not one link is 400 `paste one
+        http or https link`. A read that fails, and a server that can't be used, is
+        200 with `result` `failed` and the reason. The time limit is 30 seconds.
+        Stores nothing. Audited as `knowledge_tested` (the source, the tool, the
+        link and the result; never the text).
+      x-pergent-access: session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/NumericId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KnowledgeTestInput'}
+      responses:
+        '200':
+          description: What was read, or why not.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeTestView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429':
+          description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/teams/{id}/limits:
     get:
       operationId: getTeamLimits
@@ -5835,6 +6058,186 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/knowledge:
+    get:
+      operationId: listKnowledgeSources
+      tags: [Instances and settings]
+      summary: The global sources of linked docs
+      description: |
+        Admins only. `sources` are the global ones, `global` is empty. Never a
+        header value.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: The sources.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeSourcesView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      operationId: createKnowledgeSource
+      tags: [Instances and settings]
+      summary: Add a global source
+      description: |
+        Admins only.
+        As `POST /api/teams/{id}/knowledge`, for a global source: it serves the
+        `teams` it is assigned to, which must exist, and its name is unique among
+        the global ones (409). Audited as `knowledge_source_added`.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KnowledgeSourceInput'}
+      responses:
+        '201':
+          description: Added.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeSourceView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429':
+          description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/knowledge/{id}:
+    put:
+      operationId: updateKnowledgeSource
+      tags: [Instances and settings]
+      summary: Change a global source
+      description: |
+        Admins only.
+        As `PUT /api/teams/{id}/knowledge/{source}`, for a global source. A team's
+        source is 404. Audited as `knowledge_source_changed`.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/KnowledgeSourceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KnowledgeSourceInput'}
+      responses:
+        '200':
+          description: Changed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeSourceView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429':
+          description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: deleteKnowledgeSource
+      tags: [Instances and settings]
+      summary: Remove a global source
+      description: |
+        Admins only.
+        As for a team's source. Audited as `knowledge_source_removed`.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/KnowledgeSourceId'
+      responses:
+        '204':
+          description: Removed.
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/knowledge/connect:
+    post:
+      operationId: connectKnowledgeSource
+      tags: [Instances and settings]
+      summary: Ask a server for its tools, for a global source
+      description: |
+        Admins only.
+        As `POST /api/teams/{id}/knowledge/connect`. An admin reads the exact
+        error.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KnowledgeConnectInput'}
+      responses:
+        '200':
+          description: What the server says about itself and its tools.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeConnectView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429':
+          description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/knowledge/test:
+    post:
+      operationId: testKnowledgeSource
+      tags: [Instances and settings]
+      summary: Read one link with the values of the form, for a global source
+      description: |
+        Admins only.
+        As `POST /api/teams/{id}/knowledge/test`. Audited as `knowledge_tested`.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KnowledgeTestInput'}
+      responses:
+        '200':
+          description: What was read, or why not.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeTestView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429':
+          description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/admin/api-clients:
     get:
       operationId: listApiClients
@@ -7162,6 +7565,18 @@ components:
       in: path
       required: true
       description: The ID of one of the team's entries.
+      schema: {type: string}
+    TeamKnowledgeSourceId:
+      name: source
+      in: path
+      required: true
+      description: The ID of one of the team's sources.
+      schema: {type: string}
+    KnowledgeSourceId:
+      name: id
+      in: path
+      required: true
+      description: The ID of a global source.
       schema: {type: string}
     AccountId:
       name: accountId
@@ -9036,6 +9451,213 @@ components:
         noKey:
           type: boolean
           description: Test with no key header at all, as for an entry that needs no key. Needs a `baseURL`; a non-empty `apiKey` with it is 400. An entry stored as needing no key is tested so without it.
+    KnowledgeSourcesView:
+      description: The sources that linked docs are read from.
+      type: object
+      required: [canEdit, sources, global]
+      properties:
+        canEdit:
+          type: boolean
+          description: The session may add, change and remove `sources`.
+        sources:
+          type: array
+          description: The team's own, or on the global list the global ones.
+          items: {$ref: '#/components/schemas/KnowledgeSourceView'}
+        global:
+          type: array
+          description: On a team, the global sources assigned to it. Empty on the global list.
+          items: {$ref: '#/components/schemas/KnowledgeSourceView'}
+    KnowledgeSourceView:
+      description: One source, an MCP server. The header value is never sent.
+      type: object
+      required: [id, name, description, url, headerName, headerBroken, serverName, serverVersion, tools, teams, health]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        description: {type: string}
+        url: {type: string, description: Empty for who does not manage the source.}
+        headerName: {type: string, description: Empty for who does not manage the source.}
+        headerBroken:
+          type: boolean
+          description: The stored header value can't be opened. Nothing is read until it is typed again.
+        serverName: {type: string, description: What the server said at the last save.}
+        serverVersion: {type: string, description: What the server said at the last save.}
+        tools:
+          type: array
+          items: {$ref: '#/components/schemas/KnowledgeToolView'}
+        teams:
+          type: array
+          description: The teams a global source is assigned to. Empty for a team's source, and for who does not manage it.
+          items: {$ref: '#/components/schemas/TeamRef'}
+        health: {$ref: '#/components/schemas/KnowledgeHealthView'}
+    KnowledgeToolView:
+      description: One tool that a source offers.
+      type: object
+      required: [name, description, patterns, inputs, checked]
+      properties:
+        name: {type: string}
+        description: {type: string, description: The server's text.}
+        patterns:
+          type: array
+          description: The links it reads.
+          items: {type: string}
+        inputs:
+          type: object
+          description: The text of each input that has one. Empty for who does not manage the source.
+          additionalProperties: {type: string}
+        checked: {type: boolean, description: A person says that the tool only reads.}
+    KnowledgeHealthView:
+      description: How the reads of a source went in the last 7 days.
+      type: object
+      required: [read, failed, lastError]
+      properties:
+        read: {type: integer}
+        failed: {type: integer}
+        lastError:
+          type: string
+          description: Why the newest failed read failed, or empty. On a team, that of a global source leaves out what the server said.
+    KnowledgeConnectView:
+      description: What a server says about itself. The server wrote every text in it.
+      type: object
+      required: [name, version, description, tools]
+      properties:
+        name: {type: string}
+        version: {type: string}
+        description: {type: string}
+        tools:
+          type: array
+          items: {$ref: '#/components/schemas/KnowledgeConnectToolView'}
+    KnowledgeConnectToolView:
+      description: One tool of a server.
+      type: object
+      required: [name, description, readOnly, problem, inputs]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        readOnly: {type: boolean, description: The server says that the tool only reads.}
+        problem: {type: string, description: 'Why a source can''t offer the tool, or empty.'}
+        inputs:
+          type: array
+          items: {$ref: '#/components/schemas/KnowledgeInputView'}
+    KnowledgeInputView:
+      description: One input of a tool.
+      type: object
+      required: [name, type, description, required]
+      properties:
+        name: {type: string}
+        type: {type: string, description: Its JSON Schema type.}
+        description: {type: string}
+        required: {type: boolean}
+    KnowledgeTestView:
+      description: What a Test read.
+      type: object
+      required: [result, reason, source, tool, name, chars, text, ms]
+      properties:
+        result:
+          type: string
+          enum: [read, failed, ignored]
+          description: '`ignored`: no pattern of the form matches the link.'
+        reason: {type: string, description: Why the read failed.}
+        source: {type: string, description: Empty when no tool matched.}
+        tool: {type: string, description: Empty when no tool matched.}
+        name: {type: string, description: 'The doc''s name, from the link. Empty when no tool matched.'}
+        chars: {type: integer, description: 'The length of the text, without the note of a cut.'}
+        text: {type: string, description: 'What a review would get: at most 10,000 characters, and a note when it was cut.'}
+        ms: {type: integer, description: 'The time taken, in milliseconds.'}
+    KnowledgeConnectInput:
+      type: object
+      additionalProperties: false
+      required: [url, headerName]
+      properties:
+        id: {type: string, description: The source being edited.}
+        url:
+          type: string
+          maxLength: 2000
+          description: An absolute http or https URL without a user name or password.
+        headerName:
+          type: string
+          maxLength: 100
+          description: 'The header that holds the secret. One that pergent.sh sets itself (`Accept`, `Connection`, `Content-Length`, `Content-Type`, `Host`, `Transfer-Encoding`, `Upgrade`, `Mcp-*`) is 400.'
+        headerValue:
+          type: string
+          format: password
+          description: At most 16 KiB, and at least 8 characters after the first space, or in all without one. Empty or left out uses the stored value, at the stored URL only. Never returned.
+    KnowledgeSourceInput:
+      type: object
+      additionalProperties: false
+      required: [name, url, headerName]
+      properties:
+        id: {type: string, description: May be left out; the only one a PUT takes is that of its path.}
+        url:
+          type: string
+          maxLength: 2000
+          description: An absolute http or https URL without a user name or password.
+        headerName:
+          type: string
+          maxLength: 100
+          description: 'The header that holds the secret. One that pergent.sh sets itself (`Accept`, `Connection`, `Content-Length`, `Content-Type`, `Host`, `Transfer-Encoding`, `Upgrade`, `Mcp-*`) is 400.'
+        headerValue:
+          type: string
+          format: password
+          description: At most 16 KiB, and at least 8 characters after the first space, or in all without one. Empty or left out uses the stored value, at the stored URL only. Never returned.
+        name: {type: string, maxLength: 100}
+        description: {type: string, maxLength: 500}
+        tools:
+          type: array
+          maxItems: 50
+          description: At most 100 patterns in all.
+          items: {$ref: '#/components/schemas/KnowledgeToolInput'}
+        teams:
+          type: array
+          description: The teams a global source serves. Empty for a team's source.
+          items: {type: integer, format: int64}
+    KnowledgeTestInput:
+      description: The values of a source's form, and a link.
+      type: object
+      additionalProperties: false
+      required: [name, url, headerName, link]
+      properties:
+        id: {type: string, description: The source being edited.}
+        url:
+          type: string
+          maxLength: 2000
+          description: An absolute http or https URL without a user name or password.
+        headerName:
+          type: string
+          maxLength: 100
+          description: 'The header that holds the secret. One that pergent.sh sets itself (`Accept`, `Connection`, `Content-Length`, `Content-Type`, `Host`, `Transfer-Encoding`, `Upgrade`, `Mcp-*`) is 400.'
+        headerValue:
+          type: string
+          format: password
+          description: At most 16 KiB, and at least 8 characters after the first space, or in all without one. Empty or left out uses the stored value, at the stored URL only. Never returned.
+        name: {type: string, maxLength: 100}
+        description: {type: string, maxLength: 500}
+        tools:
+          type: array
+          maxItems: 50
+          description: At most 100 patterns in all.
+          items: {$ref: '#/components/schemas/KnowledgeToolInput'}
+        teams:
+          type: array
+          description: The teams a global source serves. Empty for a team's source.
+          items: {type: integer, format: int64}
+        link: {type: string, description: One http or https link.}
+    KnowledgeToolInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string, maxLength: 200, description: A tool that the server has. Each once in the list.}
+        patterns:
+          type: array
+          maxItems: 20
+          description: The links it reads. At least one; empty ones are dropped.
+          items: {type: string, maxLength: 500}
+        inputs:
+          type: object
+          description: 'The text of an input: `{url}`, a `{name}` of the patterns, or a fixed value. An empty one is not sent.'
+          additionalProperties: {type: string, maxLength: 2000}
+        checked: {type: boolean, description: Needed for a tool that the server does not call read-only.}
     SignInTestView:
       description: Whether the provider's discovery document or key set could be read.
       type: object

@@ -32,6 +32,7 @@ import (
 
 	"github.com/gopaytech/pergent.sh/internal/chain"
 	"github.com/gopaytech/pergent.sh/internal/config"
+	"github.com/gopaytech/pergent.sh/internal/knowledge"
 	"github.com/gopaytech/pergent.sh/internal/readiness"
 	"github.com/gopaytech/pergent.sh/internal/result"
 	"github.com/gopaytech/pergent.sh/internal/reviewapi"
@@ -1097,6 +1098,19 @@ var openAPISchemas = map[string]schemaType{
 	"result.MultiJudge":         inputSchema(result.MultiJudge{}),
 	"result.SkillMultiReview":   inputSchema(result.SkillMultiReview{}),
 	"result.FindingMultiReview": inputSchema(result.FindingMultiReview{}),
+
+	"KnowledgeSourcesView":     outputSchema(KnowledgeSourcesView{}),
+	"KnowledgeSourceView":      outputSchema(KnowledgeSourceView{}),
+	"KnowledgeToolView":        outputSchema(KnowledgeToolView{}),
+	"KnowledgeHealthView":      outputSchema(KnowledgeHealthView{}),
+	"KnowledgeConnectView":     outputSchema(KnowledgeConnectView{}),
+	"KnowledgeConnectToolView": outputSchema(KnowledgeConnectToolView{}),
+	"KnowledgeInputView":       outputSchema(KnowledgeInputView{}),
+	"KnowledgeTestView":        outputSchema(KnowledgeTestView{}),
+	"KnowledgeConnectInput":    inputSchema(KnowledgeConnectInput{}),
+	"KnowledgeSourceInput":     inputSchema(KnowledgeSourceInput{}),
+	"KnowledgeToolInput":       inputSchema(KnowledgeToolInput{}),
+	"KnowledgeTestInput":       inputSchema(KnowledgeTestInput{}),
 }
 
 // Schemas with no Go type to compare with: the error body, and the request
@@ -1543,6 +1557,7 @@ func TestOpenAPIEnumsMatchCode(t *testing.T) {
 		{"MyTeamView", "role", roles},
 		{"TeamPageView", "role", roles},
 		{"TeamModelsView", "role", roles},
+		{"KnowledgeTestView", "result", []string{string(knowledge.ResultRead), string(knowledge.ResultFailed), string(knowledge.ResultIgnored)}},
 		{"MarkView", "class", []string{store.ClassQuota, store.ClassBilling, store.ClassAuth}},
 		{"AttemptView", "reason", []string{"", store.ClassQuota, store.ClassBilling, store.ClassAuth, store.OutcomeJudgeFailed}},
 		{"MemberAttemptView", "state", memberStates},

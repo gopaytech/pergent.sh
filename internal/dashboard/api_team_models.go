@@ -43,6 +43,12 @@ func (d *Dashboard) teamAPIRoutes(mux *http.ServeMux) {
 	route("PUT /api/teams/{id}/chain", d.putTeamChain)
 	route("GET /api/teams/{id}/security/chain", d.getTeamScanChain)
 	route("PUT /api/teams/{id}/security/chain", d.putTeamScanChain)
+	route("GET /api/teams/{id}/knowledge", d.teamKnowledge(RoleViewer, d.listKnowledge))
+	route("POST /api/teams/{id}/knowledge", d.teamKnowledge(RoleMaintainer, d.saveKnowledge))
+	route("PUT /api/teams/{id}/knowledge/{source}", d.teamKnowledge(RoleMaintainer, d.saveKnowledge))
+	route("DELETE /api/teams/{id}/knowledge/{source}", d.teamKnowledge(RoleMaintainer, d.deleteKnowledge))
+	route("POST /api/teams/{id}/knowledge/connect", d.teamKnowledge(RoleMaintainer, d.connectKnowledge))
+	route("POST /api/teams/{id}/knowledge/test", d.teamKnowledge(RoleMaintainer, d.testKnowledge))
 	d.teamSkillRoutes(mux)
 }
 
