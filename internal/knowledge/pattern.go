@@ -62,6 +62,10 @@ func ParsePattern(s string) (Pattern, error) {
 			for i := range chunks {
 				chunks[i] = unescape(chunks[i])
 			}
+			// No link with such a part matches (Match).
+			if hasDotPart(strings.Join(chunks, "*")) {
+				return Pattern{}, errors.New("a link pattern can't hold a . or .. part")
+			}
 			p.parts = append(p.parts, part{chunks: chunks})
 			continue
 		}
@@ -100,8 +104,9 @@ func (p Pattern) Names() []string {
 // Match reports whether the pattern matches the link, and returns the text of
 // each placeholder, unescaped. A link with a user name or a password never
 // matches. A server could build another path from some links, so these don't
-// match either: a "." or ".." part anywhere in the path, and a placeholder
-// value that isPlain refuses.
+// match either: a "." or ".." part anywhere in the path, a broken %xx, which
+// some servers read in their own way, and a placeholder value that isPlain
+// refuses.
 func (p Pattern) Match(link string) (values map[string]string, ok bool) {
 	scheme, host, path, ok := splitLink(link)
 	if !ok || scheme != p.scheme || lowerASCII(host) != p.host {
@@ -113,10 +118,11 @@ func (p Pattern) Match(link string) (values map[string]string, ok bool) {
 		return nil, false
 	}
 	for i := range parts {
-		parts[i] = unescape(parts[i])
-		if hasDotPart(parts[i]) {
+		text, err := url.PathUnescape(parts[i])
+		if err != nil || hasDotPart(text) {
 			return nil, false
 		}
+		parts[i] = text
 	}
 	values = map[string]string{}
 	for i, pt := range p.parts {

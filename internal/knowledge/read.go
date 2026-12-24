@@ -28,6 +28,9 @@ type Reader struct {
 	// View is whose error texts the rows get; a review uses the zero value.
 	View  mcp.View
 	Limit time.Duration // for all links together; zero is 60 seconds
+	// Redact removes the secrets that the caller knows from the whole text of a
+	// doc, before it is cut. Several goroutines call it. Nil changes nothing.
+	Redact func(string) string
 }
 
 // Doc is a doc that was read. Its text is never stored.
@@ -119,7 +122,11 @@ func (r *Reader) readLink(ctx context.Context, session *mcp.Session, row *Row, l
 		row.Result, row.Reason = ResultFailed, r.reason(ctx, err)
 		return ""
 	}
-	text, row.Chars = cutDoc(clean(text))
+	text = clean(text)
+	if r.Redact != nil {
+		text = r.Redact(text)
+	}
+	text, row.Chars = cutDoc(text)
 	row.Result = ResultRead
 	return text
 }
@@ -148,8 +155,11 @@ func (r *Reader) reason(ctx context.Context, err error) string {
 }
 
 // cutDoc keeps the first 10,000 characters of a doc, and says so when it cut.
-// chars is how many characters of the doc are left. The secrets of the text are
-// gone before it comes here, so no cut can leave half of one.
+// chars is how many characters of the doc are left. The header value of the
+// source (mcp) and what Reader.Redact knows are gone before the text comes here,
+// so no cut leaves half of one of these. The clone token of a run is not known
+// here. The engine removes it later from the whole file, and that does not find a
+// part that a cut left.
 func cutDoc(text string) (out string, chars int) {
 	if n := utf8.RuneCountInString(text); n <= maxDocChars {
 		return text, n

@@ -65,6 +65,12 @@ func TestPatternMatch(t *testing.T) {
 		{"https://a.example/d/{id}/**", "https://a.example/d/12/a%2F..%2Fb", nil},
 		{"https://a.example/d/{id}/**", "https://a.example/d/12/a%5C..", nil},
 		{"https://a.example/d/*/x", "https://a.example/d/%2E./x", nil},
+		// A broken escape next to a good one: a lenient server could read "..".
+		{"https://docs.example.com/public/**", "https://docs.example.com/public/%2e%2e%2fprivate%zz/1", nil},
+		{"https://a.example/d/*", "https://a.example/d/a%zz", nil},
+		{"https://a.example/100%", "https://a.example/100%", nil},
+		{"https://a.example/100%", "https://a.example/100%25", map[string]string{}},
+		{"https://a.example/.*/..a", "https://a.example/.b/..a", map[string]string{}},
 		// A character outside ASCII must not turn %2F back into a path split.
 		{"https://a.example/d/{id}", "https://a.example/d/é%2Fb", map[string]string{"id": "é/b"}},
 		{"https://a.example/a b/a*c*c", "https://a.example/a%20b/acbc", map[string]string{}},
@@ -99,6 +105,10 @@ func TestParsePatternErrors(t *testing.T) {
 		"https://a.example/{key}/{key}": "the placeholder {key} is used twice",
 		"https://a.example/{url}":       "{url} is the whole link; give the placeholder another name",
 		"https://a.example/**/x":        "** can only be the last part of a link pattern",
+		"https://a.example/a/../b":      "a link pattern can't hold a . or .. part",
+		"https://a.example/a/.":         "a link pattern can't hold a . or .. part",
+		"https://a.example/%2E%2e/{id}": "a link pattern can't hold a . or .. part",
+		"https://a.example/a%2F..%5C*":  "a link pattern can't hold a . or .. part",
 	} {
 		if _, err := ParsePattern(s); err == nil || err.Error() != want {
 			t.Errorf("%s: %v, want %q", s, err, want)

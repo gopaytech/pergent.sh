@@ -552,6 +552,33 @@ func TestKnowledgeTestRead(t *testing.T) {
 	}
 }
 
+// No part of an LLM key is left where a Test cuts a long doc, on the form of a
+// source and on the card of a repository. It sets a variable of the environment,
+// so it is not parallel.
+func TestKnowledgeTestCutsNoKey(t *testing.T) {
+	const key = "not-a-real-key-example"
+	t.Setenv("KNOWLEDGE_TEST_LLM_KEY", key)
+	d := storelessDashboard(t)
+	d.cfg.LLM = config.LLM{APIKeyEnv: "KNOWLEDGE_TEST_LLM_KEY"}
+	s := docsServer()
+	s.Tools[0].Text = func(map[string]any) (string, bool) { return strings.Repeat("x", 9990) + key, false }
+	source := knowledge.Source{Name: "Docs", URL: s.Start(t), HeaderName: "Authorization", HeaderValue: docsToken,
+		Tools: []knowledge.Tool{{Name: "getPage", Patterns: []string{"https://docs.example.com/d/{id}"}, Inputs: map[string]knowledge.Input{"id": {Text: "{id}"}}}}}
+
+	_, form, err := d.readTestLink(ctx, source, docLink, mcp.ViewAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.Tools[0].Inputs = map[string]knowledge.Input{"id": {Text: "{id}", Type: "integer"}}
+	_, card := d.testRepoLink(ctx, []knowledge.Source{source}, nil, "", docLink, mcp.ViewAdmin)
+	want := strings.Repeat("x", 9990) + "***"
+	for where, text := range map[string]string{"the form": form, "the card": card} {
+		if text != want {
+			t.Errorf("%s: the text ends with %q, want %q", where, strings.TrimLeft(text, "x"), "***")
+		}
+	}
+}
+
 // Whose text of an error the person reads: the detailed ones are for admins,
 // and for maintainers at a URL that their team has saved.
 func TestKnowledgeErrorView(t *testing.T) {

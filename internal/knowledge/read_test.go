@@ -162,6 +162,25 @@ func TestReadRedacts(t *testing.T) {
 	}
 }
 
+// A key that Redact knows is gone before the text is cut, so no part of it is
+// left at the end of a long doc. Its characters are not counted.
+func TestReadRedactsBeforeTheCut(t *testing.T) {
+	t.Parallel()
+	const key = "not-a-real-key-example"
+	fake := &mcptest.Server{Current: true, Tools: []mcptest.Tool{{
+		Name: "getPage",
+		Text: func(map[string]any) (string, bool) { return strings.Repeat("x", 9990) + key + "yy", false },
+	}}}
+	p := NewPlan([]string{"https://a.example/d/1"}, []Source{pageSource("a", fake.Start(t))}, nil)
+	r := reader(nil)
+	r.Redact = func(s string) string { return strings.ReplaceAll(s, key, "***") }
+	docs := r.Read(t.Context(), p)
+
+	if want := strings.Repeat("x", 9990) + "***yy"; len(docs) != 1 || docs[0].Text != want || docs[0].Row.Chars != len(want) {
+		t.Fatalf("rows = %+v, %d docs; want the text without the key", p.Rows(), len(docs))
+	}
+}
+
 // hold waits until the client gives up, and never for long.
 func hold(r *http.Request) {
 	select {

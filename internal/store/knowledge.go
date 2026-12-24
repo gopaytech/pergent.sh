@@ -245,13 +245,19 @@ func (s *Store) DeleteKnowledgeSource(ctx context.Context, id string) (found boo
 	return tag.RowsAffected() > 0, nil
 }
 
-// KnowledgeHeaders returns every sealed header value.
-func (s *Store) KnowledgeHeaders(ctx context.Context) ([][]byte, error) {
-	rows, err := s.pool.Query(ctx, `SELECT header_sealed FROM knowledge_sources`)
+// KnowledgeHeader is the sealed header value of the source with the name Source.
+type KnowledgeHeader struct {
+	Source string
+	Sealed []byte
+}
+
+// KnowledgeHeaders returns the sealed header value of every source.
+func (s *Store) KnowledgeHeaders(ctx context.Context) ([]KnowledgeHeader, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name, header_sealed FROM knowledge_sources`)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[KnowledgeHeader])
 }
 
 // KnowledgeOff returns what the repository project on instance (matched

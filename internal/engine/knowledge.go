@@ -473,7 +473,7 @@ func (d *dispatcher) readKnowledge(ctx context.Context, limit time.Duration, pla
 	if access < forge.AccessWrite {
 		return knowledgeResult{note: knowledgeNoteNoAccess}
 	}
-	docs := d.e.Knowledge.Read(ctx, plan)
+	docs := slices.Clone(d.e.Knowledge.Read(ctx, plan)) // its rows are changed below
 	// The file goes to the Job and the model, and a heading of it is a name
 	// that was cut, so the rows are cleaned before it is built. d.secrets can
 	// be read in this goroutine: all writes to it come before the goroutine

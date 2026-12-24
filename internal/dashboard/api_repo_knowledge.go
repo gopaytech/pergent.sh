@@ -379,7 +379,7 @@ func (d *Dashboard) testRepoLink(ctx context.Context, sources []knowledge.Source
 
 // readPlan reads the plan of one link, within the time of a Test.
 func (d *Dashboard) readPlan(ctx context.Context, plan *knowledge.Plan, view mcp.View) (row knowledge.Row, text string) {
-	reader := knowledge.Reader{MCP: d.mcp, Now: d.now, View: view, Limit: knowledgeTestLimit}
+	reader := knowledge.Reader{MCP: d.mcp, Now: d.now, View: view, Limit: knowledgeTestLimit, Redact: d.registry.Redact}
 	if docs := reader.Read(ctx, plan); len(docs) > 0 {
 		text = docs[0].Text
 	}

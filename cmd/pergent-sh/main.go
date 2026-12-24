@@ -331,7 +331,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		Launcher:       launcher,
 		Substrate:      substrateRunner,
 		Box:            box,
-		Knowledge:      &knowledge.Reader{MCP: mcpClient},
+		Knowledge:      &knowledge.Reader{MCP: mcpClient, Redact: reg.Redact},
 		Log:            log,
 		// An instance removed in the dashboard is taken out of use once the
 		// engine has finished removing it.

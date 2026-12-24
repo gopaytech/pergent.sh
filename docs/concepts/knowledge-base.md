@@ -80,8 +80,9 @@ One pattern per line, such as `https://docs.example.com/browse/{key}`.
 - The query (`?...`), the fragment (`#...`) and one trailing `/` are ignored.
 - `https://docs.example.com/browse/{key}` matches `/browse/PROJ-123?tab=2`, and not `/browse/PROJ-123/history`. Add `/**` to allow that.
 - A placeholder name has letters, digits and `_`, is used once, and is not `url`.
+- A pattern can't hold a `.` or `..` part, because a link with one never matches.
 - Two offered tools of one source can't match the same link.
-- These links never match: one with a user name, one with a `.` or `..` part in the path, and one where a placeholder's text holds `%`, `?`, `#`, `\` or a control character after decoding.
+- These links never match: one with a user name, one with a `.` or `..` part in the path, one with a broken `%` escape, and one where a placeholder's text holds `%`, `?`, `#`, `\` or a control character after decoding.
 
 ## Inputs
 

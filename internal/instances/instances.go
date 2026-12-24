@@ -486,18 +486,18 @@ func (r *Registry) knowledgeSecrets(ctx context.Context) ([]string, error) {
 	if r.st == nil {
 		return nil, nil
 	}
-	sealed, err := r.st.KnowledgeHeaders(ctx)
+	headers, err := r.st.KnowledgeHeaders(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("knowledge sources: %w", err)
 	}
 	var out []string
-	for _, value := range sealed {
+	for _, h := range headers {
 		if r.box == nil {
-			return nil, errors.New("a knowledge source's header value can't be opened: no key")
+			return nil, fmt.Errorf("knowledge source %q: the header value can't be opened: no key", h.Source)
 		}
-		plain, err := r.box.Open(value)
+		plain, err := r.box.Open(h.Sealed)
 		if err != nil {
-			return nil, errors.New("a knowledge source's header value can't be opened")
+			return nil, fmt.Errorf("knowledge source %q: the header value can't be opened", h.Source)
 		}
 		v := string(plain)
 		_, token, _ := strings.Cut(strings.TrimSpace(v), " ")

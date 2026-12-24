@@ -146,7 +146,7 @@ func TestKnowledgeSourceCRUD(t *testing.T) {
 		}
 		var out []string
 		for _, h := range sealed {
-			out = append(out, string(h))
+			out = append(out, h.Source+": "+string(h.Sealed))
 		}
 		slices.Sort(out)
 		return out
@@ -198,7 +198,7 @@ func TestKnowledgeSourceCRUD(t *testing.T) {
 	if got := knowledgeSourceByID(t, s, wiki); got.TeamID != team || len(got.Teams) != 0 {
 		t.Errorf("the team's source = team %d, teams %v; want %d and none", got.TeamID, got.Teams, team)
 	}
-	wantHeaders := []string{"sealed Runbooks", "sealed WIKI", "sealed Wiki", "sealed again", "sealed wiki"}
+	wantHeaders := []string{"Docs 2: sealed again", "Runbooks: sealed Runbooks", "WIKI: sealed WIKI", "Wiki: sealed Wiki", "wiki: sealed wiki"}
 	if got := headers(); !slices.Equal(got, wantHeaders) {
 		t.Errorf("KnowledgeHeaders = %q, want %q", got, wantHeaders)
 	}
