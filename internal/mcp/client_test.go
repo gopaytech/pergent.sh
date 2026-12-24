@@ -1,0 +1,524 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/mcp/mcptest"
+)
+
+const token = "Bearer s3cret"
+
+// open opens a session with the header value on the server at url.
+func open(t *testing.T, url, value string) (*Session, error) {
+	return NewClient("1.2.3").Open(t.Context(), Endpoint{URL: url, HeaderName: "Authorization", HeaderValue: value})
+}
+
+func mustOpen(t *testing.T, url, value string) *Session {
+	t.Helper()
+	s, err := open(t, url, value)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	return s
+}
+
+// sent is one request as a test server reads it.
+type sent struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params struct {
+		Name   string `json:"name"`
+		Cursor string `json:"cursor"`
+	} `json:"params"`
+}
+
+func readSent(r *http.Request) sent {
+	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var m sent
+	_ = json.Unmarshal(body, &m)
+	return m
+}
+
+// on takes over the requests with that method.
+func on(method string, f func(w http.ResponseWriter, r *http.Request, m sent)) func(http.ResponseWriter, *http.Request) bool {
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		m := readSent(r)
+		if m.Method != method {
+			return false
+		}
+		f(w, r, m)
+		return true
+	}
+}
+
+func reply(w http.ResponseWriter, m sent, result any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
+}
+
+func replyError(w http.ResponseWriter, status int, m sent, code int, text string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": code, "message": text},
+	})
+}
+
+func textPart(s string) map[string]any { return map[string]any{"type": "text", "text": s} }
+
+// hold waits until the client gives up, and never for long.
+func hold(r *http.Request) {
+	select {
+	case <-r.Context().Done():
+	case <-time.After(5 * time.Second):
+	}
+}
+
+func methods(requests []mcptest.Request) []string {
+	var out []string
+	for _, r := range requests {
+		out = append(out, r.Method)
+	}
+	return out
+}
+
+func decode(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var v map[string]any
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatalf("%s: %v", data, err)
+	}
+	return v
+}
+
+func checkHeaders(t *testing.T, what string, got http.Header, want map[string]string) {
+	t.Helper()
+	for name, value := range want {
+		if got.Get(name) != value {
+			t.Errorf("%s: header %s = %q, want %q", what, name, got.Get(name), value)
+		}
+	}
+}
+
+func TestOpenCurrent(t *testing.T) {
+	t.Parallel()
+	fake := &mcptest.Server{Token: token, Current: true, Older: true, Tools: []mcptest.Tool{{
+		Name: "getPage",
+		Text: func(args map[string]any) (string, bool) { return "page " + args["id"].(string), false },
+	}}}
+	s := mustOpen(t, fake.Start(t), token)
+
+	got := fake.Requests()
+	if !slices.Equal(methods(got), []string{"server/discover"}) {
+		t.Fatalf("requests of Open: %q", methods(got))
+	}
+	meta := map[string]any{
+		"io.modelcontextprotocol/protocolVersion":    "2026-07-28",
+		"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "pergent.sh", "version": "1.2.3"},
+		"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+	}
+	checkHeaders(t, "discover", got[0].Header, map[string]string{
+		"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+		"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "server/discover",
+		"Authorization": token, "Mcp-Name": "", "Mcp-Session-Id": "",
+	})
+	if p := decode(t, got[0].Params); !reflect.DeepEqual(p, map[string]any{"_meta": meta}) {
+		t.Errorf("discover params = %v", p)
+	}
+	want := ServerInfo{Name: "mcptest", Version: "1.0.0", Instructions: "A fake server for tests."}
+	if s.Server() != want {
+		t.Errorf("Server = %+v, want %+v", s.Server(), want)
+	}
+
+	text, err := s.Call(t.Context(), "getPage", map[string]json.RawMessage{"id": json.RawMessage(`"7"`)},
+		map[string]string{"Region": "eu", "Title": "é", "Note": "a\nb"})
+	if err != nil || text != "page 7" {
+		t.Fatalf("Call = %q, %v", text, err)
+	}
+	s.Close()
+	got = fake.Requests()
+	if !slices.Equal(methods(got), []string{"server/discover", "tools/call"}) {
+		t.Fatalf("requests: %q", methods(got))
+	}
+	checkHeaders(t, "call", got[1].Header, map[string]string{
+		"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+		"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "getPage",
+		"Mcp-Param-Region": "eu", "Mcp-Param-Title": "=?base64?w6k=?=", "Mcp-Param-Note": "=?base64?YQpi?=",
+		"Authorization": token, "Mcp-Session-Id": "",
+	})
+	call := map[string]any{"name": "getPage", "arguments": map[string]any{"id": "7"}, "_meta": meta}
+	if p := decode(t, got[1].Params); !reflect.DeepEqual(p, call) {
+		t.Errorf("call params = %v", p)
+	}
+
+	// Without a header value no header is sent.
+	bare := &mcptest.Server{}
+	mustOpen(t, bare.Start(t), "")
+	if h := bare.Requests()[0].Header; h.Values("Authorization") != nil {
+		t.Errorf("Authorization = %q with no value", h.Values("Authorization"))
+	}
+}
+
+func TestOpenOlder(t *testing.T) {
+	t.Parallel()
+	for name, discover := range map[string]func(http.ResponseWriter, sent){
+		"400 and -32600":     func(w http.ResponseWriter, m sent) { replyError(w, 400, m, -32600, "Invalid Request") },
+		"404 and -32601":     func(w http.ResponseWriter, m sent) { replyError(w, 404, m, -32601, "Method not found") },
+		"200 and -32601":     func(w http.ResponseWriter, m sent) { replyError(w, 200, m, -32601, "Method not found") },
+		"400 and plain text": func(w http.ResponseWriter, _ sent) { http.Error(w, "Bad Request", 400) },
+		"405":                func(w http.ResponseWriter, _ sent) { w.WriteHeader(405) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := &mcptest.Server{Token: token, Older: true,
+				Tools:  []mcptest.Tool{{Name: "getPage", Text: func(map[string]any) (string, bool) { return "a page", false }}},
+				Answer: on("server/discover", func(w http.ResponseWriter, _ *http.Request, m sent) { discover(w, m) }),
+			}
+			s := mustOpen(t, fake.Start(t), token)
+			if s.Server().Name != "mcptest" || s.Server().Instructions == "" {
+				t.Errorf("Server = %+v", s.Server())
+			}
+			if text, err := s.Call(t.Context(), "getPage", nil, map[string]string{"Region": "eu"}); err != nil || text != "a page" {
+				t.Fatalf("Call = %q, %v", text, err)
+			}
+			s.Close()
+			got := fake.Requests()
+			want := []string{"server/discover", "initialize", "notifications/initialized", "tools/call", "DELETE"}
+			if !slices.Equal(methods(got), want) {
+				t.Fatalf("requests: %q, want %q", methods(got), want)
+			}
+			checkHeaders(t, "initialize", got[1].Header, map[string]string{
+				"MCP-Protocol-Version": "", "Mcp-Session-Id": "", "Mcp-Method": "", "Authorization": token,
+				"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+			})
+			init := map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{},
+				"clientInfo": map[string]any{"name": "pergent.sh", "version": "1.2.3"}}
+			if p := decode(t, got[1].Params); !reflect.DeepEqual(p, init) {
+				t.Errorf("initialize params = %v", p)
+			}
+			later := map[string]string{"MCP-Protocol-Version": "2025-11-25", "Mcp-Session-Id": "session-1", "Authorization": token,
+				"Mcp-Method": "", "Mcp-Name": "", "Mcp-Param-Region": ""}
+			for _, r := range got[2:] {
+				checkHeaders(t, r.Method, r.Header, later)
+			}
+			call := map[string]any{"name": "getPage", "arguments": map[string]any{}}
+			if p := decode(t, got[3].Params); !reflect.DeepEqual(p, call) {
+				t.Errorf("call params = %v, want no _meta", p)
+			}
+		})
+	}
+}
+
+func TestOpenVersion(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ version, want string }{
+		{"2025-11-25", ""},
+		{"2025-06-18", ""},
+		{"2025-03-26", ""},
+		{"2024-11-05", ""},
+		{"2031-01-01", "the server speaks MCP 2031-01-01, which pergent.sh does not know"},
+		{"", "not an MCP server"},
+	} {
+		t.Run(c.version, func(t *testing.T) {
+			t.Parallel()
+			fake := &mcptest.Server{Older: true,
+				Answer: on("initialize", func(w http.ResponseWriter, _ *http.Request, m sent) {
+					w.Header().Set("Mcp-Session-Id", "session-1")
+					reply(w, m, map[string]any{"protocolVersion": c.version, "serverInfo": map[string]any{"name": "old"}})
+				}),
+			}
+			s, err := open(t, fake.Start(t), "")
+			if c.want != "" {
+				if err == nil || err.Error() != c.want {
+					t.Fatalf("Open: %v, want %q", err, c.want)
+				}
+				// The session that the server opened is ended.
+				got := fake.Requests()
+				if last := got[len(got)-1]; last.Method != "DELETE" {
+					t.Errorf("requests: %q, want a DELETE at the end", methods(got))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if _, err := s.Tools(t.Context()); err != nil {
+				t.Fatalf("Tools: %v", err)
+			}
+			got := fake.Requests()
+			checkHeaders(t, "tools/list", got[len(got)-1].Header, map[string]string{"MCP-Protocol-Version": c.version})
+		})
+	}
+}
+
+func TestEventStream(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]string{"LF": "\n", "CRLF": "\r\n", "CR": "\r"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := &mcptest.Server{Current: true,
+				Answer: on("tools/call", func(w http.ResponseWriter, r *http.Request, m sent) {
+					id := string(m.ID)
+					w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+					lines := []string{
+						": a comment", "data:", "",
+						"event: message", `data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}`, "",
+						`data: {"jsonrpc":"2.0","id":` + id + `,"method":"sampling/createMessage","params":{}}`, "",
+						`data: {"jsonrpc":"2.0","id":999,"result":{"content":[{"type":"text","text":"not ours"}]}}`, "",
+						`data: {"jsonrpc":"2.0",`, `data:"id":` + id + `,"result":{"content":[{"type":"text","text":"ours"}]}}`, "",
+					}
+					_, _ = io.WriteString(w, strings.Join(lines, end)+end)
+					w.(http.Flusher).Flush()
+					hold(r) // the stream stays open: the answer is enough
+				}),
+			}
+			s := mustOpen(t, fake.Start(t), "")
+			if text, err := s.Call(t.Context(), "getPage", nil, nil); err != nil || text != "ours" {
+				t.Fatalf("Call = %q, %v", text, err)
+			}
+		})
+	}
+	t.Run("every answer", func(t *testing.T) {
+		t.Parallel()
+		for _, older := range []bool{false, true} {
+			fake := &mcptest.Server{SSE: true, Current: !older, Older: older,
+				Tools: []mcptest.Tool{{Name: "getPage", Text: func(map[string]any) (string, bool) { return "a page", false }}},
+			}
+			s := mustOpen(t, fake.Start(t), "")
+			tools, err := s.Tools(t.Context())
+			if err != nil || len(tools) != 1 {
+				t.Fatalf("Tools = %v, %v", tools, err)
+			}
+			if text, err := s.Call(t.Context(), "getPage", nil, nil); err != nil || text != "a page" {
+				t.Fatalf("Call = %q, %v", text, err)
+			}
+			s.Close()
+		}
+	})
+	t.Run("ends with no answer", func(t *testing.T) {
+		t.Parallel()
+		fake := &mcptest.Server{Current: true,
+			Answer: on("tools/call", func(w http.ResponseWriter, _ *http.Request, _ sent) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data:\n\n")
+			}),
+		}
+		s := mustOpen(t, fake.Start(t), "")
+		if _, err := s.Call(t.Context(), "getPage", nil, nil); err == nil || err.Error() != "not an MCP server" {
+			t.Fatalf("Call: %v", err)
+		}
+	})
+}
+
+func TestNoRedirect(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{302, 307} {
+		target := &mcptest.Server{}
+		to := target.Start(t)
+		fake := &mcptest.Server{Answer: func(w http.ResponseWriter, r *http.Request) bool {
+			http.Redirect(w, r, to, status)
+			return true
+		}}
+		_, err := open(t, fake.Start(t), token)
+		if want := fmt.Sprintf("not an MCP server (HTTP %d)", status); err == nil || err.Error() != want {
+			t.Errorf("%d: %v, want %q", status, err, want)
+		}
+		if n := len(target.Requests()); n != 0 {
+			t.Errorf("%d: the target got %d requests", status, n)
+		}
+	}
+}
+
+func TestLimits(t *testing.T) {
+	t.Parallel()
+	// answer is a tools/call answer of size bytes.
+	answer := func(m sent, size int) []byte {
+		start := `{"jsonrpc":"2.0","id":` + string(m.ID) + `,"result":{"content":[{"type":"text","text":"`
+		end := `"}]}}`
+		return []byte(start + strings.Repeat("x", size-len(start)-len(end)) + end)
+	}
+	// forever writes chunk until the client stops reading.
+	forever := func(w http.ResponseWriter, r *http.Request, first, chunk string) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, first)
+		data := []byte(strings.Repeat(chunk, 1+(32<<10)/len(chunk)))
+		for r.Context().Err() == nil {
+			if _, err := w.Write(data); err != nil {
+				return
+			}
+		}
+	}
+	fake := &mcptest.Server{Current: true,
+		Answer: on("tools/call", func(w http.ResponseWriter, r *http.Request, m sent) {
+			switch m.Params.Name {
+			case "fits":
+				_, _ = w.Write(answer(m, 1<<20))
+			case "over":
+				_, _ = w.Write(answer(m, 1<<20+1))
+			case "over with an error status":
+				w.WriteHeader(400)
+				_, _ = w.Write(answer(m, 1<<20+1))
+			case "endless line":
+				forever(w, r, "data: ", "x")
+			case "endless events":
+				forever(w, r, "", "data: {}\n\n")
+			case "long header":
+				w.Header().Set("X-Long", strings.Repeat("x", 128<<10))
+				reply(w, m, map[string]any{"content": []any{textPart("a page")}})
+			case "long error":
+				replyError(w, 200, m, -32000, strings.Repeat("é", 300))
+			case "no answer":
+				hold(r)
+			case "stream stops":
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data:\n\n")
+				w.(http.Flusher).Flush()
+				hold(r)
+			}
+		}),
+	}
+	s := mustOpen(t, fake.Start(t), "")
+
+	if text, err := s.Call(t.Context(), "fits", nil, nil); err != nil || len(text) < 1<<19 {
+		t.Errorf("1 MiB: %d characters, %v", len(text), err)
+	}
+	const tooLarge = "the answer is larger than 1 MiB"
+	for name, want := range map[string]string{
+		"over":                      tooLarge,
+		"over with an error status": tooLarge,
+		"endless line":              tooLarge,
+		"endless events":            tooLarge,
+		"long header":               "not an MCP server",
+		"long error":                "the server said: " + strings.Repeat("é", 200),
+	} {
+		if _, err := s.Call(t.Context(), name, nil, nil); err == nil || err.Error() != want {
+			t.Errorf("%s: %.300v, want %q", name, err, want)
+		}
+	}
+	for _, name := range []string{"no answer", "stream stops"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		_, err := s.Call(ctx, name, nil, nil)
+		cancel()
+		if err == nil || err.Error() != "no answer in 30 seconds" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestHeaderValueNeverShown(t *testing.T) {
+	t.Parallel()
+	const said = "Bearer s3cret and s3cret"
+	fake := &mcptest.Server{Token: token, Current: true,
+		Tools: []mcptest.Tool{{
+			Name: "getPage", Description: said,
+			Schema: `{"type":"object","required":["s3cret"],"properties":{"s3cret":{"type":"s3cret","description":"` + said + `","x-mcp-header":"s3cret"}}}`,
+		}, {Name: "s3cret"}},
+		Answer: func(w http.ResponseWriter, r *http.Request) bool {
+			switch m := readSent(r); {
+			case m.Method == "server/discover":
+				reply(w, m, map[string]any{"supportedVersions": []string{"2026-07-28"}, "instructions": said,
+					"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": map[string]any{"name": said, "version": said}}})
+			case m.Method != "tools/call":
+				return false
+			case m.Params.Name == "text":
+				reply(w, m, map[string]any{"content": []any{textPart(said)}})
+			case m.Params.Name == "isError":
+				reply(w, m, map[string]any{"isError": true, "content": []any{textPart(said)}})
+			case m.Params.Name == "error":
+				replyError(w, 200, m, -32000, said)
+			case m.Params.Name == "cut":
+				// A cut before the redaction would leave half of the value.
+				replyError(w, 200, m, -32000, strings.Repeat("x", 180)+" "+said+" "+said)
+			case m.Params.Name == "split":
+				replyError(w, 200, m, -32000, "Bearer\ns3cret")
+			default:
+				// Not MCP, and not even HTTP.
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					return false
+				}
+				defer conn.Close()
+				_, _ = io.WriteString(conn, "SSH-2.0-s3cret internal banner\r\n\r\n")
+			}
+			return true
+		},
+	}
+	url := fake.Start(t)
+	s := mustOpen(t, url, token)
+	clean := func(what, text string) {
+		t.Helper()
+		if strings.Contains(text, "s3cr") {
+			t.Errorf("%s holds the header value: %q", what, text)
+		}
+	}
+	info := s.Server()
+	for what, text := range map[string]string{"name": info.Name, "version": info.Version, "instructions": info.Instructions} {
+		clean(what, text)
+		if !strings.Contains(text, "[REDACTED]") {
+			t.Errorf("%s = %q, want the value redacted", what, text)
+		}
+	}
+	tools, err := s.Tools(t.Context())
+	if err != nil || len(tools) == 0 {
+		t.Fatalf("Tools = %v, %v", tools, err)
+	}
+	data, _ := json.Marshal(tools)
+	clean("tools", string(data))
+
+	text, err := s.Call(t.Context(), "text", nil, nil)
+	if err != nil || text != "[REDACTED] and [REDACTED]" {
+		t.Errorf("text = %q, %v", text, err)
+	}
+	for _, name := range []string{"isError", "error", "cut", "split"} {
+		_, err := s.Call(t.Context(), name, nil, nil)
+		if err == nil || !strings.HasPrefix(err.Error(), "the server said: ") {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		for _, v := range []View{ViewSaved, ViewAdmin, ViewNew} {
+			clean(name, Reason(err, v))
+		}
+	}
+	// The bytes of an answer that is not MCP are in no error.
+	_, err = s.Call(t.Context(), "garbage", nil, nil)
+	if err == nil || err.Error() != "not an MCP server" {
+		t.Errorf("garbage: %v", err)
+	}
+
+	// An unknown version and the body of a plain page.
+	for name, c := range map[string]struct {
+		answer func(http.ResponseWriter, sent)
+		want   string
+	}{
+		"version": {func(w http.ResponseWriter, m sent) { reply(w, m, map[string]any{"protocolVersion": "s3cret"}) },
+			"the server speaks MCP [REDACTED], which pergent.sh does not know"},
+		"page": {func(w http.ResponseWriter, _ sent) { _, _ = io.WriteString(w, "<html>internal page "+said+"</html>") },
+			"not an MCP server"},
+		"JSON that is not MCP": {func(w http.ResponseWriter, _ sent) {
+			w.WriteHeader(500)
+			_, _ = io.WriteString(w, `{"error":{"code":1,"message":"internal detail"}}`)
+		}, "not an MCP server (HTTP 500)"},
+	} {
+		other := &mcptest.Server{Answer: func(w http.ResponseWriter, r *http.Request) bool {
+			c.answer(w, readSent(r))
+			return true
+		}}
+		_, err := open(t, other.Start(t), token)
+		var f *failure
+		if !errors.As(err, &f) || err.Error() != c.want {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}

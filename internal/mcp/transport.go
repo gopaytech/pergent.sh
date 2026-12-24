@@ -1,0 +1,67 @@
+package mcp
+
+import (
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"syscall"
+	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/modelcheck"
+)
+
+var (
+	errLinkLocal  = errors.New("link-local and cloud metadata addresses are refused")
+	errPublicHTTP = errors.New("http:// works only for internal addresses")
+)
+
+// metadata holds the addresses of cloud metadata services that are not
+// link-local.
+var metadata = []netip.Addr{
+	netip.MustParseAddr("100.100.100.200"),
+	netip.MustParseAddr("fd00:ec2::254"),
+}
+
+// checkAddress is the address rule for one connection. address is the IP and
+// port that is about to be connected to, after the name was resolved.
+func checkAddress(scheme, address string) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return errLinkLocal // not expected: refuse what can't be checked
+	}
+	// A mapped address is the IPv4 address it holds, and a zone would make an
+	// address differ from the ones in the list.
+	addr := ap.Addr().Unmap().WithZone("")
+	if addr.IsLinkLocalUnicast() || slices.Contains(metadata, addr) {
+		return errLinkLocal
+	}
+	if scheme == "http" && modelcheck.IsPublic(addr) {
+		return errPublicHTTP
+	}
+	return nil
+}
+
+// transport is a copy of Go's default transport for one scheme. It connects
+// only where checkAddress lets it, once for each address it tries. It uses no
+// proxy: a proxy would connect for it, and the check would see only the proxy.
+func transport(scheme string) *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	// See modelcheck.PublicOnly: a transport of its own for HTTP/2 too.
+	tr.TLSNextProto = nil
+	tr.Proxy = nil
+	tr.OnProxyConnectResponse = nil
+	tr.GetProxyConnectHeader = nil
+	// A dial function of the default transport would skip the address check.
+	tr.Dial, tr.DialTLS, tr.DialTLSContext = nil, nil, nil
+	tr.DialContext = (&net.Dialer{
+		Timeout:   requestTimeout,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			return checkAddress(scheme, address)
+		},
+	}).DialContext
+	tr.MaxResponseHeaderBytes = maxHeader
+	return tr
+}
