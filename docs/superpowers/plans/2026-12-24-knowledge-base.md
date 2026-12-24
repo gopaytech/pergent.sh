@@ -78,6 +78,8 @@ func TestLinks(t *testing.T) {
 		"sentence":           {"See " + a + ". Also " + a + "2, " + a + "3; " + a + "4:", []string{a, a + "2", a + "3", a + "4"}},
 		"markdown":           {"[t](" + a + ") <" + a + "2> **" + a + "3** |" + a + "4|", []string{a, a + "2", a + "3", a + "4"}},
 		"own brackets":       {"(" + a + "_(y))", []string{a + "_(y)"}},
+		"text after markdown": {"[t](" + a + ")的 [t](" + a + "2)/[t](" + a + "3)'s", []string{a, a + "2", a + "3"}},
+		"quotes and joiners":  {"“" + a + "” " + a + "2… " + a + "3\u200b", []string{a, a + "2", a + "3"}},
 		"code":               {"`" + a + "`", []string{a}},
 		"full-width marks":   {"见" + a + "。（" + a + "2）", []string{a, a + "2"}},
 		"query and fragment": {a + "?q=1&r=2#top", []string{a + "?q=1&r=2#top"}},
@@ -107,13 +109,15 @@ func TestLinks(t *testing.T) {
 | `https://a.example/docs/*-rfc/{id}` | `…/docs/pay-rfc/7` | `id=7` |
 | `https://a.example/d/{id}?tab=1` | `…/d/a%2Fb` | `id=a/b` |
 | `https://a.example/d/{id}` | `…/d/..`, `…/d/%2E%2E`, `…/d/a%2F..%2Fb`, `…/d/.` | no match |
+| `https://a.example/d/{id}` | `…/d/%252E%252E%2Fx`, `…/d/.%09.`, `…/d/a%3Fx`, `…/d/a%23x`, `…/d/a%5Cb`, `…/d/a%00` | no match |
+| `https://a.example/d/**`, `https://a.example/d/{id}/**` | `…/d/../x`, `…/d/12/%2e%2e/99` | no match |
 
 `TestParsePatternErrors`, exact texts: `a.example/{key}` gives `a link pattern starts with https:// or http://`; `https:///x` gives `a link pattern needs a host`; `https://u@a.example/x` gives `a link pattern can't hold a user name`; `https://*.example/x` and `https://{h}/x` give `the host of a link pattern can't hold * or {...}`; `https://a.example/x-{key}` gives `a placeholder must be a whole part of the path`; `https://a.example/{my key}` gives `a placeholder name has only letters, digits and _`; `https://a.example/{key}/{key}` gives `the placeholder {key} is used twice`; `https://a.example/{url}` gives `{url} is the whole link; give the placeholder another name`; `https://a.example/**/x` gives `** can only be the last part of a link pattern`.
 
 `TestPatternOverlaps`, both ways round: `/browse/{key}` with `/browse/PROJ-1`, `/d/**` with `/d`, `/d/**` with `/d/{id}/edit`, `/a*c` with `/ab*` overlap. `/browse/{key}` with `/issues/{key}`, `/a*c` with `/b*`, and equal paths on another host, port or scheme do not.
 
 - [ ] **Step 2:** `go test ./internal/knowledge -count=1 -run '^(TestLinks|TestPatternMatch|TestParsePatternErrors|TestPatternOverlaps)$'` fails: the package does not exist.
-- [ ] **Step 3: Implement.** A link starts at `http://` or `https://` (any case) that no letter or digit precedes. It ends at white space, a control character, `<`, `>`, `"`, a backtick, `[`, `]`, `|`, or one of `，。、；：！？（）「」『』【】《》`. Then trailing `.`, `,`, `;`, `:`, `!`, `?`, `*`, `'` and an unmatched `)` are cut, as often as they come. A placeholder value with a `.` or `..` part does not match: a server could build a path from it. The host is compared without case, the port and the scheme as written. The path is split on `/` before each part is unescaped; one trailing slash is ignored. The query and fragment of a pattern are ignored. `Overlaps` compares part by part: inside a part, a table over both parts' characters, with `*` as any text and `{name}` as one or more characters.
+- [ ] **Step 3: Implement.** A link starts at `http://` or `https://` (any case) that no letter or digit precedes. It ends at white space, a control character, `<`, `>`, `"`, a backtick, `[`, `]`, `|`, a zero-width space (U+200B), one of `，。、；：！？（）「」『』【】《》“”‘’…`, or the first `)` that no `(` in the link opens. Then trailing `.`, `,`, `;`, `:`, `!`, `?`, `*` and `'` are cut, as often as they come. A link with a `.` or `..` part anywhere in its path matches nothing, and neither does one whose placeholder value holds `%`, `?`, `#`, `\` or a control character after it is unescaped: a server could build another path from it. The host is compared without case, the port and the scheme as written. The path is split on `/` before each part is unescaped; one trailing slash is ignored. The query and fragment of a pattern are ignored. `Overlaps` compares part by part: inside a part, a table over both parts' characters, with `*` as any text and `{name}` as one or more characters.
 - [ ] **Step 4:** The command of Step 2 prints `ok`.
 - [ ] **Step 5:** Commit `feat(knowledge): find links and match them with patterns`.
 
@@ -506,7 +510,7 @@ After it, Test and Save run `Offer` on each tool and `Distinct`. Save then seals
 | `TestKnowledgeHealthShown` | the counts and the last error of the last 7 days. On a team, a global source's last error that starts with `the server said:` shows as `the server answered with an error`: it can name another team's doc |
 
 - [ ] **Step 2:** `go vet ./internal/dashboard` fails: `undefined: KnowledgeSourceView`.
-- [ ] **Step 3: Implement.** One set of handlers takes a scope: global, or a team with the caller's role. Connect and Save get 45 seconds in all, Test 30. All three share `startModelTest`'s lock. A server problem on Connect or Save is a 400 with its text. The view for errors is `ViewAdmin` for an admin, `ViewSaved` for a maintainer on the stored URL, else `ViewNew`. Limits: name 100, description 500, URL and input text 2,000 characters; 50 tools; 20 patterns per tool; the value `maxSecretBytes`.
+- [ ] **Step 3: Implement.** One set of handlers takes a scope: global, or a team with the caller's role. Connect and Save get 45 seconds in all, Test 30. All three share `startModelTest`'s lock. A server problem on Connect or Save is a 400 with its text. The view for errors is `ViewAdmin` for an admin, `ViewSaved` for a maintainer on the stored URL, else `ViewNew`. Limits: name 100, description 500, URL and input text 2,000 characters; 50 tools; 20 patterns per tool, 100 per source, 500 characters each (`Distinct` compares every pair); the value `maxSecretBytes`.
 - [ ] **Step 4:** `go vet ./internal/dashboard` is clean; `go test ./internal/dashboard -count=1 -run '^TestOpenAPI'` prints `ok`. The other tests run on CI.
 - [ ] **Step 5:** Commit `feat(dashboard): add knowledge base sources for all teams or one`.
 
