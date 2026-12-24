@@ -104,16 +104,13 @@ func PublicOnly(base *http.Client) *http.Client {
 		tr = http.DefaultTransport.(*http.Transport)
 	}
 	tr = tr.Clone()
-	// A TLSNextProto map set up by x/net/http2 holds that package's
-	// connection pool, which base's transport shares; with nil this transport
-	// sets up HTTP/2 with a pool of its own.
-	tr.TLSNextProto = nil
 	tr.Proxy = nil
 	tr.OnProxyConnectResponse = nil
 	tr.GetProxyConnectHeader = nil
 	// A dial function of base's would skip the address check.
 	tr.Dial, tr.DialTLS, tr.DialTLSContext = nil, nil, nil
 	tr.DialContext = (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Control: publicControl}).DialContext
+	ownConnection(tr)
 	c.Transport = tr
 	return c
 }
