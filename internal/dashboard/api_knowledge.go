@@ -813,10 +813,6 @@ func (d *Dashboard) readTestLink(ctx context.Context, source knowledge.Source, l
 	if source.Tools, err = offerTools(source.Tools, server.tools); err != nil {
 		return row, "", err
 	}
-	plan := knowledge.NewPlan(links, []knowledge.Source{source}, nil)
-	reader := knowledge.Reader{MCP: d.mcp, Now: d.now, View: view, Limit: knowledgeTestLimit}
-	if docs := reader.Read(ctx, plan); len(docs) > 0 {
-		text = docs[0].Text
-	}
-	return plan.Rows()[0], text, nil
+	row, text = d.readPlan(ctx, knowledge.NewPlan(links, []knowledge.Source{source}, nil), view)
+	return row, text, nil
 }

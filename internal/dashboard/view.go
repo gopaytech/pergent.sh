@@ -252,6 +252,9 @@ type RunDetailView struct {
 	// attempt of its judge: its reviewers, the judge and the total, or why
 	// it did not start. The key is left out for any other run.
 	MultiReview *RunMultiReviewView `json:"multiReview,omitempty"`
+	// Knowledge is what the run read of the linked docs; null for a run that
+	// had no link to list and no note.
+	Knowledge *RunKnowledgeView `json:"knowledge"`
 }
 
 // RunMultiReviewView is a multi review on its run's page: why it did not
@@ -2686,6 +2689,8 @@ type KnowledgeInputView struct {
 
 // KnowledgeTestView is what a Test read. Result is a knowledge.Result: "read",
 // "failed" (Reason says why) or "ignored" for a link that no pattern matches.
+// A Test of a repository is also "off": for a tool or a source that the
+// repository switched off, or with a Reason where nothing is read at all.
 // Source, Tool and Name (of the doc) are "" when no tool matched. Text is what a
 // review would get, at most 10,000 characters and a note when it was cut; Chars
 // is its length without the note.
@@ -2732,4 +2737,88 @@ type KnowledgeToolInput struct {
 type KnowledgeTestInput struct {
 	KnowledgeSourceInput
 	Link string `json:"link"`
+}
+
+// --- The knowledge base of a repository ---
+//
+// Under /api/repositories/{instance}/{project} (api_repo_knowledge.go):
+//
+//   - GET /knowledge: RepoKnowledgeView, for anyone who sees the repository.
+//   - PUT /knowledge RepoKnowledgeInput: replaces the switches. 200,
+//     RepoKnowledgeView.
+//   - POST /knowledge/test RepoKnowledgeTestInput: reads one link as a review
+//     would. 200, KnowledgeTestView.
+//
+// The PUT and the Test are for admins and maintainers of the owner team (403,
+// and 404 for who doesn't see the repository). The audit actions are
+// knowledge_repo_changed (the sources and tools that went off and on) and
+// knowledge_tested. A run's page has RunKnowledgeView.
+
+// RepoKnowledgeView is the sources that a repository uses: those of its owner
+// team, the team's own first. Team is null with no owner team. Note says why
+// nothing is read here, or "". CanEdit is whether the session may switch and
+// test.
+type RepoKnowledgeView struct {
+	Team    *TeamRef                  `json:"team"`
+	Note    string                    `json:"note"`
+	CanEdit bool                      `json:"canEdit"`
+	Sources []RepoKnowledgeSourceView `json:"sources"`
+}
+
+// RepoKnowledgeSourceView is one source of a repository. Global: an admin's,
+// assigned to the owner team. It has no URL, header or inputs, for anyone.
+type RepoKnowledgeSourceView struct {
+	ID          string                  `json:"id"`
+	Name        string                  `json:"name"`
+	Description string                  `json:"description"`
+	Global      bool                    `json:"global"`
+	On          bool                    `json:"on"`
+	Tools       []RepoKnowledgeToolView `json:"tools"`
+}
+
+// RepoKnowledgeToolView is one tool of a source. On is its own switch: a tool
+// of a source that is off reads nothing either way.
+type RepoKnowledgeToolView struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Patterns    []string `json:"patterns"`
+	On          bool     `json:"on"`
+}
+
+// RepoKnowledgeInput is all that a repository switches off of the sources it
+// uses now.
+type RepoKnowledgeInput struct {
+	Off []KnowledgeSwitchInput `json:"off"`
+}
+
+// KnowledgeSwitchInput is a source or one of its tools; Tool "" is the whole
+// source.
+type KnowledgeSwitchInput struct {
+	Source string `json:"source"`
+	Tool   string `json:"tool"`
+}
+
+// RepoKnowledgeTestInput is the body of a repository's Test: one link.
+type RepoKnowledgeTestInput struct {
+	Link string `json:"link"`
+}
+
+// RunKnowledgeView is what a run read of the linked docs. Note says why it
+// read nothing, or "".
+type RunKnowledgeView struct {
+	Note  string                 `json:"note"`
+	Links []RunKnowledgeLinkView `json:"links"`
+}
+
+// RunKnowledgeLinkView is one link of a run, with the names the source and the
+// tool had. Result is a knowledge.Result, Name the doc's name and Reason why
+// the read failed, which may be a text of the source's server.
+type RunKnowledgeLinkView struct {
+	Link   string `json:"link"`
+	Source string `json:"source"`
+	Tool   string `json:"tool"`
+	Name   string `json:"name"`
+	Result string `json:"result"`
+	Chars  int    `json:"chars"`
+	Reason string `json:"reason"`
 }

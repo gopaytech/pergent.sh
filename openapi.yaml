@@ -2350,6 +2350,117 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/repositories/{instance}/{project}/knowledge:
+    get:
+      operationId: getRepositoryKnowledge
+      tags: [Repositories]
+      summary: The knowledge base of a repository
+      description: |
+        Anyone who sees the repository. The sources that reviews of it read linked
+        docs from: its owner team's own first, then the global ones assigned to
+        that team. No source of another team that the repository is in. Never the
+        URL, the header or the inputs of a source. `note` says why nothing is read:
+        `This repository has no owner team, so it uses no source.`, `Knowledge base
+        is off for public repositories` or `could not check the repository's
+        visibility`. The platform is asked for the visibility only when there is a
+        source.
+      x-pergent-access: session
+      x-pergent-pattern: GET /api/repositories/{instance}/{rest...}
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/InstanceName'
+        - $ref: '#/components/parameters/ProjectPath'
+      responses:
+        '200':
+          description: The sources and their switches.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RepoKnowledgeView'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    put:
+      operationId: putRepositoryKnowledge
+      tags: [Repositories]
+      summary: Switch sources and tools off or on for a repository
+      description: |
+        Admins and maintainers of the repository's owner team; 403 for anyone
+        else who sees it (a viewer, a maintainer of another team; only admins
+        for a repository with no owner team), 404 for anyone who does not. Also
+        for a repository of the config file. `off` is all that is off of the
+        sources that the repository uses now; the switches of other sources stay.
+        A source or a tool that is not one of those is 400 `reload the page: this
+        source or tool is gone`. Audited as `knowledge_repo_changed`, with the
+        names of what went off and on; a save that changes nothing is not.
+      x-pergent-access: session
+      x-pergent-pattern: PUT /api/repositories/{instance}/{rest...}
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/InstanceName'
+        - $ref: '#/components/parameters/ProjectPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RepoKnowledgeInput'}
+      responses:
+        '200':
+          description: The switches saved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RepoKnowledgeView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/repositories/{instance}/{project}/knowledge/test:
+    post:
+      operationId: testRepositoryKnowledge
+      tags: [Repositories]
+      summary: Read one link as a review of the repository would
+      description: |
+        Who may switch. Reads the link with the stored sources of the owner team
+        and the repository's switches. A `link` that is not one link is 400 `paste
+        one http or https link`. A tool or a source that is off answers `off`, and
+        a link that no pattern matches `ignored`. A repository where nothing is
+        read (public, or its visibility can't be read) answers `off` with the
+        reason, and no server is asked. An admin reads the exact reason of a
+        failed read. The time limit is 30 seconds. Audited as `knowledge_tested`
+        (the source, the tool, the link and the result; never the text).
+      x-pergent-access: session
+      x-pergent-pattern: POST /api/repositories/{instance}/{rest...}
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/InstanceName'
+        - $ref: '#/components/parameters/ProjectPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RepoKnowledgeTestInput'}
+      responses:
+        '200':
+          description: What was read, or why not.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeTestView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429':
+          description: '`a test is already running`: one test at a time per person.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/repositories/{instance}/{project}/reviewers:
     get:
       operationId: getRepositoryReviewers
@@ -9556,15 +9667,104 @@ components:
       properties:
         result:
           type: string
-          enum: [read, failed, ignored]
-          description: '`ignored`: no pattern of the form matches the link.'
-        reason: {type: string, description: Why the read failed.}
+          enum: [read, failed, 'off', ignored]
+          description: '`ignored`: no pattern matches the link. `off`, on a repository only: the source or the tool is switched off there, or with a `reason` nothing is read there at all.'
+        reason: {type: string, description: 'Why the read failed, or why nothing is read in the repository.'}
         source: {type: string, description: Empty when no tool matched.}
         tool: {type: string, description: Empty when no tool matched.}
         name: {type: string, description: 'The doc''s name, from the link. Empty when no tool matched.'}
         chars: {type: integer, description: 'The length of the text, without the note of a cut.'}
         text: {type: string, description: 'What a review would get: at most 10,000 characters, and a note when it was cut.'}
         ms: {type: integer, description: 'The time taken, in milliseconds.'}
+    RepoKnowledgeView:
+      description: The sources that reviews of a repository read linked docs from.
+      type: object
+      required: [team, note, canEdit, sources]
+      properties:
+        team:
+          description: The owner team; null with none.
+          oneOf:
+            - $ref: '#/components/schemas/TeamRef'
+            - type: 'null'
+        note: {type: string, description: 'Why nothing is read here, or empty.'}
+        canEdit: {type: boolean, description: The session may switch and test.}
+        sources:
+          type: array
+          description: The owner team's own first, then the global ones assigned to it.
+          items: {$ref: '#/components/schemas/RepoKnowledgeSourceView'}
+    RepoKnowledgeSourceView:
+      description: One source of a repository, without its URL, header or inputs.
+      type: object
+      required: [id, name, description, global, on, tools]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        description: {type: string}
+        global: {type: boolean, description: An admin's source, assigned to the owner team.}
+        on: {type: boolean}
+        tools:
+          type: array
+          items: {$ref: '#/components/schemas/RepoKnowledgeToolView'}
+    RepoKnowledgeToolView:
+      description: One tool of a source.
+      type: object
+      required: [name, description, patterns, on]
+      properties:
+        name: {type: string}
+        description: {type: string, maxLength: 1000, description: The server's text.}
+        patterns:
+          type: array
+          description: The links it reads.
+          items: {type: string}
+        on: {type: boolean, description: Its own switch. A tool of a source that is off reads nothing either way.}
+    RepoKnowledgeInput:
+      type: object
+      additionalProperties: false
+      required: [off]
+      properties:
+        off:
+          type: array
+          description: All that is off of the sources the repository uses now.
+          items: {$ref: '#/components/schemas/KnowledgeSwitchInput'}
+    KnowledgeSwitchInput:
+      description: A source, or one of its tools.
+      type: object
+      additionalProperties: false
+      required: [source]
+      properties:
+        source: {type: string, description: The source's id.}
+        tool: {type: string, description: 'The tool''s name. Empty or left out is the whole source.'}
+    RepoKnowledgeTestInput:
+      type: object
+      additionalProperties: false
+      required: [link]
+      properties:
+        link: {type: string, description: One http or https link.}
+    RunKnowledgeView:
+      description: What a run read of the docs that the change's description links to.
+      type: object
+      required: [note, links]
+      properties:
+        note: {type: string, description: 'Why the run read nothing, or empty.'}
+        links:
+          type: array
+          description: In the order of the links.
+          items: {$ref: '#/components/schemas/RunKnowledgeLinkView'}
+    RunKnowledgeLinkView:
+      description: One link of a run.
+      type: object
+      required: [link, source, tool, name, result, chars, reason]
+      properties:
+        link: {type: string}
+        source: {type: string, description: The source's name. Empty when no tool matched.}
+        tool: {type: string, description: Empty when no tool matched.}
+        name: {type: string, description: 'The doc''s name, from the link. Empty when no tool matched.'}
+        result:
+          type: string
+          enum: [read, failed, 'off', over_limit, ignored, dropped]
+          description: '`off`: the tool or the source was switched off for the repository. `over_limit`: a review reads 5 docs. `dropped`: read, and then left out as the review inputs were too large.'
+        chars: {type: integer, description: The characters of the doc that were read.}
+        reason: {type: string, description: 'Why the read failed, or empty. It may be a text of the source''s server.'}
     KnowledgeConnectInput:
       type: object
       additionalProperties: false
@@ -10820,7 +11020,7 @@ components:
     RunDetailView:
       description: One run. A run without a usable result has no skills or files.
       type: object
-      required: [run, instance, project, number, status, approved, approvalReason, pergentVersion, model, provider, maxTurns, quiet, incrementalNote, ciJobs, ciDeadline, tokens, files, skills, latestDecided, entry, attempts, rulesUsed, builtInRulesNote]
+      required: [run, instance, project, number, status, approved, approvalReason, pergentVersion, model, provider, maxTurns, quiet, incrementalNote, ciJobs, ciDeadline, tokens, files, skills, latestDecided, entry, attempts, rulesUsed, builtInRulesNote, knowledge]
       properties:
         rulesUsed:
           type: boolean
@@ -10828,6 +11028,11 @@ components:
         builtInRulesNote:
           type: string
           description: Why the built-in rules the repository chose were left out of this review (its image can't load only those); empty when they were not.
+        knowledge:
+          description: What the run read of the linked docs; null for a run with no link to list and no note.
+          oneOf:
+            - $ref: '#/components/schemas/RunKnowledgeView'
+            - type: 'null'
         entry:
           description: The chain entry the run ran on; null for a run that recorded none.
           oneOf:
