@@ -1183,7 +1183,9 @@ func TestKnowledgeReasonByRole(t *testing.T) {
 func TestKnowledgeFormTest(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
+	key := te.addKnownKey()
 	s := docsServer()
+	quoteKey(s, key)
 	address := s.Start(t)
 	base := teamURL(te.payments, "/knowledge")
 	test := func(link string, edit func(m map[string]any)) KnowledgeTestView {
@@ -1227,10 +1229,13 @@ func TestKnowledgeFormTest(t *testing.T) {
 
 	// A key in a link is in no answer, log or audit entry, also not a part of
 	// it: a page's number must be a number, and the reason quotes the value cut.
-	key := te.addKnownKey()
 	keyed := KnowledgeTestView{Result: "failed", Reason: "***", Source: "Docs", Tool: "getPage", Name: "***"}
 	if got := test("https://docs.example.com/d/"+key, nil); got != keyed {
 		t.Errorf("a key in the link = %+v\nwant %+v", got, keyed)
+	}
+	// Nor is a key that a doc holds.
+	if got := test(keyPage, nil); got.Result != "read" || got.Text != keyPageRedacted {
+		t.Errorf("a doc with a key = %+v", got)
 	}
 
 	want := []string{
@@ -1239,6 +1244,7 @@ func TestKnowledgeFormTest(t *testing.T) {
 		"Payments: Docs, link=" + other + ", result=ignored",
 		"Payments: Docs, tool=getPage, link=" + other + "/42, result=read",
 		"Payments: Docs, tool=getPage, link=https://docs.example.com/d/***, result=failed",
+		"Payments: Docs, tool=getPage, link=" + keyPage + ", result=read",
 	}
 	if got := auditDetails(te.env, "knowledge_tested"); !slices.Equal(got, want) {
 		t.Errorf("knowledge_tested = %q\nwant %q", got, want)
@@ -1267,6 +1273,25 @@ func (te *teamsEnv) addKnownKey() string {
 		te.t.Fatal("the key is not one that is redacted")
 	}
 	return key
+}
+
+// keyPage is a page that quotes a key, and keyPageRedacted is its text as a
+// Test shows it.
+const (
+	keyPage         = "https://docs.example.com/d/43"
+	keyPageRedacted = "The key of the export is ***."
+)
+
+// quoteKey makes s, a docsServer that has no request yet, answer keyPage with a
+// text that holds key.
+func quoteKey(s *mcptest.Server, key string) {
+	page := s.Tools[0].Text
+	s.Tools[0].Text = func(args map[string]any) (string, bool) {
+		if args["id"] == 43.0 {
+			return "The key of the export is " + key + ".", false
+		}
+		return page(args)
+	}
 }
 
 // Every list shows how the reads of the last 7 days went.

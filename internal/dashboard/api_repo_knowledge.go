@@ -358,7 +358,7 @@ func (d *Dashboard) testRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 		"source_id", row.SourceID, "result", string(row.Result), "by", se.Username)
 	d.audit(ctx, se, "knowledge_tested", repo.Instance, repo.Project, detail)
 	writeJSON(w, http.StatusOK, KnowledgeTestView{Result: string(row.Result), Reason: row.Reason, Source: row.Source, Tool: row.Tool,
-		Name: row.Name, Chars: row.Chars, Text: text, MS: time.Since(start).Milliseconds()})
+		Name: row.Name, Chars: row.Chars, Text: d.registry.Redact(text), MS: time.Since(start).Milliseconds()})
 }
 
 // testRepoLink reads link as a review of a repository with these sources and

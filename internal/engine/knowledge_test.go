@@ -204,6 +204,42 @@ func TestKnowledgeLineWithoutAReview(t *testing.T) {
 	}
 }
 
+// The file of the docs goes to the Job and the model. A heading is a name that
+// was cut, so no redaction of the whole file finds a part of a key there.
+// [no database]
+func TestKnowledgeFileHidesKeys(t *testing.T) {
+	t.Parallel()
+	key := "not-a-real-key-" + strings.Repeat("example-", 12)
+	const browse = "https://tracker.example.com/browse/"
+	var logs strings.Builder
+	d := docsDispatcher(&logs, readerFunc(func(_ context.Context, p *knowledge.Plan) []knowledge.Doc {
+		var docs []knowledge.Doc
+		for _, row := range p.Rows() {
+			docs = append(docs, knowledge.Doc{Row: row, Text: docText})
+		}
+		return docs
+	}))
+	// The run knows one key as its clone token, the engine the other as a
+	// model's (TestMain sets the variable).
+	d.secrets = []string{key}
+	d.e.Config.LLM = config.LLM{APIKeyEnv: "OPENCODE_API_KEY"}
+	plan := knowledge.NewPlan([]string{browse + key, browse + testLLMKey},
+		[]knowledge.Source{{ID: "s", Name: "Tracker", Tools: []knowledge.Tool{docTool()}}}, nil)
+	may := &docsForge{visibility: isVisible(forge.VisPrivate), access: forge.AccessWrite}
+
+	file := string(d.readKnowledge(context.Background(), time.Minute, Platform{Forge: may},
+		forge.Change{AuthorID: docAuthor}, plan).file)
+
+	if strings.Contains(file, "example-example-") || strings.Contains(file, testLLMKey) {
+		t.Errorf("a key or a part of it is in the file:\n%s", file)
+	}
+	for _, want := range []string{"\n## ***\n", "\nLink: " + browse + "***\n", docText} {
+		if n := strings.Count(file, want); n != 2 {
+			t.Errorf("%q is %d times in the file, want 2:\n%s", want, n, file)
+		}
+	}
+}
+
 // The goroutine checks who may see a doc before it reads one, always leaves a
 // result and wakes the loop. No text of a panic reaches the log. [no database]
 func TestKnowledgeGoroutine(t *testing.T) {
@@ -545,6 +581,7 @@ func TestKnowledgeReview(t *testing.T) {
 	}
 	kept = allRows(t, env)
 	kept["the log"] = env.Logs()
+	kept["knowledge-base.md"] = jobDocs(t, env, keyed)
 	for where, text := range kept {
 		if strings.Contains(text, "example-example-") || strings.Contains(text, testLLMKey) {
 			t.Errorf("a key or a part of it is in %s", where)
@@ -1005,6 +1042,7 @@ func TestKnowledgeDropped(t *testing.T) {
 func TestPublishKnowledgeLine(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
+	pad := strings.Repeat("a", 55)
 	report := func(iid int64, head string) string {
 		t.Helper()
 		id := env.Report(iid, head, resultFor(t, head, skillWithFinding(t, "has_blocking_issues", "blocking")))
@@ -1012,13 +1050,16 @@ func TestPublishKnowledgeLine(t *testing.T) {
 		rows := []knowledge.Row{
 			{Link: docLink, Source: "Tracker", Tool: "getIssue", Name: "PROJ-7", Result: knowledge.ResultRead},
 			{Link: docLink + "0", Source: "Tracker", Tool: "getIssue", Name: "PROJ-70", Result: knowledge.ResultFailed},
+			// Stored with a key that the engine got to know later: the line
+			// would cut it in two.
+			{Link: docLink + "1", Source: "Tracker", Tool: "getIssue", Name: pad + testLLMKey, Result: knowledge.ResultRead},
 		}
 		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, ""); err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
-	const line = "\n_Knowledge base: read 1 doc: `PROJ-7`. 1 failed._\n\n"
+	line := "\n_Knowledge base: read 2 docs: `PROJ-7`, `" + pad + "***`. 1 failed._\n\n"
 
 	report(1, sha('a'))
 	publish(t, env)

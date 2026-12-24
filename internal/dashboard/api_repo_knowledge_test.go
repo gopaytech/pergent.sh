@@ -598,7 +598,9 @@ func TestRepoKnowledgeTest(t *testing.T) {
 	// A review on this image reads nothing; the Test still reads.
 	te := newTeamsEnvWith(t, func(c *config.Config) { c.Jobs.Image = oldImage })
 	te.visibility(forge.VisPrivate, nil)
+	key := te.addKnownKey()
 	s := docsServer()
+	quoteKey(s, key)
 	address := s.Start(t)
 	docs := te.storeSource(te.payments, "Docs", "d", address)
 	te.storeSource(te.payments, "Down", "down", closedAddress)
@@ -645,10 +647,13 @@ func TestRepoKnowledgeTest(t *testing.T) {
 	}
 
 	// A key in a link is in no answer, log or audit entry, also not a part of it.
-	key := te.addKnownKey()
 	keyed := KnowledgeTestView{Result: "failed", Reason: "***", Source: "Docs", Tool: "getPage", Name: "***"}
 	if got := te.repoTest(te.maintainer, base, "https://docs.example.com/d/"+key); got != keyed {
 		t.Errorf("a key in the link = %+v\nwant %+v", got, keyed)
+	}
+	// Nor is a key that a doc holds.
+	if got := te.repoTest(te.maintainer, base, keyPage); got.Result != "read" || got.Text != keyPageRedacted {
+		t.Errorf("a doc with a key = %+v", got)
 	}
 
 	for _, link := range []string{"", "see " + docLink, docLink + " " + docLink, "ftp://docs.example.com/d/42"} {
@@ -677,6 +682,7 @@ func TestRepoKnowledgeTest(t *testing.T) {
 		entry("Docs", "d", "off"),
 		entry("Docs", "d", "off"),
 		"Payments: Docs, tool=getPage, link=https://docs.example.com/d/***, result=failed",
+		"Payments: Docs, tool=getPage, link=" + keyPage + ", result=read",
 	}
 	if got := auditDetails(te.env, "knowledge_tested"); !slices.Equal(got, want) {
 		t.Errorf("knowledge_tested = %q\nwant %q", got, want)

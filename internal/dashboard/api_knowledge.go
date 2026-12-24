@@ -791,7 +791,7 @@ func (d *Dashboard) testKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 	d.Log.Info("dashboard: knowledge source tested", "team", sc.team.ID, "source_id", before.ID, "host", hostOfURL(e.URL), "result", string(row.Result), "by", se.Username)
 	d.audit(r.Context(), se, "knowledge_tested", "", "", detail+", link="+row.Link+", result="+string(row.Result))
 	writeJSON(w, http.StatusOK, KnowledgeTestView{Result: string(row.Result), Reason: row.Reason, Source: row.Source, Tool: row.Tool,
-		Name: row.Name, Chars: row.Chars, Text: text, MS: time.Since(start).Milliseconds()})
+		Name: row.Name, Chars: row.Chars, Text: d.registry.Redact(text), MS: time.Since(start).Milliseconds()})
 }
 
 // readTestLink reads link with source, whose tools are as they were typed,

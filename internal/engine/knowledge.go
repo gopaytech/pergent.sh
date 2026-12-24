@@ -264,7 +264,9 @@ func (e *Engine) knowledgeLine(ctx context.Context, run store.Run, o policy.Outc
 		log.Warn("couldn't read which linked docs the review read", "error", e.redact(err.Error()))
 		return ""
 	}
-	return knowledge.CommentLine(rows)
+	// Again, for a key that was added after the rows were stored: the line cuts
+	// a name, and half of a key would pass the redaction of the comment.
+	return knowledge.CommentLine(knowledge.Redact(rows, e.redact))
 }
 
 // reviewID is the ID of the first run of the review. A later attempt and a
@@ -471,7 +473,24 @@ func (d *dispatcher) readKnowledge(ctx context.Context, limit time.Duration, pla
 		return knowledgeResult{note: knowledgeNoteNoAccess}
 	}
 	docs := d.e.Knowledge.Read(ctx, plan)
+	// The file goes to the Job and the model, and a heading of it is a name
+	// that was cut, so the rows are cleaned before it is built. d.secrets can
+	// be read in this goroutine: all writes to it come before the goroutine
+	// starts, and the dispatch returns once it has started it.
+	rows := make([]knowledge.Row, len(docs))
+	for i, doc := range docs {
+		rows[i] = doc.Row
+	}
+	for i, row := range d.redactRows(rows) {
+		docs[i].Row = row
+	}
 	return knowledgeResult{file: knowledge.File(docs), rows: plan.Rows()}
+}
+
+// redactRows is a copy of rows without the secrets of the run and the LLM keys
+// (knowledge.Redact).
+func (d *dispatcher) redactRows(rows []knowledge.Row) []knowledge.Row {
+	return knowledge.Redact(rows, func(s string) string { return d.redact(d.e.redact(s)) })
 }
 
 // recordKnowledge stores what the run read, before its Job starts. When that
@@ -480,7 +499,7 @@ func (d *dispatcher) readKnowledge(ctx context.Context, limit time.Duration, pla
 func (d *dispatcher) recordKnowledge(ctx context.Context, result knowledgeResult) bool {
 	// A copy without keys: the store and the review's page get no key that a
 	// link holds. The tools got the link as it is.
-	rows := knowledge.Redact(result.rows, func(s string) string { return d.redact(d.e.redact(s)) })
+	rows := d.redactRows(result.rows)
 	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, rows, result.note); err != nil {
 		d.warnKnowledge("reviewing without the linked docs: what was read can't be stored", err)
 		return false
