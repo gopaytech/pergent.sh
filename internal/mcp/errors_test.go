@@ -2,14 +2,11 @@ package mcp
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/gopaytech/pergent.sh/internal/mcp/mcptest"
@@ -51,21 +48,13 @@ func TestReason(t *testing.T) {
 			}
 		}
 	}
-	// Errors of net/http that have no exported type. Their texts may hold bytes
-	// of the server, so none is quoted.
+	// Go does not export its error for a kept connection that the server
+	// closed. The whole text counts: other texts hold bytes of the server.
 	s := &Session{redact: redactor("")}
-	const lost = "cannot reach the server: the server closed the connection"
-	const goAway = "http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=\"stream error: s\""
+	const idle = "http: server closed idle connection"
 	for _, c := range []struct{ text, want string }{
-		{"http: server closed idle connection", lost},
-		{"stream error: stream ID 1; INTERNAL_ERROR; received from peer", lost},
-		{"connection error: PROTOCOL_ERROR", lost},
-		{goAway, lost},
-		{"http2: Transport received Server's graceful shutdown GOAWAY", lost},
-		{"http2: client connection lost", lost},
-		{`malformed HTTP response "stream error: "`, "not an MCP server"},
-		{"malformed MIME header line: http: server closed idle connection", "not an MCP server"},
-		{"http2: response header list larger than advertised limit", "not an MCP server"},
+		{idle, "cannot reach the server: the server closed the connection"},
+		{"malformed MIME header line: " + idle, "not an MCP server"},
 	} {
 		for _, err := range []error{errors.New(c.text), fmt.Errorf("transport connection broken: %w", errors.New(c.text))} {
 			if got := s.netError(t.Context(), err).Error(); got != c.want {
@@ -186,38 +175,6 @@ func TestNeedsHeader(t *testing.T) {
 			}
 		})
 	}
-	// A reset of HTTP/2 is a lost connection: it ends Open, and initialize is
-	// not asked.
-	t.Run("an HTTP/2 reset", func(t *testing.T) {
-		t.Parallel()
-		reset := func(w http.ResponseWriter, r *http.Request) bool {
-			if r.ProtoMajor != 2 {
-				t.Errorf("the request came over %s", r.Proto)
-			}
-			panic(http.ErrAbortHandler)
-		}
-		fake := &mcptest.Server{Current: true, Answer: reset}
-		client, url := startHTTP2(t, fake)
-		_, err := client.Open(t.Context(), Endpoint{URL: url})
-		const want = "cannot reach the server: the server closed the connection"
-		if err == nil || err.Error() != want {
-			t.Fatalf("Open: %v", err)
-		}
-		if needs, sure := NeedsHeader(err); needs || sure || len(fake.Requests()) != 1 {
-			t.Errorf("NeedsHeader = %v, %v after %d requests", needs, sure, len(fake.Requests()))
-		}
-		calls := &mcptest.Server{Current: true, Answer: on("tools/call", func(http.ResponseWriter, *http.Request, sent) {
-			panic(http.ErrAbortHandler)
-		})}
-		client, url = startHTTP2(t, calls)
-		s, err := client.Open(t.Context(), Endpoint{URL: url})
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		if _, err := s.Call(t.Context(), "getPage", nil, nil); err == nil || err.Error() != want {
-			t.Errorf("Call: %v", err)
-		}
-	})
 	// A server may let anyone connect and check the token after that.
 	t.Run("on tools/list", func(t *testing.T) {
 		t.Parallel()
@@ -239,18 +196,4 @@ func TestNeedsHeader(t *testing.T) {
 			t.Errorf("NeedsHeader(%v) = %v, %v", err, needs, sure)
 		}
 	}
-}
-
-// startHTTP2 serves fake over HTTPS with HTTP/2, and returns a client that
-// trusts its certificate.
-func startHTTP2(t *testing.T, fake *mcptest.Server) (*Client, string) {
-	srv := httptest.NewUnstartedServer(fake)
-	srv.EnableHTTP2 = true
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	roots := x509.NewCertPool()
-	roots.AddCert(srv.Certificate())
-	client := NewClient("1.2.3")
-	client.https.TLSClientConfig = &tls.Config{RootCAs: roots}
-	return client, srv.URL
 }

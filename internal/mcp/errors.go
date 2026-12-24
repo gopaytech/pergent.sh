@@ -168,7 +168,7 @@ func (s *Session) netError(ctx context.Context, err error) *failure {
 		return &failure{kind: noConnection, detail: ctx.Err().Error()}
 	case errors.As(err, &large):
 		return &failure{kind: tooLarge}
-	case lostConnection(err):
+	case closedIdle(err):
 		return &failure{kind: noConnection, detail: "the server closed the connection"}
 	case isNetwork(err):
 		return &failure{kind: noConnection, detail: s.oneLine(err.Error())}
@@ -179,7 +179,9 @@ func (s *Session) netError(ctx context.Context, err error) *failure {
 }
 
 // isNetwork reports whether the error is about the connection, so its text
-// holds nothing that the server answered.
+// holds no answer of the server. It may still hold words of the server: a
+// certificate for another name quotes the names of the certificate. Only an
+// admin reads them, and oneLine cleans and cuts them.
 func isNetwork(err error) bool {
 	var netErr net.Error
 	var cert *tls.CertificateVerificationError
@@ -189,16 +191,12 @@ func isNetwork(err error) bool {
 		errors.Is(err, http.ErrSchemeMismatch)
 }
 
-// lostConnection reports the errors of net/http for a connection that the
-// server ended in its own way: an idle one that it closed, and a reset or a
-// GOAWAY of HTTP/2. They have no exported type, and some of their texts hold
-// bytes of the server, so only the whole text or its start is matched.
-func lostConnection(err error) bool {
+// closedIdle reports Go's error for a kept connection that the server closed.
+// Go does not export it, so its text is matched, and all of it: other errors
+// hold bytes of the server.
+func closedIdle(err error) bool {
 	for ; err != nil; err = errors.Unwrap(err) {
-		text := err.Error()
-		if text == "http: server closed idle connection" || text == "http2: client connection lost" ||
-			strings.HasPrefix(text, "stream error: ") || strings.HasPrefix(text, "connection error: ") ||
-			strings.HasPrefix(text, "http2: ") && strings.Contains(text, "GOAWAY") {
+		if err.Error() == "http: server closed idle connection" {
 			return true
 		}
 	}
@@ -214,6 +212,12 @@ func redactor(value string) func(string) string {
 	return func(text string) string {
 		return modelcheck.Redact(modelcheck.Redact(text, value), token)
 	}
+}
+
+// shown reports whether a name can be shown as the server has it. A U+FFFD
+// stands for what could not be read, such as half of a surrogate pair.
+func (s *Session) shown(name string) bool {
+	return s.plain(name, "") == name && !strings.ContainsRune(name, unicode.ReplacementChar)
 }
 
 // plain makes a text of the server safe to leave the package: no copy of the

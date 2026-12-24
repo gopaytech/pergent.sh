@@ -2,7 +2,10 @@ package mcp
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
@@ -175,6 +179,28 @@ func TestOpenCurrent(t *testing.T) {
 	checkHeaders(t, "lookalike", got[len(got)-1].Header, map[string]string{
 		"Mcp-Name": wrapped, "Mcp-Param-Region": wrapped, "Mcp-Param-Start": "=?base64?x", "Mcp-Param-End": "x?=",
 	})
+
+	// An https server that offers HTTP/2 is spoken to over HTTP/1.1.
+	secure := &mcptest.Server{Current: true, Tools: []mcptest.Tool{{Name: "getPage", Text: func(map[string]any) (string, bool) { return "a page", false }}},
+		Answer: func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.ProtoMajor != 1 {
+				t.Errorf("the request came over %s", r.Proto)
+			}
+			return false
+		}}
+	client, url := startHTTP2(t, secure)
+	over, err := client.Open(t.Context(), Endpoint{URL: url})
+	if err != nil {
+		t.Fatalf("Open over https: %v", err)
+	}
+	if text, err := over.Call(t.Context(), "getPage", nil, nil); err != nil || text != "a page" {
+		t.Errorf("Call over https = %q, %v", text, err)
+	}
+	for _, tr := range []*http.Transport{client.http, client.https} {
+		if p := tr.Protocols; p == nil || !p.HTTP1() || p.HTTP2() || p.UnencryptedHTTP2() {
+			t.Errorf("Protocols = %v, want HTTP/1 only", p)
+		}
+	}
 
 	// Without a header value no header is sent.
 	bare := &mcptest.Server{}
@@ -449,6 +475,66 @@ func TestLimits(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+
+	// A gzip stream with no end gives no text at all, so only the time limit
+	// ends it, and then the connection is closed.
+	endless := &mcptest.Server{Current: true, Answer: on("tools/call", func(w http.ResponseWriter, r *http.Request, _ sent) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Encoding", "gzip")
+		zw, out := gzip.NewWriter(w), http.NewResponseController(w)
+		for stop := time.Now().Add(5 * time.Second); r.Context().Err() == nil && time.Now().Before(stop); {
+			// A flush with nothing written is an empty block.
+			if zw.Flush() != nil || out.Flush() != nil {
+				return
+			}
+		}
+	})}
+	srv := httptest.NewUnstartedServer(endless)
+	gone := make(chan struct{}, 1)
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			select {
+			case gone <- struct{}{}:
+			default:
+			}
+		}
+	}
+	client, url := serveHTTP2(t, srv)
+	secure, err := client.Open(t.Context(), Endpoint{URL: url})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	short, done := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer done()
+	if _, err := secure.Call(short, "gzip", nil, nil); err == nil || err.Error() != "no answer in 30 seconds" {
+		t.Errorf("gzip: %v", err)
+	}
+	select {
+	case <-gone:
+	case <-time.After(5 * time.Second):
+		t.Error("gzip: the connection stayed open")
+	}
+}
+
+// startHTTP2 serves fake over HTTPS, offering HTTP/2, and returns a client
+// that trusts its certificate.
+func startHTTP2(t *testing.T, fake *mcptest.Server) (*Client, string) {
+	return serveHTTP2(t, httptest.NewUnstartedServer(fake))
+}
+
+func serveHTTP2(t *testing.T, srv *httptest.Server) (*Client, string) {
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	client := NewClient("1.2.3")
+	// Only the roots are added: the rest is the setup that is used.
+	if client.https.TLSClientConfig == nil {
+		client.https.TLSClientConfig = &tls.Config{}
+	}
+	client.https.TLSClientConfig.RootCAs = roots
+	return client, srv.URL
 }
 
 func TestHeaderValueNeverShown(t *testing.T) {

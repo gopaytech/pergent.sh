@@ -56,10 +56,21 @@ func checkAddress(scheme, address string) error {
 // transport is a copy of Go's default transport for one scheme. It connects
 // only where checkAddress lets it, once for each address it tries. It uses no
 // proxy: a proxy would connect for it, and the check would see only the proxy.
+//
+// It speaks HTTP/1.1 only. There the end of a request's context closes the
+// connection. Over HTTP/2, a server that sends pings and reads nothing can
+// block the client's own writes, under a lock that no context ends.
 func transport(scheme string) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	// See modelcheck.PublicOnly: a transport of its own for HTTP/2 too.
+	var http1 http.Protocols
+	http1.SetHTTP1(true)
+	tr.Protocols = &http1
 	tr.TLSNextProto = nil
+	// The copy still offers HTTP/2 to a server, as the default transport set it
+	// up, and Protocols does not change that.
+	if tr.TLSClientConfig != nil {
+		tr.TLSClientConfig.NextProtos = nil
+	}
 	tr.Proxy = nil
 	tr.OnProxyConnectResponse = nil
 	tr.GetProxyConnectHeader = nil

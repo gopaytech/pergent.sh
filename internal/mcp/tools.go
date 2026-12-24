@@ -134,7 +134,7 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 		Name: s.plain(w.Name, ""), Description: s.plain(w.Description, "\n\t"),
 		ReadOnly: w.Annotations.ReadOnlyHint, Destructive: w.Annotations.DestructiveHint,
 	}
-	if t.Name == "" || t.Name != w.Name {
+	if t.Name == "" || !s.shown(w.Name) {
 		return Tool{}, false
 	}
 	// A schema that is not as expected gives the parts that can be read.
@@ -153,7 +153,7 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 			Required: slices.Contains(schema.Required, name),
 		}
 		// The server knows the input by its own name only.
-		badInput = badInput || in.Name != name
+		badInput = badInput || !s.shown(name)
 		if p.Header != nil {
 			var header string
 			_ = json.Unmarshal(p.Header, &header)

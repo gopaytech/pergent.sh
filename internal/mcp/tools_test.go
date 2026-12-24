@@ -139,6 +139,9 @@ func TestTools(t *testing.T) {
 				"not a tool", nil,
 				map[string]any{"name": "c", "description": 7},
 				map[string]any{"name": "d"},
+				// Names that were changed when they were read.
+				json.RawMessage(`{"name":"e\ud800"}`),
+				json.RawMessage(`{"name":"f\ufffd"}`),
 			}, ""
 		})
 		tools, err := s.Tools(t.Context())
@@ -168,6 +171,8 @@ func TestTools(t *testing.T) {
 		"the same twice":                       {mcptest.Tool{Schema: object(`"a":{"type":"string","x-mcp-header":"Region"},"b":{"type":"string","x-mcp-header":"region"}`)}, badHeader},
 		"a control character in an input":      {mcptest.Tool{Schema: object(`"a\u0000b":{"type":"string"}`)}, badInput},
 		"a line break in an input":             {mcptest.Tool{Schema: object(`"a\nb":{"type":"string","x-mcp-header":"A B"}`)}, badInput},
+		"half a surrogate pair in an input":    {mcptest.Tool{Schema: object(`"k\ud800":{"type":"string"}`)}, badInput},
+		"U+FFFD in an input":                   {mcptest.Tool{Schema: object(`"k\ufffd":{"type":"string"}`)}, badInput},
 		"destructive":                          {mcptest.Tool{Destructive: &yes}, destructive},
 		"destructive first":                    {mcptest.Tool{Destructive: &yes, Schema: object(`"a":{"type":"string","x-mcp-header":"A B"}`)}, destructive},
 		"a property named like the annotation": {mcptest.Tool{Schema: object(`"x-mcp-header":{"type":"string"},"o":{"type":"object","properties":{"x-mcp-header":{"type":"string"}}}`)}, ""},
