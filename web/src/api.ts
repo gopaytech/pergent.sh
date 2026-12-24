@@ -248,6 +248,9 @@ export type RunDetailView = {
   // multiReview is the multi review of a run that was split, or of a later
   // attempt of its judge; the key is absent for any other run.
   multiReview?: RunMultiReviewView;
+  // knowledge is what the run read of the linked docs; null for a run that had
+  // no link to list and no note.
+  knowledge: RunKnowledgeView | null;
 };
 
 // RunMultiReviewView is a multi review on its run's page. off says why it did
@@ -1675,6 +1678,148 @@ export type InstanceAdminView = {
 
 export type TeamRef = { id: number; name: string };
 
+// --- the knowledge base ---
+
+// KnowledgeScope is whose sources a request is about: the admins' global ones,
+// or a team's.
+export type KnowledgeScope = "global" | { team: number };
+
+// KnowledgeSourcesView is GET /api/admin/knowledge and GET
+// /api/teams/{id}/knowledge. canEdit is about sources; global is, on a team,
+// the global sources assigned to it, and empty on the global list.
+export type KnowledgeSourcesView = { canEdit: boolean; sources: KnowledgeSourceView[]; global: KnowledgeSourceView[] };
+
+// KnowledgeSourceView is one source, an MCP server. The header value is never
+// sent. Who does not manage it gets url and headerName as "", no inputs and no
+// teams. headerBroken: the stored header value can't be opened.
+export type KnowledgeSourceView = {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+  headerName: string;
+  headerBroken: boolean;
+  serverName: string;
+  serverVersion: string;
+  tools: KnowledgeToolView[];
+  teams: TeamRef[];
+  health: KnowledgeHealthView;
+};
+
+// KnowledgeToolView is one tool that a source offers. description is the
+// server's text. inputs holds {url}, {name} or a fixed value for each input
+// that has one.
+export type KnowledgeToolView = {
+  name: string;
+  description: string;
+  patterns: string[];
+  inputs: Record<string, string>;
+  checked: boolean;
+};
+
+// KnowledgeHealthView is how the reads of a source went in the last 7 days.
+export type KnowledgeHealthView = { read: number; failed: number; lastError: string };
+
+// KnowledgeConnectView is what a server says about itself. The server wrote
+// every text in it: show it as text only.
+export type KnowledgeConnectView = { name: string; version: string; description: string; tools: KnowledgeConnectToolView[] };
+
+// KnowledgeConnectToolView is one tool of a server. problem is why a source
+// can't offer it, or "". 2 tools can have the same shown name, when both were
+// cut.
+export type KnowledgeConnectToolView = {
+  name: string;
+  description: string;
+  readOnly: boolean;
+  problem: string;
+  inputs: KnowledgeInputView[];
+};
+
+// KnowledgeInputView is one input of a tool; type is its JSON Schema type.
+export type KnowledgeInputView = { name: string; type: string; description: string; required: boolean };
+
+// KnowledgeResult is what became of one link.
+export type KnowledgeResult = "read" | "failed" | "off" | "over_limit" | "ignored" | "dropped";
+
+// KnowledgeTestView is what a Test read. reason says why it failed, or why
+// nothing is read in a repository. source, tool and name are "" when no tool
+// matched.
+export type KnowledgeTestView = {
+  result: KnowledgeResult;
+  reason: string;
+  source: string;
+  tool: string;
+  name: string;
+  chars: number;
+  text: string;
+  ms: number;
+};
+
+// KnowledgeConnectInput is the body of a Connect. id is the stored source that
+// the form edits: with it and no headerValue, the stored value is used, at the
+// stored URL only.
+export type KnowledgeConnectInput = { id?: string; url: string; headerName: string; headerValue: string };
+
+// KnowledgeSourceInput is the body of a Save. teams is for a global source.
+export type KnowledgeSourceInput = KnowledgeConnectInput & {
+  name: string;
+  description: string;
+  tools: KnowledgeToolInput[];
+  teams: number[];
+};
+
+// KnowledgeToolInput is one tool that a source shall offer.
+export type KnowledgeToolInput = { name: string; patterns: string[]; inputs: Record<string, string>; checked: boolean };
+
+// KnowledgeTestInput is the body of a source's Test: the form and a link.
+export type KnowledgeTestInput = KnowledgeSourceInput & { link: string };
+
+// RepoKnowledgeView is GET /api/repositories/{instance}/{project}/knowledge:
+// the sources of the owner team. note says why nothing can be read here, and
+// imageNote that the Job image is too old for a review to read a doc. canEdit
+// is whether the session may switch and test.
+export type RepoKnowledgeView = {
+  team: TeamRef | null;
+  note: string;
+  imageNote: string;
+  canEdit: boolean;
+  sources: RepoKnowledgeSourceView[];
+};
+
+export type RepoKnowledgeSourceView = {
+  id: string;
+  name: string;
+  description: string;
+  global: boolean;
+  on: boolean;
+  tools: RepoKnowledgeToolView[];
+};
+
+// RepoKnowledgeToolView is one tool of a source. on is its own switch.
+export type RepoKnowledgeToolView = { name: string; description: string; patterns: string[]; on: boolean };
+
+// RepoKnowledgeInput is all that a repository switches off. tool "" is the
+// whole source.
+export type RepoKnowledgeInput = { off: KnowledgeSwitchInput[] };
+export type KnowledgeSwitchInput = { source: string; tool: string };
+export type RepoKnowledgeTestInput = { link: string };
+
+// RunKnowledgeView is what a run read of the linked docs. note says why it read
+// nothing, or "".
+export type RunKnowledgeView = { note: string; links: RunKnowledgeLinkView[] };
+
+// RunKnowledgeLinkView is one link of a run. reason may be a text of the
+// source's server.
+export type RunKnowledgeLinkView = {
+  link: string;
+  source: string;
+  tool: string;
+  name: string;
+  result: KnowledgeResult;
+  chars: number;
+  reason: string;
+};
+
 // UserView is one account in GET /api/users: a local admin ("password") or
 // an SSO account. invited is an SSO account an admin added that has not
 // signed in yet.
@@ -1729,7 +1874,7 @@ export type MyTeamView = {
 };
 
 // TeamTab is a tab of the team page (?tab=).
-export type TeamTab = "repositories" | "members" | "models" | "skills" | "limits" | "usage";
+export type TeamTab = "repositories" | "members" | "models" | "skills" | "knowledge" | "limits" | "usage";
 
 // TeamEntryView is an entry of a team: a repository, or a whole instance
 // (project ""). removed: it is no longer switched on, or its instance is gone
@@ -2060,6 +2205,9 @@ export type WriteMethod = "POST" | "PUT" | "DELETE";
 // --- paths ---
 
 const seg = encodeURIComponent;
+// knowledgeBase is the path of a scope's sources.
+const knowledgeBase = (scope: KnowledgeScope) =>
+  scope === "global" ? "/api/admin/knowledge" : `/api/teams/${seg(String(scope.team))}/knowledge`;
 // A project path keeps its slashes; each part is encoded on its own.
 const proj = (project: string) => project.split("/").map(seg).join("/");
 
@@ -2139,6 +2287,14 @@ export const paths = {
   apiRepoTeams: (instance: string, project: string) => `/api/repositories/${seg(instance)}/${proj(project)}/teams`,
   // The repository's model chain: GET, PUT {entries}; POST .../reset to inherit again.
   apiRepoChain: (instance: string, project: string) => `/api/repositories/${seg(instance)}/${proj(project)}/chain`,
+  // The knowledge base: a scope's sources, and a repository's switches.
+  apiKnowledge: knowledgeBase,
+  apiKnowledgeSource: (scope: KnowledgeScope, id: string) => `${knowledgeBase(scope)}/${seg(id)}`,
+  apiKnowledgeConnect: (scope: KnowledgeScope) => `${knowledgeBase(scope)}/connect`,
+  apiKnowledgeTest: (scope: KnowledgeScope) => `${knowledgeBase(scope)}/test`,
+  apiRepoKnowledge: (instance: string, project: string) => `/api/repositories/${seg(instance)}/${proj(project)}/knowledge`,
+  apiRepoKnowledgeTest: (instance: string, project: string) =>
+    `/api/repositories/${seg(instance)}/${proj(project)}/knowledge/test`,
   apiRepoChainReset: (instance: string, project: string) => `/api/repositories/${seg(instance)}/${proj(project)}/chain/reset`,
   // The Security tab and its routes. A finding id is a number, a scan id a string.
   apiRepoSecurity: (instance: string, project: string) => `/api/repositories/${seg(instance)}/${proj(project)}/security`,

@@ -13,6 +13,10 @@ import type {
   DefaultsView,
   InstanceAdminView,
   JWTProviderView,
+  KnowledgeConnectView,
+  KnowledgeSourcesView,
+  KnowledgeSourceView,
+  KnowledgeTestView,
   LibrarySkill,
   LinkableView,
   Me,
@@ -211,6 +215,7 @@ export const runDetail: RunDetailView = {
   },
   rulesUsed: true,
   builtInRulesNote: "",
+  knowledge: null,
   skills: [
     {
       name: "security-review",
@@ -1505,4 +1510,92 @@ export const securitySettings: SecuritySettingsView = {
   findingsInReviews: false,
   defaults: { maxSteps: 600, subagentMaxSteps: 100, timeoutSeconds: 10800 },
   canEdit: true,
+};
+
+// --- the knowledge base ---
+
+export const sourceWiki: KnowledgeSourceView = {
+  id: "src-wiki",
+  name: "Team wiki",
+  description: "Product docs of the platform team",
+  url: "https://mcp.example.com/mcp",
+  headerName: "Authorization",
+  headerBroken: false,
+  serverName: "Wiki MCP Server",
+  serverVersion: "1.4.0",
+  tools: [
+    {
+      name: "get_page",
+      description: "Get one page as markdown.",
+      patterns: ["https://docs.example.com/pages/{id}", "https://docs.example.com/p/{id}/**"],
+      inputs: { pageId: "{id}" },
+      checked: false,
+    },
+  ],
+  teams: [{ id: 2, name: "Payments" }],
+  health: { read: 120, failed: 30, lastError: "no answer in 30 seconds" },
+};
+
+export const sourceTracker: KnowledgeSourceView = {
+  ...sourceWiki,
+  id: "src-tracker",
+  name: "Issue tracker",
+  description: "",
+  url: "https://tracker.example.com/mcp",
+  serverName: "",
+  serverVersion: "",
+  tools: [{ name: "get_issue", description: "Get one issue.", patterns: ["https://tracker.example.com/issue/{key}"], inputs: { key: "{key}" }, checked: true }],
+  teams: [],
+  health: { read: 0, failed: 0, lastError: "" },
+};
+
+export const knowledgeGlobal: KnowledgeSourcesView = { canEdit: true, sources: [sourceWiki, sourceTracker], global: [] };
+
+// What the server sends of a source to who does not manage it.
+const hidden = (s: KnowledgeSourceView): KnowledgeSourceView => ({
+  ...s,
+  url: "",
+  headerName: "",
+  teams: [],
+  tools: s.tools.map((t) => ({ ...t, inputs: {} })),
+});
+
+export const knowledgeTeam: KnowledgeSourcesView = { canEdit: true, sources: [sourceTracker], global: [hidden(sourceWiki)] };
+export const knowledgeTeamViewer: KnowledgeSourcesView = { canEdit: false, sources: [hidden(sourceTracker)], global: [hidden(sourceWiki)] };
+
+export const knowledgeConnect: KnowledgeConnectView = {
+  name: "Wiki MCP Server",
+  version: "1.4.0",
+  description: "Read pages at https://docs.example.com. <b>Not bold</b>",
+  tools: [
+    {
+      name: "get_page",
+      description: "Get one page as markdown.",
+      readOnly: true,
+      problem: "",
+      inputs: [
+        { name: "pageId", type: "string", description: "The page ID.", required: true },
+        { name: "format", type: "string", description: "", required: false },
+      ],
+    },
+    {
+      name: "read_ticket",
+      description: "Read one ticket.",
+      readOnly: false,
+      problem: "",
+      inputs: [{ name: "key", type: "string", description: "", required: true }],
+    },
+    { name: "delete_page", description: "Delete a page.", readOnly: false, problem: "this tool can change or delete data", inputs: [] },
+  ],
+};
+
+export const knowledgeRead: KnowledgeTestView = {
+  result: "read",
+  reason: "",
+  source: "Team wiki",
+  tool: "get_page",
+  name: "884",
+  chars: 6120,
+  text: "# Checkout\n\n<b>Refunds</b> need a second approver.",
+  ms: 840,
 };

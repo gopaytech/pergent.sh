@@ -1,0 +1,270 @@
+import { fireEvent, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { KnowledgeConnectView, KnowledgeSourceView } from "./api";
+import { KnowledgeForm } from "./KnowledgeForm";
+import { fakeApi, type Reply } from "./test/fakeApi";
+import { knowledgeConnect, sourceTracker, sourceWiki, teamEmpty, teamPayments } from "./test/fixtures";
+import { renderPart } from "./test/renderPart";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const secret = "Bearer secret-token-1234";
+const type = (label: string | RegExp, value: string, within_?: HTMLElement) =>
+  fireEvent.change((within_ ? within(within_) : screen).getByLabelText(label), { target: { value } });
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const tool = (name: string) => screen.getByRole("group", { name });
+const offer = (name: string) => screen.getByRole("checkbox", { name: `Offer ${name}` });
+const newURLText = "Type the header value again to use a new URL.";
+
+describe("KnowledgeForm, a new global source", () => {
+  it("connects, offers tools with what the server says, and saves the form", async () => {
+    let answer: (r: Reply) => void = () => undefined;
+    const fake = fakeApi({
+      "GET /api/teams": { body: [teamPayments, teamEmpty] },
+      "POST /api/admin/knowledge/connect": () => new Promise<Reply>((r) => (answer = r)),
+      "POST /api/admin/knowledge": { status: 201, body: sourceWiki },
+    });
+    const done = vi.fn();
+    const { container, client, rerender } = renderPart(<KnowledgeForm scope="global" onClose={done} />);
+
+    expect(screen.getByLabelText("Header name")).toHaveValue("Authorization");
+    const value = screen.getByLabelText("Header value");
+    expect(value).toHaveAttribute("type", "password");
+    expect(value).toHaveAttribute("autocomplete", "new-password");
+    expect(value).toHaveAttribute("data-1p-ignore");
+    expect(screen.queryByLabelText("Filter tools")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Test" })).not.toBeInTheDocument();
+
+    type("Name", " Team wiki ");
+    type("MCP server URL", " https://mcp.example.com/mcp ");
+    type("Header value", secret);
+    click("Connect and list tools");
+    expect(await screen.findByRole("button", { name: "Connecting…" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("This can take up to 45 seconds.");
+    await vi.waitFor(() => expect(fake.find("POST", "/api/admin/knowledge/connect")).toHaveLength(1));
+    expect(fake.find("POST", "/api/admin/knowledge/connect")[0].body).toEqual({
+      url: "https://mcp.example.com/mcp",
+      headerName: "Authorization",
+      headerValue: secret,
+    });
+    answer({ body: knowledgeConnect });
+
+    const about = await screen.findByRole("region", { name: "About this server" });
+    expect(about).toHaveTextContent("Wiki MCP Server");
+    expect(about).toHaveTextContent("version 1.4.0");
+    expect(about).toHaveTextContent("<b>Not bold</b>");
+    expect(about).toHaveTextContent("The server wrote this text. The review model never sees it.");
+    expect(container.querySelector("a")).toBeNull();
+    expect(screen.getByText("3 tools · 2 can be offered")).toBeInTheDocument();
+
+    expect(tool("get_page")).toHaveTextContent("read-only");
+    expect(tool("get_page")).toHaveTextContent("Get one page as markdown.");
+    expect(tool("get_page")).toHaveTextContent("inputs: pageId (string, required), format (string)");
+    expect(tool("read_ticket")).not.toHaveTextContent("read-only");
+    expect(offer("delete_page")).toBeDisabled();
+    expect(tool("delete_page")).toHaveTextContent("Can't be offered: this tool can change or delete data");
+    expect(within(tool("get_page")).queryByLabelText("Reads links like")).not.toBeInTheDocument();
+
+    // Enter in the filter does not submit the form.
+    expect(fireEvent.keyDown(screen.getByLabelText("Filter tools"), { key: "Enter" })).toBe(false);
+    type("Filter tools", "ticket");
+    expect(screen.queryByRole("group", { name: "get_page" })).not.toBeInTheDocument();
+    expect(tool("read_ticket")).toBeInTheDocument();
+    type("Filter tools", "nothing");
+    expect(screen.getByText("No tool matches.")).toBeInTheDocument();
+    type("Filter tools", "");
+
+    fireEvent.click(offer("get_page"));
+    const page = tool("get_page");
+    expect(page).toHaveTextContent("{name} takes one part of the path, * skips one, and ** at the end skips the rest.");
+    expect(page).toHaveTextContent("{url} (the whole link), {name} (a part of the pattern), or a fixed value.");
+    type("Reads links like", " https://docs.example.com/pages/{id} \n\nhttps://docs.example.com/p/{id}", page);
+    type("pageId (string, required)", "{id}", page);
+    expect(within(page).getByLabelText("format (string)")).toHaveValue("");
+    expect(within(page).queryByRole("checkbox", { name: "I checked that this tool only reads" })).not.toBeInTheDocument();
+    fireEvent.click(offer("read_ticket"));
+    const ticket = tool("read_ticket");
+    type("Reads links like", "https://tracker.example.com/issue/{key}", ticket);
+    type("key (string, required)", "{key}", ticket);
+    fireEvent.click(within(ticket).getByRole("checkbox", { name: "I checked that this tool only reads" }));
+
+    type("Your description (shown to repositories)", "Product docs");
+    const teams = screen.getByRole("group", { name: "Teams that may use it" });
+    expect(teams).toHaveTextContent(
+      "Every team you pick can read every doc this source's account can read. Use one source per team to keep teams apart.",
+    );
+    fireEvent.click(await within(teams).findByRole("checkbox", { name: "Platform" }));
+    expect(container.querySelector("[style]")).toBeNull();
+
+    click("Save");
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    expect(fake.find("POST", "/api/admin/knowledge")[0].body).toEqual({
+      url: "https://mcp.example.com/mcp",
+      headerName: "Authorization",
+      headerValue: secret,
+      name: "Team wiki",
+      description: "Product docs",
+      tools: [
+        {
+          name: "get_page",
+          patterns: ["https://docs.example.com/pages/{id}", "https://docs.example.com/p/{id}"],
+          inputs: { pageId: "{id}" },
+          checked: false,
+        },
+        { name: "read_ticket", patterns: ["https://tracker.example.com/issue/{key}"], inputs: { key: "{key}" }, checked: true },
+      ],
+      teams: [teamEmpty.id],
+    });
+    // The header value is in no query key, and in nothing once the form is gone.
+    expect(JSON.stringify(client.getQueryCache().getAll().map((q) => q.queryKey))).not.toContain("secret-token");
+    expect(client.getMutationCache().getAll().length).toBeGreaterThan(0);
+    rerender(<></>);
+    await vi.waitFor(() => expect(client.getMutationCache().getAll()).toHaveLength(0));
+  });
+});
+
+const teamPath = "/api/teams/2/knowledge";
+const edit = (source: KnowledgeSourceView = sourceTracker, done = () => undefined) =>
+  renderPart(<KnowledgeForm scope={{ team: 2 }} source={source} onClose={done} />);
+
+describe("KnowledgeForm, a saved source", () => {
+  it("shows the saved tools without Connect, and posts nothing for a new URL with no value", async () => {
+    const fake = fakeApi({ [`POST ${teamPath}/connect`]: { body: knowledgeConnect }, [`PUT ${teamPath}/src-tracker`]: { body: sourceTracker } });
+    const done = vi.fn();
+    edit(sourceTracker, done);
+    expect(screen.getByLabelText("Name")).toHaveValue("Issue tracker");
+    expect(screen.getByLabelText("Header value")).toHaveValue("");
+    expect(offer("get_issue")).toBeChecked();
+    expect(within(tool("get_issue")).getByLabelText("Reads links like")).toHaveValue("https://tracker.example.com/issue/{key}");
+    expect(within(tool("get_issue")).getByLabelText("key")).toHaveValue("{key}");
+    expect(within(tool("get_issue")).getByRole("checkbox", { name: "I checked that this tool only reads" })).toBeChecked();
+    expect(screen.queryByRole("group", { name: "Teams that may use it" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Every team you pick/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Type the header value again.")).not.toBeInTheDocument();
+
+    type("MCP server URL", "https://other.example.com/mcp");
+    for (const button of ["Connect and list tools", "Test", "Save"]) {
+      click(button);
+      expect(screen.getAllByText(newURLText).length).toBeGreaterThan(0);
+    }
+    expect(screen.getAllByText(newURLText)).toHaveLength(3);
+    expect(fake.calls).toHaveLength(0);
+
+    // A typed value takes the messages away, and goes with the id.
+    type("Header value", secret);
+    expect(screen.queryByText(newURLText)).not.toBeInTheDocument();
+    click("Save");
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    expect(fake.find("PUT", `${teamPath}/src-tracker`)[0].body).toEqual({
+      id: "src-tracker",
+      url: "https://other.example.com/mcp",
+      headerName: "Authorization",
+      headerValue: secret,
+      name: "Issue tracker",
+      description: "",
+      tools: [{ name: "get_issue", patterns: ["https://tracker.example.com/issue/{key}"], inputs: { key: "{key}" }, checked: true }],
+      teams: [],
+    });
+  });
+
+  it("uses the stored value at the stored URL, and shows a refusal near its button", async () => {
+    const fake = fakeApi({
+      [`POST ${teamPath}/test`]: { status: 400, body: { error: "this server answers without a token; make it require one" } },
+      [`PUT ${teamPath}/src-tracker`]: { status: 400, body: { error: 'tool "get_issue": add a link pattern' } },
+    });
+    edit();
+    type("Test with a link", "https://tracker.example.com/issue/AB-1");
+    click("Test");
+    expect(await screen.findByText("this server answers without a token; make it require one")).toBeInTheDocument();
+    expect(fake.find("POST", `${teamPath}/test`)[0].body).toMatchObject({
+      id: "src-tracker",
+      url: "https://tracker.example.com/mcp",
+      headerValue: "",
+      link: "https://tracker.example.com/issue/AB-1",
+    });
+    type("Reads links like", "", tool("get_issue"));
+    click("Save");
+    expect(await screen.findByText('tool "get_issue": add a link pattern')).toBeInTheDocument();
+    expect(screen.getByRole("form", { name: "Edit Issue tracker" })).toBeInTheDocument();
+  });
+
+  it("says to type a broken header value again", () => {
+    edit({ ...sourceTracker, headerBroken: true });
+    expect(screen.getByText("Type the header value again.")).toBeInTheDocument();
+    type("Header value", secret);
+    expect(screen.queryByText("Type the header value again.")).not.toBeInTheDocument();
+  });
+
+  it("keeps what was filled in over a Connect, and keeps a tool the server lost until it is unticked", async () => {
+    // A tool that is named like a field of every object, and 2 tools whose
+    // names were cut to the same one.
+    const cut = { name: "long…", description: "", readOnly: true, problem: "this tool's name has more than 200 characters", inputs: [] };
+    const listed: KnowledgeConnectView = {
+      ...knowledgeConnect,
+      tools: [
+        { ...knowledgeConnect.tools[0], name: "constructor", inputs: [{ name: "toString", type: "string", description: "", required: false }] },
+        cut,
+        cut,
+        knowledgeConnect.tools[1],
+      ],
+    };
+    const fake = fakeApi({ [`POST ${teamPath}/connect`]: { body: listed }, [`PUT ${teamPath}/src-wiki`]: { body: sourceWiki } });
+    const errors = vi.spyOn(console, "error");
+    const done = vi.fn();
+    edit({ ...sourceWiki, teams: [] }, done);
+    type("Reads links like", "https://docs.example.com/new/{id}", tool("get_page"));
+    click("Connect and list tools");
+    await screen.findByRole("region", { name: "About this server" });
+    expect(fake.find("POST", `${teamPath}/connect`)[0].body).toEqual({
+      id: "src-wiki",
+      url: "https://mcp.example.com/mcp",
+      headerName: "Authorization",
+      headerValue: "",
+    });
+
+    const gone = tool("get_page");
+    expect(gone).toHaveTextContent("The server no longer has this tool. Untick it to save.");
+    expect(offer("get_page")).toBeChecked();
+    expect(offer("get_page")).toBeEnabled();
+    expect(screen.getAllByRole("group", { name: "long…" })).toHaveLength(2);
+    expect(errors).not.toHaveBeenCalled();
+    fireEvent.click(offer("constructor"));
+    expect(within(tool("constructor")).getByLabelText("toString (string)")).toHaveValue("");
+    type("Reads links like", "https://docs.example.com/c/{id}", tool("constructor"));
+
+    // A second Connect keeps what was typed.
+    click("Connect and list tools");
+    await vi.waitFor(() => expect(fake.find("POST", `${teamPath}/connect`)).toHaveLength(2));
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Connect and list tools" })).toBeEnabled());
+    expect(within(tool("constructor")).getByLabelText("Reads links like")).toHaveValue("https://docs.example.com/c/{id}");
+
+    fireEvent.click(offer("get_page"));
+    expect(offer("get_page")).not.toBeChecked();
+    expect(offer("get_page")).toBeDisabled();
+    click("Save");
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    expect(fake.find("PUT", `${teamPath}/src-wiki`)[0].body).toMatchObject({
+      tools: [{ name: "constructor", patterns: ["https://docs.example.com/c/{id}"], inputs: {}, checked: false }],
+    });
+  });
+
+  it("can untick a saved tool that has a problem now", async () => {
+    const listed: KnowledgeConnectView = {
+      ...knowledgeConnect,
+      tools: [{ ...knowledgeConnect.tools[2], name: "get_issue" }],
+    };
+    fakeApi({ [`POST ${teamPath}/connect`]: { body: listed } });
+    edit();
+    click("Connect and list tools");
+    await screen.findByRole("region", { name: "About this server" });
+    expect(tool("get_issue")).toHaveTextContent("Can't be offered: this tool can change or delete data");
+    expect(offer("get_issue")).toBeEnabled();
+    fireEvent.click(offer("get_issue"));
+    expect(offer("get_issue")).toBeDisabled();
+  });
+});
