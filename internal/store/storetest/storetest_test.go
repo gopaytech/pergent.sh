@@ -2,13 +2,13 @@ package storetest
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -169,54 +169,84 @@ func TestTemplateRetiresOldHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	liveCopy := fmt.Sprintf("%s%08x_live", prefixUsed, live)
+	oldTemplate := "pergent_tmpl_" + old
 	gone := []string{
-		"pergent_tmpl_" + old,
+		oldTemplate,
 		"pergent_build_" + old,
 		prefixFree + old + "_a",
 		prefixFree + old + "_b",
 		fmt.Sprintf("%s%08x_dead", prefixUsed, dead),
 	}
-	for _, name := range append([]string{liveCopy}, gone...) {
-		st.drop(ctx, name)
-		if _, err := st.admin.Exec(ctx, "CREATE DATABASE "+ident(name)); err != nil {
+	oids := map[string]uint32{} // a database keeps its oid when it is renamed
+	var retired []string
+	var dirtyTemplate string
+	func() {
+		conn, err := st.admin.Acquire(ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	t.Cleanup(func() { st.drop(context.Background(), liveCopy) })
-	if _, err := st.admin.Exec(ctx, "ALTER DATABASE "+ident(gone[0])+" WITH IS_TEMPLATE true ALLOW_CONNECTIONS false"); err != nil {
-		t.Fatal(err)
-	}
-	before := databases(t, prefixDirty)
-
-	if _, err := loadTemplate(ctx, st, st.tmpl.name, store.OpenInSchema); err != nil {
-		t.Fatalf("loadTemplate: %v", err)
-	}
-	all := databases(t, "pergent_")
-	for _, name := range gone {
-		if slices.Contains(all, name) {
-			t.Errorf("%s is still there", name)
+		defer conn.Release()
+		// Another test binary that starts now would retire these databases
+		// too, before the test is done with them. It needs the build lock for
+		// that.
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, 0)`, lockClass); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !slices.Contains(all, liveCopy) {
-		t.Errorf("%s of a running owner was retired", liveCopy)
-	}
-	// The worker drops the retired databases, the old template too.
-	var retired []string
-	for _, d := range databases(t, prefixDirty) {
-		if !slices.Contains(before, d) {
-			retired = append(retired, d)
-		}
-	}
-	if len(retired) < len(gone) {
-		t.Fatalf("retired = %v, want at least %d", retired, len(gone))
-	}
-	deadline := time.Now().Add(3 * time.Minute)
-	for _, d := range retired {
-		for slices.Contains(databases(t, prefixDirty), d) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s was never dropped", d)
+		defer conn.Exec(ctx, `SELECT pg_advisory_unlock($1, 0)`, lockClass) //nolint:errcheck // the session ends at exit
+		for _, name := range append([]string{liveCopy}, gone...) {
+			st.drop(ctx, name)
+			if _, err := conn.Exec(ctx, "CREATE DATABASE "+ident(name)); err != nil {
+				t.Fatal(err)
 			}
-			time.Sleep(100 * time.Millisecond)
+			var oid uint32
+			if err := conn.QueryRow(ctx, `SELECT oid FROM pg_database WHERE datname = $1`, name).Scan(&oid); err != nil {
+				t.Fatal(err)
+			}
+			oids[name] = oid
+		}
+		if _, err := conn.Exec(ctx, "ALTER DATABASE "+ident(oldTemplate)+" WITH IS_TEMPLATE true ALLOW_CONNECTIONS false"); err != nil {
+			t.Fatal(err)
+		}
+		if retired, err = st.retire(ctx, conn, st.tmpl.hash()); err != nil {
+			t.Fatalf("retire: %v", err)
+		}
+		for _, name := range gone {
+			var now string
+			if err := conn.QueryRow(ctx, `SELECT datname FROM pg_database WHERE oid = $1`, oids[name]).Scan(&now); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if !strings.HasPrefix(now, prefixDirty) || !slices.Contains(retired, now) {
+				t.Errorf("%s is now %s, want one of the retired %v", name, now, retired)
+			}
+			if name == oldTemplate {
+				dirtyTemplate = now
+			}
+		}
+		if !slices.Contains(databases(t, prefixUsed), liveCopy) {
+			t.Errorf("%s of a running owner was retired", liveCopy)
+		}
+	}()
+
+	// A template needs one more step before it can be dropped. Only this one
+	// is waited for: each drop forces a checkpoint, which can take 20 seconds
+	// on a busy server. The worker, or a later binary, drops the others.
+	// Another binary can drop it at the same moment, and then one of the two
+	// may fail: so try again.
+	for range 5 {
+		if st.drop(ctx, dirtyTemplate); !slices.Contains(databases(t, prefixDirty), dirtyTemplate) {
+			break
+		}
+	}
+	if slices.Contains(databases(t, prefixDirty), dirtyTemplate) {
+		t.Errorf("the old template %s was not dropped", dirtyTemplate)
+	}
+	liveDirty := prefixDirty + hex.EncodeToString(randomBytes(8))
+	if err := st.rename(ctx, liveCopy, liveDirty); err != nil {
+		t.Errorf("rename %s: %v", liveCopy, err)
+	}
+	for _, name := range append(retired, liveDirty) {
+		if name != dirtyTemplate {
+			st.dropLater(name)
 		}
 	}
 }
