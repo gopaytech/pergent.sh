@@ -34,8 +34,10 @@ const (
 	// for ever.
 	ciEventTries = 6
 	// ciRetryAfter is how long a CI event waits at least after a failed check.
-	// Other events wake the loop too, and they must not use up its tries.
-	ciRetryAfter = time.Minute
+	// It is just under the time between two sweeps (ciInterval), so the next
+	// sweep finds the event due. Other events wake the loop too, and with a
+	// shorter wait they would use up its tries before those ten minutes.
+	ciRetryAfter = 110 * time.Second
 )
 
 // ciSweepBudget bounds one CI sweep: it starts no check after it, and every
