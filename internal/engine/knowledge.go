@@ -318,6 +318,7 @@ func (d *dispatcher) knowledge(ctx context.Context, plat Platform, repo settings
 
 	plan, note := d.planKnowledge(ctx, repo, mr)
 	if plan == nil && note == "" {
+		d.clearKnowledge(ctx)
 		return nil, false, nil
 	}
 	if plan != nil && plan.Reads() > 0 {
@@ -505,6 +506,21 @@ func (d *dispatcher) recordKnowledge(ctx context.Context, result knowledgeResult
 		return false
 	}
 	return true
+}
+
+// clearKnowledge takes back what an earlier dispatch of the run recorded: the
+// Job of this one gets no docs, and the page and the comment must not say that it
+// read them. It can't clear the rows of a Job that runs with its docs: a run
+// whose Job was recorded is not queued again for a review, and only a queued run
+// is claimed. The claim says if there is something to clear, so a review with
+// nothing to read costs no query. A reviewer never writes to its run.
+func (d *dispatcher) clearKnowledge(ctx context.Context) {
+	if d.isMember() || !d.run.KnowledgeRecorded {
+		return
+	}
+	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, nil, ""); err != nil {
+		d.warnKnowledge("reviewing without the linked docs: what an earlier dispatch recorded of them can't be cleared", err)
+	}
 }
 
 // dropKnowledge notes that the inputs of the Job had no room for the docs. When

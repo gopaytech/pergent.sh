@@ -393,6 +393,44 @@ func TestKnowledgeWithoutARead(t *testing.T) {
 	}
 }
 
+// A run with nothing to read takes back what an earlier dispatch of it
+// recorded, and only then uses the store. A reviewer and the judge leave the
+// rows of their run alone. The store knows no run-1, so it refuses the write
+// before it needs a database: the warning shows that the write was tried, and
+// the review goes on without it. [no database]
+func TestKnowledgeOldRowsWithoutADatabase(t *testing.T) {
+	t.Parallel()
+	reader := readerFunc(func(context.Context, *knowledge.Plan) []knowledge.Doc { return nil })
+	for name, c := range map[string]struct {
+		recorded bool
+		stage    stage
+		clears   bool
+	}{
+		"recorded before":    {recorded: true, stage: stageReview, clears: true},
+		"nothing recorded":   {stage: stageReview},
+		"a reviewer":         {recorded: true, stage: stageMember},
+		"the judge of a run": {recorded: true, stage: stageJudge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var logs strings.Builder
+			d := docsDispatcher(&logs, reader)
+			d.run.KnowledgeRecorded = c.recorded
+			d.stage, d.member = c.stage, store.ReviewMember{ID: "member-1", RunID: d.run.ID}
+			file, waiting, err := d.knowledge(t.Context(), Platform{}, settings.Effective{}, forge.Change{Description: "No link here."})
+			if file != nil || waiting || err != nil {
+				t.Errorf("knowledge = %q, %v, %v; want the review to go on without docs", file, waiting, err)
+			}
+			if got := strings.Contains(logs.String(), "what an earlier dispatch recorded of them can't be cleared"); got != c.clears {
+				t.Errorf("tried to clear = %v, want %v:\n%s", got, c.clears, logs.String())
+			}
+			if !c.clears && logs.Len() > 0 {
+				t.Errorf("the log is not empty:\n%s", logs.String())
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // With a database
 
@@ -617,6 +655,58 @@ func TestKnowledgeNothingToRead(t *testing.T) {
 	}
 	at(5, '6', docLink, string(knowledge.ResultOff))
 
+	if n := len(server.Requests()); n != 0 {
+		t.Errorf("the server got %d requests, want none", n)
+	}
+}
+
+// A run whose docs an earlier dispatch read, and that is back in the queue with
+// nothing in memory, as after a restart, has none of what that one recorded when
+// this dispatch reads no doc. The cases build on each other: first no team owns
+// the repository.
+func TestKnowledgeOldRows(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	server := serveDocs(t, env)
+	read := []knowledge.Row{{Link: docLink, Source: "Tracker", Tool: "getIssue", Name: "PROJ-7", Result: knowledge.ResultRead, ReadAt: env.Now()}}
+	// at dispatches a run that has rows and note, and returns it.
+	at := func(iid int64, head byte, description string, rows []knowledge.Row, note string) string {
+		t.Helper()
+		id := queueDocs(t, env, iid, sha(head), description)
+		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, note); err != nil {
+			t.Fatal(err)
+		}
+		dispatch(t, env)
+		if file := jobDocs(t, env, id); file != "" {
+			t.Errorf("merge request %d got a file:\n%s", iid, file)
+		}
+		return id
+	}
+
+	wantKnowledge(t, env, at(1, '1', docLink, read, ""), "") // no owner team
+	team := teamOwning(t, env, "Payments")
+	wantKnowledge(t, env, at(2, '2', docLink, read, ""), "") // no source
+	addDocs(t, env, team, server, docHeader)
+	wantKnowledge(t, env, at(3, '3', "No link here.", read, ""), "")
+	wantKnowledge(t, env, at(4, '4', "No link here.", nil, knowledgeNoteLimit), "")
+	if logs := env.Logs(); strings.Contains(logs, "reviewing without the linked docs") {
+		t.Errorf("a warning about nothing:\n%s", logs)
+	}
+
+	execSQL(t, env, "ALTER TABLE knowledge_repo_off RENAME TO knowledge_repo_off_gone")
+	wantKnowledge(t, env, at(5, '6', docLink, read, ""), "")
+	if !strings.Contains(env.Logs(), "what the repository switched off can't be read") {
+		t.Errorf("no warning about the lookup:\n%s", env.Logs())
+	}
+
+	// The store refuses to clear them: the review goes on, and the log says it.
+	execSQL(t, env, `CREATE FUNCTION fail_clear() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'refused'; END $$;
+		CREATE TRIGGER fail_clear BEFORE DELETE ON run_knowledge FOR EACH ROW EXECUTE FUNCTION fail_clear()`)
+	wantKnowledge(t, env, at(6, '7', "No link here.", read, ""), "", "read")
+	if !strings.Contains(env.Logs(), "what an earlier dispatch recorded of them can't be cleared") {
+		t.Errorf("no warning about the rows:\n%s", env.Logs())
+	}
 	if n := len(server.Requests()); n != 0 {
 		t.Errorf("the server got %d requests, want none", n)
 	}
@@ -961,7 +1051,7 @@ func TestKnowledgeBackupModel(t *testing.T) {
 func TestKnowledgeRowsNotWritten(t *testing.T) {
 	t.Parallel()
 	env, _ := docsEnv(t)
-	execSQL(t, env, "ALTER TABLE run_knowledge RENAME TO run_knowledge_gone")
+	execSQL(t, env, "ALTER TABLE run_knowledge ADD CHECK (false)")
 
 	id := docsReview(t, env, 1, sha('a'), docLink)
 

@@ -493,6 +493,52 @@ func TestSetRunKnowledge(t *testing.T) {
 	}
 }
 
+// A claim says which runs have something recorded, rows or a note, so that only
+// those are cleared. A run that was cleared, and one that has nothing, do not.
+func TestClaimQueuedKnowledge(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	rows, note, none := enqueue(t, s, mr1, "a1"), enqueue(t, s, mr2, "b1"), enqueue(t, s, mr3, "c1")
+	read := []knowledge.Row{{Link: "https://docs.example.com/d/1", Result: knowledge.ResultRead}}
+	if err := s.SetRunKnowledge(ctx, rows, read, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRunKnowledge(ctx, note, nil, "a note"); err != nil {
+		t.Fatal(err)
+	}
+	claimAt := time.Now().Add(time.Hour)
+	want := func(want map[string]bool) {
+		t.Helper()
+		runs, err := s.ClaimQueued(ctx, 10, claimAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, r := range runs {
+			got[r.ID] = r.KnowledgeRecorded
+			if r.State != Running || r.ProjectPath != "acme/widgets" {
+				t.Errorf("claimed run = %+v", r)
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("claimed with something recorded: %v, want %v", got, want)
+		}
+	}
+	want(map[string]bool{rows: true, note: true, none: false})
+
+	for _, id := range []string{rows, note} {
+		if err := s.SetRunKnowledge(ctx, id, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{rows, note, none} {
+		if err := s.Postpone(ctx, id, claimAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(map[string]bool{rows: false, note: false, none: false})
+}
+
 func TestDropRunKnowledge(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
