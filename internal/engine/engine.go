@@ -126,17 +126,10 @@ type Engine struct {
 	// checks the published reviews too. Only the engine loop touches it.
 	ciSweeps int
 
-	// ciEvents holds the CI events (CIChanged) the loop has not looked at.
-	ciOnce   sync.Once
-	ciEvents chan ciEvent
-	// ciMu guards ciPending, the events queued and not yet taken, and ciTries,
-	// how many checks of an event failed since it was last reported.
-	ciMu      sync.Mutex
-	ciPending map[ciKey]bool
-	ciTries   map[ciKey]int
-	// ciLater holds the CI events whose check failed; the next CI sweep queues
-	// them again. Only the engine loop touches it, and a new term keeps it.
-	ciLater map[ciKey]ciEvent
+	// ciWake says that a CI event may be due (wakeCI). The events are in
+	// Postgres, so a restart or another pod loses none.
+	ciOnce sync.Once
+	ciWake chan struct{}
 
 	// pullETags holds, per GitHub repository, the ETag of the first page of
 	// its open pull requests when the missed-push check last handled every
@@ -409,7 +402,8 @@ var (
 // Wake, watch every 15 s, sweep the
 // approvals every 5 minutes, look for pushes that no webhook reported every 10
 // minutes (sweepMissedPushes), check the runs waiting for CI and the published
-// reviews whose CI jobs didn't pass every 2 minutes (sweepCI), work out the
+// reviews whose CI jobs didn't pass every 2 minutes (sweepCI), check the CI
+// events that webhooks stored, one at a time (checkNextCIEvent), work out the
 // fates of the findings of changes that merged or closed every minute
 // (workFates, for at most 30 s a pass), and reconcile every hour (when it also prunes the review logs older than
 // 30 days, sweeps for changes whose merge or close no webhook recorded and
@@ -519,8 +513,8 @@ func (e *Engine) Run(ctx context.Context) {
 			e.sweepMissedPushes(ctx)
 		case <-ciSweep.C:
 			e.sweepCI(ctx)
-		case ev := <-e.ciCh():
-			e.checkCIEvent(ctx, ev)
+		case <-e.ciCh():
+			e.checkNextCIEvent(ctx)
 		case <-fate.C:
 			e.workFates(ctx)
 		case <-reconcile.C:

@@ -112,13 +112,13 @@ type Handler struct {
 	Log *slog.Logger
 }
 
-// CINotifier is told that CI changed on a head of a project. It must not
-// block.
+// CINotifier is told that CI changed on a head of a project. It only stores the
+// change, and the check comes later. An error means that it is not stored.
 type CINotifier interface {
-	CIChanged(instance, project, head string)
+	CIChanged(ctx context.Context, instance, project, head string) error
 	// CIChangedMR is for a merged-results pipeline, whose sha is the merge
 	// commit's: it names the merge request.
-	CIChangedMR(instance, project string, iid int64)
+	CIChangedMR(ctx context.Context, instance, project string, iid int64) error
 }
 
 // ciEvent holds only the fields of a Pipeline Hook or Job Hook that are read.
@@ -414,8 +414,8 @@ func (h *Handler) ci(w http.ResponseWriter, r *http.Request, log *slog.Logger, i
 		log.Debug("webhook handled", "outcome", outcomeIgnore, "reason", reason)
 		w.WriteHeader(http.StatusOK)
 	}
-	failed := func(err error) {
-		log.Error("webhook failed", "outcome", "lookup_error", "err", err)
+	failed := func(outcome string, err error) {
+		log.Error("webhook failed", "outcome", outcome, "err", err)
 		w.WriteHeader(http.StatusOK)
 	}
 	if h.CI == nil {
@@ -442,7 +442,7 @@ func (h *Handler) ci(w http.ResponseWriter, r *http.Request, log *slog.Logger, i
 	if path == "" && id != 0 && h.Projects != nil {
 		p, found, err := h.Projects.Project(r.Context(), instance, id)
 		if err != nil {
-			failed(err)
+			failed("lookup_error", err)
 			return
 		}
 		if found {
@@ -455,7 +455,7 @@ func (h *Handler) ci(w http.ResponseWriter, r *http.Request, log *slog.Logger, i
 	}
 	eff, ok, err := lookup(r.Context(), repositories(h.Repos, h.Config, h.registry()), config.PlatformGitLab, instance, path)
 	if err != nil {
-		failed(err)
+		failed("lookup_error", err)
 		return
 	}
 	if !ok || len(eff.CIJobs.Jobs) == 0 {
@@ -471,9 +471,13 @@ func (h *Handler) ci(w http.ResponseWriter, r *http.Request, log *slog.Logger, i
 	// No sameProject check: the event is only a signal to read again, and
 	// the API read decides, so a mismatched ID and path cost one read.
 	if iid != 0 {
-		h.CI.CIChangedMR(instance, eff.Project, iid)
+		err = h.CI.CIChangedMR(r.Context(), instance, eff.Project, iid)
 	} else {
-		h.CI.CIChanged(instance, eff.Project, head)
+		err = h.CI.CIChanged(r.Context(), instance, eff.Project, head)
+	}
+	if err != nil {
+		failed("ci_store_error", err)
+		return
 	}
 	log.Debug("webhook handled", "outcome", "ci_changed", "project", eff.Project)
 	w.WriteHeader(http.StatusOK)

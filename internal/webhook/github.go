@@ -470,7 +470,11 @@ func (h *GitHubHandler) checkRun(w http.ResponseWriter, r *http.Request, log *sl
 		ignore("job_not_chosen")
 		return
 	}
-	h.CI.CIChanged(instance, eff.Project, ev.CheckRun.HeadSHA)
+	if err := h.CI.CIChanged(r.Context(), instance, eff.Project, ev.CheckRun.HeadSHA); err != nil {
+		log.Error("webhook failed", "outcome", "ci_store_error", "err", err)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	log.Debug("webhook handled", "outcome", "ci_changed", "repository", eff.Project)
 	w.WriteHeader(http.StatusOK)
 }

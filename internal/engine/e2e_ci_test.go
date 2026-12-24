@@ -5,9 +5,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/store"
@@ -43,6 +47,79 @@ func serveCI(env *testEnv, head, pipe, job string) {
 	env.GitLab.Handle(http.MethodGet, "/projects/7/jobs/5/trace", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(ciTestLog))
 	})
+}
+
+// publishPassed publishes a review of head on merge request 3 whose job test
+// passed. No sweep looks at such a review again, only a CI event.
+func publishPassed(t *testing.T, env *testEnv, head string) string {
+	t.Helper()
+	env.GitLab.SetMR(openMR(3, head))
+	id := env.Publish(3, head, resultFor(t, head, reviewed("no_blocking_issues", "a.go")))
+	if err := env.Store.SetRunCI(env.ctx, id, []store.CIJobResult{{Name: "test", Result: "passed", Read: "log", Size: 30, Blocks: true}}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// ciChanged reports a CI change of head to e, as a webhook does.
+func ciChanged(t *testing.T, e *Engine, head string) {
+	t.Helper()
+	if err := e.CIChanged(context.Background(), testInstance, testProjectPath, head); err != nil {
+		t.Fatalf("CIChanged: %v", err)
+	}
+}
+
+// ciTurn is one turn of the loop for a CI event. It fails when nothing woke
+// the loop.
+func ciTurn(t *testing.T, ctx context.Context, e *Engine) {
+	t.Helper()
+	select {
+	case <-e.ciCh():
+	default:
+		t.Fatal("the loop is not woken for a CI event")
+	}
+	e.checkNextCIEvent(ctx)
+}
+
+// storedCIEvents are the CI events in the database, due or not.
+func storedCIEvents(t *testing.T, env *testEnv) []store.CIEvent {
+	t.Helper()
+	var out []store.CIEvent
+	fateDB(t, env, func(conn *pgx.Conn) {
+		rows, err := conn.Query(env.ctx, `SELECT instance, project, head, mr_iid, seq, tries FROM ci_events ORDER BY mr_iid, head`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ev store.CIEvent, err error) {
+			err = row.Scan(&ev.Instance, &ev.Project, &ev.Head, &ev.IID, &ev.Seq, &ev.Tries)
+			return ev, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	return out
+}
+
+// makeCIEventsDue ends the wait of the events whose check failed.
+func makeCIEventsDue(t *testing.T, env *testEnv) {
+	t.Helper()
+	fateDB(t, env, func(conn *pgx.Conn) {
+		if _, err := conn.Exec(env.ctx, `UPDATE ci_events SET next_try = now()`); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// wantDueCIEvent fails unless want is the only event, and it is due.
+func wantDueCIEvent(t *testing.T, env *testEnv, want store.CIEvent) {
+	t.Helper()
+	if got := storedCIEvents(t, env); len(got) != 1 || got[0] != want {
+		t.Fatalf("stored CI events = %+v, want only %+v\n%s", got, want, env.Logs())
+	}
+	if _, due, err := env.Store.NextCIEvent(env.ctx); err != nil || !due {
+		t.Fatalf("the event is due = %v, %v; want true", due, err)
+	}
 }
 
 // wantCIHeld checks run id waits for CI, with no Job.
@@ -449,8 +526,8 @@ func TestCIEventReleasesWaitingRun(t *testing.T) {
 	wantCIHeld(t, env, id)
 
 	serveCI(env, head, "success", "success")
-	env.Engine.CIChanged("main", "acme/widgets", head)
-	env.Engine.checkCIEvent(env.ctx, <-env.Engine.ciCh())
+	ciChanged(t, env.Engine, head)
+	ciTurn(t, env.ctx, env.Engine)
 	if r := env.Run(id); r.State != store.Queued || !r.CIChecked {
 		t.Fatalf("run = %s (ci_checked %v), want queued and checked; logs:\n%s", r.State, r.CIChecked, env.Logs())
 	}
@@ -468,8 +545,8 @@ func TestCIEventRedecidesAllPassedPublished(t *testing.T) {
 		t.Fatal(err)
 	}
 	serveCI(env, head, "failed", "failed")
-	env.Engine.CIChanged("main", "acme/widgets", head)
-	env.Engine.checkCIEvent(env.ctx, <-env.Engine.ciCh())
+	ciChanged(t, env.Engine, head)
+	ciTurn(t, env.ctx, env.Engine)
 	r := env.Run(id)
 	if r.State != store.Reported {
 		t.Fatalf("run = %s, want reported to be decided again; logs:\n%s", r.State, env.Logs())
@@ -492,20 +569,17 @@ func TestCIEventRedecidesAfterAnOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	serveCI(env, head, "failed", "failed")
-	env.Engine.CIChanged("main", "acme/widgets", head)
+	ciChanged(t, env.Engine, head)
 	good := env.Engine.Store
 	env.Engine.Store = closedStore(t)
-	env.Engine.checkCIEvent(env.ctx, <-env.Engine.ciCh())
+	ciTurn(t, env.ctx, env.Engine)
 	env.Engine.Store = good
 
 	env.Engine.sweepCI(env.ctx)
 	if r := env.Run(id); r.State != store.Published {
 		t.Fatalf("run = %s after the sweep, want published: the sweep decided it, so the test proves nothing", r.State)
 	}
-	if n := len(env.Engine.ciCh()); n != 1 {
-		t.Fatalf("%d events queued after the sweep, want 1", n)
-	}
-	env.Engine.checkCIEvent(env.ctx, <-env.Engine.ciCh())
+	ciTurn(t, env.ctx, env.Engine)
 	if r := env.Run(id); r.State != store.Reported || len(r.CIJobs) != 1 || r.CIJobs[0].Result != "failed" {
 		t.Fatalf("run = %s with CI %+v, want reported with the failed job; logs:\n%s", r.State, r.CIJobs, env.Logs())
 	}
@@ -522,9 +596,117 @@ func TestCIEventByMergeRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	serveCI(env, head, "failed", "failed")
-	env.Engine.CIChangedMR("main", "acme/widgets", 3)
-	env.Engine.checkCIEvent(env.ctx, <-env.Engine.ciCh())
+	if err := env.Engine.CIChangedMR(env.ctx, "main", "acme/widgets", 3); err != nil {
+		t.Fatal(err)
+	}
+	ciTurn(t, env.ctx, env.Engine)
 	if r := env.Run(id); r.State != store.Reported {
 		t.Fatalf("run = %s, want reported; logs:\n%s", r.State, env.Logs())
+	}
+}
+
+// Events of one head, or of one merge request, are one row and one wake-up,
+// and a webhook never waits for the loop.
+func TestCIChangedCoalesces(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	e := env.Engine
+	for range 20 {
+		ciChanged(t, e, "abc")
+	}
+	if err := e.CIChanged(env.ctx, "main", "ACME/widgets", "abc"); err != nil { // the path's case doesn't matter
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := e.CIChangedMR(env.ctx, "main", "Acme/Widgets", 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := storedCIEvents(t, env)
+	want := []store.CIEvent{
+		{Instance: "main", Project: "acme/widgets", Head: "abc", Seq: 21},
+		{Instance: "main", Project: "acme/widgets", IID: 3, Seq: 2},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("stored CI events = %+v, want %+v", got, want)
+	}
+	if n := len(e.ciCh()); n != 1 {
+		t.Errorf("%d wake-ups, want 1", n)
+	}
+}
+
+// An event that comes again while it is checked is checked once more, at once:
+// the check may have read the jobs before they changed.
+func TestCIEventThatComesDuringItsCheck(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	head := sha('a')
+	publishPassed(t, env, head)
+	serveCI(env, head, "success", "success")
+	var again sync.Once
+	env.GitLab.Handle(http.MethodGet, "/projects/7/pipelines", func(w http.ResponseWriter, _ *http.Request) {
+		again.Do(func() {
+			if err := env.Engine.CIChanged(env.ctx, testInstance, testProjectPath, head); err != nil {
+				t.Errorf("CIChanged: %v", err)
+			}
+		})
+		fmt.Fprintf(w, `[{"id":1,"sha":%q,"ref":"feature","status":"success"}]`, head)
+	})
+	ciChanged(t, env.Engine, head)
+
+	ciTurn(t, env.ctx, env.Engine)
+	wantDueCIEvent(t, env, store.CIEvent{Instance: testInstance, Project: testProjectPath, Head: head, Seq: 2})
+
+	ciTurn(t, env.ctx, env.Engine)
+	if left := storedCIEvents(t, env); len(left) != 0 {
+		t.Errorf("events after the second check = %+v, want none\n%s", left, env.Logs())
+	}
+}
+
+// Two events are due. One call checks one of them and wakes the loop for the
+// next, so a burst can't keep the passes waiting.
+func TestOneCIEventPerTurn(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	ciChanged(t, env.Engine, sha('a'))
+	ciChanged(t, env.Engine, sha('b'))
+
+	ciTurn(t, env.ctx, env.Engine)
+	wantDueCIEvent(t, env, store.CIEvent{Instance: testInstance, Project: testProjectPath, Head: sha('b'), Seq: 1})
+
+	ciTurn(t, env.ctx, env.Engine)
+	if left := storedCIEvents(t, env); len(left) != 0 {
+		t.Errorf("events after two turns = %+v, want none", left)
+	}
+
+	// The last turn finds nothing, and the loop is quiet again.
+	ciTurn(t, env.ctx, env.Engine)
+	if n := len(env.Engine.ciCh()); n != 0 {
+		t.Errorf("the loop is woken again with no event left")
+	}
+}
+
+// A second engine on the same database checks the event that a webhook gave the
+// first. Its sweep finds it, as at the start of a term.
+func TestCIEventOfAnotherPod(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	head := sha('a')
+	id := publishPassed(t, env, head)
+	serveCI(env, head, "failed", "failed")
+	other := env.newEngine(env.Engine.Config, env.Engine.Launcher)
+	ciChanged(t, env.Engine, head)
+
+	other.sweepCI(env.ctx)
+	if r := env.Run(id); r.State != store.Published {
+		t.Fatalf("run = %s after the sweep, want published: the sweep decided it, so the test proves nothing", r.State)
+	}
+	ciTurn(t, env.ctx, other)
+
+	if r := env.Run(id); r.State != store.Reported || len(r.CIJobs) != 1 || r.CIJobs[0].Result != "failed" {
+		t.Fatalf("run = %s with CI %+v, want reported with the failed job; logs:\n%s", r.State, r.CIJobs, env.Logs())
+	}
+	if left := storedCIEvents(t, env); len(left) != 0 {
+		t.Errorf("events after the check = %+v, want none", left)
 	}
 }
