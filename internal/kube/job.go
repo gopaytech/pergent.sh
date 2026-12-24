@@ -455,6 +455,9 @@ func BuildConfigMap(p JobParams, owner *batchv1.Job) *corev1.ConfigMap {
 		if len(p.Inputs.SecurityFindings) > 0 {
 			data["security-findings.md"] = string(p.Inputs.SecurityFindings)
 		}
+		if len(p.Inputs.KnowledgeBase) > 0 {
+			data["knowledge-base.md"] = string(p.Inputs.KnowledgeBase)
+		}
 		if len(p.Inputs.Rules) > 0 {
 			data["rules.json"] = string(p.Inputs.Rules)
 		}

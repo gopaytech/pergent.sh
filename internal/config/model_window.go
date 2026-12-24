@@ -23,8 +23,9 @@ func ModelWindowImage(image string) (ok bool, reason string) {
 	return imageGate(image, ModelWindowMinVersion)
 }
 
-// imageGate is the check behind ModelWindowImage and SecurityScopeImage: the
-// image tag must be a version at or above min. "" as min refuses every image.
+// imageGate is the check behind ModelWindowImage, SecurityScopeImage and
+// KnowledgeBaseImage: the image tag must be a version at or above min. "" as
+// min refuses every image.
 func imageGate(image, min string) (bool, string) {
 	if min == "" {
 		return false, "no pergent image reads them yet"
