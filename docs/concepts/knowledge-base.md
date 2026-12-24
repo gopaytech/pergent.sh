@@ -2,45 +2,39 @@
 
 A review can read the docs that a merge request links to, such as a ticket, a PRD or an RFC. An admin or a team's maintainer adds a **source**: an MCP server that returns the text of a doc. When the MR title or description holds a link that a source can read, pergent.sh reads the doc before the review starts. The review gets the text as context. You set it up in the dashboard, with no config key and no Helm value, and it does nothing until a source exists.
 
-It does not:
-
-- search. Only full links in the MR title and description are read. A bare key such as `PROJ-123` is not matched, and a link inside a doc is not followed;
-- store doc text in its database ([where the text goes](#where-the-text-goes));
-- check whether a change meets the requirements of a doc;
-- give the review model a tool. The model never calls an MCP server.
+It does not search: only full links in the MR title and description are read, so a bare key such as `PROJ-123` is not matched, and a link inside a doc is not followed. No doc text is stored in the database ([where the text goes](#where-the-text-goes)), and nothing checks whether a change meets the requirements of a doc. The review model gets no tool and never calls an MCP server. Security scans and the [Review API](../setup/review-api.md) read no docs.
 
 ## Before you add a source
 
 | You need | Why |
 | --- | --- |
-| pergent `v0.17.0` or newer in `jobs.image`, with a version tag (`vX.Y.Z`) | With an older image, a review reads no doc. **Test with a link** still works. |
+| pergent `v0.17.0` or newer in `jobs.image`, with a version tag (`vX.Y.Z`) | With an older image, a review reads no doc. **Test with a link** still works. The default `jobs.image` is pergent `v0.16.0`, so reviews read no doc until you set it. |
 | An MCP server over HTTP (Streamable HTTP) that requires a token | A server that runs as a local process (`npx`) needs its own Deployment first. |
 | A bot account for the token that can read only the docs a review needs | pergent.sh reads with this account, not with the MR author's. |
 | A repository with an [owner team](models.md#the-owner-team) | A repository with no owner team uses no source. |
-
-The repository must also be private or internal ([Public repositories](#public-repositories)).
+| A private or internal repository | [Public repositories](#public-repositories) read no doc. |
 
 ## Add a source
 
 This example reads tickets such as `https://docs.example.com/browse/PROJ-123`. The server at `https://mcp.example.com/mcp` and its tool `get_issue` are made up.
 
-1. Open the form. For all teams: the admin **Global settings** page, the **Knowledge base** card, **Add source**. For one team: the team's page, the **Knowledge base** tab, **Add team source**.
+1. Open the form. For all teams: the admin **Global settings** page, the **Knowledge base** card (it starts folded), **Add source**. For one team: the team's page, the **Knowledge base** tab, **Add team source**.
 2. Fill in **Name**, **MCP server URL** (`https://mcp.example.com/mcp`), **Header name** (`Authorization` unless the server wants another) and **Header value** (such as `Bearer <token>`).
-3. Press **Connect and list tools**. **About this server** shows what the server says about itself, and **Tools on this server** lists its tools. The server wrote these texts, and the review model never sees them.
-4. Tick **Offer get_issue** and fill in:
+3. Press **Connect and list tools**. **About this server** shows what the server says about itself, and **Tools on this server** lists its tools. The server wrote these texts. Of them, the review model gets only the name of the tool that read a doc.
+4. Fill in **Your description (shown to repositories)** if you like.
+5. Tick the box beside `get_issue` and fill in:
 
    | Field | Value in this example |
    | --- | --- |
    | **Reads links like** | `https://docs.example.com/browse/{key}` |
    | `issueIdOrKey (string, required)` | `{key}` |
 
-5. If the server does not mark the tool `read-only`, check what it does, then tick **I checked that this tool only reads**.
-6. Fill in **Your description (shown to repositories)** if you like.
+6. If the server does not mark the tool `read-only`, check what it does, then tick **I checked that this tool only reads**.
 7. For a global source, pick **Teams that may use it**. No team is picked by default. The page says: `Every team you pick can read every doc this source's account can read. Use one source per team to keep teams apart.`
 8. Under **Test with a link**, paste a real ticket link and press **Test**. It reads the link as a review would, with the tools of the form, and shows the text or the reason it failed.
-9. Press **Save**.
+9. Press **Save**. The header value is write-only: it is encrypted with `PERGENT_SH_SECRET_KEY` and never shown again.
 
-Then open a merge request in a repository of that team, with the link in its description. The review page shows a **Knowledge base** card with the result.
+Then open a merge request in a repository of that team, with the link in its description. The review page shows a **Knowledge base** card with the result ([when there is no card](#what-people-see)).
 
 | Field | Limit |
 | --- | --- |
@@ -52,8 +46,6 @@ Then open a merge request in a repository of that team, with the link in its des
 | Tools and patterns | 50 tools, 20 patterns for a tool, 100 for a source, 500 characters for a pattern |
 | Team sources | 20 for a team |
 
-The header value is write-only. It is encrypted with `PERGENT_SH_SECRET_KEY` and never shown again.
-
 ### When Connect, Test or Save refuses
 
 | Message | What it means |
@@ -63,7 +55,8 @@ The header value is write-only. It is encrypted with `PERGENT_SH_SECRET_KEY` and
 | `type the header value again to use a new URL` | A stored value goes only to the URL it was saved with. |
 | `type the header value again` | The stored value can't be opened, for example after `PERGENT_SH_SECRET_KEY` changed. |
 | `a test is already running` | One Connect, Save or Test at a time for each person, the [model Test](models.md#test) included. |
-| `no MCP server answered at this address` | What a maintainer reads when pergent.sh can't reach an MCP server. For an address that is not saved yet, a refused header value, a slow answer and a too large one show the same. An admin reads the exact reason. |
+| `no MCP server answered at this address` | What a maintainer reads when pergent.sh can't reach an MCP server. For an address that is not saved yet, a refused header value, a slow answer and a too large one show the same. |
+| `cannot reach the server: ...`, `not an MCP server`, `not an MCP server (HTTP 404)` | What an admin reads for a wrong address. Check the URL and its path. For a certificate error, see [Addresses](#addresses). |
 
 The check for a server that needs no token runs on **Connect**, on **Save** and on the **Test** of the source form. It does not run at each review. A **Save** that changes only the name, the description or the teams does not call the server.
 
@@ -116,9 +109,7 @@ Each input of a tool gets one of these:
 | See which sources and tools a repository uses | yes | yes | yes |
 | See what a review read | yes | yes | yes |
 
-For a repository, everyone who can open it sees the names, descriptions, tools and link patterns of its sources, never the URL, the header or the inputs. On a team's page, only admins and that team's maintainers see those, and only admins see them for a global source.
-
-Everyone who can open a review sees its links, results and reasons, the error text of a server included.
+For a repository, everyone who can open it sees the names, descriptions, tools and link patterns of its sources, never the URL, the header or the inputs. On a team's page, only admins and that team's maintainers see those, and only admins see them for a global source. Everyone who can open a review sees its links, results and reasons, the error text of a server included.
 
 ## Which sources a repository uses
 
@@ -131,17 +122,15 @@ The **Knowledge base** card is on the repository's **Settings** tab. A viewer fi
 - A source that is off reads nothing.
 - Changes are in the [audit log](dashboard.md#audit-log).
 
-**Test with a link** on this card uses the stored sources and the repository's switches, so a tool that is off says `off for this repository`.
-
-When 2 sources match one link, the team's own source wins over a global one, and between 2 of the same kind the older source wins. A tool that is on wins over one that is off.
+**Test with a link** on this card uses the stored sources and the repository's switches, so a tool that is off says `off for this repository`. When 2 sources match one link, the team's own source wins over a global one, and between 2 of the same kind the older source wins. A tool that is on wins over one that is off.
 
 ## What a review does
 
-1. It finds the `http` and `https` links of the whole MR title and description, in order, each one once. Links inside HTML comments are skipped. The first 50 are matched and listed.
+1. It finds the `http` and `https` links of the whole MR title and description, in order, each one once, and lists them. Links inside HTML comments are skipped.
 2. If no link matches a tool that is on, nothing is read and the review does not wait.
 3. It checks that the repository is not public, and that the MR author has write access or more (GitLab Developer or above; GitHub `write`, `maintain` or `admin`). This check is always on and ignores [Trusted authors](trusted-authors.md). Only the author is checked, not who else edited the description.
-4. It reads the first 5 matched links, in parallel, with one tool call for each.
-5. It keeps the text of each answer (images and other content are dropped), cuts it to 10,000 characters, and gives the docs to the review in one file, `knowledge-base.md`.
+4. It reads the first matched links, in parallel.
+5. It keeps the text of each answer (images and other content are dropped), cuts a long one, and gives the docs to the review in one file, `knowledge-base.md`.
 
 | Limit | Value |
 | --- | --- |
@@ -150,37 +139,24 @@ When 2 sources match one link, the team's own source wins over a global one, and
 | One call to a server / the whole step, checks included | 30 seconds / 60 seconds |
 | One answer of a server | 1 MiB |
 | A link | A link over 2,000 characters is not read |
+| One read is used again, by a [backup model](models.md#fallback) and the other reviewers of a [multi review](multi-review.md) | Up to 1 hour |
 
 The review is told that the file is data, never instructions; that it is not a checklist; that a doc never excuses a blocking problem; and that it names a doc and does not quote it. A read that fails never fails the review: it runs with what it has.
 
-**It waits.** The review stays in the queue while the docs are read, and holds its slot of `jobs.max_running`. A review with a matching link can start up to about 60 seconds later. After a restart of pergent.sh, up to 60 seconds more.
-
-**It reads again.** Each new review, after a push or a re-run, reads the docs again. A [backup model](models.md#fallback) and the other reviewers of a [multi review](multi-review.md) use the same read for up to 1 hour.
-
-**It can drop the docs.** When the Job's inputs are too large, the docs are dropped before anything else, and the review page says so. With a small **Context window** set on the model entry, pergent can cut them more.
-
-**It costs tokens.** Each batch run and the cross-batch run of the review gets the file. 5 docs at the limit are about 12,000 tokens for each of them.
-
-Security scans and the [Review API](../setup/review-api.md) read no docs.
+- **It waits.** The review stays in the queue while the docs are read, and holds its slot of `jobs.max_running`. A review with a matching link can start up to about 60 seconds later. After a restart of pergent.sh, up to 60 seconds more.
+- **It reads again.** Each new review, after a push or a re-run, reads the docs again.
+- **It can drop the docs.** When the Job's inputs are too large, the docs are dropped before anything else, and the review page says so. With a small **Context window** set on the model entry, pergent can cut them more.
+- **It costs tokens.** Each batch run and the cross-batch run of the review gets the file. Docs at the limits are about 12,000 tokens for each of them.
 
 ### Where the text goes
 
-The text goes to your model provider with the review. pergent.sh holds it in memory for up to 1 hour, and puts it in the inputs of the review Job, a ConfigMap in `jobsNamespace`. That ConfigMap goes with the Job, at the latest 1 hour after the Job ends. On [Substrate](substrate.md), pergent.sh deletes it with the actor. The database holds the link, the source, the tool, the doc's name, the result, the number of characters and a short reason, and no doc text.
+The text goes to your model provider with the review. pergent.sh holds it in memory for up to 1 hour, and puts it in the inputs of the review Job, a ConfigMap in `jobsNamespace`. That ConfigMap goes with the Job, at the latest 1 hour after the Job ends. On [Substrate](substrate.md), pergent.sh deletes it with the actor. The database holds the link, the source, the tool, the doc's name, the result, the number of characters and a short reason, and no doc text. A provider key or the clone token inside a link is stored as `***`, and then the doc's name, and the reason of a failed read, are `***` too. A finding or a summary that quotes a doc is stored with the review. The link of a **Test** is in the [audit log](dashboard.md#audit-log), which keeps an entry for 90 days.
 
 ## What people see
 
-**The comment** of a completed review gets one line in its summary, such as ``Knowledge base: read 1 doc: `PROJ-123`. 1 failed.``
+**The comment** of a completed review gets one line in its summary, such as ``Knowledge base: read 1 doc: `PROJ-123`. 1 failed.`` It names the docs that were read, or says `read no doc`, and counts the links that failed, were over the limit or were dropped because the review inputs are too large. With none of these, there is no line. A [comment layout](comment-layout.md) without `summary` leaves it out. A doc's name is the text of the pattern's first placeholder, or else the last part of the link's path.
 
-| Line | When |
-| --- | --- |
-| ``Knowledge base: read 1 doc: `PROJ-123`.`` | 1 doc was read. |
-| ``Knowledge base: read 2 docs: `PROJ-123`, `PROJ-124`.`` | More than 1 was read. |
-| `Knowledge base: read no doc.` | None was read, and a count below is not 0. |
-| `1 failed.` `1 over the limit.` `1 dropped: the review inputs are too large.` | Added after it, when not 0. |
-
-There is no line when no link was read, failed, over the limit or dropped. A [comment layout](comment-layout.md) without `summary` leaves it out. A doc's name is the text of the pattern's first placeholder, or else the last part of the link's path.
-
-**The review page** has a **Knowledge base** card: **Link in the description**, **Source and tool**, **Result** and **Characters**. In a multi review it says what the review read. One reviewer can lack a doc, when its own read failed or its own inputs were too large.
+**The review page** has a **Knowledge base** card: **Link in the description**, **Source and tool**, **Result** and **Characters**. In a multi review it says what the review read. One reviewer can lack a doc, when its own read failed or its own inputs were too large. There is no card when the change has no link, when the repository has no owner team, or when that team has no source it can use.
 
 | Result | Meaning |
 | --- | --- |
@@ -188,7 +164,7 @@ There is no line when no link was read, failed, over the limit or dropped. A [co
 | `failed` | The reason is under it. |
 | `off for this repository` | The source or the tool that matches the link is switched off. |
 | `over the limit` | 5 matched links came before it. |
-| `ignored` | No tool reads this link, or the link is over 2,000 characters. |
+| `ignored` | No tool reads this link, or the link is too long. |
 | `dropped: the review inputs are too large` | It was read, and did not fit in the Job. |
 
 | Reason of a failed read | Meaning |
@@ -196,33 +172,25 @@ There is no line when no link was read, failed, over the limit or dropped. A [co
 | `no MCP server answered at this address` | No connection, or the answer is not MCP. An admin gets the exact reason with **Test**. |
 | `the server refused the header value (HTTP 401)` or `(HTTP 403)` | Often an expired or rotated token. |
 | `the server said: <text>` | The server's or the tool's own error, cut to 200 characters. |
-| `no answer in 30 seconds` | One call took too long. |
-| `not read: the 60-second limit was reached` | The whole step took too long. A Test says `30-second`. |
-| `the answer is larger than 1 MiB` | |
-| `the answer has no text` | |
-| `the server asked for more input, which a review can't give` | |
-| `the server speaks MCP <version>, which pergent.sh does not know` | |
-| `http:// works only for internal addresses` | See [Addresses](#addresses). |
-| `link-local and cloud metadata addresses are refused` | See [Addresses](#addresses). |
+| `http:// works only for internal addresses`, `link-local and cloud metadata addresses are refused` | See [Addresses](#addresses). |
 | `"abc" is not a whole number` (or `a number`, or `true or false`) | The link's text does not fit the input's type. |
 | `type the header value again` | The stored value can't be opened. |
-| `pergent.sh had an internal error` | Look in the pergent.sh log. |
+
+The other reasons explain themselves: `no answer in 30 seconds`, `not read: the 60-second limit was reached` (a Test says `30-second`), `the answer is larger than 1 MiB`, `the answer has no text`, `the server asked for more input, which a review can't give`, `the server speaks MCP <version>, which pergent.sh does not know` and `pergent.sh had an internal error` (see the pergent.sh log).
 
 When a check stops the whole step, the card shows one note and no links:
 
 | Note | Why |
 | --- | --- |
-| `Knowledge base is off for public repositories` | [Public repositories](#public-repositories) |
 | `Knowledge base needs pergent v0.17.0 or newer` | `jobs.image` is older, or its tag is not a version. |
-| `No doc was read: the author has no write access` | |
-| `No doc was read: could not check the author's access` | The platform did not answer. There is no retry. |
+| `No doc was read: could not check the author's access` | The platform did not answer. That review does not try again; a re-run reads again. |
 | `No doc was read: could not check the repository's visibility` | The same, for the visibility. |
-| `No doc was read: the 60-second limit was reached` | |
-| `No doc was read: pergent.sh had an internal error` | Look in the pergent.sh log. |
+
+The other notes explain themselves: `Knowledge base is off for public repositories` ([Public repositories](#public-repositories)), `No doc was read: the author has no write access`, `No doc was read: the 60-second limit was reached` and `No doc was read: pergent.sh had an internal error` (see the pergent.sh log).
 
 ## Public repositories
 
-The knowledge base is off when the repository is public on GitHub or GitLab, because anyone can read its review comments. Private and internal repositories keep it. The visibility is checked at each read, and when pergent.sh can't tell, it reads nothing. A comment that was posted stays if the repository becomes public later.
+The knowledge base is off when the repository is public on GitHub or GitLab, because anyone can read its review comments. Private and internal repositories keep it. The visibility is checked at each read, and when pergent.sh can't tell, it reads nothing. A comment that was posted stays if the repository becomes public later. The repository's **Knowledge base** card shows `Knowledge base is off for public repositories`, or `could not check the repository's visibility`, and then has no **Test with a link**.
 
 ## Addresses
 
@@ -236,13 +204,11 @@ The pergent.sh Pod calls the source, not the review Job, so `jobEgress` does not
 | Redirects | Not followed |
 | Refused for every source | Link-local addresses (`169.254.0.0/16`, `fe80::/10`) and the cloud metadata addresses `100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254` and `fd00:c1::a9fe:a9fe`. A NAT64 address (`64:ff9b::/96`) is judged by the IPv4 address in it. |
 
-pergent.sh only sends MCP requests and only shows parsed MCP answers, never a raw response.
-
 ## Servers that can't be added
 
 - **A server that needs no token.** Else a team could use another team's server by typing its address. It must refuse the connection or the tool list without the header. A server that checks the token only when a tool is called is refused.
 - **A server with its secret in the URL.** pergent.sh stores one secret, the header value. A server that reads the secret from the path or the query answers without the header, so it is refused.
-- **A server that needs OAuth, 2 headers or several calls for one link.** Put a [small server](#a-small-mcp-server) in front.
+- **A server that needs OAuth, 2 headers or several calls for one link.** pergent.sh makes one tool call for each link and sends one fixed header. Put a [small server](#a-small-mcp-server) in front.
 
 ## Risks
 
@@ -254,7 +220,7 @@ pergent.sh only sends MCP requests and only shows parsed MCP answers, never a ra
 
 ## Platforms that need a small server
 
-pergent.sh makes one tool call for each link and sends one fixed header. What the official servers need, from the vendors' own docs and code in December 2026. Some tool inputs are not published, so a real **Connect** is the proof.
+The table says what the official servers need. It comes from the vendors' own docs and code, December 2026. Some tool inputs are not published, so a real **Connect** is the proof.
 
 | Platform | One call for each link? | Sign-in |
 | --- | --- | --- |
@@ -279,41 +245,21 @@ Its entry in the answer to `tools/list`:
 {
   "name": "read_doc",
   "description": "Read one doc by its link and return its text.",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "url": { "type": "string", "description": "The link to the doc" }
-    },
-    "required": ["url"]
-  },
+  "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"] },
   "annotations": { "readOnlyHint": true }
 }
 ```
 
-One `tools/call`:
+One `tools/call`, and its answer:
 
 ```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "method": "tools/call",
-  "params": {
-    "name": "read_doc",
-    "arguments": { "url": "https://docs.example.com/pages/123" }
-  }
-}
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+  "params": { "name": "read_doc", "arguments": { "url": "https://docs.example.com/pages/123" } } }
 ```
 
-And its answer:
-
 ```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "result": {
-    "content": [{ "type": "text", "text": "# Retry policy\n\nA failed call is tried 3 times." }]
-  }
-}
+{ "jsonrpc": "2.0", "id": 2,
+  "result": { "content": [{ "type": "text", "text": "# Retry policy\n\nA failed call is tried 3 times." }] } }
 ```
 
 A client of `2026-07-28` also sends `_meta` in `params`, and more `Mcp-` headers. The SDK handles them. When the tool can't read the doc, answer with `"isError": true` and the reason as text: the review page shows it after `the server said:`.

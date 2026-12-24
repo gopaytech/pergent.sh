@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **Knowledge base: a review can read the docs that a merge request links to,** such as a ticket, a PRD or an RFC. Admins and team maintainers add sources (MCP servers) on the admin **Global settings** page and on a team's page. A repository picks which tools it uses. See [Knowledge base](concepts/knowledge-base.md).
+- **Knowledge base: a review can read the docs that a merge request links to,** such as a ticket, a PRD or an RFC. Admins and team maintainers add sources (MCP servers) on the admin **Global settings** page and on a team's page. A repository can switch tools off. See [Knowledge base](concepts/knowledge-base.md).
 - **Nothing happens until someone adds a source.** There is no new config key and no new Helm value.
-- **It needs pergent `v0.17.0` or newer in `jobs.image`.** With an older image, reviews read no doc and the page says so. A source can be added and tested first.
+- **It needs pergent `v0.17.0` or newer in `jobs.image`.** The default `jobs.image` is pergent `v0.16.0`, so reviews read no doc until you set it. With an older image, the page says so, and a source can still be added and tested.
 - **A review with a matching link can start up to 60 seconds later,** because the docs are read first. It holds its slot of `jobs.max_running` in that time.
 - **One migration, `0067`, only adds:** the column `knowledge_note` on `runs` (empty by default) and 4 tables for sources, switches and what reviews read. The previous release does not read them, so going back to it works.
 - **`PERGENT_SH_SECRET_KEY` also seals the header values of the sources.** 5 new [audit](concepts/dashboard.md#audit-log) actions start with `knowledge_`.
