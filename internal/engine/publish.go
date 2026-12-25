@@ -68,10 +68,11 @@ func publishBackoff(attempts int) time.Duration {
 // PublishOnce posts up to 20 due reported runs: for each, the pergent comment
 // (updated in place), the commit status on the run's head and, only for a
 // clean review of the merge request's current head, the approve bot's
-// approval. An API review posts nothing: publishAPI stores its v1 result. A
-// GitLab or store error puts the run back with backoff (the
-// store gives up after the 10th attempt). One run's trouble never stops the
-// others; the returned error is a failure to list the runs.
+// approval, for which its CI jobs are read once more (confirmCI). An API review
+// posts nothing: publishAPI stores its v1 result. A GitLab or store error puts
+// the run back with backoff (the store gives up after the 10th attempt). One
+// run's trouble never stops the others; the returned error is a failure to list
+// the runs.
 func (e *Engine) PublishOnce(ctx context.Context) error {
 	// A multi review's reviewers first: a review whose reviewers all failed
 	// is published below in this pass.
@@ -191,6 +192,14 @@ func (e *Engine) publish(ctx context.Context, run store.Run, log *slog.Logger) e
 		if o, err = e.approveInputs(ctx, plat, run, o); err != nil {
 			return err
 		}
+	}
+	if policy.Decide(o, failure, blocking).Approve {
+		// Last, and before the comment, which shows the results.
+		var err error
+		if run, err = e.confirmCI(ctx, e.Store, plat, run, chosenCI(run, repo, ok)); err != nil {
+			return err
+		}
+		o.CI = run.CIJobs
 	}
 	d := policy.Decide(o, failure, blocking)
 
