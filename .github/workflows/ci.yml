@@ -270,6 +270,12 @@ jobs:
             echo "podDisruptionBudget.enabled=false still renders a budget" >&2
             exit 1
           fi
+          # podDisruptionBudget=false is not a missing value: it must not turn the budget on.
+          if helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=3 --set podDisruptionBudget=false > /dev/null 2>&1; then
+            echo "podDisruptionBudget=false was accepted" >&2
+            exit 1
+          fi
           # 0 stops the service. It counts as one replica for the rest.
           zero=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
             --set replicaCount=0)
