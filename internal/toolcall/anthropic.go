@@ -1,6 +1,10 @@
 package toolcall
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/gopaytech/pergent.sh/internal/jsonlist"
+)
 
 // anthropicOutput is the most tokens of an answer, thinking included. The
 // format requires a limit.
@@ -43,7 +47,7 @@ func (anthropic) read(data []byte) (answer, string) {
 		Name  string          `json:"name"`
 		Input json.RawMessage `json:"input"`
 	}
-	if err != nil || isNull(r.Content) || json.Unmarshal(r.Content, &blocks) != nil {
+	if err != nil || isNull(r.Content) || !jsonlist.AtMost(r.Content, maxCalls) || json.Unmarshal(r.Content, &blocks) != nil {
 		return a, unread
 	}
 	if r.StopReason == "max_tokens" || r.StopReason == "model_context_window_exceeded" {

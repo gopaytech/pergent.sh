@@ -37,6 +37,7 @@ const (
 	unknownVersion
 	wantsInput
 	noText
+	longList
 )
 
 // failure is every error of this package. Its text is the one for admins.
@@ -72,6 +73,8 @@ func (f *failure) Error() string {
 		return "the server speaks MCP " + f.detail + ", which pergent.sh does not know"
 	case wantsInput:
 		return "the server asked for more input, which a review can't give"
+	case longList:
+		return "the server's list of tools is too long"
 	default:
 		return "the answer has no text"
 	}

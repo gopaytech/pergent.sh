@@ -74,6 +74,7 @@ pergent.sh saves the description and the inputs of each tool. The model always g
 | --- | --- |
 | `this server answers without a token; make it require one` | pergent.sh listed the tools with no header too. See [Servers that can't be added](#servers-that-cant-be-added). |
 | `could not check that this server needs the header; try again` | The request with no header got no clear answer: none at all, HTTP 408, 429 or 5xx, or a 2xx answer that is not MCP. |
+| `the server's list of tools is too long` | It has more than 1,000 tools, or it does not end. Put a [small server](#a-small-mcp-server) with fewer tools in front. |
 | `the server has no tool "get_issue"` | The server lost this tool. Untick it. |
 | `a test is already running` | One Connect, Save or Test at a time for each person, the [model Test](models.md#test) included. |
 | `no MCP server answered at this address` | What a maintainer reads when pergent.sh can't reach an MCP server. For an address that is not saved yet, a refused header value, a slow answer and a too large one show the same. |

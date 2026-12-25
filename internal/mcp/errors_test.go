@@ -36,6 +36,8 @@ func TestReason(t *testing.T) {
 			"the server speaks MCP 9, which pergent.sh does not know", "the server speaks MCP 9, which pergent.sh does not know"},
 		{&failure{kind: wantsInput}, "the server asked for more input, which a review can't give",
 			"the server asked for more input, which a review can't give", "the server asked for more input, which a review can't give"},
+		{&failure{kind: longList, status: 200}, "the server's list of tools is too long",
+			"the server's list of tools is too long", "the server's list of tools is too long"},
 		{&failure{kind: noText}, "the answer has no text", "the answer has no text", "the answer has no text"},
 	} {
 		if c.err.Error() != c.admin {

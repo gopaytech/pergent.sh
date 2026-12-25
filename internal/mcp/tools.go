@@ -9,9 +9,12 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/gopaytech/pergent.sh/internal/jsonlist"
 )
 
 const (
+	// maxTools is the most items of one list, the ones that can't be read too.
 	maxTools = 1000
 	// maxPages stops a list of empty pages, each with a new cursor.
 	maxPages = 1000
@@ -33,7 +36,11 @@ const (
 	// maxNumber the most characters of a number in it.
 	maxSchema      = 16 << 10
 	maxSchemaDepth = 100
-	maxNumber      = 400
+	// maxRawSchema is the most bytes of a schema that is decoded, without its
+	// spaces. Escapes are the longest thing that the cleaning makes shorter, 6
+	// bytes to 1, so a larger one is over maxSchema too.
+	maxRawSchema = 8 * maxSchema
+	maxNumber    = 400
 
 	headerKey          = "x-mcp-header"
 	problemHeader      = "pergent.sh can't send this tool's inputs (x-mcp-header)"
@@ -76,11 +83,12 @@ type wireTool struct {
 	} `json:"annotations"`
 }
 
-// Tools lists the tools of the server: 1,000 at most, from 1,000 pages at
-// most. A tool that can't be read is left out.
+// Tools lists the tools of the server. A tool that can't be read is left out. A
+// list that does not end within 1,000 tools, 1,000 pages and 8 MiB is an error:
+// nobody would see that a part of it is missing.
 func (s *Session) Tools(ctx context.Context) ([]Tool, error) {
 	var tools []Tool
-	cursor, size := "", 0
+	cursor, size, count := "", 0, 0
 	seen := map[string]bool{"": true} // no next cursor is the end too
 	for pages := 1; ; pages++ {
 		params := map[string]any{}
@@ -92,28 +100,37 @@ func (s *Session) Tools(ctx context.Context) ([]Tool, error) {
 			return nil, err
 		}
 		var page struct {
-			// Each tool is decoded on its own: one bad tool is left out alone.
-			Tools      []json.RawMessage `json:"tools"`
-			NextCursor string            `json:"nextCursor"`
+			Tools      json.RawMessage `json:"tools"`
+			NextCursor string          `json:"nextCursor"`
 		}
-		if json.Unmarshal(result, &page) != nil || page.Tools == nil {
+		if json.Unmarshal(result, &page) != nil || len(page.Tools) == 0 || string(page.Tools) == "null" {
 			return nil, &failure{kind: notMCP, status: http.StatusOK}
 		}
-		for _, raw := range page.Tools {
-			if len(tools) == maxTools {
-				break
+		// Each tool is decoded on its own: one bad tool is left out alone.
+		err = jsonlist.Each(page.Tools, func(raw json.RawMessage) bool {
+			if count++; count > maxTools {
+				return false
 			}
 			var w wireTool
 			if json.Unmarshal(raw, &w) != nil {
-				continue
+				return true
 			}
 			if t, ok := s.tool(w); ok {
 				tools = append(tools, t)
 			}
+			return true
+		})
+		if err != nil {
+			return nil, &failure{kind: notMCP, status: http.StatusOK}
 		}
 		cursor, size = page.NextCursor, size+len(result)
-		if seen[cursor] || len(tools) == maxTools || size > maxList || pages == maxPages {
+		switch {
+		case count > maxTools:
+			return nil, &failure{kind: longList, status: http.StatusOK}
+		case seen[cursor]:
 			return tools, nil
+		case size > maxList || pages == maxPages:
+			return nil, &failure{kind: longList, status: http.StatusOK}
 		}
 		seen[cursor] = true
 	}
@@ -187,8 +204,16 @@ func ParseSchema(schema json.RawMessage) (inputs []Input, problem string) {
 }
 
 // parseSchema is ParseSchema for the schema as the server wrote it, and also
-// returns the schema as it leaves the package.
+// returns the schema as it leaves the package. Of a schema over maxRawSchema it
+// gives no input: decoded, a server's list of tiny items can take 50 times its
+// bytes.
 func (s *Session) parseSchema(raw json.RawMessage) (clean json.RawMessage, inputs []Input, problem string) {
+	if len(raw) > maxRawSchema {
+		var compact bytes.Buffer
+		if json.Compact(&compact, raw) == nil && compact.Len() > maxRawSchema {
+			return json.RawMessage("{}"), nil, problemSchema
+		}
+	}
 	// A schema that is not as expected gives the parts that can be read.
 	var schema struct {
 		Properties map[string]json.RawMessage `json:"properties"`
@@ -428,26 +453,30 @@ func (s *Session) Call(ctx context.Context, tool string, args map[string]json.Ra
 		return "", err
 	}
 	var out struct {
-		Content []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			Resource struct {
-				Text string `json:"text"`
-			} `json:"resource"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
+		Content json.RawMessage `json:"content"`
+		IsError bool            `json:"isError"`
 	}
-	if json.Unmarshal(result, &out) != nil {
-		return "", &failure{kind: notMCP, status: http.StatusOK}
+	type part struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Resource struct {
+			Text string `json:"text"`
+		} `json:"resource"`
 	}
+	bad := json.Unmarshal(result, &out) != nil
+	// Only the texts are kept: they are never larger than the answer.
 	var parts []string
-	for _, c := range out.Content {
+	err = jsonlist.Each(out.Content, func(p part) bool {
 		switch {
-		case c.Type == "text" && c.Text != "":
-			parts = append(parts, c.Text)
-		case c.Type == "resource" && c.Resource.Text != "":
-			parts = append(parts, c.Resource.Text)
+		case p.Type == "text" && p.Text != "":
+			parts = append(parts, p.Text)
+		case p.Type == "resource" && p.Resource.Text != "":
+			parts = append(parts, p.Resource.Text)
 		}
+		return true
+	})
+	if bad || err != nil {
+		return "", &failure{kind: notMCP, status: http.StatusOK}
 	}
 	text := s.redact(strings.Join(parts, "\n\n"))
 	switch {

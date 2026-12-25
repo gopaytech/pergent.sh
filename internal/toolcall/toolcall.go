@@ -5,7 +5,7 @@
 //
 // A provider is as untrusted as an MCP server: a team types its address. Every
 // connection follows the address rules of package netguard, an answer is at
-// most 4 MiB, a request ends with its context, and nothing that a provider says
+// most 1 MiB, a request ends with its context, and nothing that a provider says
 // goes into an error or a log.
 package toolcall
 
@@ -29,7 +29,11 @@ import (
 const (
 	dialTimeout = 30 * time.Second
 	maxHeader   = 64 << 10
-	maxAnswer   = 4 << 20
+	maxAnswer   = 1 << 20
+	// maxCalls is the most calls of one answer, in the Anthropic format with its
+	// other blocks. A list of tiny calls takes far more memory than its bytes, and
+	// each call also gets a result. No model asks for so many.
+	maxCalls = 128
 )
 
 // Target is the model to talk to. MaxOutput is the most tokens that it can

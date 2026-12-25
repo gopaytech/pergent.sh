@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -508,8 +509,8 @@ func TestNextErrors(t *testing.T) {
 		{"Anthropic, content is a text", true, says(anthropicAnswer(`"` + secret + `"`)), unread, Usage{In: 1, Out: 1}},
 		{"Anthropic, a call with no ID", true, says(anthropicAnswer(`[{"type":"tool_use","name":"t1","input":{}}]`)), unread, Usage{In: 1, Out: 1}},
 		{"Anthropic, an ID twice", true, says(anthropicAnswer(`[{"type":"tool_use","id":"a","name":"t1"},{"type":"tool_use","id":"a","name":"t1"}]`)), unread, Usage{In: 1, Out: 1}},
-		{"4 MiB", false, sized(4 << 20), "", Usage{In: 1, Out: 1}},
-		{"over 4 MiB", false, sized(4<<20 + 1), "the model's answer was too large", Usage{Missing: true}},
+		{"1 MiB", false, sized(1 << 20), "", Usage{In: 1, Out: 1}},
+		{"over 1 MiB", false, sized(1<<20 + 1), "the model's answer was too large", Usage{Missing: true}},
 		{"cut off", false, says(strings.Replace(openAIAnswer(`{"content":"x"}`), `"stop"`, `"length"`, 1)), cutOff, Usage{In: 1, Out: 1}},
 		{"Anthropic, cut off", true, says(strings.Replace(anthropicAnswer(`[]`), "end_turn", "max_tokens", 1)), cutOff, Usage{In: 1, Out: 1}},
 		{"Anthropic, context full", true, says(strings.Replace(anthropicAnswer(`[]`), "end_turn", "model_context_window_exceeded", 1)), cutOff, Usage{In: 1, Out: 1}},
@@ -556,6 +557,75 @@ func TestNextErrors(t *testing.T) {
 		}
 		if got := v.Usage(); got != (Usage{}) || v.Asked() {
 			t.Errorf("%s: usage = %s, want none missing; asked = %t", address, show(got), v.Asked())
+		}
+	}
+}
+
+// filled is an answer of n bytes: around with a list of items in place of %s.
+func filled(around, item string, n int) []byte {
+	n = (n - len(around)) / (len(item) + 1)
+	return []byte(strings.Replace(around, "%s", strings.TrimSuffix(strings.Repeat(item+",", n), ","), 1))
+}
+
+// A provider can fill its answer with tiny items, and each takes far more memory
+// than its bytes. Not parallel: the memory is that of the whole process, and no
+// parallel test runs beside this one.
+func TestAnswerMemory(t *testing.T) {
+	const unread = "the model's answer could not be read"
+	const message = `{"choices":[{"message":{"content":null,"tool_calls":[%s]}}]}`
+	for _, c := range []struct {
+		name         string
+		wire         wire
+		around, item string
+		want         string
+	}{
+		{"calls", &openAI{used: map[string]bool{}}, message, `{}`, unread},
+		{"calls that are null", &openAI{used: map[string]bool{}}, message, `null`, unread},
+		{"choices", &openAI{used: map[string]bool{}}, `{"choices":[{"message":{"content":"done"}},%s]}`, `{}`, ""},
+		{"Anthropic, blocks", anthropic{}, `{"content":[%s]}`, `{}`, unread},
+		{"Anthropic, calls", anthropic{}, `{"content":[%s]}`, `{"type":"tool_use"}`, unread},
+	} {
+		data := filled(c.around, c.item, maxAnswer)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		a, problem := c.wire.read(data)
+		runtime.ReadMemStats(&after)
+		if problem != c.want || len(a.calls) != 0 {
+			t.Errorf("%s: %d calls, problem %q, want %q", c.name, len(a.calls), problem, c.want)
+		}
+		if mib := (after.TotalAlloc - before.TotalAlloc) >> 20; mib > 16 {
+			t.Errorf("%s: an answer of %d bytes took %d MiB", c.name, len(data), mib)
+		}
+	}
+}
+
+// An honest answer has a few calls, so 128 are enough for each one.
+func TestMostCalls(t *testing.T) {
+	t.Parallel()
+	list := func(n int, item string) string {
+		var items []string
+		for i := range n {
+			items = append(items, fmt.Sprintf(item, i))
+		}
+		return "[" + strings.Join(items, ",") + "]"
+	}
+	for name, c := range map[string]struct {
+		wire   wire
+		answer func(n int) string
+	}{
+		"OpenAI": {&openAI{used: map[string]bool{}}, func(n int) string {
+			return openAIAnswer(`{"tool_calls":` + list(n, `{"id":"c%d","function":{"name":"t1"}}`) + `}`)
+		}},
+		"Anthropic": {anthropic{}, func(n int) string {
+			return anthropicAnswer(list(n, `{"type":"tool_use","id":"c%d","name":"t1"}`))
+		}},
+	} {
+		if a, problem := c.wire.read([]byte(c.answer(128))); problem != "" || len(a.calls) != 128 {
+			t.Errorf("%s, 128: %d calls, problem %q", name, len(a.calls), problem)
+		}
+		a, problem := c.wire.read([]byte(c.answer(129)))
+		if problem != "the model's answer could not be read" || len(a.calls) != 0 || a.usage.Missing {
+			t.Errorf("%s, 129: %d calls, problem %q, usage %s", name, len(a.calls), problem, show(a.usage))
 		}
 	}
 }

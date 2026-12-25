@@ -3,6 +3,8 @@ package toolcall
 import (
 	"encoding/json"
 	"strconv"
+
+	"github.com/gopaytech/pergent.sh/internal/jsonlist"
 )
 
 // openAI is the format of /chat/completions.
@@ -32,29 +34,38 @@ func (*openAI) head(t Target, system, text string, tools []Tool) ([]field, []jso
 	}
 }
 
+// openAIChoice is one item of the choices.
+type openAIChoice struct {
+	FinishReason string `json:"finish_reason"`
+	Message      *struct {
+		Content          json.RawMessage `json:"content"`
+		ReasoningContent json.RawMessage `json:"reasoning_content"`
+		ReasoningDetails json.RawMessage `json:"reasoning_details"`
+		ExtraContent     json.RawMessage `json:"extra_content"`
+		ToolCalls        json.RawMessage `json:"tool_calls"`
+	} `json:"message"`
+}
+
 func (o *openAI) read(data []byte) (answer, string) {
 	var r struct {
-		Choices []struct {
-			FinishReason string `json:"finish_reason"`
-			Message      *struct {
-				Content          json.RawMessage `json:"content"`
-				ReasoningContent json.RawMessage `json:"reasoning_content"`
-				ReasoningDetails json.RawMessage `json:"reasoning_details"`
-				ExtraContent     json.RawMessage `json:"extra_content"`
-				ToolCalls        json.RawMessage `json:"tool_calls"`
-			} `json:"message"`
-		} `json:"choices"`
-		Usage json.RawMessage `json:"usage"`
+		Choices json.RawMessage `json:"choices"`
+		Usage   json.RawMessage `json:"usage"`
 	}
 	err := json.Unmarshal(data, &r)
 	a := answer{usage: openAIUsage(r.Usage)}
-	if err != nil || len(r.Choices) == 0 || r.Choices[0].Message == nil {
+	if err != nil {
 		return a, unread
 	}
-	if r.Choices[0].FinishReason == "length" {
+	// No request asks for more than one choice.
+	var first openAIChoice
+	err = jsonlist.Each(r.Choices, func(c openAIChoice) bool { first = c; return false })
+	if err != nil || first.Message == nil {
+		return a, unread
+	}
+	if first.FinishReason == "length" {
 		return a, cutOff
 	}
-	m := r.Choices[0].Message
+	m := first.Message
 	toolCalls, calls, ok := o.calls(m.ToolCalls)
 	if !ok {
 		return a, unread
@@ -85,9 +96,13 @@ func (o *openAI) read(data []byte) (answer, string) {
 // calls reads the calls of an answer, and returns them as they go back too.
 // That is as received, unless an ID is empty or was there before: then all
 // calls of the answer get new ones, because a result names its call by the ID.
+// ok is false for a list that can't be read or has more than maxCalls items.
 func (o *openAI) calls(data json.RawMessage) (back json.RawMessage, calls []Call, ok bool) {
 	if isNull(data) {
 		return nil, nil, true
+	}
+	if !jsonlist.AtMost(data, maxCalls) {
+		return nil, nil, false
 	}
 	var list []struct {
 		ID       string `json:"id"`

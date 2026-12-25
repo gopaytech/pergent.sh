@@ -16,8 +16,8 @@ import (
 
 const (
 	maxRequests = 6 // to the model
-	// maxAnswerCalls is how many calls of one answer are looked at. A hostile
-	// provider can send thousands. The model reads "no result" for the others.
+	// maxAnswerCalls is how many calls of one answer are looked at. Package
+	// toolcall lets 128 through. The model reads "no result" for the others.
 	maxAnswerCalls = 32
 )
 

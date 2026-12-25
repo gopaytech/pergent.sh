@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -100,6 +101,24 @@ func TestHandOverWords(t *testing.T) {
 		if len(docs) != 1 || docs[0].Row.Name != c.wantName || docs[0].Row.Reason != c.wantReason {
 			t.Errorf("%s: %+v, %q", name, docs, problem)
 		}
+	}
+}
+
+// The arguments of a hand_over can be as large as the answer of the model, and a
+// decoded list of tiny documents takes far more memory. Not parallel: the memory
+// is that of the whole process, and no parallel test runs beside this one.
+func TestHandOverMemory(t *testing.T) {
+	c := (&Lookup{}).newCalls(Offered{}, "")
+	arguments := `{"documents":[` + strings.TrimSuffix(strings.Repeat("{},", (1<<20)/3), ",") + `]}`
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	docs, problem := c.handOver(arguments)
+	runtime.ReadMemStats(&after)
+	if len(docs) != 0 || problem != "there is no answer " {
+		t.Errorf("docs %v, problem %q", docs, problem)
+	}
+	if mib := (after.TotalAlloc - before.TotalAlloc) >> 20; mib > 16 {
+		t.Errorf("a hand_over of %d bytes took %d MiB", len(arguments), mib)
 	}
 }
 

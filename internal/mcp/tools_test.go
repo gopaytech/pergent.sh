@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,22 +102,31 @@ func TestTools(t *testing.T) {
 	for name, c := range map[string]struct {
 		page            func(cursor string) ([]any, string)
 		tools, requests int
+		tooLong         bool
 	}{
-		"1,000 tools": {func(c string) ([]any, string) { return named("t", 600), c + "x" }, 1000, 2},
+		"1,000 tools": {func(c string) ([]any, string) {
+			return named("t", 500), map[string]string{"": "a"}[c]
+		}, 1000, 2, false},
+		"1,001 tools": {func(c string) ([]any, string) {
+			return named("t", map[string]int{"": 1000, "a": 1}[c]), map[string]string{"": "a"}[c]
+		}, 0, 2, true},
+		// Nothing says how many good ones follow.
+		"1,001 tools that can't be read": {func(string) ([]any, string) { return slices.Repeat([]any{5}, 1001), "" }, 0, 1, true},
 		"a cursor twice": {func(c string) ([]any, string) {
 			return named("t", 1), map[string]string{"": "a", "a": "b", "b": "a"}[c]
-		}, 3, 3},
-		"1,000 pages": {func(c string) ([]any, string) { return []any{}, c + "x" }, 0, 1000},
+		}, 3, 3, false},
+		"endless pages": {func(c string) ([]any, string) { return []any{}, c + "x" }, 0, 1000, true},
 		"large pages": {func(c string) ([]any, string) {
 			return []any{map[string]any{"name": "t", "description": strings.Repeat("x", 900_000)}}, c + "x"
-		}, 10, 10},
+		}, 0, 10, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			fake, s := listServer(t, c.page)
 			tools, err := s.Tools(t.Context())
 			// The first request is the one of Open.
-			if err != nil || len(tools) != c.tools || len(fake.Requests()) != c.requests+1 {
+			tooLong := err != nil && err.Error() == "the server's list of tools is too long"
+			if err != nil && !tooLong || tooLong != c.tooLong || len(tools) != c.tools || len(fake.Requests()) != c.requests+1 {
 				t.Errorf("%d tools, %v, %d requests", len(tools), err, len(fake.Requests())-1)
 			}
 		})
@@ -515,6 +527,69 @@ func TestToolSchemaTooLarge(t *testing.T) {
 	} {
 		if tool, _ := s.tool(w); tool.Problem != want {
 			t.Errorf("problem %q, want %q", tool.Problem, want)
+		}
+	}
+}
+
+// A server can fill its answer with tiny items, and each takes far more memory
+// than its bytes. Not parallel: the memory is that of the whole process, and no
+// parallel test runs beside this one.
+func TestAnswerMemory(t *testing.T) {
+	// filled is result with as many items in place of %s as an answer can have.
+	filled := func(result, item string) string {
+		n := (maxAnswer - len(result) - 100) / (len(item) + 1)
+		return strings.Replace(result, "%s", strings.TrimSuffix(strings.Repeat(item+",", n), ","), 1)
+	}
+	var result string
+	answer := func(w http.ResponseWriter, _ *http.Request, m sent) {
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":`+result+`}`)
+	}
+	list, call := on("tools/list", answer), on("tools/call", answer)
+	fake := &mcptest.Server{Current: true, Answer: func(w http.ResponseWriter, r *http.Request) bool { return list(w, r) || call(w, r) }}
+	s := mustOpen(t, fake.Start(t), "")
+	other := &mcptest.Server{Answer: on("server/discover", answer)}
+	url := other.Start(t)
+
+	callTool := func() (string, error) { return s.Call(t.Context(), "read", nil, nil) }
+	tools := func() (string, error) {
+		tools, err := s.Tools(t.Context())
+		var problems []string
+		for _, tool := range tools {
+			problems = append(problems, tool.Problem)
+		}
+		return strings.Join(problems, " "), err
+	}
+	for _, c := range []struct {
+		name, result, item string
+		do                 func() (string, error)
+		text, err          string
+	}{
+		{"parts", `{"content":[%s]}`, `{}`, callTool, "", "the answer has no text"},
+		{"parts before a text", `{"content":[%s,{"type":"text","text":"a page"}]}`, `{}`, callTool, "a page", ""},
+		{"tools", `{"tools":[%s]}`, `{}`, tools, "", "the server's list of tools is too long"},
+		{"a schema", `{"tools":[{"name":"t","inputSchema":{"properties":{"a":{"anyOf":[%s]}}}}]}`, `{}`, tools,
+			"its inputs are described in more than 16 KiB", ""},
+		{"inputs that are required", `{"tools":[{"name":"t","inputSchema":{"required":[%s]}}]}`, `""`, tools,
+			"its inputs are described in more than 16 KiB", ""},
+		// It then counts as an older server, and this one is one too.
+		{"versions", `{"supportedVersions":[%s,"2026-07-28"]}`, `""`, func() (string, error) {
+			s, err := NewClient("1.2.3").Open(t.Context(), Endpoint{URL: url})
+			if err != nil || s.current {
+				return "current", err
+			}
+			return "older", nil
+		}, "older", ""},
+	} {
+		result = filled(c.result, c.item)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		text, err := c.do()
+		runtime.ReadMemStats(&after)
+		if text != c.text || (err == nil) != (c.err == "") || err != nil && err.Error() != c.err {
+			t.Errorf("%s: %q, %v; want %q, %q", c.name, text, err, c.text, c.err)
+		}
+		if mib := (after.TotalAlloc - before.TotalAlloc) >> 20; mib > 24 {
+			t.Errorf("%s: an answer of %d bytes took %d MiB", c.name, len(result), mib)
 		}
 	}
 }
