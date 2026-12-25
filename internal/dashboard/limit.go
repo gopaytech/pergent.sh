@@ -31,17 +31,11 @@ const (
 // failure as the text when the attempt can't be counted. what names the request
 // in the log.
 func (a *Auth) allowAttempt(w http.ResponseWriter, r *http.Request, what, failure string) bool {
-	release, ok := a.takeSlot(r.Context(), a.attemptSlots)
-	if !ok {
+	allowed, counted, err := a.countAttempt(r)
+	if !counted {
 		writeError(w, http.StatusServiceUnavailable, tooManyAttempts)
 		return false
 	}
-	// Not the request's context: a query that is cancelled closes its
-	// connection, and a client that goes away must not cause that.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), limitTimeout)
-	defer cancel()
-	allowed, err := a.attempt(ctx, limitKey(clientIP(r)), limitAttempts, LoginWindow)
-	release()
 	if err != nil {
 		a.log.Error(what+": counting the attempt failed", "error", err.Error())
 		writeError(w, http.StatusInternalServerError, failure)
@@ -52,6 +46,24 @@ func (a *Auth) allowAttempt(w http.ResponseWriter, r *http.Request, what, failur
 		return false
 	}
 	return true
+}
+
+// countAttempt counts a password attempt of the request's client. counted is
+// false when no slot was free in time. The slot is free again when it returns, so
+// neither the answer nor the password check holds one, and also after a panic,
+// which the HTTP server outlives.
+func (a *Auth) countAttempt(r *http.Request) (allowed, counted bool, err error) {
+	release, ok := a.takeSlot(r.Context(), a.attemptSlots)
+	if !ok {
+		return false, false, nil
+	}
+	defer release()
+	// Not the request's context: a query that is cancelled closes its
+	// connection, and a client that goes away must not cause that.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), limitTimeout)
+	defer cancel()
+	allowed, err = a.attempt(ctx, limitKey(clientIP(r)), limitAttempts, LoginWindow)
+	return allowed, true, err
 }
 
 // limitKey is the text the attempts of ip are stored under: the address in its

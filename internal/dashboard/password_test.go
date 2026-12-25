@@ -572,6 +572,53 @@ func TestAttemptSlots(t *testing.T) {
 	}
 }
 
+// A count that panics gives its slot back. The HTTP server goes on after a panic,
+// and with every slot gone no password sign-in would work until a restart.
+func TestAttemptSlotOutlivesAPanic(t *testing.T) {
+	a := authWithoutStore(t, &lockedBuffer{})
+	a.attempt = func(context.Context, string, int, time.Duration) (bool, error) { panic("the store is broken") }
+	for name, tc := range attemptRequests("203.0.113.7") {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: the panic did not reach the HTTP server", name)
+				}
+			}()
+			a.allowAttempt(httptest.NewRecorder(), tc.req, name, "failed")
+		}()
+		if n := len(a.attemptSlots); n != 0 {
+			t.Errorf("%s holds %d slots after the panic", name, n)
+		}
+	}
+}
+
+// The slot is free before the answer is written: a client that reads slowly must
+// not hold one.
+func TestAttemptSlotIsFreeBeforeTheAnswer(t *testing.T) {
+	for name, count := range map[string]func() (bool, error){
+		"refused": func() (bool, error) { return false, nil },
+		"failed":  func() (bool, error) { return false, errors.New("database down") },
+	} {
+		a := authWithoutStore(t, &lockedBuffer{})
+		a.attempt = func(context.Context, string, int, time.Duration) (bool, error) { return count() }
+		for request, tc := range attemptRequests("203.0.113.7") {
+			held := -1
+			a.allowAttempt(writeHook{httptest.NewRecorder(), func() { held = len(a.attemptSlots) }}, tc.req, request, "failed")
+			if held != 0 {
+				t.Errorf("%s, %s: %d slots held at the answer, want 0 (-1 is no answer)", request, name, held)
+			}
+		}
+	}
+}
+
+// writeHook calls before each time that a part of the answer is written.
+type writeHook struct {
+	http.ResponseWriter
+	before func()
+}
+
+func (w writeHook) WriteHeader(code int) { w.before(); w.ResponseWriter.WriteHeader(code) }
+
 // A client that goes away does not cancel the count: pgx would close the
 // connection. So the count has a time limit of its own.
 func TestAttemptContext(t *testing.T) {
