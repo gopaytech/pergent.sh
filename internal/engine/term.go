@@ -130,9 +130,7 @@ func termOver(ctx context.Context) bool { return ctx.Err() != nil || lease.Check
 // What was asked for stays, because the last term may not have come to it: the
 // wake-ups, soonKeys, the rechecks and graphWant. Another leader may have done it
 // since, and to do it twice changes nothing. The CI events are in
-// Postgres, with their failed checks. securitySources stays too: it holds the
-// downloads that run now and how many each scan started, which is limited
-// (securitySourceTries).
+// Postgres, with their failed checks.
 func (e *Engine) forgetLastTerm() {
 	e.uncheckedMu.Lock()
 	e.unchecked = nil

@@ -237,8 +237,6 @@ type Engine struct {
 	// (holdSecurityScan). Only the security scan loop touches it; a new term
 	// forgets it.
 	securityHeld map[string]time.Time
-	// securitySources holds the running scans' source downloads.
-	securitySources sourceGate
 
 	// rechecks holds the repositories RecheckReadiness asked for that the
 	// scan loop hasn't rechecked yet, recheckDefaults the instances whose

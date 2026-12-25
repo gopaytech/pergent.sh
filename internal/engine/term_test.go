@@ -234,11 +234,6 @@ func TestForgetLastTermKeepsWhatHTTPAskedFor(t *testing.T) {
 	e.Log = slog.New(slog.DiscardHandler)
 	e.Scans = true
 	e.GraphDir, e.GraphImage, e.ScanImage = t.TempDir(), "graph", "scan"
-	done, ok := e.securitySources.take("scan-1")
-	if !ok {
-		t.Fatal("no source download")
-	}
-	defer done()
 
 	ask := func() {
 		e.Wake()
@@ -286,9 +281,6 @@ func TestForgetLastTermKeepsWhatHTTPAskedFor(t *testing.T) {
 	}
 	if len(e.graphWantCh()) != 1 {
 		t.Errorf("%d graph checks, want 1", len(e.graphWantCh()))
-	}
-	if _, ok := e.securitySources.take("scan-1"); ok {
-		t.Error("a second download of the same source began while one runs")
 	}
 }
 
