@@ -49,7 +49,7 @@ func TestReason(t *testing.T) {
 			}
 		}
 	}
-	s := &Session{redact: redactor("")}
+	s := &Session{redact: Redactor("")}
 	// A context that was canceled says so, whatever the read says.
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()

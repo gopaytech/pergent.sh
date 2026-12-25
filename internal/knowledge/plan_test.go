@@ -142,7 +142,10 @@ func TestCommentLine(t *testing.T) {
 		"every result": {[]Row{other(ResultDropped), other(ResultIgnored), other(ResultOverLimit), read("PROJ-1"), other(ResultOff), other(ResultFailed)},
 			"Knowledge base: read 1 doc: `PROJ-1`. 1 failed. 1 over the limit. 1 dropped: the review inputs are too large."},
 		"off and ignored": {[]Row{other(ResultOff), other(ResultIgnored)}, ""},
-		"no rows":         {nil, ""},
+		"only searched":   {[]Row{other(Searched), other(Searched)}, "Knowledge base: read no doc."},
+		"searched and read": {[]Row{other(Searched), read("PROJ-1"), other(Searched), other(ResultFailed)},
+			"Knowledge base: read 1 doc: `PROJ-1`. 1 failed."},
+		"no rows": {nil, ""},
 
 		"backticks and dollars": {[]Row{read("cost $5 `now`")}, named("cost 5 now")},
 		"nothing left":          {[]Row{read("`$`")}, named("doc")},
@@ -186,7 +189,13 @@ func TestRedact(t *testing.T) {
 		// A link with no key: the rest is redacted as it is.
 		Row{Link: h + "/x", Name: key, Result: ResultFailed, Reason: "the server said: " + key},
 		// Only the reason of a failed read is made from the link.
-		Row{Link: h + "/wiki/" + key, Result: ResultOff, Reason: NotePublic})
+		Row{Link: h + "/wiki/" + key, Result: ResultOff, Reason: NotePublic},
+		// Calls of a model: its words and the server's can hold a part of a key
+		// of the arguments. A JSON escape hides no key.
+		Row{Arguments: `{"in":"` + key + `"}`, Name: key[:80], Result: ResultRead, Reason: key[:80]},
+		Row{Arguments: `{"in":"\u006e` + key[1:] + `"}`, Result: ResultFailed, Reason: key[:80]},
+		Row{Arguments: `{"in":"x"}`, Name: "Doc", Result: ResultRead, Reason: "why " + key},
+		Row{Arguments: `{"in":"***"}`, Redacted: true, Name: "Doc", Result: ResultRead, Reason: "why"})
 	before := slices.Clone(rows)
 
 	got := Redact(rows, redact)
@@ -204,6 +213,10 @@ func TestRedact(t *testing.T) {
 		of("/browse/PROJ-1", "getIssue", "PROJ-1"),
 		{Link: h + "/x", Name: "***", Result: ResultFailed, Reason: "the server said: ***"},
 		{Link: h + "/wiki/***", Result: ResultOff, Reason: NotePublic},
+		{Arguments: `{"in":"***"}`, Redacted: true, Name: "***", Result: ResultRead, Reason: "***"},
+		{Arguments: `{"in":"***"}`, Redacted: true, Result: ResultFailed, Reason: "***"},
+		{Arguments: `{"in":"x"}`, Name: "Doc", Result: ResultRead, Reason: "why ***"},
+		{Arguments: `{"in":"***"}`, Redacted: true, Name: "Doc", Result: ResultRead, Reason: "why"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Redact = %+v\nwant %+v", got, want)

@@ -534,6 +534,9 @@ func TestNextErrors(t *testing.T) {
 			if got := v.Usage(); got != c.usage {
 				t.Errorf("usage = %s, want %s", show(got), show(c.usage))
 			}
+			if !v.Asked() {
+				t.Error("the provider got the request, and Asked is false")
+			}
 		})
 	}
 
@@ -551,8 +554,8 @@ func TestNextErrors(t *testing.T) {
 		if !errors.As(err, &e) || *e != (Error{Text: noAnswer}) {
 			t.Errorf("%s: %+v, want %q", address, err, noAnswer)
 		}
-		if got := v.Usage(); got != (Usage{}) {
-			t.Errorf("%s: usage = %s, want none missing", address, show(got))
+		if got := v.Usage(); got != (Usage{}) || v.Asked() {
+			t.Errorf("%s: usage = %s, want none missing; asked = %t", address, show(got), v.Asked())
 		}
 	}
 }
@@ -753,6 +756,9 @@ func TestNextEndsWithContext(t *testing.T) {
 				}
 				if v.Usage().Missing != c.missing {
 					t.Errorf("usage = %s, want missing %t", show(v.Usage()), c.missing)
+				}
+				if v.Asked() != c.missing {
+					t.Errorf("asked = %t, want %t", v.Asked(), c.missing)
 				}
 			case <-time.After(5 * time.Second): // only a broken client waits for it
 				t.Error("Next did not end with its context")

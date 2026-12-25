@@ -182,7 +182,7 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 // and why a tool with this schema can't be offered, or "". Any text can be
 // given to it.
 func ParseSchema(schema json.RawMessage) (inputs []Input, problem string) {
-	_, inputs, problem = (&Session{redact: redactor("")}).parseSchema(schema)
+	_, inputs, problem = (&Session{redact: Redactor("")}).parseSchema(schema)
 	return inputs, problem
 }
 

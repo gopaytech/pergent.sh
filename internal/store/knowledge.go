@@ -40,7 +40,7 @@ type KnowledgeSource struct {
 // Open is the source as a read takes it, with the header value opened by
 // open. A value that can't be opened sets HeaderBroken.
 func (k KnowledgeSource) Open(open func([]byte) ([]byte, error)) knowledge.Source {
-	out := knowledge.Source{ID: k.ID, Name: k.Name, URL: k.URL, HeaderName: k.HeaderName, Tools: k.Tools}
+	out := knowledge.Source{ID: k.ID, Name: k.Name, Description: k.Description, URL: k.URL, HeaderName: k.HeaderName, Tools: k.Tools}
 	value, err := open(k.HeaderSealed)
 	if err != nil {
 		out.HeaderBroken = true

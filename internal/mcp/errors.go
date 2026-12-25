@@ -190,10 +190,10 @@ func isNetwork(err error) bool {
 		errors.Is(err, http.ErrSchemeMismatch)
 }
 
-// redactor returns a function that puts [REDACTED] in place of every copy of
+// Redactor returns a function that puts [REDACTED] in place of every copy of
 // the header value, and of its part after the first space (the token of
 // "Bearer <token>").
-func redactor(value string) func(string) string {
+func Redactor(value string) func(string) string {
 	_, token, _ := strings.Cut(strings.TrimSpace(value), " ")
 	token = strings.TrimSpace(token)
 	return func(text string) string {

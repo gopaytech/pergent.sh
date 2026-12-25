@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -116,19 +117,29 @@ func (r *Reader) readLink(ctx context.Context, session *mcp.Session, row *Row, l
 			row.Result, row.Reason, row.Chars = ResultFailed, reasonInternal, 0
 		}
 	}()
-	text, err := session.Call(ctx, row.Tool, link.args, link.headers)
+	redact := r.Redact
+	if redact == nil {
+		redact = func(text string) string { return text }
+	}
+	text, chars, err := callTool(ctx, session, row.Tool, link.args, link.headers, redact)
 	row.ReadAt = r.now()
 	if err != nil {
 		row.Result, row.Reason = ResultFailed, r.reason(ctx, err)
 		return ""
 	}
-	text = clean(text)
-	if r.Redact != nil {
-		text = r.Redact(text)
-	}
-	text, row.Chars = cutDoc(text)
-	row.Result = ResultRead
+	row.Result, row.Chars = ResultRead, chars
 	return text
+}
+
+// callTool calls a tool and returns its text as a review gets it: without what
+// redact removes, and cut (cutDoc).
+func callTool(ctx context.Context, session *mcp.Session, tool string, args map[string]json.RawMessage, headers map[string]string, redact func(string) string) (text string, chars int, err error) {
+	text, err = session.Call(ctx, tool, args, headers)
+	if err != nil {
+		return "", 0, err
+	}
+	text, chars = cutDoc(redact(clean(text)))
+	return text, chars, nil
 }
 
 func (r *Reader) now() time.Time {
@@ -156,9 +167,9 @@ func (r *Reader) reason(ctx context.Context, err error) string {
 
 // cutDoc keeps the first 10,000 characters of a doc, and says so when it cut.
 // chars is how many characters of the doc are left. The header value of the
-// source (mcp) and what Reader.Redact knows are gone before the text comes here,
-// so no cut leaves half of one of these. The clone token of a run is not known
-// here. The engine removes it later from the whole file, and that does not find a
+// source (mcp) and the keys that the caller knows are gone before the text comes
+// here, so no cut leaves half of one of these. The clone token of a run is not
+// known here. The engine removes it later from the whole file, and that does not find a
 // part that a cut left.
 func cutDoc(text string) (out string, chars int) {
 	if n := utf8.RuneCountInString(text); n <= maxDocChars {
@@ -172,18 +183,18 @@ func cutDoc(text string) (out string, chars int) {
 	return text[:end] + "\n\n" + cutNote, maxDocChars
 }
 
-// File is knowledge-base.md, nil without a doc.
+// File is knowledge-base.md, nil without a doc. It leaves out what a model wrote
+// about a doc, but for its name: the arguments and the reason.
 func File(docs []Doc) []byte {
 	if len(docs) == 0 {
 		return nil
 	}
 	var b strings.Builder
-	b.WriteString("# Documents linked from this change's description\n")
+	b.WriteString("# Documents this change refers to\n")
 	for _, d := range docs {
 		b.WriteString("\n## " + d.Row.Name + "\n\n")
 		b.WriteString("Source: " + d.Row.Source + "\n")
 		b.WriteString("Tool: " + d.Row.Tool + "\n")
-		b.WriteString("Link: " + d.Row.Link + "\n")
 		b.WriteString("Read: " + d.Row.ReadAt.UTC().Format("2006-01-02 15:04") + " UTC\n\n")
 		b.WriteString(strings.TrimRight(d.Text, "\n") + "\n")
 	}

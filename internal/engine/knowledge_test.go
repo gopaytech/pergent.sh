@@ -233,7 +233,7 @@ func TestKnowledgeFileHidesKeys(t *testing.T) {
 	if strings.Contains(file, "example-example-") || strings.Contains(file, testLLMKey) {
 		t.Errorf("a key or a part of it is in the file:\n%s", file)
 	}
-	for _, want := range []string{"\n## ***\n", "\nLink: " + browse + "***\n", docText} {
+	for _, want := range []string{"\n## ***\n", docText} {
 		if n := strings.Count(file, want); n != 2 {
 			t.Errorf("%q is %d times in the file, want 2:\n%s", want, n, file)
 		}
@@ -578,7 +578,7 @@ func TestKnowledgeReview(t *testing.T) {
 	afterRead(t, env)
 
 	file := jobDocs(t, env, id)
-	for _, want := range []string{"## PROJ-7\n", "Source: Tracker\n", "Link: " + docLink + "\n", docText + " ***"} {
+	for _, want := range []string{"## PROJ-7\n", "Source: Tracker\n", "Tool: getIssue\n", docText + " ***"} {
 		if !strings.Contains(file, want) {
 			t.Errorf("knowledge-base.md has no %q:\n%s", want, file)
 		}

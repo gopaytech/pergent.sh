@@ -95,7 +95,7 @@ func (c *Client) Open(ctx context.Context, e Endpoint) (*Session, error) {
 		return nil, &failure{kind: noConnection, detail: "the URL is not an http or https address"}
 	}
 	s := &Session{
-		endpoint: e, tr: c.http, current: true, redact: redactor(e.HeaderValue),
+		endpoint: e, tr: c.http, current: true, redact: Redactor(e.HeaderValue),
 		info: map[string]string{"name": "pergent.sh", "version": c.version},
 	}
 	if u.Scheme == "https" {

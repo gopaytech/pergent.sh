@@ -283,14 +283,13 @@ func TestFile(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 24, 9, 30, 0, 0, time.UTC)
 	got := string(File([]Doc{{Row: Row{Name: "PROJ-1", Source: "Jira", Tool: "getIssue",
-		Link: "https://a.example/browse/PROJ-1", ReadAt: at}, Text: "Retry 3 times."}}))
-	want := `# Documents linked from this change's description
+		Arguments: `{"key":"PROJ-1"}`, Reason: "words of a model", ReadAt: at}, Text: "Retry 3 times."}}))
+	want := `# Documents this change refers to
 
 ## PROJ-1
 
 Source: Jira
 Tool: getIssue
-Link: https://a.example/browse/PROJ-1
 Read: 2026-12-24 09:30 UTC
 
 Retry 3 times.

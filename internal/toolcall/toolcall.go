@@ -108,6 +108,7 @@ type Conversation struct {
 	messages []json.RawMessage
 	open     []Call // of the last answer
 	usage    Usage
+	asked    bool
 }
 
 // Format writes no more than what it is, for every verb: the messages hold the
@@ -168,6 +169,10 @@ func (v *Conversation) Next(ctx context.Context, results []Result) ([]Call, erro
 // Usage is the sum of all answers so far.
 func (v *Conversation) Usage() Usage { return v.usage }
 
+// Asked reports whether a request reached the model's provider whole, or got an
+// answer.
+func (v *Conversation) Asked() bool { return v.asked }
+
 // send sends the conversation and reads the answer. public says whether the
 // request reached a public address. It uses the transport and not an
 // http.Client, so no redirect is followed.
@@ -192,8 +197,10 @@ func (v *Conversation) send(ctx context.Context) (data []byte, public bool, prob
 	if err != nil {
 		// The model may have worked on a request that it got whole.
 		v.usage.Missing = v.usage.Missing || sent.Load()
+		v.asked = v.asked || sent.Load()
 		return nil, public, noAnswer
 	}
+	v.asked = true
 	// The body of a 101 is the connection itself, and no context ends a read of
 	// it. No status but a 2xx has a body that is read.
 	defer resp.Body.Close()

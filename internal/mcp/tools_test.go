@@ -235,7 +235,7 @@ func TestTools(t *testing.T) {
 func TestServerTextsAreCut(t *testing.T) {
 	t.Parallel()
 	const token = "secret-token-12345"
-	s := &Session{redact: redactor("Bearer " + token)}
+	s := &Session{redact: Redactor("Bearer " + token)}
 	input := func(schema map[string]any) Input {
 		raw, err := json.Marshal(map[string]any{"properties": map[string]any{"a": schema}})
 		if err != nil {
@@ -282,7 +282,7 @@ func TestServerTextsAreCut(t *testing.T) {
 // not cut and used. What is shown of it is short.
 func TestLongNames(t *testing.T) {
 	t.Parallel()
-	s := &Session{redact: redactor("")}
+	s := &Session{redact: Redactor("")}
 	schema := func(inputs map[string]any) json.RawMessage {
 		raw, err := json.Marshal(map[string]any{"type": "object", "properties": inputs})
 		if err != nil {
@@ -381,7 +381,7 @@ func TestToolSchema(t *testing.T) {
 
 	t.Run("no copy of the header value", func(t *testing.T) {
 		t.Parallel()
-		s := &Session{redact: redactor("Bearer 1234567890")}
+		s := &Session{redact: Redactor("Bearer 1234567890")}
 		tool, _ := s.tool(wireTool{Name: "t", InputSchema: json.RawMessage(
 			`{"description":"send Bearer 1234567890","default":1234567890,"1234567890":["\u0031234567890"]}`)})
 		want := `{"[REDACTED]":["[REDACTED]"],"default":"[REDACTED]","description":"send [REDACTED]"}`
@@ -470,7 +470,7 @@ func TestToolSchema(t *testing.T) {
 func TestToolSchemaTooLarge(t *testing.T) {
 	t.Parallel()
 	const tooLarge = "its inputs are described in more than 16 KiB"
-	s := &Session{redact: redactor("")}
+	s := &Session{redact: Redactor("")}
 	// sized is a schema of n bytes when compacted, with one input. A < is one
 	// byte there, and not the six of \u003c.
 	sized := func(n int) string {

@@ -80,8 +80,8 @@ func wantRunKnowledge(t *testing.T, s *Store, runID string, want []knowledge.Row
 func TestKnowledgeSourceOpen(t *testing.T) {
 	t.Parallel()
 	k := knowledgeSource(0, "Docs", t0)
-	k.ID = "source-1"
-	want := knowledge.Source{ID: "source-1", Name: "Docs", URL: k.URL, HeaderName: "Authorization", Tools: k.Tools}
+	k.ID, k.Description = "source-1", "Pages of a team"
+	want := knowledge.Source{ID: "source-1", Name: "Docs", Description: "Pages of a team", URL: k.URL, HeaderName: "Authorization", Tools: k.Tools}
 
 	opened := want
 	opened.HeaderValue = "Bearer docs-token"
