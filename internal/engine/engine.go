@@ -172,6 +172,13 @@ type Engine struct {
 	soonMu   sync.Mutex
 	soonKeys map[repoKey]RepoKey
 
+	// settleReq says that requests may be lost (askSettle).
+	settleOnce sync.Once
+	settleReq  chan struct{}
+	// settleTried holds when settle last asked for each repository. Only the
+	// engine loop touches it. A new term empties it (forgetLastTerm).
+	settleTried map[repoKey]time.Time
+
 	// unchecked holds the repositories whose required approvals couldn't
 	// be read, so that is logged once (see checkRequiredApprovals).
 	uncheckedMu sync.Mutex
@@ -419,6 +426,8 @@ var (
 	// reconcileSoonGap is the least time between two reconciles
 	// ReconcileSoon starts; requests in between are merged into one.
 	reconcileSoonGap = 10 * time.Second
+	// settleInterval is how often the loop looks for lost requests (settle).
+	settleInterval = 5 * time.Minute
 )
 
 // Run runs the loops until ctx is done: release the reviews whose linked docs
@@ -434,7 +443,8 @@ var (
 // prunes fates older than a year), and reconcile the repositories
 // ReconcileSoon names (at most
 // once every 10 s: requests within that gap of the last such reconcile make
-// one more when it ends, of all their repositories). They all run in
+// one more when it ends, of all their repositories), and every 5 minutes, or when
+// WakeAll asks for it, look for such requests that were lost (settle). They all run in
 // this one goroutine, one after another, so no two of them ever overlap (a
 // publish and a cleanup of the same merge request least of all). Errors are
 // logged and never stop the loop. Before the first pass, the readiness scans
@@ -491,6 +501,8 @@ func (e *Engine) Run(ctx context.Context) {
 	defer fate.Stop()
 	reconcile := time.NewTicker(nextReconcile)
 	defer reconcile.Stop()
+	settle := time.NewTicker(settleInterval)
+	defer settle.Stop()
 
 	// Dashboard requests (ReconcileSoon): the last one's start and, while
 	// one waits for the gap to pass, its timer.
@@ -571,6 +583,10 @@ func (e *Engine) Run(ctx context.Context) {
 			soonTimer, soon = nil, nil
 			lastSoon = time.Now()
 			e.reconcileAsked(ctx)
+		case <-settle.C:
+			e.settle(ctx)
+		case <-e.settleCh():
+			e.settle(ctx)
 		}
 	}
 }

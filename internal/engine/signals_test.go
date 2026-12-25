@@ -44,6 +44,7 @@ func asked(e *Engine) []string {
 	for what, n := range map[string]int{
 		"wake engine": len(e.wakeCh()), "wake scans": len(e.scanWakeCh()), "wake security": len(e.securityWakeCh()),
 		"wake ci": len(e.ciCh()), "wake reconcile": len(e.reconcileCh()), "wake recheck": len(e.recheckCh()),
+		"wake settle": len(e.settleCh()),
 	} {
 		if n > 0 {
 			out = append(out, what)
@@ -509,7 +510,7 @@ func TestWakeAll(t *testing.T) {
 	e := signalEngine(t, "a", &now)
 	startTerm(t, e)
 	e.WakeAll()
-	wantAsked(t, e, "wake engine", "wake scans", "wake security", "wake ci")
+	wantAsked(t, e, "wake engine", "wake scans", "wake security", "wake ci", "wake settle")
 }
 
 // hearing makes e hear the signals until the test ends. It returns once the

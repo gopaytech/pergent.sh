@@ -199,10 +199,12 @@ func TestForgetLastTerm(t *testing.T) {
 		e.knowledgeReads.add("run-1", now)
 		note(len(e.missedTried) == 0, "failed missed-push list remembered")
 		e.missedTried = map[repoKey]time.Time{keyOf(testInstance, testProjectPath): now}
+		e.askUnsettled([]RepoKey{{testInstance, testProjectPath}})
+		note(len(e.takeSoonKeys()) == 1, "unsettled repository asked for")
 		return fresh
 	}
 	first := remember()
-	if len(first) != 14 {
+	if len(first) != 15 {
 		t.Fatalf("a new engine did only %q", first)
 	}
 	if again := remember(); len(again) != 0 {

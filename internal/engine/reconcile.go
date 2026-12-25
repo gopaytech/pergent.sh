@@ -50,9 +50,9 @@ func HookURL(publicURL, instance string) string {
 // (checkWebhookState). One repository's failure is
 // logged and the rest continue; the returned error joins them all. At the
 // end, an instance being removed in the dashboard whose projects are all gone
-// is deleted (finishRemovals). When the
-// dashboard's repositories can't be read, nothing is removed. Tokens and keys
-// are never logged.
+// is deleted (finishRemovals). The instances are read again first, as another
+// pod can have changed them. When they or the dashboard's repositories can't be
+// read, nothing is removed. Tokens and keys are never logged.
 // One that came to every repository stores its time (SetReconciled), also when
 // some of them failed: the next try is an hour later. One that stopped early does
 // not: the term ended on the way, or the database did not answer, and then the
@@ -69,7 +69,8 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 	return err
 }
 
-// RepoKey names a repository: its instance and its path (any case).
+// RepoKey names a repository: its instance and its path (any case). Without a
+// Project it stands for every repository of the instance, which is being removed.
 type RepoKey struct{ Instance, Project string }
 
 // ReconcileRepos is Reconcile for the repositories keys names alone: each
@@ -95,7 +96,15 @@ func (e *Engine) ReconcileRepos(ctx context.Context, keys []RepoKey) error {
 // reconcile is Reconcile over every repository (only nil) or those in only.
 // whole is false when it stopped before it came to all of them.
 func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bool, err error) {
+	if err := e.loadInstances(ctx); err != nil {
+		// Without a new instance its projects would look left over, and lose
+		// their rows: remove nothing until the instances can be read.
+		return false, fmt.Errorf("reconcile: %w", err)
+	}
 	now := e.now()
+	asked := func(instance, path string) bool {
+		return only == nil || only[keyOf(instance, path)] || only[keyOf(instance, "")]
+	}
 	var errs []error
 	fail := func(err error, args ...any) {
 		e.log().Error("reconcile failed", append(args, "error", e.redact(err.Error()))...)
@@ -126,7 +135,7 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bo
 		if ctx.Err() != nil {
 			return false, errors.Join(append(errs, ctx.Err())...)
 		}
-		if only != nil && !only[keyOf(repo.Instance, repo.Project)] {
+		if !asked(repo.Instance, repo.Project) {
 			continue
 		}
 		wanted[keyOf(repo.Instance, repo.Project)] = true
@@ -159,7 +168,7 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bo
 		if ctx.Err() != nil {
 			return false, errors.Join(append(errs, ctx.Err())...)
 		}
-		if only != nil && !only[keyOf(p.Instance, p.Path)] {
+		if !asked(p.Instance, p.Path) {
 			continue
 		}
 		if keep(p, wanted, resolved) {

@@ -1,0 +1,239 @@
+package engine
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/config"
+	"github.com/gopaytech/pergent.sh/internal/instances"
+	"github.com/gopaytech/pergent.sh/internal/settings"
+	"github.com/gopaytech/pergent.sh/internal/store"
+)
+
+// unsettled names what a reconcile would change, by the lists of the database
+// alone. [no database]
+func TestUnsettled(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	on := func(project string) settings.Effective {
+		return settings.Effective{Instance: testInstance, Project: project}
+	}
+	row := func(id int64, project string, reviewFrom *time.Time) store.Project {
+		return store.Project{Instance: testInstance, ProjectID: id, Path: project, ReviewFrom: reviewFrom}
+	}
+	paused := map[repoKey]bool{keyOf(testInstance, testProjectPath): true}
+	widgets := RepoKey{Instance: testInstance, Project: testProjectPath}
+	for name, tc := range map[string]struct {
+		on       []settings.Effective
+		paused   map[repoKey]bool
+		stored   []store.Project
+		removing []string
+		want     []RepoKey
+	}{
+		"on, no stored project":           {on: []settings.Effective{on(testProjectPath)}, want: []RepoKey{widgets}},
+		"on, stored":                      {on: []settings.Effective{on(testProjectPath)}, stored: []store.Project{row(7, testProjectPath, &from)}},
+		"on, stored in other letter case": {on: []settings.Effective{on("ACME/Widgets")}, stored: []store.Project{row(7, testProjectPath, &from)}},
+		"on, stored on another instance only": {
+			on:     []settings.Effective{{Instance: "other", Project: testProjectPath}, on(testProjectPath)},
+			stored: []store.Project{row(7, testProjectPath, &from)},
+			want:   []RepoKey{{Instance: "other", Project: testProjectPath}},
+		},
+		"resumed":                              {on: []settings.Effective{on(testProjectPath)}, stored: []store.Project{row(7, testProjectPath, nil)}, want: []RepoKey{widgets}},
+		"paused, still checked":                {paused: paused, stored: []store.Project{row(7, testProjectPath, &from)}, want: []RepoKey{widgets}},
+		"paused, still checked, in other case": {paused: paused, stored: []store.Project{row(7, "ACME/Widgets", &from)}, want: []RepoKey{{Instance: testInstance, Project: "ACME/Widgets"}}},
+		"paused, not checked":                  {paused: paused, stored: []store.Project{row(7, testProjectPath, nil)}},
+		"paused, never stored":                 {paused: paused},
+		"off, stored":                          {stored: []store.Project{row(7, testProjectPath, &from)}, want: []RepoKey{widgets}},
+		"off, stored, not checked":             {stored: []store.Project{row(7, testProjectPath, nil)}, want: []RepoKey{widgets}},
+		"off, stored twice":                    {stored: []store.Project{row(7, testProjectPath, &from), row(9, "acme/Widgets", &from)}, want: []RepoKey{widgets}},
+		"an instance being removed":            {removing: []string{"lab"}, want: []RepoKey{{Instance: "lab"}}},
+		"an instance being removed, with repositories": {
+			on:       []settings.Effective{{Instance: "lab", Project: "acme/new"}},
+			paused:   map[repoKey]bool{keyOf("lab", "acme/paused"): true},
+			stored:   []store.Project{{Instance: "lab", ProjectID: 4, Path: "acme/gadgets"}, {Instance: "lab", ProjectID: 5, Path: "acme/paused", ReviewFrom: &from}},
+			removing: []string{"lab"},
+			want:     []RepoKey{{Instance: "lab"}},
+		},
+		"nothing": {},
+	} {
+		if got := unsettled(tc.on, tc.paused, tc.stored, tc.removing); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// What can't be settled is asked for once an hour, and each repository on its
+// own. [no database]
+func TestSettleAsksAgainAfterAnHour(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	e := signalEngine(t, "a", &now)
+	widgets, gadgets := RepoKey{testInstance, testProjectPath}, RepoKey{testInstance, "acme/gadgets"}
+	start := now
+	for _, step := range []struct {
+		after time.Duration
+		keys  []RepoKey
+		want  []RepoKey
+	}{
+		{0, []RepoKey{widgets}, []RepoKey{widgets}},
+		{settleInterval, []RepoKey{{testInstance, "ACME/Widgets"}, gadgets}, []RepoKey{gadgets}},
+		{settleAgain - time.Second, []RepoKey{widgets, gadgets}, nil},
+		{settleAgain, []RepoKey{widgets, gadgets}, []RepoKey{widgets}},
+		{3 * settleAgain, nil, nil},
+		// The clock went back: a time to come must not hold it up.
+		{-24 * time.Hour, []RepoKey{widgets}, []RepoKey{widgets}},
+	} {
+		now = start.Add(step.after)
+		e.askUnsettled(step.keys)
+		if got := e.takeSoonKeys(); !slices.Equal(got, step.want) {
+			t.Errorf("after %v: asked for %v, want %v", step.after, got, step.want)
+		}
+		if step.keys == nil && len(e.settleTried) != 0 {
+			t.Errorf("after %v: still remembers %v", step.after, e.settleTried)
+		}
+	}
+}
+
+// Run settles at its interval, and at once when WakeAll asks for it. Not
+// parallel: it changes a package variable. [no database]
+func TestSettleRunsInTheLoop(t *testing.T) {
+	if settleInterval != 5*time.Minute {
+		t.Errorf("settleInterval = %v, want 5m", settleInterval)
+	}
+	for _, tc := range []struct {
+		name     string
+		interval time.Duration
+		ask      func(*Engine)
+		want     int
+	}{
+		{"at the interval", 20 * time.Millisecond, func(*Engine) {}, 2},
+		{"for WakeAll", time.Hour, (*Engine).WakeAll, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := settleInterval
+			settleInterval = tc.interval
+			t.Cleanup(func() { settleInterval = old })
+			e, _ := ciEngine()
+			logs := &lockedWriter{}
+			e.Log = slog.New(slog.NewTextHandler(logs, nil))
+			e.Store = closedStore(t)
+			e.Instances = instances.New(e.Config, e.Store, nil)
+			ctx, _, cancel := testTerm(t)
+			e.StartTerm(ctx)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				e.Run(ctx)
+			}()
+			defer func() { cancel(); <-done }()
+
+			tc.ask(e)
+
+			tries := func() int { return strings.Count(logs.String(), "couldn't look for lost requests") }
+			for deadline := time.Now().Add(30 * time.Second); tries() < tc.want; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("settled %d times, want %d:\n%s", tries(), tc.want, logs.String())
+				}
+			}
+		})
+	}
+}
+
+// A repository that is switched on and can't be set up is asked for once, not at
+// every settle, and settle itself asks the platform nothing.
+func TestSettleAsksOncePerHour(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t) // acme/widgets is on and stored; GitLab doesn't know acme/gadgets
+	dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: "acme/gadgets", CreatedBy: "alice"})
+	start := env.Now()
+	for _, step := range []struct {
+		after time.Duration
+		asked bool
+	}{{0, true}, {settleInterval, false}, {settleAgain, true}} {
+		env.SetNow(start.Add(step.after))
+		env.GitLab.Reset()
+
+		env.Engine.settle(env.ctx)
+
+		if n := len(env.GitLab.Requests("", "")); n != 0 {
+			t.Errorf("after %v: settle sent GitLab %d requests", step.after, n)
+		}
+		keys := env.Engine.takeSoonKeys()
+		if !step.asked {
+			if len(keys) != 0 {
+				t.Errorf("after %v: asked for %v, want nothing", step.after, keys)
+			}
+			continue
+		}
+		if !slices.Equal(keys, []RepoKey{{testInstance, "acme/gadgets"}}) {
+			t.Fatalf("after %v: asked for %v, want acme/gadgets alone:\n%s", step.after, keys, env.Logs())
+		}
+		if err := env.Engine.ReconcileRepos(env.ctx, keys); err == nil {
+			t.Fatal("acme/gadgets was set up, so the test proves nothing")
+		}
+	}
+}
+
+// Another pod marked an instance as being removed, and its signal was lost:
+// settle finds it, and the reconcile that it asks for takes the instance's
+// projects off the platform and finishes.
+func TestARemovalOfAnotherPodFinishes(t *testing.T) {
+	t.Parallel()
+	for _, projects := range []int{0, 2} {
+		t.Run(fmt.Sprintf("%d projects", projects), func(t *testing.T) {
+			env := newTestEnv(t)
+			if err := env.Store.CreateInstance(env.ctx, store.InstanceRow{Name: "lab", Platform: config.PlatformGitLab, URL: "https://gitlab.lab.example.com"},
+				nil, env.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := env.Engine.Instances.Load(env.ctx); err != nil {
+				t.Fatal(err)
+			}
+			main, _ := env.Engine.Platforms.Get(testInstance)
+			env.Engine.Platforms.Set("lab", main)
+			hooks := []string{"/projects/4/hooks/11", "/projects/5/hooks/11"}[:projects]
+			for i, hook := range hooks {
+				if err := env.Store.UpsertProject(env.ctx, store.Project{Instance: "lab", ProjectID: int64(4 + i),
+					Path: []string{"acme/gadgets", "acme/tools"}[i], HookID: 11}); err != nil {
+					t.Fatal(err)
+				}
+				env.GitLab.Reply(http.MethodDelete, hook, http.StatusNoContent, nil)
+			}
+			if ok, err := env.Store.MarkInstanceRemoving(env.ctx, "lab"); err != nil || !ok {
+				t.Fatalf("MarkInstanceRemoving = %v, %v", ok, err)
+			}
+
+			env.Engine.settle(env.ctx)
+
+			keys := env.Engine.takeSoonKeys()
+			if !slices.Equal(keys, []RepoKey{{Instance: "lab"}}) {
+				t.Fatalf("asked for %v, want lab:\n%s", keys, env.Logs())
+			}
+			if err := env.Engine.ReconcileRepos(env.ctx, keys); err != nil {
+				t.Fatalf("ReconcileRepos: %v", err)
+			}
+			if _, found, err := env.Store.InstanceRow(env.ctx, "lab"); err != nil || found {
+				t.Errorf("InstanceRow(lab) = %v, %v; want it gone:\n%s", found, err, env.Logs())
+			}
+			if _, ok := env.Engine.Instances.Get("lab"); ok {
+				t.Error("the registry still has lab")
+			}
+			for _, hook := range hooks {
+				if n := len(env.GitLab.Requests(http.MethodDelete, hook)); n != 1 {
+					t.Errorf("%s was deleted %d times, want once", hook, n)
+				}
+			}
+			if n := len(env.GitLab.Requests("", "")); n != projects {
+				t.Errorf("GitLab got %d requests, want only the %d deletes", n, projects)
+			}
+			if _, ok := project(t, env, testProjectID); !ok {
+				t.Error("the project of the other instance is gone")
+			}
+		})
+	}
+}

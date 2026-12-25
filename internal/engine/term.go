@@ -163,6 +163,7 @@ func (e *Engine) forgetLastTerm() {
 
 	// These have no mutex: only a loop touches them, and no loop runs now.
 	e.ciSweeps, e.actorSwept, e.securityHeld, e.pullETags, e.missedTried = 0, time.Time{}, nil, nil, nil
+	e.settleTried = nil
 
 	if r, ok := e.Substrate.(termForgetter); ok {
 		r.ForgetLastTerm()
