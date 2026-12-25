@@ -390,17 +390,37 @@ func TestPushRepeats(t *testing.T) {
 		}
 	})
 
-	// The record can't be stored then either, so the review gets no doc.
+	// Only the calls can't be read: the run's own record, which is read first, and
+	// the claim work.
 	t.Run("the last lookup can't be read", func(t *testing.T) {
 		docsReview(t, env, 52, sha('a'))
 		wantCalls(t, true)
-		execSQL(t, env, "ALTER TABLE knowledge_lookups RENAME TO knowledge_lookups_gone")
-		docsReview(t, env, 52, head)
+		id := queueDocs(t, env, 52, head)
+		restore := hideCalls(t, env)
+		dispatch(t, env)
+		restore() // or the review can't store what it finds now
+		wantDocsWait(t, env, id)
+		afterRead(t, env)
 		wantCalls(t, true)
+		if file := jobDocs(t, env, id); !strings.Contains(file, docText) {
+			t.Errorf("knowledge-base.md = %q", file)
+		}
+		wantKnowledge(t, env, id, "", docRows...)
 		if !strings.Contains(env.Logs(), "asking the model: the last lookup can't be read") {
 			t.Errorf("no warning:\n%s", env.Logs())
 		}
 	})
+}
+
+// hideCalls makes every read and write of the calls of a review fail until
+// restore. The claim of a run and the records of the lookups still work.
+func hideCalls(t *testing.T, env *testEnv) (restore func()) {
+	t.Helper()
+	execSQL(t, env, "ALTER TABLE run_knowledge RENAME COLUMN redacted TO redacted_gone")
+	return func() {
+		t.Helper()
+		execSQL(t, env, "ALTER TABLE run_knowledge RENAME COLUMN redacted_gone TO redacted")
+	}
 }
 
 // A repeat waits as a lookup does: it holds the slot, ends after 128 seconds at
@@ -474,38 +494,49 @@ func setRead(t *testing.T, env *testEnv, id, note, adminNote string, ended bool,
 }
 
 // A backup model that starts after a restart reads the docs of its review again.
-// It never asks the model, also for a review that a person asked for. A doc that
-// can't be read again is left out, and then the next push asks.
+// It never asks the model, also for a review that a person asked for. The next push
+// asks when that lookup had not ended or when the attempt lacks one of its docs.
 func TestAttemptRepeats(t *testing.T) {
 	t.Parallel()
-	e, _ := newFallbackE2E(t, "team-a", "team-b", "team-c", "team-d")
+	e, _ := newFallbackE2E(t, "team-a", "team-b")
 	env := e.env
 	lookup := serveLookup(env)
 	source := addDocs(t, env, ownerTeam(t, env), issueTool())
 	searched := docOutcome().Rows[0]
 	doc, redacted, dropped := issueRow(source, "PROJ-7"), issueRow(source, "PROJ-8"), issueRow(source, "PROJ-9")
 	redacted.Redacted, dropped.Result = true, knowledge.ResultDropped
+	failed := issueRow(source, "PROJ-6")
+	failed.Result, failed.Reason = knowledge.ResultFailed, "the server said: no such issue"
 
 	for i, c := range []struct {
 		name            string
 		note, adminNote string // of the first run
 		ended           bool
 		rows            []knowledge.Row
+		hidden          bool // the store can't read the rows
 
 		repeats   bool
 		wantNote  string
 		wantRows  []string
 		wantEnded bool
+		pushAsks  bool // the next push
 	}{
 		{name: "docs", ended: true, rows: []knowledge.Row{searched, doc, redacted},
-			repeats: true, wantRows: []string{"read " + docReason}},
+			repeats: true, wantRows: []string{"read " + docReason}, pushAsks: true},
+		{name: "docs of a repeat with a failed call", rows: []knowledge.Row{doc, failed},
+			repeats: true, wantRows: []string{"read " + docReason}, pushAsks: true},
+		{name: "only docs that can't be read again", ended: true, rows: []knowledge.Row{searched, redacted},
+			wantNote: "The lookup found no doc to give to the review", wantRows: []string{"searched"}, pushAsks: true},
 		{name: "a lookup that failed", note: knowledge.NoteNoAnswer, adminNote: knowledge.NoteLimit, rows: []knowledge.Row{searched},
-			wantNote: knowledge.NoteNoAnswer, wantRows: []string{"searched"}},
+			wantNote: knowledge.NoteNoAnswer, wantRows: []string{"searched"}, pushAsks: true},
 		{name: "dropped docs", ended: true, rows: []knowledge.Row{dropped},
 			wantRows: []string{"dropped " + docReason}, wantEnded: true},
+		// The attempt has no record, so the push finds that of the first run.
+		{name: "a store error", ended: true, rows: []knowledge.Row{doc}, hidden: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			iid, head := int64(i+1), sha("acd"[i])
+			iid, head := int64(i+1), sha("acdef1"[i])
+			execSQL(t, env, "DELETE FROM model_entry_marks") // team-a is first again
 			servePublish(env, iid, head)
 			first := docsReview(t, env, iid, head)
 			execSQL(t, env, "UPDATE runs SET quota_checked = true WHERE id = '"+first+"'")
@@ -519,7 +550,12 @@ func TestAttemptRepeats(t *testing.T) {
 			publish(t, env)
 			wantFellBack(t, env, first, store.ClassQuota)
 			env.Engine.forgetLastTerm()
+			restore := func() {}
+			if c.hidden {
+				restore = hideCalls(t, env)
+			}
 			dispatch(t, env)
+			restore()
 			afterRead(t, env)
 
 			attempts, err := env.Store.Attempts(env.ctx, first)
@@ -538,13 +574,27 @@ func TestAttemptRepeats(t *testing.T) {
 				t.Errorf("read again %+v", got)
 			}
 			wantKnowledge(t, env, next, c.wantNote, c.wantRows...)
-			wantRecord(t, env, next, c.wantEnded, c.adminNote)
-			if got := lookupRecord(t, env, next); got != nil && got.Key != rec.Key {
-				t.Error("the attempt has another key than its review")
+			if c.hidden {
+				if got := lookupRecord(t, env, next); got != nil {
+					t.Errorf("record = %+v, want none", got)
+				}
+				if !strings.Contains(env.Logs(), "what the review read before can't be read") {
+					t.Errorf("no warning:\n%s", env.Logs())
+				}
+			} else {
+				wantRecord(t, env, next, c.wantEnded, c.adminNote)
+				if got := lookupRecord(t, env, next); got != nil && got.Key != rec.Key {
+					t.Error("the attempt has another key than its review")
+				}
 			}
 			wantTokensOf(t, env, next)
 			if got, _, err := env.Store.RunKnowledge(env.ctx, first); err != nil || len(got) != len(c.rows) {
 				t.Errorf("the first run has %d rows now, %v", len(got), err)
+			}
+
+			docsReview(t, env, iid, sha('9'))
+			if asked := len(lookup.asked()) > asks; asked != c.pushAsks {
+				t.Errorf("the next push asked = %v, want %v", asked, c.pushAsks)
 			}
 		})
 	}
