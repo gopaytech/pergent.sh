@@ -1,13 +1,20 @@
 package engine
 
 import (
+	"context"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"math"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/instances"
@@ -148,6 +155,26 @@ func TestSettleWaitsForTheConnection(t *testing.T) {
 	}
 }
 
+// A repository that waits for its reconcile already does not use up its try of the
+// hour: if that reconcile fails, the next settle asks again. [no database]
+func TestSettleLeavesWhatIsAskedForAlready(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	e := signalEngine(t, "a", &now)
+	widgets := []RepoKey{{testInstance, testProjectPath}}
+	e.ReconcileSoon(testInstance, "ACME/Widgets")
+
+	e.askUnsettled(widgets)
+
+	if got := e.takeSoonKeys(); len(got) != 1 || len(e.settleTried) != 0 {
+		t.Fatalf("asked for %v, tried %v; want one request and no try", got, e.settleTried)
+	}
+	e.askUnsettled(widgets)
+	if got := e.takeSoonKeys(); !slices.Equal(got, widgets) {
+		t.Errorf("asked for %v after the failed reconcile, want %v", got, widgets)
+	}
+}
+
 // Run settles at its interval, and at once when WakeAll asks for it. Not
 // parallel: it changes a package variable. [no database]
 func TestSettleRunsInTheLoop(t *testing.T) {
@@ -191,6 +218,119 @@ func TestSettleRunsInTheLoop(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A term that skips the full reconcile settles once after its first pass. With
+// terms that end every few minutes, the ticker never comes. [no database]
+func TestATermThatSkipsTheReconcileSettles(t *testing.T) {
+	t.Parallel()
+	e, _ := ciEngine()
+	logs := &lockedWriter{}
+	e.Log = slog.New(slog.NewTextHandler(logs, nil))
+	e.Store = justReconciledStore(t)
+	e.Instances = instances.New(e.Config, e.Store, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.Run(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+
+	settled := func() int { return strings.Index(logs.String(), "couldn't look for lost requests") }
+	for deadline := time.Now().Add(30 * time.Second); settled() < 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the term did not settle:\n%s", logs.String())
+		}
+	}
+
+	if pass := strings.Index(logs.String(), "dispatch failed"); pass < 0 || pass > settled() {
+		t.Errorf("the first pass is at %d of the log and settle at %d; want the pass first:\n%s", pass, settled(), logs.String())
+	}
+	if strings.Contains(logs.String(), "reconcile failed") {
+		t.Errorf("the term did the full reconcile, so the test proves nothing:\n%s", logs.String())
+	}
+}
+
+// justReconciledStore is a store whose database knows one thing: the last full
+// reconcile finished a minute ago. Every other statement fails.
+func justReconciledStore(t *testing.T) *store.Store {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	column := func(format int16) *pgproto3.RowDescription {
+		return &pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{
+			{Name: []byte("ago"), DataTypeOID: pgtype.Float8OID, DataTypeSize: 8, TypeModifier: -1, Format: format}}}
+	}
+	minute := binary.BigEndian.AppendUint64(nil, math.Float64bits(60))
+	serve := func(conn net.Conn) {
+		defer conn.Close()
+		server := pgproto3.NewBackend(conn, conn)
+		if msg, err := server.ReceiveStartupMessage(); err != nil {
+			return
+		} else if _, ok := msg.(*pgproto3.StartupMessage); !ok {
+			return // it asks to cancel a statement
+		}
+		server.Send(&pgproto3.AuthenticationOk{})
+		server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		failed := false
+		for server.Flush() == nil {
+			msg, err := server.Receive()
+			if err != nil {
+				return
+			}
+			if _, ok := msg.(*pgproto3.Sync); ok {
+				failed = false
+				server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+				continue
+			}
+			if failed {
+				continue // as Postgres does until the Sync
+			}
+			switch msg := msg.(type) {
+			case *pgproto3.Query: // a ping, or the start of a transaction
+				server.Send(&pgproto3.EmptyQueryResponse{})
+				server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+			case *pgproto3.Parse:
+				if !strings.Contains(msg.Query, "FROM last_reconcile") {
+					failed = true
+					server.Send(&pgproto3.ErrorResponse{Severity: "ERROR", Code: "42P01", Message: "no such table"})
+					continue
+				}
+				server.Send(&pgproto3.ParseComplete{})
+			case *pgproto3.Describe:
+				if msg.ObjectType == 'S' {
+					server.Send(&pgproto3.ParameterDescription{ParameterOIDs: []uint32{pgtype.TextOID, pgtype.TimestamptzOID}})
+					server.Send(column(pgtype.TextFormatCode))
+					continue
+				}
+				server.Send(column(pgtype.BinaryFormatCode))
+			case *pgproto3.Bind:
+				server.Send(&pgproto3.BindComplete{})
+			case *pgproto3.Execute:
+				server.Send(&pgproto3.DataRow{Values: [][]byte{minute}})
+				server.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")})
+			}
+		}
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn)
+		}
+	}()
+	st, err := store.Open(context.Background(), "postgres://test@"+ln.Addr().String()+"/test?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	return st
 }
 
 // A repository that is switched on and can't be set up is asked for once, not at

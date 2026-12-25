@@ -357,6 +357,14 @@ func (e *Engine) keepSoonKeys(keys []RepoKey) {
 	e.wakeReconcile()
 }
 
+// askedSoon says whether k waits in soonKeys for its reconcile.
+func (e *Engine) askedSoon(k repoKey) bool {
+	e.soonMu.Lock()
+	defer e.soonMu.Unlock()
+	_, ok := e.soonKeys[k]
+	return ok
+}
+
 // takeSoonKeys returns the repositories ReconcileSoon asked for since the
 // last call, and forgets them.
 func (e *Engine) takeSoonKeys() []RepoKey {
@@ -457,8 +465,9 @@ var (
 // pass. When a full Reconcile finished less than an hour ago, on any pod with the
 // same Setup and after this process Started, a new term goes to the first pass
 // without Reconcile, the pruning and the sweep of the fates: the reviews must not
-// wait for them after each lost lease. It does SweepApprovals right after that
-// pass. The next Reconcile then comes when that hour is over. Every term looks
+// wait for them after each lost lease. Right after that pass it looks for lost
+// requests (settle) and does SweepApprovals. The next Reconcile then comes when
+// that hour is over. Every term looks
 // for missed pushes once after its first pass.
 // Run does not put back the runs that an earlier stop stranded between
 // claim and dispatch: call StartTerm before it.
@@ -531,6 +540,11 @@ func (e *Engine) Run(ctx context.Context) {
 		// off. After the first pass, which it would only delay.
 		e.sweepFates(ctx)
 	} else {
+		// With terms that end every few minutes, the ticker of settle never comes,
+		// and WakeAll asks for one only after the listener broke. It asks only the
+		// database. The loop below then reconciles what it finds. An instance that
+		// is not connected yet waits for the ticker.
+		e.settle(ctx)
 		// With a term that ends every few minutes, the ticker of the sweep never
 		// comes. A push whose webhook was lost in such an outage would keep an
 		// approval of the old commit for hours. After the pass, so that the

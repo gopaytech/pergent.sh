@@ -93,7 +93,8 @@ func (e *Engine) findUnsettled(ctx context.Context) ([]RepoKey, error) {
 
 // askUnsettled asks for a reconcile of each of keys that settle did not ask for
 // in the last settleAgain. One that this pod can't reach yet is left for a later
-// settle: its reconcile would fail, and use up the try of the next hour.
+// settle: its reconcile would fail, and use up the try of the next hour. One that
+// already waits for its reconcile is left too. If that fails, a later settle asks.
 func (e *Engine) askUnsettled(keys []RepoKey) {
 	now := e.now()
 	for k, at := range e.settleTried {
@@ -103,7 +104,7 @@ func (e *Engine) askUnsettled(keys []RepoKey) {
 	}
 	for _, key := range keys {
 		k := keyOf(key.Instance, key.Project)
-		if _, tried := e.settleTried[k]; tried || !e.canReconcile(key) {
+		if _, tried := e.settleTried[k]; tried || e.askedSoon(k) || !e.canReconcile(key) {
 			continue
 		}
 		if e.settleTried == nil {

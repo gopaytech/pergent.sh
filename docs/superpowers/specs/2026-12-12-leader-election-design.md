@@ -318,7 +318,7 @@ Each step has its own plan. They ship in two releases:
 What the plan of step 3 decided on its own:
 
 - The time of the last full reconcile has its own table. A migration of `engine_lease` could block the renews of the leader.
-- `settle`: every 5 minutes, and when its listener is back, the leader compares the settings with the stored projects, and reconciles the repositories whose request was lost.
+- `settle`: every 5 minutes, when its listener is back, and after the first pass of a term that skips the full reconcile, the leader compares the settings with the stored projects, and reconciles the repositories whose request was lost.
 - Password attempts have no limit of addresses any more. Each pod counts 2 at a time, so a flood can't take the database pool.
 - The CI reads before the approvals of one instance share 30 seconds in a publish pass. A review that finds no time for its read loses no try.
 - A sweep of the leader drops the graphs whose switch is off, each minute. So a delete that failed is tried again.
