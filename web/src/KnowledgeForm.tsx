@@ -299,7 +299,7 @@ export function KnowledgeForm({
             {server.version !== "" && <span className="text-muted-foreground"> · version {server.version}</span>}
           </div>
           {server.description !== "" && <div className="whitespace-pre-wrap">{server.description}</div>}
-          <div className="text-muted-foreground text-xs">The server wrote this text. The review model never sees it.</div>
+          <div className="text-muted-foreground text-xs">The server wrote this text. No model sees it.</div>
         </section>
       )}
 

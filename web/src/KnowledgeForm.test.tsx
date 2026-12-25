@@ -61,7 +61,7 @@ describe("KnowledgeForm, a new global source", () => {
     expect(about).toHaveTextContent("Wiki MCP Server");
     expect(about).toHaveTextContent("version 1.4.0");
     expect(about).toHaveTextContent("<b>Not bold</b>");
-    expect(about).toHaveTextContent("The server wrote this text. The review model never sees it.");
+    expect(about).toHaveTextContent("The server wrote this text. No model sees it.");
     expect(container.querySelector("a")).toBeNull();
     expect(screen.getByText("3 tools · 2 can be offered")).toBeInTheDocument();
 
