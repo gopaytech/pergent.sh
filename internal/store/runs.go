@@ -80,9 +80,9 @@ var (
 	ErrNotReported = errors.New("store: run is not reported with a result")
 )
 
-// maxPublishAttempts is the number of failed publishes after which a run
+// MaxPublishAttempts is the number of failed publishes after which a run
 // becomes publish_failed.
-const maxPublishAttempts = 10
+const MaxPublishAttempts = 10
 
 // maxPublishError bounds the stored publish error text.
 const maxPublishError = 2000
@@ -1654,7 +1654,7 @@ func (s *Store) PublishRetry(ctx context.Context, id, errText string, notBefore 
 			  AND m.approved_sha <> '' AND m.approved_sha = r.head_sha
 			  AND (m.approved_target = '' OR m.approved_target = r.target_branch)
 			RETURNING 1)
-		SELECT state FROM r`, id, errText, notBefore, maxPublishAttempts).Scan(&state)
+		SELECT state FROM r`, id, errText, notBefore, MaxPublishAttempts).Scan(&state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("store: run %s not found or in the wrong state", id)
 	}

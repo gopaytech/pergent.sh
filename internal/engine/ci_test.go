@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -877,6 +878,90 @@ func TestCheckCIUpdatesAReviewUnderWay(t *testing.T) {
 	st := &memCI{}
 	if err := e.checkCI(context.Background(), st, &ciForge{err: errors.New("down")}, Platform{}, run, ciJobsSet.Jobs); err == nil || len(st.Calls()) != 0 {
 		t.Errorf("a failed read: %v, store calls %v; want an error and no call", err, st.Calls())
+	}
+}
+
+// The CI jobs are read once more just before an approval, status only, and the
+// run takes a result that changed. Only a blocking job is worth the read.
+func TestConfirmCI(t *testing.T) {
+	passed := store.CIJobResult{Name: "test", Result: "passed", Read: "log", Size: 30, Cut: true, Blocks: true}
+	failed, running, advisory := passed, passed, passed
+	failed.Result, running.Result, advisory.Blocks = "failed", "running", false
+	unreadable, noText := passed, passed
+	unreadable.Result, unreadable.Reason = "unreadable", "error"
+	noText.Name, noText.Result, noText.Reason, noText.TextFailed = "scan", "unreadable", "error", true
+	const last = store.MaxPublishAttempts - 1
+	read := func(r ci.Result) *ciForge {
+		return &ciForge{snap: snapshot(true, ci.Job{Result: r, Ended: r != ci.Running}, ci.Job{Result: ci.Passed, Ended: true})}
+	}
+	old := ciApproveBudget
+	ciApproveBudget = 50 * time.Millisecond
+	t.Cleanup(func() { ciApproveBudget = old })
+
+	for _, tc := range []struct {
+		name   string
+		stored []store.CIJobResult
+		jobs   []store.CIJob
+		forge  *ciForge
+		setErr error
+		tries  int                 // failed publishes before this one
+		want   []store.CIJobResult // of the returned run; nil on an error
+		reads  int
+		sets   int
+		fails  bool
+	}{
+		{name: "still passed", stored: []store.CIJobResult{passed}, jobs: ciJobsSet.Jobs, forge: read(ci.Passed), want: []store.CIJobResult{passed}, reads: 1},
+		{name: "failed meanwhile", stored: []store.CIJobResult{passed}, jobs: ciJobsSet.Jobs, forge: read(ci.Failed), want: []store.CIJobResult{failed}, reads: 1, sets: 1},
+		{name: "runs again", stored: []store.CIJobResult{passed}, jobs: ciJobsSet.Jobs, forge: read(ci.Running), want: []store.CIJobResult{running}, reads: 1, sets: 1},
+		{name: "the read fails", stored: []store.CIJobResult{passed}, jobs: ciJobsSet.Jobs, forge: &ciForge{err: errors.New("down")}, reads: 1, fails: true},
+		{name: "the read is too slow", stored: []store.CIJobResult{passed}, jobs: ciJobsSet.Jobs, forge: &ciForge{slow: time.Minute}, reads: 1, fails: true},
+		{name: "the read fails before the last try", stored: []store.CIJobResult{passed}, jobs: ciJobsSet.Jobs, forge: &ciForge{err: errors.New("down")}, tries: last - 1, reads: 1, fails: true},
+		{name: "the read fails on the last try", stored: []store.CIJobResult{passed, noText}, jobs: ciJobsSet.Jobs, forge: &ciForge{err: errors.New("down")}, tries: last, want: []store.CIJobResult{unreadable, noText}, reads: 1, sets: 1},
+		{name: "too slow on the last try", stored: []store.CIJobResult{passed}, jobs: ciJobsSet.Jobs, forge: &ciForge{slow: time.Minute}, tries: last, want: []store.CIJobResult{unreadable}, reads: 1, sets: 1},
+		{name: "the store fails", stored: []store.CIJobResult{passed}, jobs: ciJobsSet.Jobs, forge: read(ci.Failed), setErr: errors.New("boom"), reads: 1, sets: 1, fails: true},
+		{name: "superseded meanwhile", stored: []store.CIJobResult{passed}, jobs: ciJobsSet.Jobs, forge: read(ci.Failed), setErr: store.ErrRunGone, reads: 1, sets: 1, fails: true},
+		{name: "no blocking job", stored: []store.CIJobResult{advisory}, jobs: ciJobsSet.Jobs, forge: read(ci.Failed), want: []store.CIJobResult{advisory}},
+		{name: "no snapshot", jobs: ciJobsSet.Jobs, forge: read(ci.Failed)},
+		{name: "no jobs chosen any more", stored: []store.CIJobResult{passed}, forge: read(ci.Failed), want: []store.CIJobResult{passed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := ciEngine()
+			st := &memCI{setErr: tc.setErr}
+			run := ciRun()
+			run.State, run.CIJobs, run.Attempts = store.Reported, tc.stored, tc.tries
+			got, err := e.confirmCI(context.Background(), st, Platform{Forge: tc.forge}, run, tc.jobs)
+			if (err != nil) != tc.fails {
+				t.Fatalf("confirmCI = %v, want an error: %v", err, tc.fails)
+			}
+			if !tc.fails && !reflect.DeepEqual(got.CIJobs, tc.want) {
+				t.Errorf("CI jobs = %+v, want %+v", got.CIJobs, tc.want)
+			}
+			if len(tc.forge.reads) != tc.reads || slices.Contains(tc.forge.reads, true) {
+				t.Errorf("reads (withText) = %v, want %d status-only", tc.forge.reads, tc.reads)
+			}
+			if n := len(st.Calls()); n != tc.sets {
+				t.Errorf("store calls = %v, want %d", st.Calls(), tc.sets)
+			}
+			if tc.sets == 1 && tc.setErr == nil && !reflect.DeepEqual(st.stored, tc.want) {
+				t.Errorf("stored %+v, want %+v", st.stored, tc.want)
+			}
+		})
+	}
+
+	// A shutdown during the last try is no failed read: the run stays as it is.
+	gone, stop := context.WithCancel(context.Background())
+	stop()
+	e, _ := ciEngine()
+	run := ciRun()
+	run.CIJobs, run.Attempts = []store.CIJobResult{passed}, last
+	st := &memCI{}
+	if _, err := e.confirmCI(gone, st, Platform{Forge: &ciForge{slow: time.Minute}}, run, ciJobsSet.Jobs); err == nil || len(st.Calls()) != 0 {
+		t.Errorf("a shutdown on the last try: %v, store calls %v; want an error and no call", err, st.Calls())
+	}
+
+	// A platform whose CI can't be read has nothing to ask.
+	if got, err := e.confirmCI(context.Background(), &memCI{}, Platform{Forge: &noCIForge{}}, run, ciJobsSet.Jobs); err != nil || !reflect.DeepEqual(got, run) {
+		t.Errorf("a platform with no CI: %+v, %v; want the run as it was", got, err)
 	}
 }
 
