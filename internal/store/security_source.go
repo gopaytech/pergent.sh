@@ -8,8 +8,9 @@ import (
 
 // One source download of a scan runs at a time, on all pods together. The one
 // that runs has the hold: its holder, and a time until when it counts as running
-// if its pod dies. Only the clock of Postgres is compared, and it is
-// clock_timestamp() for the reason that rate_limits.go gives.
+// if its pod dies or can't reach the database. After that time another one can
+// start, also when the first still runs. Only the clock of Postgres is compared,
+// and it is clock_timestamp() for the reason that rate_limits.go gives.
 
 // TakeSecuritySource starts a source download of the scan id for holder, and
 // counts it. ok is false, and nothing changes, when the scan does not run, when

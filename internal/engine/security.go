@@ -1158,7 +1158,8 @@ func (e *Engine) failSecurityCaller(ctx context.Context, id, token, reason strin
 // is not asked either. A platform that does not give it is security.ErrNoSource,
 // wrapping the platform's error (forge.ErrSourceNotFound for one the review bot
 // or App can't read). The caller closes the archive, which ends the download.
-// The download is also cut off when this pod loses its hold (holdSource).
+// The download is also cut off when this pod learns that it lost its hold. While
+// the database is away it does not learn that, and 2 can run (holdSource).
 func (e *Engine) OpenSecuritySource(ctx context.Context, id, token string) (io.ReadCloser, security.Outcome, error) {
 	sc, outcome, err := e.securityCaller(ctx, id, token)
 	if err != nil || outcome != security.Stored {
@@ -1182,7 +1183,11 @@ func (e *Engine) OpenSecuritySource(ctx context.Context, id, token string) (io.R
 		return nil, 0, err
 	}
 	hold := sourceHold
-	ok, err = e.Store.TakeSecuritySource(ctx, sc.ID, holder, securitySourceTries, hold)
+	keep := func(ctx context.Context) (bool, error) { return e.Store.KeepSecuritySource(ctx, sc.ID, holder, hold) }
+	end := func(ctx context.Context) error { return e.Store.EndSecuritySource(ctx, sc.ID, holder) }
+	ok, err = e.takeSource(ctx, log, func(ctx context.Context) (bool, error) {
+		return e.Store.TakeSecuritySource(ctx, sc.ID, holder, securitySourceTries, hold)
+	}, end)
 	if err != nil {
 		return nil, 0, fmt.Errorf("take the source download: %w", err)
 	}
@@ -1191,18 +1196,15 @@ func (e *Engine) OpenSecuritySource(ctx context.Context, id, token string) (io.R
 			"tries", securitySourceTries)
 		return nil, security.Busy, nil
 	}
-	// From here on: a big archive can take the platform longer than one hold.
-	dctx, done := e.holdSource(ctx, log,
-		func(ctx context.Context) (bool, error) { return e.Store.KeepSecuritySource(ctx, sc.ID, holder, hold) },
-		func(ctx context.Context) error { return e.Store.EndSecuritySource(ctx, sc.ID, holder) })
-	rc, err := r.Archive(dctx, sc.Project, sc.Commit)
+	rc, err := e.openHeld(ctx, log, keep, end, func(ctx context.Context) (io.ReadCloser, error) {
+		return r.Archive(ctx, sc.Project, sc.Commit)
+	})
 	if err != nil {
-		done()
 		log.Warn("security scan: the platform did not give the source", "error", e.redact(err.Error()))
 		return nil, 0, fmt.Errorf("%w: %w", security.ErrNoSource, err)
 	}
 	log.Info("security scan: serving the source", "commit", sc.Commit)
-	return &gatedSource{ReadCloser: rc, done: done}, security.Stored, nil
+	return rc, security.Stored, nil
 }
 
 // securitySourceTries is how many source downloads one scan gets: pergent
@@ -1233,11 +1235,60 @@ func sourceHolder() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// takeSource takes the hold of a source download with take. After an error, it
+// also ends the hold: Postgres may have stored it and only the answer was lost.
+// Then nobody would keep it or end it, and the next try of the Job would get a
+// 409, which is final for the Job.
+func (e *Engine) takeSource(ctx context.Context, log *slog.Logger, take func(context.Context) (bool, error),
+	end func(context.Context) error) (bool, error) {
+	ok, err := take(ctx)
+	if err != nil {
+		e.endSource(ctx, log, end)
+		return false, err
+	}
+	return ok, nil
+}
+
+// endSource ends the hold of a source download with end, also when ctx is over.
+// An error is only logged: the hold ends by itself after sourceHold.
+func (e *Engine) endSource(ctx context.Context, log *slog.Logger, end func(context.Context) error) {
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	if err := end(sctx); err != nil {
+		log.Warn("security scan: couldn't end the hold of the source download, so the next one may have to wait",
+			"error", e.redact(err.Error()))
+	}
+}
+
+// openHeld opens an archive with open and keeps the hold of its download until
+// the archive is closed (holdSource). The hold is kept from before open, because
+// the platform can need longer than one hold for a big archive. When open gives no
+// archive, the hold ends here, also when it panics: net/http recovers the panic,
+// and nothing else would stop the goroutine.
+func (e *Engine) openHeld(ctx context.Context, log *slog.Logger, keep func(context.Context) (bool, error),
+	end func(context.Context) error, open func(context.Context) (io.ReadCloser, error)) (io.ReadCloser, error) {
+	dctx, done := e.holdSource(ctx, log, keep, end)
+	handed := false
+	defer func() {
+		if !handed {
+			done()
+		}
+	}()
+	rc, err := open(dctx)
+	if err != nil {
+		return nil, err
+	}
+	handed = true
+	return &gatedSource{ReadCloser: rc, done: done}, nil
+}
+
 // holdSource keeps the hold of a source download with keep, every
 // sourceKeepEvery, until done is called. download is the context for the archive:
 // it follows ctx, and it ends too when keep says that the hold is lost, because
-// another download may run then. An error of keep does not end it: the hold can
-// last until the next try.
+// another download may run then. An error of keep does not end it, even when the
+// database is away for longer than one hold and another pod could start a
+// download too. The Job does not try a cut download again, so a cut would fail a
+// healthy scan, and a scan gets no more than securitySourceTries in any case.
 //
 // done stops this, waits for it, and ends the hold with end. It must be called
 // once, also when ctx is over: the hold is kept until then.
@@ -1275,12 +1326,7 @@ func (e *Engine) holdSource(ctx context.Context, log *slog.Logger, keep func(con
 		stop()
 		<-stopped
 		cut()
-		sctx, cancel := settleCtx(ctx)
-		defer cancel()
-		if err := end(sctx); err != nil {
-			log.Warn("security scan: couldn't end the hold of the source download, so the next one may have to wait",
-				"error", e.redact(err.Error()))
-		}
+		e.endSource(ctx, log, end)
 	}
 }
 
@@ -1294,8 +1340,8 @@ type gatedSource struct {
 
 func (s *gatedSource) Close() (err error) {
 	s.once.Do(func() {
+		defer s.done() // also when the Close of the archive panics
 		err = s.ReadCloser.Close()
-		s.done()
 	})
 	return err
 }
