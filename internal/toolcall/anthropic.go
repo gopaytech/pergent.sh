@@ -2,6 +2,7 @@ package toolcall
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/gopaytech/pergent.sh/internal/jsonlist"
 )
@@ -41,6 +42,10 @@ func (anthropic) read(data []byte) (answer, string) {
 	}
 	err := json.Unmarshal(data, &r)
 	a := answer{usage: anthropicUsage(r.Usage)}
+	refused := err == nil && strings.EqualFold(r.StopReason, "refusal")
+	if refused && isNull(r.Content) {
+		return a, blocked
+	}
 	var blocks []struct {
 		Type  string          `json:"type"`
 		ID    string          `json:"id"`
@@ -64,6 +69,9 @@ func (anthropic) read(data []byte) (answer, string) {
 		}
 		seen[b.ID] = true
 		a.calls = append(a.calls, Call{ID: b.ID, Name: b.Name, Arguments: string(b.Input)})
+	}
+	if refused && len(a.calls) == 0 {
+		return a, blocked
 	}
 	// Byte for byte: a thinking block has a signature.
 	a.message = object(field{"role", encode("assistant")}, field{"content", r.Content})

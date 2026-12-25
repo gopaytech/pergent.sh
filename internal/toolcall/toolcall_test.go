@@ -476,12 +476,20 @@ func TestNextErrors(t *testing.T) {
 			_, _ = io.WriteString(conn, text)
 		}
 	}
+	// stopped is an answer in the OpenAI format with this reason and message.
+	stopped := func(reason, message string) http.HandlerFunc {
+		return says(`{"choices":[{"finish_reason":"` + reason + `","message":` + message + `}],"usage":{"prompt_tokens":9}}`)
+	}
+	refusal := func(content string) http.HandlerFunc {
+		return says(`{"stop_reason":"Refusal","content":` + content + `,"usage":{"input_tokens":9}}`)
+	}
 	sized := func(n int) http.HandlerFunc {
 		return says(openAIAnswer(`{"content":"` + strings.Repeat("x", n-len(openAIAnswer(`{"content":""}`))) + `"}`))
 	}
 	const (
 		unread   = "the model's answer could not be read"
 		cutOff   = "the model's answer was cut off"
+		blocked  = "the provider blocked the model's answer"
 		noAnswer = "the model did not answer"
 	)
 	for _, c := range []struct {
@@ -514,6 +522,21 @@ func TestNextErrors(t *testing.T) {
 		{"cut off", false, says(strings.Replace(openAIAnswer(`{"content":"x"}`), `"stop"`, `"length"`, 1)), cutOff, Usage{In: 1, Out: 1}},
 		{"Anthropic, cut off", true, says(strings.Replace(anthropicAnswer(`[]`), "end_turn", "max_tokens", 1)), cutOff, Usage{In: 1, Out: 1}},
 		{"Anthropic, context full", true, says(strings.Replace(anthropicAnswer(`[]`), "end_turn", "model_context_window_exceeded", 1)), cutOff, Usage{In: 1, Out: 1}},
+		{"content_filter", false, stopped("content_filter", `{"content":null}`), blocked, Usage{In: 9}},
+		{"content_filter, no message", false, stopped("content_filter", `null`), blocked, Usage{In: 9}},
+		{"refusal", false, stopped("refusal", `{"content":"`+secret+`"}`), blocked, Usage{In: 9}},
+		{"error", false, stopped("ERROR", `{"content":""}`), blocked, Usage{In: 9}},
+		{"malformed_function_call", false, stopped("MALFORMED_FUNCTION_CALL", `{}`), blocked, Usage{In: 9}},
+		// As Gemini writes it in this format.
+		{"malformed_function_call after a word", false, stopped("function_call_filter: MALFORMED_FUNCTION_CALL", `{}`), blocked, Usage{In: 9}},
+		{"the text of a refusal", false, stopped("stop", `{"content":null,"refusal":"`+secret+`"}`), blocked, Usage{In: 9}},
+		{"an empty refusal", false, stopped("stop", `{"content":"done","refusal":""}`), "", Usage{In: 9}},
+		{"a refusal that is no text", false, stopped("stop", `{"content":"done","refusal":false}`), "", Usage{In: 9}},
+		{"an unknown reason", false, stopped("eos_token", `{"content":"done"}`), "", Usage{In: 9}},
+		{"Anthropic, refusal", true, refusal(`[]`), blocked, Usage{In: 9}},
+		{"Anthropic, refusal with a text", true, refusal(`[{"type":"text","text":"` + secret + `"}]`), blocked, Usage{In: 9}},
+		{"Anthropic, refusal with no content", true, refusal(`null`), blocked, Usage{In: 9}},
+		{"Anthropic, an unknown reason", true, says(strings.Replace(anthropicAnswer(`[]`), "end_turn", "pause_turn", 1)), "", Usage{In: 1, Out: 1}},
 		{"a closed connection", false, raw(""), noAnswer, Usage{Missing: true}},
 		{"half an answer", false, raw("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{" + secret), noAnswer, Usage{Missing: true}},
 		{"not HTTP", false, raw(secret + "\r\n\r\n"), noAnswer, Usage{Missing: true}},
@@ -595,6 +618,23 @@ func TestAnswerMemory(t *testing.T) {
 		}
 		if mib := (after.TotalAlloc - before.TotalAlloc) >> 20; mib > 16 {
 			t.Errorf("%s: an answer of %d bytes took %d MiB", c.name, len(data), mib)
+		}
+	}
+}
+
+// A reason that is about a blocked answer does not matter when there are calls.
+func TestBlockedWithCalls(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		wire   wire
+		answer string
+	}{
+		"OpenAI": {&openAI{used: map[string]bool{}},
+			`{"choices":[{"finish_reason":"error","message":{"refusal":"no","tool_calls":[{"id":"a","function":{"name":"t1"}}]}}]}`},
+		"Anthropic": {anthropic{}, `{"stop_reason":"refusal","content":[{"type":"tool_use","id":"a","name":"t1"}]}`},
+	} {
+		if a, problem := c.wire.read([]byte(c.answer)); problem != "" || !slices.Equal(a.calls, []Call{{ID: "a", Name: "t1"}}) {
+			t.Errorf("%s: calls %q, problem %q", name, a.calls, problem)
 		}
 	}
 }

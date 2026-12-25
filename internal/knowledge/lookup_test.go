@@ -337,7 +337,10 @@ func TestLookupModelError(t *testing.T) {
 		refused  = "No doc was read: the model refused the key (HTTP 401)"
 		noAnswer = "No doc was read: the model did not answer"
 		limit    = "No doc was read: the 120-second limit was reached"
+		blocked  = "No doc was read: the provider blocked the model's answer"
 	)
+	// blocks answers the second request, at a cost, with no call.
+	blocks := func(e *lookupEnv, _ func()) { e.model.replies[1] = reply{finish: "content_filter"} }
 	nobody := func(e *lookupEnv, _ func()) { e.target.BaseURL = "http://127.0.0.1:1" }
 	closes := func(e *lookupEnv, _ func()) {
 		e.model.before = func(int, *http.Request) { panic(http.ErrAbortHandler) }
@@ -363,6 +366,8 @@ func TestLookupModelError(t *testing.T) {
 	}{
 		"the instance's entry":                            {note: refused, rows: 1},
 		"a team's entry on an address that is not public": {teamEntry: true, note: noAnswer, admin: refused, rows: 1},
+		"a blocked answer":                                {change: blocks, note: blocked, rows: 1},
+		"a blocked answer, a team's entry":                {change: blocks, teamEntry: true, note: noAnswer, admin: blocked, rows: 1},
 		"nobody listens":                                  {change: nobody, note: noAnswer, notAsked: true},
 		"nobody listens, a team's entry":                  {change: nobody, teamEntry: true, note: noAnswer, admin: noAnswer, notAsked: true},
 		"accepts and closes":                              {change: closes, note: noAnswer},
@@ -387,6 +392,10 @@ func TestLookupModelError(t *testing.T) {
 			got := e.lookup.Ask(ctx, Text{}, offer(t, e.source), e.target, c.teamEntry)
 			if got.Note != c.note || got.Admin != c.admin || got.Ended || len(got.Docs) != 0 || got.Asked == c.notAsked {
 				t.Errorf("outcome = %+v\nwant the notes %q and %q", got, c.note, c.admin)
+			}
+			// The tokens of a blocked answer count.
+			if want := used(2); strings.HasPrefix(name, "a blocked answer") && got.Usage != want {
+				t.Errorf("usage = %+v, want %+v", got.Usage, want)
 			}
 			if len(got.Rows) != c.rows || c.rows == 1 && got.Rows[0] != issueRow("A-1", Searched, len("Text of A-1")) {
 				t.Errorf("rows = %+v", got.Rows)

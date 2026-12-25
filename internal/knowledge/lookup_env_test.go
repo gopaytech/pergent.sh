@@ -32,6 +32,7 @@ type reply struct {
 	status int
 	text   string
 	calls  []call
+	finish string // why the model stopped
 }
 
 // call is one call that the fake model wants.
@@ -90,7 +91,7 @@ func (m *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"function": map[string]string{"name": c.tool, "arguments": c.arguments}})
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"choices": []any{map[string]any{"message": map[string]any{"content": reply.text, "tool_calls": calls}}},
+		"choices": []any{map[string]any{"finish_reason": reply.finish, "message": map[string]any{"content": reply.text, "tool_calls": calls}}},
 		"usage":   map[string]int{"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
 	})
 }

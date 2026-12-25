@@ -11,6 +11,7 @@ const (
 	unread   = "the model's answer could not be read"
 	tooLarge = "the model's answer was too large"
 	cutOff   = "the model's answer was cut off"
+	blocked  = "the provider blocked the model's answer"
 )
 
 // Error is every error of Next. Text is one of a few fixed texts: it holds

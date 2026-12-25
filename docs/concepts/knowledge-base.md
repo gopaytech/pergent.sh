@@ -246,6 +246,7 @@ These notes are on the review's page, and most of them can come from a Test.
 | `No doc was read: the model is over its rate limit or quota (HTTP 429)` | The next push asks again. |
 | `No doc was read: the model answered with an error (HTTP 500)` | Or another status. With 400, check that the model can call tools. |
 | `No doc was read: the model's answer could not be read` | Or `was too large`, or `was cut off`. The next push asks again. |
+| `No doc was read: the provider blocked the model's answer` | A content filter of the provider stopped the answer, the model refused, or its tool call was broken. The next push asks again. When it comes back, reword the description, or use another model. |
 | `Knowledge base needs pergent v0.17.0 or newer` | `jobs.image` is older, or its tag is not a version. |
 | `Knowledge base is off for public repositories` | See [Public repositories](#public-repositories). |
 | `No doc was read: the author has no write access` | See [What the lookup sends](#what-the-lookup-sends). |
