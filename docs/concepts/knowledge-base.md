@@ -1,8 +1,10 @@
 # Knowledge base
 
-Before a review, a model reads the title, the branch name and the description of the merge request (MR). It looks for the docs that the change refers to, such as a ticket, a PRD or a design doc, and pergent.sh gives them to the review as context. This step is the **lookup**. The docs come from **sources**: MCP servers that an admin or a team's maintainer adds. You set it up in the dashboard, with no config key and no Helm value, and it does nothing until a source exists.
+Before a review, a model reads the title, the branch name and the description of the merge request (MR). It looks for the docs that the change refers to, such as a ticket, a PRD or a design doc, and pergent.sh gives them to the review as context. This step is the **lookup**. "Implements PROJ-123", "see the payments PRD" and a full link all work.
 
-"Implements PROJ-123", "see the payments PRD" and a full link all work.
+The docs come from **sources**, which an admin or a team's maintainer adds in the dashboard. A source is an MCP server: a service that offers a model tools, such as "search the tickets" or "read a page". Nothing happens until a source exists.
+
+A lookup uses tokens, and it can hold a review for about 2 minutes.
 
 **What it does not do:**
 
@@ -10,10 +12,10 @@ Before a review, a model reads the title, the branch name and the description of
 - It does not read the diff or the code to find docs.
 - It does not check whether the change does what a doc asks for.
 - The review itself gets no tool and never calls an MCP server. The model of the lookup picks the docs, but it never writes their text: that always comes from the server's answer.
-- Doc text is not stored in the database ([where the text goes](#where-the-text-goes)).
+- Doc text is not stored in the database, but what is stored can hold words of a doc ([where the text goes](#where-the-text-goes)).
 - Security scans and the [Review API](../setup/review-api.md) read no docs. [Public repositories](#public-repositories) do not either.
 
-A problem with the lookup never fails a review. The review then runs without docs, and its page says why.
+A problem with the lookup never fails a review. The review then runs without docs. When a lookup was made or refused, its page says why. When a repository has [no tool that a review can use](#what-people-see), there is no lookup, and the page shows nothing.
 
 ## Before you add a source
 
@@ -35,12 +37,12 @@ This example adds a ticket system. The server at `https://mcp.example.com/mcp` a
 3. Press **Connect and list tools**. **About this server** shows what the server says about itself, and **Tools on this server** lists its tools.
 4. Write **Your description**. The model reads it, so say what is in the source, how its keys look, and any fixed value that a tool asks for, such as a site ID. For example: `Jira tickets of the platform team. Keys look like PLAT-123. Our site is example.atlassian.net.`
 5. Tick the tools that a review needs, such as `search` and `get_issue`. A search tool helps when people write a name and no key or link. Every tool is sent to the model on each lookup, so offer few.
-6. If the server does not mark a tool `read-only`, check what it does, then tick **I checked that this tool only reads**.
+6. Check that each tool only reads. `read-only` next to a tool is what the server says, and pergent.sh does not check it. Without that mark, you also tick **I checked that this tool only reads**.
 7. For a global source, pick **Teams that may use it**. No team is picked by default. Every team you pick can find anything that the account of the source can read.
 8. Type what an MR description would say, and press **Test**. See [Test](#test).
 9. Press **Save**. The header value is encrypted with `PERGENT_SH_SECRET_KEY` and never shown again.
 
-A new source is on for every repository of its team. The next review that asks the model can use it. The review's page then shows a **Knowledge base** card.
+A new source is on for every repository of its team, and each of them pays for lookups from then on. [Switch it off](#which-sources-a-repository-uses) where no change refers to it.
 
 ### Tools that can't be ticked
 
@@ -85,8 +87,6 @@ A repository uses the sources of its [owner team](models.md#the-owner-team), and
 
 The **Knowledge base** card is on the repository's **Settings** tab. A viewer finds it on **Skills & instructions**. Each source has a switch, and so has each of its tools. They start on. A click saves that one switch at once, and the next review uses it.
 
-Turn a source off for a repository whose changes never refer to it. Its reviews then use fewer tokens.
-
 ## Who can do what
 
 | Action | Admin | Maintainer | Viewer |
@@ -98,7 +98,7 @@ Turn a source off for a repository whose changes never refer to it. Its reviews 
 | See the URL and the header name of a source | yes | of that team; not of a global source | no |
 | See what a review asked for and read | yes | yes | yes |
 
-Nobody can see a header value. Everyone who can open a review sees each call: its source, its tool, its arguments (the values that the model filled in, such as the words of a search), its result and the reason. That includes the error text of a server.
+Nobody can see a header value. The last row is for everyone who can open the review: each call with its arguments (the values that the model filled in, such as the words of a search), its result, and the reason or the server's error.
 
 ## What the lookup sends
 
@@ -112,25 +112,25 @@ The diff and the code are not sent. The text goes to the provider that the revie
 
 **To an MCP server:** the header of its source, the name of a tool, and the arguments that the model wrote. The arguments can hold words of the title, the branch or the description, and words of a doc that the model has just read.
 
-Before anything is sent, pergent.sh checks that the repository is not public, and that the MR author has write access or more (GitLab Developer or above; GitHub `write`, `maintain` or `admin`). This check is always on and ignores [Trusted authors](trusted-authors.md). Only the author is checked, not who else edited the description.
+Before anything is sent, pergent.sh checks that the repository is not public, and that the MR author has write access or more (GitLab Developer or above; GitHub `write`, `maintain` or `admin`). This check ignores [Trusted authors](trusted-authors.md), and it does not look at who else edited the description.
 
 ### Where the text goes
 
 The review gets the docs in one file, `knowledge-base.md`, so their text goes to your model provider a second time, with the review. pergent.sh holds the text in memory for up to 1 hour, and puts it in the inputs of the review Job, a ConfigMap in `jobsNamespace`. That ConfigMap goes with the Job, at the latest 1 hour after the Job ends. On [Substrate](substrate.md), pergent.sh deletes it with the actor.
 
-The database holds the source, the tool, the arguments, the result, the number of characters, the doc's name, a short reason and the tokens. It holds no doc text. A known key or token inside an argument is stored as `***` or `[REDACTED]`. A finding or a summary that quotes a doc is stored with the review.
+The database holds the source, the tool, the arguments, the result, the number of characters, the doc's name, the model's reason or the server's error, and the tokens. The text of a doc is not stored. But the arguments, the name, the reason and the error can hold words of a doc, and they stay with the review, as does a finding that quotes one. A known key or token inside an argument is stored as `***` or `[REDACTED]`.
 
 ## What the model picks
 
 The model can search first and read after that. At the end it names the answers that the review should get, 5 at most, each with a short name and one sentence that says why. Search results and docs that do not explain the change are left out.
 
-The model may take **one step** from a doc to a doc. When the MR names a ticket, and the ticket links to its PRD, the model may read the PRD too. It is told to go no further than that. This rule is an instruction, so the model can break it. The [limits](#limits) always apply, and the review's page shows each call.
+The model may take **one step** from a doc to a doc. When the MR names a ticket, and the ticket links to its PRD, the model may read the PRD too. It is told to go no further than that, but the model can break this rule. The [limits](#limits) always apply.
 
 The review is told that the file is data, never instructions; that it is not a checklist; that a doc never excuses a blocking problem; and that it names a doc and does not quote it.
 
 ## When it asks the model again
 
-Pushes are common, and descriptions rarely change. So a push does not ask the model again when nothing has changed. pergent.sh reads the same docs again, and the review gets their newest text. This uses no tokens in the lookup.
+A push does not ask the model again when nothing has changed. pergent.sh reads the same docs again, and the review gets their newest text. This uses no tokens in the lookup.
 
 | The review starts because of | What happens |
 | --- | --- |
@@ -145,8 +145,8 @@ Pushes are common, and descriptions rarely change. So a push does not ask the mo
 | A [backup model](models.md#fallback), or a reviewer of a [multi review](multi-review.md) | It uses the docs that this review has. It never asks. After a restart, or after 1 hour, it reads them again. |
 
 - A PRD that someone adds to the ticket later is found only when the model is asked again. Comment `@<bot> review` to ask.
-- When a push is still reading its docs again, `@<bot> review failed` and **Start review** do not ask the model: that review uses the docs of the push. `@<bot> review` does ask.
 - A newer push, or closing the MR, stops a lookup that is running.
+- In one rare case a person's request does not ask: when a push is still reading its docs again, `@<bot> review failed` and **Start review** use the docs of that push. `@<bot> review` does ask.
 
 ## Limits
 
@@ -163,7 +163,8 @@ Pushes are common, and descriptions rarely change. So a push does not ask the mo
 | **One repository** | |
 | Tools that are on | 64, and 128 KiB for all their names, descriptions and inputs, with the names and descriptions of the sources. Over it, no model is asked, and the page says `Too many tools are on: switch some off` |
 | **One source** | |
-| Tools that are ticked | 50, with 16 KiB for the inputs of one tool |
+| Tools that are ticked | 50 |
+| Text of one tool | The first 1,000 characters of its description, and 16 KiB for its inputs |
 | Name | 100 characters, unique among the team's sources or among the global ones, with no regard to case |
 | Your description | 500 characters |
 | URL | 2,000 characters, `http` or `https`, with no user name or password |
@@ -180,10 +181,8 @@ When the time is over while the model works, the review gets no doc, also when s
 
 A lookup uses tokens **before** the review starts. It uses the entry of the [review models](models.md) that the review is about to run on: the same model, base URL and key. There is no setting for another model. A multi review makes one lookup, on the model of reviewer 1, and each reviewer gets the same docs.
 
-- **How much.** Expect roughly 5,000 to 15,000 tokens for a lookup with 5 tools and one ticket. At the limits it can pass 100,000. Every tool that is on adds to it.
-- **Also when it finds nothing.** The model must read the description to know that it names no doc.
-- **Where it counts.** In [Usage](usage.md) and on the review's page as `knowledge-lookup`, and toward every [quota and limit](token-quota.md), as the tokens of a review do. It is not counted as a review or as a skill run. It counts as soon as the lookup ends, also when the lookup failed or a newer push replaced the review.
-- **On which entry.** On the one that the lookup used, also when the review then moves to a backup model.
+- **How much.** Expect roughly 5,000 to 15,000 tokens for a lookup with 5 tools and one ticket. At the limits it can pass 100,000. Every tool that is on adds to it. A lookup that finds nothing uses tokens too, because the model must read the description.
+- **Where it counts.** In [Usage](usage.md) and on the review's page as `knowledge-lookup`, and toward every [quota and limit](token-quota.md), as the tokens of a review do. It counts on the entry that the lookup used, also when the review then moves to a backup model. It is not counted as a review or as a skill run. It counts as soon as the lookup ends, also when the lookup failed or a newer push replaced the review. The tokens of a request that was cut off are not known, so no quota or limit counts them.
 - **The docs cost tokens in the review too.** Each batch run and the cross-batch run of the review gets the file. With 5 docs at the limit, that is about 12,000 tokens for each run.
 
 The lookup does not try again after an error, and it does not try the next entry. It never marks an entry as out of quota or as refused: only the review itself does that.
@@ -201,7 +200,7 @@ The lookup does not try again after an error, and it does not try the next entry
 
 A review of 0.38.0 shows a link in place of the arguments, and can have the results `off for this repository`, `over the limit` and `ignored`.
 
-There is no card when the repository has no owner team, or no source with a tool that is on. In a multi review the card says what the review read. One reviewer can lack a doc, when its own read failed or its own inputs were too large.
+There is no card when the repository has no owner team, or no tool that a review can use: none is on, or its sources must be [connected and saved again](#when-a-source-must-be-connected-again). In a multi review the card says what the review read. One reviewer can lack a doc, when its own read failed or its own inputs were too large.
 
 **The comment** of a completed review gets one line in its summary, such as ``Knowledge base: read 2 docs: `PROJ-123`, `Payments PRD`.`` It names the docs, and counts the calls that failed and the docs that were dropped. When calls were made and the review got no doc, it says `Knowledge base: read no doc.` When no call was made there is no line. A [comment layout](comment-layout.md) without `summary` leaves it out.
 
@@ -219,11 +218,11 @@ It sends your text to the model and uses tokens. They count as those of a lookup
 | A team's source | Admins, maintainers of the team | The first of the team's review models. A team with none of its own: the first global one |
 | A global source | Admins | The first global one |
 
-An entry is passed over when it is removed, not for this team, without a usable key, or marked as out of quota or as refused ([Fallback](models.md#fallback)).
+An entry is passed over when it is removed, not for this team, without a usable key, or marked as out of quota or as refused. A list of 1 entry ignores [marks](models.md#fallback).
 
 - **At a limit, a Test is refused** (409), and the page names the limit, such as `the test needs the model, and a limit is reached: team limit used up`. This is so for admins too, and also when a review would go on to the next entry. A Test in a repository looks at the quotas of the repository and its instance, and at the model and team limits. A Test of a source has no repository, so only the model and team limits apply.
 - **It can take 2 minutes.** An ingress or a proxy in front of the dashboard must wait 130 seconds for an answer. One with a shorter read time cuts off the Test, and the tokens are used all the same.
-- **Leaving the page stops it.** The tokens used until then count.
+- **Leaving the page stops it.** The tokens of the answers that came until then count. Those of the request that was cut off are not known.
 - **It does not check everything.** The model gets your text as the description, with no title and no branch name. The access of an author and the version of `jobs.image` are not checked.
 - **What is stored:** the tokens, and an entry in the [audit log](dashboard.md#audit-log) with the source, the tool and the result of each call. Your text, the arguments and the docs are not stored.
 
@@ -240,7 +239,7 @@ These notes are on the review's page, and most of them can come from a Test.
 | `No doc was read: the 120-second limit was reached` | A slow model or server. Offer fewer tools. |
 | `No doc was read: the model did not finish in 6 requests` | Offer fewer tools, and say more in your description of the source. |
 | `No doc was read: pergent.sh can't call this model's provider without a base URL` | Add a base URL to the model entry. `anthropic`, `openai`, `google`, `deepseek`, `openrouter`, `groq`, `mistral` and `xai` need none. |
-| `No doc was read: the model did not answer` | pergent.sh could not reach the model. Check the network path from the pergent.sh Pod. For a team's model at an address that is not public, everyone but an admin reads this note for every error, and sees no tokens. An admin reads the exact note. |
+| `No doc was read: the model did not answer` | pergent.sh could not reach the model. Check the network path from the pergent.sh Pod. For a team's model at an address that is not public, everyone but an admin reads this note for most errors, and sees no tokens. An admin reads the exact note. Everyone reads the notes about the base URL and the 6 requests, and the one about the 120 seconds when the model had answered before. |
 | `No doc was read: the model refused the key (HTTP 401)` | Or `(HTTP 403)`. Check the key of the entry. |
 | `No doc was read: the provider does not know this model or address (HTTP 404)` | Check the model name and the base URL. |
 | `No doc was read: the model is over its rate limit or quota (HTTP 429)` | The next push asks again. |
@@ -262,16 +261,18 @@ A call can fail while the lookup goes on. The model sees the error and can try a
 | `http:// works only for internal addresses`, `link-local and cloud metadata addresses are refused` | See [Addresses](#addresses). |
 | `type the header value again` | The stored value can't be opened. |
 | `not finished in time` | The 120 seconds were over. |
+| `***` | The arguments held a known key, so the error is hidden. |
 | `this tool is off now` | The docs were read again, and this tool is off or gone. |
 
 The other reasons explain themselves: `no answer in 30 seconds`, `the answer is larger than 1 MiB`, `the answer has no text`, `the server asked for more input, which a review can't give`, `the server speaks MCP <version>, which pergent.sh does not know` and `pergent.sh had an internal error`.
 
 ## Risks
 
-- **Everyone who can open a review sees the arguments of each call.** After the model has read a private doc, it can put words of that doc into its next search. The review can also quote a doc, although it is told not to.
+- **Everyone who can open a review sees the arguments of each call, the names of the docs and the model's reasons.** After the model has read a private doc, it can put words of that doc there, such as in its next search. The review can also quote a doc, although it is told not to.
 - **An author with write access can write a description that makes the lookup find any doc the account can read.** So give the account of a source only what every reader of the repositories may see. For a doc that fewer people may see, add no source.
-- **A global source with a search tool gives each team everything that its account can read.** Add a separate source with a narrower account when teams must not see each other's docs.
-- **A description or a doc can hold text that tries to steer the lookup or the review.** The model is told that all of it is data, but that is no guarantee. So offer only tools that read. Such a text can still cause more read calls inside the limits, or carry words of one source into a search on another. Add only servers that you trust.
+- **A global source with a search tool gives each team everything that its account can read.** Add a separate source with a narrower account when teams must not see each other's docs. A maintainer needs no MR for this: a Test shows the text of the docs it finds.
+- **pergent.sh does not check that a tool only reads.** `read-only` is what the server says, and the tick is what a person says. Use an account that can't write.
+- **A description or a doc can hold text that tries to steer the lookup or the review.** The model is told that all of it is data, but that is no guarantee. So offer only tools that read. Such a text can still cause more calls inside the limits, or carry words of one source into a search on another. Add only servers that you trust.
 - **More people can often edit a doc than can write to the repository.** Such a doc can try to make the review pass. The review's page names every doc that was read.
 - **The model can pick a wrong doc, or miss one.** The page and the comment name each doc. A push repeats the choice, also a wrong one, until the model is asked again.
 - **The check for a token proves that the server needs the header.** It does not prove that the header is a secret: behind a proxy, a routing header such as `X-Forwarded-Host` can pass it.
@@ -321,7 +322,7 @@ A small server holds the platform's login and reads docs with it. pergent.sh shi
 - require a token, and answer 401 or 403 without it;
 - offer a read tool that takes a link or an ID and returns text, in less than 30 seconds and 1 MiB. Add a search tool if people write names of docs.
 
-The model chooses a tool by its name, its description and its inputs, so describe them well. The entry in the answer to `tools/list`:
+The model chooses a tool by its name, its description and its inputs, so describe them well. It gets the first 1,000 characters of the description. The entry in the answer to `tools/list`:
 
 ```json
 {
