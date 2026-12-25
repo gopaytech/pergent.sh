@@ -151,6 +151,55 @@ func TestCIEventThatWaitsIsDueWhenItComesAgain(t *testing.T) {
 	wantNextCIEvent(t, s, ev)
 }
 
+// Events of an instance that is not connected wait with all their tries. Those
+// of the other instances, and one that comes later, are due.
+func TestPostponeCIEventsCountsNoTry(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	for _, ev := range []CIEvent{
+		{Instance: "lab", Project: "acme/widgets", Head: "a"},
+		{Instance: "lab", Project: "acme/widgets", IID: 3},
+		{Instance: "main", Project: "acme/widgets", Head: "a"},
+	} {
+		addCIEvent(t, s, ev)
+	}
+
+	if err := s.PostponeCIEvents(ctx, "lab", time.Hour); err != nil {
+		t.Fatalf("PostponeCIEvents: %v", err)
+	}
+
+	main := CIEvent{Instance: "main", Project: "acme/widgets", Head: "a", Seq: 1}
+	wantNextCIEvent(t, s, main)
+	if err := s.FinishCIEvent(ctx, main); err != nil {
+		t.Fatal(err)
+	}
+	wantNoCIEvent(t, s)
+	if n := ciEventRows(t, s); n != 2 {
+		t.Fatalf("%d rows while lab's events wait, want 2", n)
+	}
+
+	addCIEvent(t, s, CIEvent{Instance: "lab", Project: "acme/widgets", Head: "a"})
+	wantNextCIEvent(t, s, CIEvent{Instance: "lab", Project: "acme/widgets", Head: "a", Seq: 2})
+}
+
+// Nothing would ever check the events of an instance that is removed.
+func TestDeleteInstanceDataDeletesItsCIEvents(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	for _, inst := range []string{"lab", "main"} {
+		addCIEvent(t, s, CIEvent{Instance: inst, Project: "acme/widgets", Head: "a"})
+	}
+
+	if err := s.DeleteInstanceData(ctx, "lab"); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := ciEventRows(t, s); n != 1 {
+		t.Fatalf("%d rows, want 1", n)
+	}
+	wantNextCIEvent(t, s, CIEvent{Instance: "main", Project: "acme/widgets", Head: "a", Seq: 1})
+}
+
 func TestAddCIEventSendsTheSignal(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)

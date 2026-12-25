@@ -87,3 +87,14 @@ func (s *Store) RetryCIEvent(ctx context.Context, ev CIEvent, after time.Duratio
 	}
 	return givenUp, nil
 }
+
+// PostponeCIEvents makes the due events of an instance that can't be asked now
+// due again after that time. It counts no try: nothing was checked.
+func (s *Store) PostponeCIEvents(ctx context.Context, instance string, after time.Duration) error {
+	_, err := s.pool.Exec(ctx, `UPDATE ci_events SET next_try = now() + $2::float8 * interval '1 second'
+		WHERE instance = $1 AND next_try <= now()`, instance, after.Seconds())
+	if err != nil {
+		return fmt.Errorf("store: postpone ci events: %w", err)
+	}
+	return nil
+}

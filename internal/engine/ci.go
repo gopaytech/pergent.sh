@@ -564,6 +564,9 @@ func (e *Engine) ciReported(ctx context.Context, ev store.CIEvent) error {
 // passes. No sweep looks at a review whose jobs had all passed, so the event
 // stays stored until its check worked or ciEventTries checks failed.
 //
+// An instance that is not connected can't be asked: its events wait, and no try
+// is counted. The sweep releases its waiting runs at their deadline.
+//
 // When the term ends before the check does, the event stays as it is for the
 // next leader. When the database does not answer, the loop is not woken: it would
 // be busy for the whole outage. The next sweep wakes it.
@@ -579,6 +582,10 @@ func (e *Engine) checkNextCIEvent(ctx context.Context) {
 		return
 	}
 	if !found {
+		return
+	}
+	if plat, _ := e.Platforms.Get(ev.Instance); plat.Forge == nil {
+		e.postponeCIEvents(ctx, ev.Instance)
 		return
 	}
 	checked := e.checkCIEvent(ctx, ev)
@@ -604,6 +611,22 @@ func (e *Engine) checkNextCIEvent(ctx context.Context) {
 		log.Warn("CI event given up: each check failed; a waiting run is released by the sweep, a published review may stay as it is",
 			"tries", ciEventTries)
 	}
+	e.wakeCI()
+}
+
+// postponeCIEvents makes the due CI events of instance, which is not connected,
+// wait for a later sweep, and wakes the loop for those of the other instances.
+func (e *Engine) postponeCIEvents(ctx context.Context, instance string) {
+	log := e.log().With("instance", instance)
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	if err := e.Store.PostponeCIEvents(sctx, instance, ciRetryAfter); err != nil {
+		if !termOver(ctx) {
+			log.Error("CI event: couldn't make it wait for its instance; the next sweep tries again", "error", e.redact(err.Error()))
+		}
+		return
+	}
+	log.Debug("CI events wait: the instance is not connected")
 	e.wakeCI()
 }
 

@@ -479,6 +479,41 @@ func TestCIEventIsGivenUpAfterItsTries(t *testing.T) {
 	}
 }
 
+// An instance that is not connected can't be asked about its CI. The event waits
+// for it, with all its tries, however long that takes: the review is approved,
+// and no sweep looks at it again.
+func TestCIEventWaitsForItsInstance(t *testing.T) {
+	t.Parallel()
+	head := sha('a')
+	env := ciEnv(t)
+	id := publishPassed(t, env, head)
+	serveCI(env, head, "failed", "failed")
+	plat, _ := env.Engine.Platforms.Get(testInstance)
+	env.Engine.Platforms.Delete(testInstance)
+	ciChanged(t, env.Engine, head)
+
+	if n := failCIChecks(t, env, 2*ciEventTries); n != 2*ciEventTries {
+		t.Fatalf("the event is gone after %d looks, and nothing checked it\n%s", n, env.Logs())
+	}
+	if _, due, err := env.Store.NextCIEvent(env.ctx); err != nil || due {
+		t.Errorf("the event is due = %v, %v; want it to wait", due, err)
+	}
+	makeCIEventsDue(t, env)
+	wantDueCIEvent(t, env, store.CIEvent{Instance: testInstance, Project: testProjectPath, Head: head, Seq: 1})
+
+	env.Engine.Platforms.Set(testInstance, plat)
+	env.Engine.wakeCI()
+	ciTurn(t, env.ctx, env.Engine)
+
+	r := env.Run(id)
+	if r.State != store.Reported || len(r.CIJobs) != 1 || r.CIJobs[0].Result != "failed" {
+		t.Errorf("run = %s with CI jobs %+v; want it put back to be published, with the failed job\n%s", r.State, r.CIJobs, env.Logs())
+	}
+	if left := storedCIEvents(t, env); len(left) != 0 {
+		t.Errorf("events left = %+v, want none", left)
+	}
+}
+
 // A webhook that reports the same head again is a new change of its CI, so it gets
 // all its tries, also when an older event has used most of them.
 func TestANewCIEventGetsAllItsTries(t *testing.T) {
