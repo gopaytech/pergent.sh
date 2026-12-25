@@ -351,11 +351,13 @@ func (e *Engine) sweepCIRuns(ctx context.Context, runs []store.Run, check func(c
 // is queued (and the dispatcher woken) once every chosen job has ended, at
 // its deadline, or when its repository chooses no jobs any more or is gone.
 // A published review, or one that waits to be published, is decided again, with
-// no new review, when a chosen job's result changed. Any other run is left
-// alone. Call it from the engine loop only: a re-decide puts the review back to
-// be published, then writes the new snapshot, and that order is safe only
-// because publish runs on the same goroutine, so it can't read the run in
-// between.
+// no new review, when a chosen job's result changed. A review under way whose
+// CI was read takes the new result into its snapshot, which its publish decides
+// with. Any other run is left alone. Call it from the engine loop only: a
+// re-decide puts the review back to be published, then writes the new snapshot,
+// and that order is safe only because publish runs on the same goroutine, so it
+// can't read the run in between. A dispatch, which writes the snapshot too, runs
+// there as well.
 func (e *Engine) checkCIRun(ctx context.Context, run store.Run) error {
 	repo, ok, err := e.settings().Get(ctx, run.MR.Instance, run.ProjectPath)
 	if err != nil {
@@ -382,8 +384,19 @@ func (e *Engine) checkCI(ctx context.Context, st ciStore, reader forge.CIReader,
 		return e.releaseCI(ctx, st, reader, plat, run, jobs)
 	case (run.State == store.Published || run.State == store.Reported) && run.Kind == store.KindMR:
 		return e.redecideCI(ctx, st, reader, plat, run, jobs)
+	case underWay(run) && run.Kind == store.KindMR:
+		return e.updateCI(ctx, st, reader, plat, run, jobs)
 	}
 	return nil
+}
+
+// underWay says whether run is a review that has no result yet and is not held:
+// queued, running, or a multi review whose reviewers run. Only one with a
+// snapshot (Run.CIJobs) has CI jobs to update; a dispatch reads them for the
+// others.
+func underWay(run store.Run) bool {
+	return run.State == store.Queued || run.State == store.Running ||
+		run.State == store.Waiting && run.SkipReason == store.WaitReviewers
 }
 
 // releaseCI queues a run waiting for CI when its wait is over. A run with no
@@ -428,22 +441,9 @@ func (e *Engine) releaseCI(ctx context.Context, st ciStore, reader forge.CIReade
 // A reported review keeps its backoff, and is published once more than needed:
 // Republish can't know that no publish is under way.
 func (e *Engine) redecideCI(ctx context.Context, st ciStore, reader forge.CIReader, plat Platform, run store.Run, jobs []store.CIJob) error {
-	if len(jobs) == 0 || reader == nil || len(run.CIJobs) == 0 {
-		return nil
-	}
-	// The jobs the review was decided with, not the repository's later
-	// choice: the review keeps what it was dispatched with.
-	asked := make([]store.CIJob, len(run.CIJobs))
-	for i, j := range run.CIJobs {
-		asked[i] = store.CIJob{Name: j.Name, Read: j.Read, BlocksApproval: j.Blocks}
-	}
-	snap, err := reader.ReadCI(ctx, ciTarget(run, plat), asked, false)
-	if err != nil {
-		return fmt.Errorf("read the CI jobs: %w", err)
-	}
-	next, changed := mergeCI(run.CIJobs, snap.Results())
-	if !changed {
-		return nil
+	next, changed, err := rereadCI(ctx, reader, plat, run, jobs)
+	if err != nil || !changed {
+		return err
 	}
 	log := e.log().With("run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath, "mr", run.MR.IID)
 	// The pair is written whatever is left of the sweep's budget: a
@@ -468,6 +468,54 @@ func (e *Engine) redecideCI(ctx context.Context, st ciStore, reader forge.CIRead
 	log.Info("a CI job's result changed; the review is decided again")
 	e.Wake()
 	return nil
+}
+
+// updateCI records the new results of the CI jobs of a review under way when a
+// status-only read gives another one for one of them, while the repository still
+// chooses CI jobs. The publish decides with them. The model doesn't see them: it
+// has what the dispatch read.
+//
+// The Job can post its result meanwhile. The write still counts then: the publish
+// runs on this goroutine, so it comes after.
+func (e *Engine) updateCI(ctx context.Context, st ciStore, reader forge.CIReader, plat Platform, run store.Run, jobs []store.CIJob) error {
+	next, changed, err := rereadCI(ctx, reader, plat, run, jobs)
+	if err != nil || !changed {
+		return err
+	}
+	log := e.log().With("run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath, "mr", run.MR.IID)
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	if err := st.SetRunCI(sctx, run.ID, next); err != nil {
+		if errors.Is(err, store.ErrRunGone) {
+			log.Debug("a CI job's result changed, but the run was superseded meanwhile")
+			return nil
+		}
+		return fmt.Errorf("record the CI jobs' new results: %w", err)
+	}
+	log.Info("a CI job's result changed while the review runs; the review is decided with the new one")
+	return nil
+}
+
+// rereadCI is the snapshot of run after a status-only read of the jobs it has,
+// and whether a result changed (mergeCI). It reads nothing, and nothing changed,
+// when run has no snapshot, the repository chooses no jobs any more or the
+// platform is not connected (reader nil).
+func rereadCI(ctx context.Context, reader forge.CIReader, plat Platform, run store.Run, jobs []store.CIJob) (next []store.CIJobResult, changed bool, err error) {
+	if len(jobs) == 0 || reader == nil || len(run.CIJobs) == 0 {
+		return nil, false, nil
+	}
+	// The run's own jobs, not the repository's later choice: the review keeps
+	// what it was dispatched with.
+	asked := make([]store.CIJob, len(run.CIJobs))
+	for i, j := range run.CIJobs {
+		asked[i] = store.CIJob{Name: j.Name, Read: j.Read, BlocksApproval: j.Blocks}
+	}
+	snap, err := reader.ReadCI(ctx, ciTarget(run, plat), asked, false)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the CI jobs: %w", err)
+	}
+	next, changed = mergeCI(run.CIJobs, snap.Results())
+	return next, changed, nil
 }
 
 // ciSweepWorth says whether the sweep checks a published review again: some
