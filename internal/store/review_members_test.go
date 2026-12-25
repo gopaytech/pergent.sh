@@ -1627,8 +1627,21 @@ func TestInheritMultiReviewSplit(t *testing.T) {
 	if _, err := s.ClaimQueued(ctx, 10, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.InheritMultiReviewSplit(ctx, next); err != nil {
-		t.Fatal(err)
+	// An attempt that an older release queued has no CI jobs: it takes those of
+	// the run it fell back from. One that has them keeps them.
+	failed := []CIJobResult{{Name: "test", Result: "failed", Read: "status", Blocks: true}}
+	passed := []CIJobResult{{Name: "test", Result: "passed", Read: "status", Blocks: true}}
+	setRun(t, s, root, `ci_jobs = '[{"name":"test","result":"failed","read":"status","size":0,"cut":false,"blocks":true}]'::jsonb`)
+	for _, tc := range []struct{ own, want []CIJobResult }{{nil, failed}, {passed, passed}} {
+		if err := s.SetRunCI(ctx, next, tc.own); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.InheritMultiReviewSplit(ctx, next); err != nil {
+			t.Fatal(err)
+		}
+		if got := getRun(t, s, next).CIJobs; !slices.Equal(got, tc.want) {
+			t.Errorf("CI jobs of an attempt that had %+v = %+v; want %+v", tc.own, got, tc.want)
+		}
 	}
 	a := getRun(t, s, next)
 	if a.BaseSHA != "base-sha" || a.StartSHA != "start-sha" || !a.Quiet || a.ModelEntryID != "e1" || a.RulesHash == nil || *a.RulesHash != "rh" || a.BuiltInRulesNote != "left out" ||

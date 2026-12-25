@@ -407,7 +407,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // ci handles a Pipeline Hook or Job Hook: a repository that chooses CI jobs
-// has its waiting and published runs of the head checked again. Nothing here
+// has the reviews of the head checked again. Nothing here
 // calls GitLab, and the payload's text is never kept.
 func (h *Handler) ci(w http.ResponseWriter, r *http.Request, log *slog.Logger, instance, event string, body []byte) {
 	ignore := func(reason string) {

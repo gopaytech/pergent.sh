@@ -656,7 +656,7 @@ func (e *Engine) checkNextCIEvent(ctx context.Context) {
 		return
 	}
 	if givenUp {
-		log.Warn("CI event given up: each check failed; a waiting run is released by the sweep, a published review may stay as it is",
+		log.Warn("CI event given up: each check failed; a waiting run is released by the sweep, any other review may keep the old result",
 			"tries", ciEventTries)
 	}
 	e.wakeCI()

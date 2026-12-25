@@ -1313,8 +1313,9 @@ func (s *Store) EnqueueJudgeRetry(ctx context.Context, from Run) (id string, cre
 // such: a review can fall back on reviewer 1's chain before it is split, and
 // those attempts carry older values. The judge Job writes none of them itself, and its
 // result is checked against them. It takes what the review read of the linked docs
-// too, in place of what the attempt has: its reviewers had them. Any other run is
-// an error.
+// too, in place of what the attempt has: its reviewers had them. The CI jobs are
+// taken only when the attempt has none (one that an older release queued): its
+// own can be newer. Any other run is an error.
 func (s *Store) InheritMultiReviewSplit(ctx context.Context, id string) error {
 	if !validUUID(id) {
 		return fmt.Errorf("store: run %q not found", id)
@@ -1353,7 +1354,7 @@ func (s *Store) InheritMultiReviewSplit(ctx context.Context, id string) error {
 			model_team_id = r.model_team_id, chain_position = r.chain_position, chain_length = r.chain_length,
 			fallback_class = r.fallback_class, runner = r.runner,
 			title = r.title, web_url = r.web_url, source_branch = r.source_branch, author = r.author,
-			knowledge_note = r.knowledge_note
+			knowledge_note = r.knowledge_note, ci_jobs = COALESCE(a.ci_jobs, r.ci_jobs)
 		FROM runs r WHERE a.id = $1::uuid AND r.id = $2::uuid
 		  AND a.state = 'running' AND a.dispatched_at IS NULL AND a.attempt_of IS NOT NULL`, id, from)
 	if err != nil {
