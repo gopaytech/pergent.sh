@@ -85,7 +85,7 @@ func TestServeUntilDoneAnswersWhileLoopsBlock(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serveUntilDone(ctx, ln, handler, elect, loops, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		done <- serveUntilDone(ctx, ln, handler, elect, loops, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}()
 
 	<-loopsStarted

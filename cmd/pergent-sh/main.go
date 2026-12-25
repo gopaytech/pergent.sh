@@ -48,6 +48,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -79,7 +80,14 @@ import (
 
 const (
 	defaultConfigPath = "/etc/pergent-sh/config.yaml"
-	shutdownTimeout   = 20 * time.Second
+	// shutdownTimeout is how long the requests in flight get at a stop, and after
+	// them those of the metrics server.
+	shutdownTimeout = 20 * time.Second
+	// shutdownDelayEnv names the variable with the shutdown delay (shutdownDelay).
+	// With the longest one, a stop takes up to 15 + 20 + 20 = 55 s, and the chart
+	// gives a pod 60 s (terminationGracePeriodSeconds).
+	shutdownDelayEnv = "PERGENT_SH_SHUTDOWN_DELAY"
+	maxShutdownDelay = 15 * time.Second
 	// writeTimeout bounds writing a response. It must leave room above the
 	// longest dashboard request (dashboard.AvailableBudget).
 	writeTimeout = 60 * time.Second
@@ -265,6 +273,10 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	box, err := secretbox.New(key)
 	if err != nil {
 		return fmt.Errorf("PERGENT_SH_SECRET_KEY: %w", err)
+	}
+	delay, err := shutdownDelay()
+	if err != nil {
+		return err
 	}
 	// The config's llm: block must have its key; an LLM set in the dashboard
 	// is read from the database below.
@@ -544,7 +556,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	elector := &lease.Elector{Store: leaseStore, Holder: pod, Log: log}
 	lead := leadWith(eng, leaderLoops...)
 	elect := func(ctx context.Context) { elector.Run(ctx, lead) }
-	return serveUntilDone(ctx, ln, handler, elect, together(loops...), log)
+	return serveUntilDone(ctx, ln, handler, elect, together(loops...), delay, log)
 }
 
 // version is the version Go recorded in this binary, which an MCP server sees.
@@ -704,15 +716,26 @@ func together(loops ...func(context.Context)) func(context.Context) {
 
 // serveUntilDone serves handler on ln and runs elect and loops next to it until
 // ctx is done or the server fails. Then elect, the election with the engine in
-// it, is stopped at once, while the server shuts down (20 s for requests in
-// flight): the sooner the lease is released, the sooner the next pod leads. A
-// result received during the shutdown is stored, and the next leader publishes
-// it. The loops, which need no lease, are stopped after the requests. It
-// returns when elect and the loops have returned, so the lease is released
-// before the process exits.
-func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, elect, loops func(context.Context), log *slog.Logger) error {
+// it, is stopped at once: the sooner the lease is released, the sooner the next
+// pod leads. Next to that, the server goes on for delay, because the nodes still
+// send requests here until they know that this pod stops. There is no delay when
+// the server failed, and it ends when the server fails in it. Then the server
+// shuts down (20 s for requests in flight). A result received until then is
+// stored, and the next leader publishes it. The loops, which need no lease, are
+// stopped after the requests. It returns when elect and the loops have returned,
+// so the lease is released before the process exits.
+func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, elect, loops func(context.Context), delay time.Duration, log *slog.Logger) error {
+	// From the stop on, each answer asks the client to close its connection, so it
+	// opens the next one to another pod. SetKeepAlivesEnabled(false) would also cut
+	// the idle connections at once, and lose a request that is on its way on one.
+	var stopping atomic.Bool
 	srv := &http.Server{
-		Handler:           handler,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if stopping.Load() {
+				w.Header().Set("Connection", "close")
+			}
+			handler.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      writeTimeout,
@@ -743,7 +766,15 @@ func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, 
 	case err := <-served:
 		serveErr = fmt.Errorf("http server: %w", err)
 	}
+	stopping.Store(true)
 	stopElection()
+	if serveErr == nil && delay > 0 {
+		select {
+		case <-time.After(delay):
+		case err := <-served:
+			serveErr = fmt.Errorf("http server: %w", err)
+		}
+	}
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
@@ -868,6 +899,20 @@ func endStaleSSOSessions(ctx context.Context, end func(context.Context) (int, er
 		log.Info("ended sign-in sessions the sign-in settings no longer allow", "sessions", n)
 	}
 	return nil
+}
+
+// shutdownDelay reads how long the server goes on after the signal to stop
+// (serveUntilDone). Unset or empty is 0.
+func shutdownDelay() (time.Duration, error) {
+	v := os.Getenv(shutdownDelayEnv)
+	if v == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 || d > maxShutdownDelay {
+		return 0, fmt.Errorf("environment variable %s must be a duration from 0s to %s, such as 5s", shutdownDelayEnv, maxShutdownDelay)
+	}
+	return d, nil
 }
 
 // requireEnv reads an environment variable that must be set and not empty.

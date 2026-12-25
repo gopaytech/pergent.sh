@@ -224,7 +224,8 @@ Each limit moves to Postgres, so N pods do not give N times the allowance.
 - On SIGTERM, the leader cancels its loops at once, at the same time as the HTTP drain. Today they run up to 20 s more.
 - The lease is renewed until every leader loop and every actor start has returned. Only then is it released. So the work that settles a half-done step still passes the checks.
 - HTTP keeps the 20 s drain. A result that arrives then is stored, and the next leader publishes it.
-- The chart sets `terminationGracePeriodSeconds: 60`. The longest step is the 30 s cleanup of a failed launch, followed by a 10 s settle.
+- With several replicas, a pod that stops serves on for 5 s before the drain (`PERGENT_SH_SHUTDOWN_DELAY`, 15 s at most), because the nodes still send requests to it. The lease does not wait for that.
+- The chart sets `terminationGracePeriodSeconds: 60`. The longest step is the 30 s cleanup of a failed launch, followed by a 10 s settle. Next to that, the server takes at most 15 s for the delay, 20 s for the drain and 20 s for the metrics server.
 
 ## Health and metrics
 

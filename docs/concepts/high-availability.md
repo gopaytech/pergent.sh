@@ -42,7 +42,7 @@ The next review of each repository asks for a new graph, and runs without one.
 | Work that was just starting | A readiness scan, a security scan or a graph build can fail. Run it again. |
 | A command that was being answered | It can wait up to 5 minutes. |
 | The source of a security scan | When the pod that sends it crashes, or stops while more than 20 seconds of the download are left, that scan fails. Start it again. |
-| Requests to a pod that stops | It closes its port at once, so a few requests can fail until every node knows. A review Job sends its result again. The check every 10 minutes finds a lost push, a new change and a draft that was marked ready. It does not find a comment command: write it again. |
+| Requests to a pod that stops | It still answers for 5 seconds, so that the nodes can move to the other pods. A request is lost only rarely, for example when a node learns of the stop later. A review Job sends its result again. The check every 10 minutes finds a lost push, a new change and a draft that was marked ready. It does not find a comment command: write it again. |
 | A leader that froze | It can post a late status or approval when it wakes up. This is very rare: see [What can still go wrong](../superpowers/specs/2026-12-12-leader-election-design.md#what-can-still-go-wrong). |
 
 ## See which pod leads

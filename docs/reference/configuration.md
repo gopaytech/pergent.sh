@@ -151,5 +151,6 @@ For GitHub, put the Apps' private keys (the whole `.pem` file of each) and the r
 | `PERGENT_SH_IMAGE` | pergent.sh's own image, which skill fetch, readiness scan and code graph Jobs run their small commands in. The chart sets it. |
 | `PERGENT_SH_GRAPHS_DIR`, `PERGENT_SH_GRAPH_IMAGE` | The [code graph](../concepts/code-graph.md) volume and the graph build image. The chart sets both with `graphs.enabled`. Either unset keeps code graphs off, and the Code graph switch can't be turned on. |
 | `PERGENT_SH_SECURITY_EGRESS` | `true` means the chart set `securityJobEgress.cidrs` or `networkPolicy.enabled: false`, so security scan Jobs can reach the network. The chart sets it. Any other value, or unset, means the scan Jobs have no egress and security scans can't be turned on. |
+| `PERGENT_SH_SHUTDOWN_DELAY` | How long a pod that stops still answers new requests, such as `5s`. In that time the nodes learn that it stops, and send the requests to the other pods. From `0s` to `15s`; pergent.sh does not start with another value. Unset or empty is no delay. The chart sets it to `5s` with more than 1 replica, and that wins over a value in `existingSecret`. |
 
 pergent.sh also reads `KUBECONFIG` when it runs outside a cluster, which is handy for local development.

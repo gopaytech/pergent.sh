@@ -224,6 +224,16 @@ jobs:
             echo "$three" | grep -q 'preferredDuringSchedulingIgnoredDuringExecution:$'
             echo "$three" | grep -q 'topologyKey: kubernetes.io/hostname$'
           done
+          # Several pods: one that stops serves on for 5 s, until the nodes send their
+          # requests to the others. One replica leaves that to the variable's default.
+          if echo "$one" | grep -q 'PERGENT_SH_SHUTDOWN_DELAY'; then
+            echo "one replica sets a shutdown delay" >&2
+            exit 1
+          fi
+          delay=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=2)
+          test "$(echo "$delay" | grep -c 'name: PERGENT_SH_SHUTDOWN_DELAY$')" = 1
+          echo "$delay" | grep -A1 'name: PERGENT_SH_SHUTDOWN_DELAY$' | grep -q 'value: "5s"$'
           # The budget and the spread select the pods of the Deployment. selector
           # prints what is under each selector of a file, without the indentation.
           selector() { awk '/^ *(selector|labelSelector):$/{n=match($0, /[^ ]/); f=1; next} f && match($0, /[^ ]/) > n{sub(/^ +/, ""); print; next} {f=0}'; }

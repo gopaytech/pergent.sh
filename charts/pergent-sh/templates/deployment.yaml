@@ -42,7 +42,9 @@ spec:
       # At a stop the engine finishes the step it is in, such as the cleanup of
       # a failed launch (30 s) and the write of its outcome (10 s). Then it
       # releases its lease. A pod that is killed before that makes the next one
-      # wait until the lease runs out.
+      # wait until the lease runs out. Next to that, the server waits for the
+      # shutdown delay (15 s at most), gives the requests in flight 20 s, and then
+      # those of the metrics server 20 s.
       terminationGracePeriodSeconds: 60
       serviceAccountName: {{ include "pergent-sh.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}
@@ -73,6 +75,12 @@ spec:
             # this same image (pergent-sh fetch-skills).
             - name: PERGENT_SH_IMAGE
               value: {{ include "pergent-sh.image" . | quote }}
+          {{- if gt (int (include "pergent-sh.replicas" .)) 1 }}
+            # A pod that stops serves on for this long: the nodes still send it
+            # requests until they know that it stops.
+            - name: PERGENT_SH_SHUTDOWN_DELAY
+              value: "5s"
+          {{- end }}
           {{- if or (not .Values.networkPolicy.enabled) .Values.securityJobEgress.cidrs }}
             # The scan Jobs can reach the LLM provider (no NetworkPolicy, or
             # the scan policy lets it through): security scans may be turned

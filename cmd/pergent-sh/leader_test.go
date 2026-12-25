@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"regexp"
 	"slices"
@@ -168,7 +169,13 @@ type running struct {
 	err  error              // what it returned; read it after done
 }
 
+// startServer runs serveUntilDone with no shutdown delay.
 func startServer(t *testing.T, handler http.Handler, elect, loops func(context.Context)) *running {
+	t.Helper()
+	return startServerWithDelay(t, 0, handler, elect, loops)
+}
+
+func startServerWithDelay(t *testing.T, delay time.Duration, handler http.Handler, elect, loops func(context.Context)) *running {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -179,7 +186,7 @@ func startServer(t *testing.T, handler http.Handler, elect, loops func(context.C
 	r := &running{addr: "http://" + ln.Addr().String(), ln: ln, stop: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
-		r.err = serveUntilDone(ctx, ln, handler, elect, loops, slog.New(slog.DiscardHandler))
+		r.err = serveUntilDone(ctx, ln, handler, elect, loops, delay, slog.New(slog.DiscardHandler))
 	}()
 	return r
 }
@@ -283,6 +290,130 @@ func TestAServerErrorStopsTheElection(t *testing.T) {
 	waitFor(t, r.done, "serveUntilDone did not return")
 	if !errors.Is(r.err, net.ErrClosed) || !strings.Contains(r.err.Error(), "http server") {
 		t.Errorf("serveUntilDone = %v, want the error of the server", r.err)
+	}
+}
+
+// The port stays open in the shutdown delay, for the nodes that still send
+// requests here. The election has stopped by then. A server that fails ends the
+// delay early, which is also how this test ends its delay of an hour.
+func TestTheShutdownDelayStillServes(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "stored") })
+	electionStopped, loopsStopped := make(chan struct{}), make(chan struct{})
+	r := startServerWithDelay(t, time.Hour, handler,
+		func(ctx context.Context) { <-ctx.Done(); close(electionStopped) },
+		func(ctx context.Context) { <-ctx.Done(); close(loopsStopped) })
+	client := &http.Client{Transport: &http.Transport{}, Timeout: waitLong}
+	defer client.CloseIdleConnections()
+	// get sends a request and says whether it went over the connection of the last
+	// one, and whether the server closes the connection after it.
+	get := func() (reused, closes bool) {
+		t.Helper()
+		trace := &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }}
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), http.MethodGet, r.addr, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("a request got no answer: %v", err)
+		}
+		defer resp.Body.Close()
+		if body, err := io.ReadAll(resp.Body); err != nil || string(body) != "stored" {
+			t.Fatalf("a request got %q, %v; want its answer", body, err)
+		}
+		return reused, resp.Close
+	}
+	if _, closes := get(); closes {
+		t.Error("the server closes connections before the shutdown")
+	}
+
+	r.stop()
+	waitFor(t, electionStopped, "the election still runs in the delay")
+	reused, closes := get()
+	if !reused {
+		t.Error("the server cut an idle connection; a request on its way there is lost")
+	}
+	if !closes {
+		t.Error("the server keeps the connection open, so its client stays with this pod")
+	}
+	if reused, _ := get(); reused {
+		t.Error("the connection was used again after the server had announced its end")
+	}
+	select {
+	case <-loopsStopped:
+		t.Error("the loops of every pod stopped in the delay")
+	case <-r.done:
+		t.Error("serveUntilDone returned in the delay")
+	default:
+	}
+
+	_ = r.ln.Close() // Serve fails
+	waitFor(t, r.done, "the delay went on after the server had failed")
+	if !errors.Is(r.err, net.ErrClosed) {
+		t.Errorf("serveUntilDone = %v, want the error of the server", r.err)
+	}
+}
+
+// The delay ends by itself, and the shutdown goes on. With 0 there is none.
+func TestTheShutdownDelayEnds(t *testing.T) {
+	for delay, most := range map[time.Duration]time.Duration{0: 3 * time.Second, 50 * time.Millisecond: waitLong} {
+		r := startServerWithDelay(t, delay, http.NotFoundHandler(), untilDone, untilDone)
+		began := time.Now()
+		r.stop()
+		waitFor(t, r.done, "serveUntilDone did not return after the delay")
+		if took := time.Since(began); took < delay || took > most {
+			t.Errorf("the shutdown took %v, want from %v to %v", took, delay, most)
+		}
+		if r.err != nil {
+			t.Errorf("serveUntilDone = %v, want nil", r.err)
+		}
+	}
+}
+
+// With no server there is nothing to wait for.
+func TestAServerErrorSkipsTheShutdownDelay(t *testing.T) {
+	r := startServerWithDelay(t, time.Hour, http.NotFoundHandler(), untilDone, untilDone)
+	_ = r.ln.Close() // Serve fails
+	waitFor(t, r.done, "serveUntilDone waited after the server had failed")
+	if !errors.Is(r.err, net.ErrClosed) {
+		t.Errorf("serveUntilDone = %v, want the error of the server", r.err)
+	}
+}
+
+// The longest delay fits in the time that the chart gives a pod to stop, next to
+// the requests in flight and the metrics server, with a few seconds left.
+func TestTheLongestStopFits(t *testing.T) {
+	chart, err := os.ReadFile("../../charts/pergent-sh/templates/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`terminationGracePeriodSeconds: (\d+)`).FindSubmatch(chart)
+	if m == nil {
+		t.Fatal("the chart sets no terminationGracePeriodSeconds")
+	}
+	grace, err := time.ParseDuration(string(m[1]) + "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if longest := maxShutdownDelay + 2*shutdownTimeout; longest+5*time.Second > grace {
+		t.Errorf("a stop can take %v of the %v, want 5s left", longest, grace)
+	}
+}
+
+func TestShutdownDelay(t *testing.T) {
+	for value, want := range map[string]time.Duration{
+		"": 0, "0": 0, "0s": 0, "5s": 5 * time.Second, "1500ms": 1500 * time.Millisecond, "15s": 15 * time.Second,
+	} {
+		t.Setenv(shutdownDelayEnv, value)
+		if got, err := shutdownDelay(); err != nil || got != want {
+			t.Errorf("%q: %v, %v; want %v", value, got, err, want)
+		}
+	}
+	for _, value := range []string{"5", "five", " ", "-1s", "15001ms", "1h"} {
+		t.Setenv(shutdownDelayEnv, value)
+		if got, err := shutdownDelay(); err == nil || !strings.Contains(err.Error(), "PERGENT_SH_SHUTDOWN_DELAY") {
+			t.Errorf("%q: %v, %v; want an error that names the variable", value, got, err)
+		}
 	}
 }
 
