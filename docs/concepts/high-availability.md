@@ -33,7 +33,8 @@ The next review of each repository asks for a new graph, and runs without one.
 
 - **New reviews, after the leader changes.** A new leader first checks the setup of every repository on GitLab or GitHub. With many repositories this can take minutes. It skips the check when a pod finished one less than an hour ago, with the same config file and image, and after the pod of the new leader started. So the first leader after an upgrade or a config change does it, and sometimes one after a crash. Until the check ends, no new review starts, and no finished review, approval or answer to a command is posted. The dashboard, the webhooks and the running Jobs go on, and the events and results are stored for the leader.
 - A change in the dashboard reaches the other pods in seconds. When a message between pods is lost, it takes about a minute.
-- The setup of a repository that was just switched on or off usually starts in seconds. When that message is lost, it takes about 5 minutes.
+- The setup of a repository that was just switched on or off usually starts in seconds. When that message is lost, or the leader is not connected to the GitLab or GitHub instance yet, it takes about 5 minutes.
+- **A new webhook secret of a GitLab instance in the config file.** The secret itself is in an environment variable, so a new leader does not see that it changed. In rare cases an old pod finishes a check while the new pods start, and the new leader then skips its own. GitLab gets the new secret with the next check, within an hour, and until then pergent.sh refuses its webhooks.
 
 ## What a takeover can cost
 
@@ -50,7 +51,7 @@ The next review of each repository asks for a new graph, and runs without one.
 - **The log.** A pod that starts to lead logs `this pod leads`. One that waits logs `another pod holds the lease; this pod serves requests and waits to lead`.
 - **The metric.** `pergent_sh_engine_leader` is 1 on the leader and 0 on the others. Prometheus must scrape every pod: see [Several pods](metrics.md#several-pods).
 
-Set an alert that fires after 2 minutes (it needs `metrics.enabled: true`). Put your own namespace in both parts. Without it, a second install in the same Prometheus makes the sum 2, and the alert fires for ever:
+Set an alert that fires after 2 minutes (it needs `metrics.enabled: true`). Put your own namespace in both parts. Without it, a second install in the same Prometheus makes the sum 2, and the alert fires for ever. The series need the label `namespace`. The chart's ServiceMonitor sets it. With a discovery that you wrote yourself, use the label that your own rules set:
 
 ```
 sum(pergent_sh_engine_leader{namespace="pergent-sh"}) != 1

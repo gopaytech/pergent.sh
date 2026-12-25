@@ -489,7 +489,7 @@ Expected: FAIL, `unknown field connect`
 - [ ] **Step 3: Implement**
 
 - `podSync.run` gets a third goroutine for `connect`. The reload goroutine asks it after each reload, through a channel with room for one. `newReloader` keeps the instances, the models and the kept skills. `newConnecter` has only `conn.Sync`, with its limit of today.
-- `PublishOnce` sets `ciSpent` to nil before its loop. `confirmCI` gives a read `ciApproveBudget` less what its instance spent, and adds what the read took. With nothing left it fails at once with "the CI jobs could not be read in time in this pass". Such a failure counts as a try, as the read before it on the same instance failed too.
+- `PublishOnce` sets `ciSpent` to nil before its loop. `confirmCI` gives a read `ciApproveBudget` less what its instance spent, and adds what the read took. With nothing left it fails at once with "the CI jobs could not be read in time in this pass". Such a failure counts as a try, as the read before it on the same instance failed too. (Changed during the work: a run that finds no time left for its read loses no try.)
 - The docs sentence becomes: "If the read fails, or the reads of one instance take more than 30 seconds in one pass, …".
 
 - [ ] **Step 4: Run them again**
