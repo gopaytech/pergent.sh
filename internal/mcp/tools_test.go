@@ -431,7 +431,14 @@ func TestToolSchema(t *testing.T) {
 			{`{"properties":{"a":{"maximum":1e400}}}`, invalid},
 			{`{"x":[-1e400]}`, invalid},
 			{`{"maximum":1e308,"minimum":-1.5,"default":18446744073709551616}`, ""},
-			{`{"x":` + deep("[", "]", 9000) + `}`, "its inputs are described in more than 16 KiB"},
+			// The schema object is the first of the 100 levels.
+			{`{"x":` + deep("[", "]", 99) + `}`, ""},
+			{`{"x":` + deep("[", "]", 100) + `}`, invalid},
+			{strings.Repeat(`{"a":`, 100) + "1" + strings.Repeat("}", 100), ""},
+			{strings.Repeat(`{"a":`, 101) + "1" + strings.Repeat("}", 101), invalid},
+			// 400 characters of a number, and one more.
+			{`{"x":1.` + strings.Repeat("1", 393) + `e-300}`, ""},
+			{`{"x":1.` + strings.Repeat("1", 394) + `e-300}`, invalid},
 			// A problem that a tool has today keeps its text.
 			{`{"properties":{"a\u0000b":{}}}`, "pergent.sh can't send this tool's inputs"},
 			{`{"properties":{"a\nb":{}}}`, "pergent.sh can't send this tool's inputs"},

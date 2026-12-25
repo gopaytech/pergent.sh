@@ -28,8 +28,12 @@ const (
 	maxToolDescription  = 1000
 	maxInputDescription = 500
 	maxInputs           = 100
-	// maxSchema is the most bytes of a tool's compacted input schema.
-	maxSchema = 16 << 10
+	// maxSchema is the most bytes of a tool's compacted input schema,
+	// maxSchemaDepth the most objects and lists inside one another, and
+	// maxNumber the most characters of a number in it.
+	maxSchema      = 16 << 10
+	maxSchemaDepth = 100
+	maxNumber      = 400
 
 	headerKey          = "x-mcp-header"
 	problemHeader      = "pergent.sh can't send this tool's inputs (x-mcp-header)"
@@ -191,7 +195,10 @@ func (s *Session) parseSchema(raw json.RawMessage) (clean json.RawMessage, input
 		Required   []string                   `json:"required"`
 	}
 	_ = json.Unmarshal(raw, &schema)
-	clean = s.cleanSchema(raw)
+	// The check comes first: the cleaning changes the lists of the tree.
+	tree, decoded := decodeSchema(raw)
+	valid := decoded && validSchema(tree)
+	clean = s.cleanSchema(tree)
 	headers := map[string]bool{}
 	badInput, longInput, badHeader := false, false, false
 	names := slices.Sorted(maps.Keys(schema.Properties))
@@ -227,7 +234,7 @@ func (s *Session) parseSchema(raw json.RawMessage) (clean json.RawMessage, input
 		problem = problemInput
 	case badHeader || nestedHeader(raw):
 		problem = problemHeader
-	case !validSchema(raw):
+	case !valid:
 		problem = problemNotValid
 	case len(clean) > maxSchema:
 		problem = problemSchema
@@ -235,20 +242,25 @@ func (s *Session) parseSchema(raw json.RawMessage) (clean json.RawMessage, input
 	return clean, inputs, problem
 }
 
-// validSchema reports whether a later step can use the schema as the server
-// wrote it: it is missing, null, or an object whose properties and required
-// have the shape that JSON Schema gives them, and a database can store it.
-func validSchema(raw json.RawMessage) bool {
+// decodeSchema is raw as a tree, with each number as it is written. The tree
+// of a schema that is missing or null is nil. ok is false for a broken one.
+func decodeSchema(raw json.RawMessage) (tree any, ok bool) {
 	if len(raw) == 0 {
-		return true
+		return nil, true
 	}
 	if !json.Valid(raw) {
-		return false
+		return nil, false
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
-	var node any
-	_ = d.Decode(&node) // it is valid
+	err := d.Decode(&tree)
+	return tree, err == nil
+}
+
+// validSchema reports whether a later step can use a decoded schema: it is
+// missing, or an object whose properties and required have the shape that JSON
+// Schema gives them, and a database can store it.
+func validSchema(node any) bool {
 	if node == nil {
 		return true
 	}
@@ -275,48 +287,51 @@ func validSchema(raw json.RawMessage) bool {
 			return false
 		}
 	}
-	return storable(root)
+	return storable(root, maxSchemaDepth)
 }
 
 // storable reports whether a database can store a decoded JSON value: no text
-// or name in it holds U+0000, and no number is too large for a float64.
-func storable(node any) bool {
+// or name in it holds U+0000, no number is too large for a float64 or too long,
+// and it has at most levels objects and lists inside one another.
+func storable(node any, levels int) bool {
 	switch node := node.(type) {
 	case string:
 		return !strings.ContainsRune(node, 0)
 	case json.Number:
 		_, err := node.Float64()
-		return err == nil
+		return len(node) <= maxNumber && err == nil
 	case map[string]any:
+		if levels == 0 {
+			return false
+		}
 		for name, below := range node {
-			if !storable(name) || !storable(below) {
+			if !storable(name, 0) || !storable(below, levels-1) {
 				return false
 			}
 		}
 	case []any:
-		return !slices.ContainsFunc(node, func(below any) bool { return !storable(below) })
+		return levels > 0 && !slices.ContainsFunc(node, func(below any) bool { return !storable(below, levels-1) })
 	}
 	return true
 }
 
-// cleanSchema is a schema as it leaves the package: a compacted object with
-// every text made safe, so that a database can store it, and with each name of
-// an object once, in sorted order. It is {} for a schema that is missing or is
-// not an object.
-func (s *Session) cleanSchema(raw json.RawMessage) json.RawMessage {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber() // a large number keeps every digit
-	var root map[string]any
+// cleanSchema is a decoded schema as it leaves the package: a compacted object
+// with every text made safe, so that a database can store it, and with each
+// name of an object once, in sorted order. It is {} for a schema that is missing
+// or is not an object.
+func (s *Session) cleanSchema(tree any) json.RawMessage {
+	root, ok := tree.(map[string]any)
 	var out bytes.Buffer
 	e := json.NewEncoder(&out)
 	e.SetEscapeHTML(false)
-	if d.Decode(&root) != nil || root == nil || e.Encode(s.clean(root)) != nil {
+	if !ok || e.Encode(s.clean(root)) != nil {
 		return json.RawMessage("{}")
 	}
 	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
 }
 
 // clean is plain for every text of a decoded JSON value, the names in it too.
+// So an enum text or nested name with a control character changes, on purpose.
 func (s *Session) clean(node any) any {
 	switch node := node.(type) {
 	case string:
