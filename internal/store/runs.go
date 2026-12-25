@@ -1664,6 +1664,16 @@ func (s *Store) PublishRetry(ctx context.Context, id, errText string, notBefore 
 	return RunState(state) == PublishFailed, nil
 }
 
+// PostponePublish puts off the publish of a reported run until notBefore without
+// counting an attempt: nothing failed, the run only has to wait. The next publish
+// decides afresh, so a pending Republish flag is dropped, as in PublishRetry. The
+// error of the last failed publish stays. A run that is not reported any more is
+// left alone and is an error.
+func (s *Store) PostponePublish(ctx context.Context, id string, notBefore time.Time) error {
+	return s.mustUpdate(ctx, id, `UPDATE runs SET not_before = $2, redecide = false
+		WHERE id = $1::uuid AND state = 'reported'`, id, notBefore)
+}
+
 // Republish asks the publisher to decide the merge request's newest
 // non-superseded run again, when that run is for headSHA and targetBranch (a
 // draft marked ready is approved then), and reports whether it did. A run of

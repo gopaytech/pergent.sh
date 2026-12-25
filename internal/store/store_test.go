@@ -559,6 +559,54 @@ func TestPublishRetryGivesUpAtTen(t *testing.T) {
 	}
 }
 
+// A publish that is only put off counts no try, also after nine failed ones. It
+// decides afresh, as a retry does.
+func TestPostponePublishCountsNoTry(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	id := reported(t, s, mr1, "aaa", `{"status":"completed"}`)
+	for range MaxPublishAttempts - 1 {
+		if _, err := s.PublishRetry(ctx, id, "gitlab 502", t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := s.Republish(ctx, mr1, "aaa", "main"); err != nil || !ok {
+		t.Fatalf("Republish = %v, %v", ok, err)
+	}
+	due := t0.Add(time.Hour)
+	if err := s.PostponePublish(ctx, id, due); err != nil {
+		t.Fatal(err)
+	}
+	r := getRun(t, s, id)
+	if r.State != Reported || r.Attempts != MaxPublishAttempts-1 || !r.NotBefore.Equal(due) || r.PublishError != "gitlab 502" {
+		t.Errorf("run = %s, %d attempts, due %v, error %q; want reported, %d, %v and the last error",
+			r.State, r.Attempts, r.NotBefore, r.PublishError, MaxPublishAttempts-1, due)
+	}
+	if got, err := s.RunsToPublish(ctx, due.Add(-time.Second), 10); err != nil || len(got) != 0 {
+		t.Errorf("before it is due: %v, %v; want none", runIDs(got), err)
+	}
+	if got, err := s.RunsToPublish(ctx, due, 10); err != nil || len(got) != 1 {
+		t.Errorf("when it is due: %v, %v; want the run", runIDs(got), err)
+	}
+
+	if err := s.MarkPublished(ctx, id, RunDecision{}); err != nil {
+		t.Fatal(err)
+	}
+	before := getRun(t, s, id)
+	if before.State != Published {
+		t.Fatalf("state = %s, want published", before.State)
+	}
+	if err := s.PostponePublish(ctx, id, due.Add(time.Hour)); err == nil {
+		t.Error("PostponePublish of a published run is no error")
+	}
+	if after := getRun(t, s, id); !reflect.DeepEqual(after, before) {
+		t.Errorf("a published run changed: %+v, want %+v", after, before)
+	}
+	if err := s.PostponePublish(ctx, "no-run", due); err == nil {
+		t.Error("PostponePublish of an unknown run is no error")
+	}
+}
+
 // The give-up records the final status it set on a publish_failed run, and
 // only there.
 func TestSetGaveUpStatus(t *testing.T) {

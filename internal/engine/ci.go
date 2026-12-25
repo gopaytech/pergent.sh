@@ -11,6 +11,8 @@ import (
 
 	"github.com/gopaytech/pergent.sh/internal/ci"
 	"github.com/gopaytech/pergent.sh/internal/forge"
+	"github.com/gopaytech/pergent.sh/internal/github"
+	"github.com/gopaytech/pergent.sh/internal/gitlab"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
@@ -56,6 +58,11 @@ var ciDispatchBudget = 60 * time.Second
 // slow platform can't hold it up for each approval again. A variable so tests can
 // shorten it.
 var ciApproveBudget = 30 * time.Second
+
+// errNoCITime is why an approval waits for a later publish pass: its CI read did
+// not get the full ciApproveBudget (rereadCIInTime). Nothing failed, so it counts
+// no try (PublishOnce).
+var errNoCITime = errors.New("other reviews of this instance used the time for CI reads in this pass")
 
 // ciDroppedMsg is logged when the inputs have no room for ci-results.md.
 const ciDroppedMsg = "reviewing without the CI job results: the inputs are too large for them"
@@ -512,13 +519,16 @@ func (e *Engine) updateCI(ctx context.Context, st ciStore, reader forge.CIReader
 // repository chooses no jobs any more (jobs), or on a platform whose CI can't be
 // read. Such a run needs none of the time below.
 //
-// The reads of one instance share ciApproveBudget in a publish pass. A read that
-// fails, or takes longer than what is left of it, is an error, so the approval
-// waits for the next publish. With nothing left no request is sent, and that is
-// the same error: it counts as a try. On the last try every job is unreadable
-// instead: the review is posted, not approved, and its status is failed. A
-// give-up would post no comment, could set a neutral status, which is success on
-// GitLab, and would be final. The sweep looks at an unreadable job again.
+// The reads of one instance share ciApproveBudget in a publish pass. A run that
+// finds nothing left, or whose read is cut off with less than the full time, gets
+// errNoCITime: it waits for a later pass and loses no try, on the last one either.
+//
+// Any other read that fails, or takes the full time, is an error that counts as a
+// try, and the approval waits for the next publish. On the last try every job is
+// unreadable instead: the review is posted, not approved, and its status is
+// failed. A give-up would post no comment, could set a neutral status, which is
+// success on GitLab, and would be final. The sweep looks at an unreadable job
+// again.
 //
 // A new result that can't be stored is an error too, as for a run that was
 // superseded meanwhile (store.ErrRunGone), which has no next try.
@@ -531,7 +541,7 @@ func (e *Engine) confirmCI(ctx context.Context, st ciStore, plat Platform, run s
 	log := e.log().With("run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath, "mr", run.MR.IID)
 	what := "a CI job's result changed just before the approval; the review is decided with the new one"
 	if err != nil {
-		if ctx.Err() != nil || run.Attempts+1 < store.MaxPublishAttempts {
+		if ctx.Err() != nil || errors.Is(err, errNoCITime) || run.Attempts+1 < store.MaxPublishAttempts {
 			return run, fmt.Errorf("before the approval: %w", err)
 		}
 		log.Warn("the CI jobs can't be read before the approval, on the last try", "error", e.redact(err.Error()))
@@ -553,24 +563,39 @@ func (e *Engine) confirmCI(ctx context.Context, st ciStore, plat Platform, run s
 
 // rereadCIInTime is rereadCI with what is left of ciApproveBudget for the instance
 // of run in this publish pass. It notes in ciSpent what the read took. With
-// nothing left it reads nothing and fails.
+// nothing left it reads nothing and fails with errNoCITime. So does a read that
+// began with less than the full time, when that limit cut it off.
 func (e *Engine) rereadCIInTime(ctx context.Context, reader forge.CIReader, plat Platform, run store.Run, jobs []store.CIJob) (next []store.CIJobResult, changed bool, err error) {
 	instance := run.MR.Instance
 	left := ciApproveBudget - e.ciSpent[instance]
 	if left <= 0 {
-		return nil, false, errors.New("the CI jobs could not be read in time in this pass")
+		return nil, false, errNoCITime
 	}
 	// The real clock, as for the deadline, and taken before it: a read that is cut
 	// off leaves nothing.
 	began := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, left)
+	rctx, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
-	next, changed, err = rereadCI(ctx, reader, plat, run, jobs)
+	next, changed, err = rereadCI(rctx, reader, plat, run, jobs)
 	if e.ciSpent == nil {
 		e.ciSpent = map[string]time.Duration{}
 	}
 	e.ciSpent[instance] += time.Since(began)
+	if err != nil && left < ciApproveBudget && rctx.Err() != nil && ctx.Err() == nil && noAnswer(err) {
+		err = errNoCITime
+	}
 	return next, changed, err
+}
+
+// noAnswer reports whether a read of a platform failed because no answer came: a
+// limit cut it off, or the connection failed. An answer with an error status is
+// not one of these, also when the time was over before the next try.
+func noAnswer(err error) bool {
+	var ie *github.InstallationError
+	if errors.As(err, &ie) {
+		return ie.Status == 0
+	}
+	return errors.Is(err, context.DeadlineExceeded) || gitlab.ConnectionFailed(err) || github.ConnectionFailed(err)
 }
 
 // unreadableResults is stored with every job unreadable, as after a read that

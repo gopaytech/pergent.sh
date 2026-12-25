@@ -902,8 +902,35 @@ func TestAnInstanceThatHangsHoldsUpNoOther(t *testing.T) {
 	inUse(t, c, "b-works", newHook)
 }
 
+// A reload takes an instance out of the registry while Sync still connects it. Sync
+// puts it in use, for it read the registry before, and the next Sync takes it out.
+func TestSyncTakesOutAnInstanceThatWentMeanwhile(t *testing.T) {
+	gl := newFakeGitLab(t)
+	release := gl.hold(oldReview)
+	c, d, _ := syncConnector(t, &config.Config{})
+	setConnectTimeout(t, time.Hour)
+	c.reg.Put(dashboardGitLab("lab", gl.URL))
+	d.put("lab", oldSecrets, "v1")
+
+	done := make(chan error, 1)
+	go func() { done <- c.Sync(context.Background()) }()
+	receive(t, gl.arrived, "request of the instance")
+	c.reg.Remove("lab")
+	release()
+	receive(t, done, "end of Sync")
+	inUse(t, c, "lab", oldHook)
+
+	mustSync(t, c)
+	notInUse(t, c, "lab")
+	if msg, ok := d.item("lab"); ok {
+		t.Errorf("the instance that is gone has an item: %q", msg)
+	}
+}
+
 // A reload can change the registry while Sync runs. This is for the race detector,
-// and the Sync after the last change ends with what is there then.
+// and the Sync after the last change ends with what is there then. The registry has
+// no store here, so its Load does nothing: Put and Remove make the changes, under
+// the lock that Load takes too.
 func TestSyncNextToAReload(t *testing.T) {
 	gl := newFakeGitLab(t)
 	c, d, _ := syncConnector(t, &config.Config{})

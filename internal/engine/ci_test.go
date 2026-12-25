@@ -2,9 +2,11 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +16,10 @@ import (
 
 	"github.com/gopaytech/pergent.sh/internal/ci"
 	"github.com/gopaytech/pergent.sh/internal/forge"
+	"github.com/gopaytech/pergent.sh/internal/forge/githubforge"
+	"github.com/gopaytech/pergent.sh/internal/forge/gitlabforge"
+	"github.com/gopaytech/pergent.sh/internal/github"
+	"github.com/gopaytech/pergent.sh/internal/gitlab"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
@@ -103,8 +109,10 @@ type ciForge struct {
 	reads    []bool // withText of each ReadCI
 	targets  []forge.CITarget
 	statuses []string
-	// slow makes a read take that long, or until its context ends.
-	slow time.Duration
+	// slow makes a read take that long, or until its context ends. It fails with
+	// cutErr then, or with the error of the context when that is nil.
+	slow   time.Duration
+	cutErr error
 }
 
 var _ forge.CIReader = (*ciForge)(nil)
@@ -115,7 +123,7 @@ func (f *ciForge) ReadCI(ctx context.Context, t forge.CITarget, _ []store.CIJob,
 	if f.slow > 0 {
 		select {
 		case <-ctx.Done():
-			return ci.Snapshot{}, ctx.Err()
+			return ci.Snapshot{}, cmp.Or(f.cutErr, ctx.Err())
 		case <-time.After(f.slow):
 		}
 	}
@@ -972,12 +980,10 @@ func TestConfirmCI(t *testing.T) {
 
 // The reads before the approvals of one instance share their time in a publish
 // pass. When it is used up, no request is sent, and the other instances don't
-// notice.
+// notice. A run that did not get the full time for itself has errNoCITime, which
+// counts no try.
 func TestConfirmCISharesItsTime(t *testing.T) {
-	const (
-		last   = store.MaxPublishAttempts - 1
-		noTime = "could not be read in time in this pass"
-	)
+	const last = store.MaxPublishAttempts - 1
 	passed := store.CIJobResult{Name: "test", Result: "passed", Read: "log", Blocks: true}
 	advisory, unreadable := passed, passed
 	advisory.Blocks = false
@@ -1000,13 +1006,13 @@ func TestConfirmCISharesItsTime(t *testing.T) {
 
 		begin := time.Now()
 		_, err := e.confirmCI(ctx, st, main, runOf("main", 0, passed), ciJobsSet.Jobs)
-		if took := time.Since(begin); err == nil || took < ciApproveBudget || took > slow.slow/2 {
-			t.Errorf("the first read: %v after %v, want an error after about %v", err, took, ciApproveBudget)
+		if took := time.Since(begin); err == nil || errors.Is(err, errNoCITime) || took < ciApproveBudget || took > slow.slow/2 {
+			t.Errorf("the first read: %v after %v, want an error that counts after about %v", err, took, ciApproveBudget)
 		}
-		for range 2 {
-			_, err := e.confirmCI(ctx, st, main, runOf("main", 0, passed), ciJobsSet.Jobs)
-			if err == nil || !strings.Contains(err.Error(), noTime) {
-				t.Errorf("a run with no time left: %v, want %q", err, noTime)
+		// Also on the last try: the jobs don't get unreadable.
+		for _, tries := range []int{0, last} {
+			if _, err := e.confirmCI(ctx, st, main, runOf("main", tries, passed), ciJobsSet.Jobs); !errors.Is(err, errNoCITime) {
+				t.Errorf("a run with no time left, after %d tries: %v, want %v", tries, err, errNoCITime)
 			}
 		}
 		if len(slow.reads) != 1 || len(st.Calls()) != 0 {
@@ -1041,19 +1047,19 @@ func TestConfirmCISharesItsTime(t *testing.T) {
 		if _, err := e.confirmCI(gone, st, main, runOf("main", last, passed), ciJobsSet.Jobs); err == nil || len(st.Calls()) != 0 {
 			t.Errorf("a shutdown on the last try: %v, store calls %v; want an error and no call", err, st.Calls())
 		}
-		// On the last try the jobs are unreadable, as after a failed read.
-		got, err := e.confirmCI(ctx, st, main, runOf("main", last, passed), ciJobsSet.Jobs)
-		if want := []store.CIJobResult{unreadable}; err != nil || !reflect.DeepEqual(got.CIJobs, want) || !reflect.DeepEqual(st.stored, want) {
-			t.Errorf("the last try: %+v, %v, stored %+v; want %+v", got.CIJobs, err, st.stored, want)
-		}
 		if len(slow.reads) != 1 {
 			t.Errorf("%d reads, want 1", len(slow.reads))
 		}
 
-		// The next pass.
+		// The next pass: the first run has the full time again, so this is its
+		// last try.
 		e.ciSpent = nil
-		if _, err := e.confirmCI(ctx, st, main, runOf("main", 0, passed), ciJobsSet.Jobs); err == nil || len(slow.reads) != 2 {
-			t.Errorf("the next pass: %v after %d reads, want an error after 2", err, len(slow.reads))
+		got, err := e.confirmCI(ctx, st, main, runOf("main", last, passed), ciJobsSet.Jobs)
+		if want := []store.CIJobResult{unreadable}; err != nil || !reflect.DeepEqual(got.CIJobs, want) || !reflect.DeepEqual(st.stored, want) {
+			t.Errorf("the last try: %+v, %v, stored %+v; want %+v", got.CIJobs, err, st.stored, want)
+		}
+		if len(slow.reads) != 2 {
+			t.Errorf("%d reads after the next pass, want 2", len(slow.reads))
 		}
 	})
 
@@ -1069,13 +1075,77 @@ func TestConfirmCISharesItsTime(t *testing.T) {
 			t.Errorf("a read of %v that worked counts for %v", works.slow, e.ciSpent["main"])
 		}
 
-		e.ciSpent["main"] = ciApproveBudget - 50*time.Millisecond
-		slow := &ciForge{slow: time.Minute}
-		if _, err := e.confirmCI(ctx, &memCI{}, Platform{Forge: slow}, runOf("main", 0, passed), ciJobsSet.Jobs); !errors.Is(err, context.DeadlineExceeded) || len(slow.reads) != 1 {
-			t.Errorf("a read with little time left: %v after %d reads, want it cut off", err, len(slow.reads))
+		for _, tries := range []int{0, last} {
+			e.ciSpent["main"] = ciApproveBudget - 50*time.Millisecond
+			st, slow := &memCI{}, &ciForge{slow: time.Minute}
+			if _, err := e.confirmCI(ctx, st, Platform{Forge: slow}, runOf("main", tries, passed), ciJobsSet.Jobs); !errors.Is(err, errNoCITime) || len(slow.reads) != 1 || len(st.Calls()) != 0 {
+				t.Errorf("a read with little time left, after %d tries: %v after %d reads, store calls %v; want it cut off, and no call", tries, err, len(slow.reads), st.Calls())
+			}
+			if e.ciSpent["main"] < ciApproveBudget {
+				t.Errorf("a read that was cut off left %v", ciApproveBudget-e.ciSpent["main"])
+			}
 		}
-		if e.ciSpent["main"] < ciApproveBudget {
-			t.Errorf("a read that was cut off left %v", ciApproveBudget-e.ciSpent["main"])
+	})
+
+	// Less than the full time excuses only a read that this time cut off.
+	t.Run("a read that fails for another reason", func(t *testing.T) {
+		shortApproveBudget(t, time.Hour)
+		for name, tc := range map[string]struct {
+			forge *ciForge
+			left  time.Duration
+		}{
+			"a 403":               {&ciForge{err: &gitlab.APIError{Status: http.StatusForbidden}}, time.Minute},
+			"a 404":               {&ciForge{err: forge.ErrNotFound}, time.Minute},
+			"its own limit":       {&ciForge{err: context.DeadlineExceeded}, time.Minute},
+			"a 5xx, tried again":  {&ciForge{slow: time.Minute, cutErr: &gitlab.APIError{Status: http.StatusBadGateway}}, 50 * time.Millisecond},
+			"a 5xx for the token": {&ciForge{slow: time.Minute, cutErr: &github.InstallationError{Status: http.StatusBadGateway}}, 50 * time.Millisecond},
+		} {
+			e, _ := ciEngine()
+			e.ciSpent = map[string]time.Duration{"main": ciApproveBudget - tc.left}
+			if _, err := e.confirmCI(ctx, &memCI{}, Platform{Forge: tc.forge}, runOf("main", 0, passed), ciJobsSet.Jobs); err == nil || errors.Is(err, errNoCITime) {
+				t.Errorf("%s: %v, want an error that counts", name, err)
+			}
+			e.ciSpent["main"] = ciApproveBudget - tc.left
+			st := &memCI{}
+			if _, err := e.confirmCI(ctx, st, Platform{Forge: tc.forge}, runOf("main", last, passed), ciJobsSet.Jobs); err != nil || !reflect.DeepEqual(st.stored, []store.CIJobResult{unreadable}) {
+				t.Errorf("%s on the last try: %v, stored %+v; want the job unreadable", name, err, st.stored)
+			}
+		}
+		// The engine stops: that is not our limit, whatever the client says.
+		gone, stop := context.WithCancel(ctx)
+		stop()
+		e, _ := ciEngine()
+		e.ciSpent = map[string]time.Duration{"main": time.Second}
+		stopped := &ciForge{slow: time.Minute, cutErr: context.DeadlineExceeded}
+		if _, err := e.confirmCI(gone, &memCI{}, Platform{Forge: stopped}, runOf("main", 0, passed), ciJobsSet.Jobs); err == nil || errors.Is(err, errNoCITime) {
+			t.Errorf("a shutdown: %v, want the error of the read", err)
+		}
+	})
+
+	// The clients say in their own ways that no answer came in time.
+	t.Run("the real clients", func(t *testing.T) {
+		shortApproveBudget(t, time.Hour)
+		hang := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+		gl, suites, mint := newFakeGitLab(t), newFakeGitHub(t), newFakeGitHub(t)
+		gl.Handle(http.MethodGet, "/projects/7/pipelines", hang)
+		suites.Handle(http.MethodGet, ghRepoAPI+"/commits/"+sha('a')+"/check-suites", hang)
+		mint.Handle(http.MethodPost, "/app/installations/55/access_tokens", hang)
+		gitHub := func(f *fakeGitHub) forge.Forge {
+			return githubforge.NewForge(f.app(t, ghReviewApp), ghReviewBot, "pergent-review",
+				githubforge.ReposFunc(func(context.Context, int64) (githubforge.Repo, error) {
+					return githubforge.Repo{Owner: "acme", Name: "gadgets", InstallationID: ghInstallation}, nil
+				}))
+		}
+		for name, f := range map[string]forge.Forge{
+			"GitLab":              gitlabforge.NewForge(gl.Client(testReviewToken), gitlab.User{ID: 100, Username: "pergent-review"}),
+			"GitHub":              gitHub(suites),
+			"the token of GitHub": gitHub(mint),
+		} {
+			e, _ := ciEngine()
+			e.ciSpent = map[string]time.Duration{"main": ciApproveBudget - 200*time.Millisecond}
+			if _, err := e.confirmCI(ctx, &memCI{}, Platform{Forge: f}, runOf("main", last, passed), ciJobsSet.Jobs); !errors.Is(err, errNoCITime) {
+				t.Errorf("%s: %v, want %v", name, err, errNoCITime)
+			}
 		}
 	})
 }
