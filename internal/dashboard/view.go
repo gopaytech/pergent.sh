@@ -2609,16 +2609,18 @@ type SecurityDefaultsView struct {
 //   - DELETE /{source}: 204.
 //   - POST /connect KnowledgeConnectInput: asks a server what tools it has.
 //     200, KnowledgeConnectView; nothing is stored.
-//   - POST /test KnowledgeTestInput: reads one link with the values of the
-//     form. 200, KnowledgeTestView, also for a read that failed.
+//   - POST /test KnowledgeTestInput: looks up the docs of a text with the
+//     values of the form. 200, KnowledgeTestView, also for a lookup that failed;
+//     409 with no model entry, or when a limit is reached.
 //
 // Connect, Test and Save ask the server first, with the header and without it:
 // one that answers without it is refused (400). One of them runs at a time per
 // person (429). The header value is sealed and never returned. The audit
 // actions are knowledge_source_added, knowledge_source_changed (with the fields
 // that changed), knowledge_source_removed (each with the source's name and
-// host) and knowledge_tested (the source, the tool, the link and the result),
-// and never hold the header value or the text of a doc.
+// host) and knowledge_tested (the source, and the tool and the result of each
+// call), and never hold the header value, the typed text, the arguments of a
+// call or anything of a doc.
 
 // KnowledgeSourcesView is the list of a team's own sources, or of the global
 // ones. Global is, on a team, the global sources assigned to it; empty on the
@@ -2695,22 +2697,29 @@ type KnowledgeInputView struct {
 	Required    bool   `json:"required"`
 }
 
-// KnowledgeTestView is what a Test read. Result is a knowledge.Result: "read",
-// "failed" (Reason says why) or "ignored" for a link that no pattern matches.
-// A Test of a repository is also "off": for a tool or a source that the
-// repository switched off, or with a Reason where nothing is read at all.
-// Source, Tool and Name (of the doc) are "" when no tool matched. Text is what a
-// review would get, at most 10,000 characters and a note when it was cut; Chars
-// is its length without the note.
+// KnowledgeTestView is what a Test found. Entry is the model entry that it used,
+// "" when it asked no model. Note says why a review would get no doc, or "": an
+// admin reads the exact error in it where everyone else reads a general one.
+// Calls are as in RunKnowledgeView, and so are Tokens and TokensMissing: Tokens
+// is null when no model was asked, or this reader may not see it. Docs are what
+// a review would get, in the order of the model.
 type KnowledgeTestView struct {
-	Result string `json:"result"`
-	Reason string `json:"reason"`
+	Entry         string                 `json:"entry"`
+	MS            int64                  `json:"ms"`
+	Note          string                 `json:"note"`
+	Calls         []RunKnowledgeCallView `json:"calls"`
+	Docs          []KnowledgeTestDocView `json:"docs"`
+	Tokens        *UsageTokensView       `json:"tokens"`
+	TokensMissing bool                   `json:"tokensMissing"`
+}
+
+// KnowledgeTestDocView is one doc of a Test. The model gave it its Name. Text is
+// at most 10,000 characters, and a note when it was cut.
+type KnowledgeTestDocView struct {
+	Name   string `json:"name"`
 	Source string `json:"source"`
 	Tool   string `json:"tool"`
-	Name   string `json:"name"`
-	Chars  int    `json:"chars"`
 	Text   string `json:"text"`
-	MS     int64  `json:"ms"`
 }
 
 // KnowledgeConnectInput is the body of a Connect: a server and the header it
@@ -2742,10 +2751,11 @@ type KnowledgeToolInput struct {
 	Checked bool   `json:"checked"`
 }
 
-// KnowledgeTestInput is the body of a Test: the values of the form, and a link.
+// KnowledgeTestInput is the body of a Test: the values of the form, and what an
+// MR description would say, 1 to 16 KiB.
 type KnowledgeTestInput struct {
 	KnowledgeSourceInput
-	Link string `json:"link"`
+	Text string `json:"text"`
 }
 
 // --- The knowledge base of a repository ---
@@ -2755,8 +2765,9 @@ type KnowledgeTestInput struct {
 //   - GET /knowledge: RepoKnowledgeView, for anyone who sees the repository.
 //   - PUT /knowledge RepoKnowledgeInput: switches one source or tool off or
 //     on. 200, RepoKnowledgeView.
-//   - POST /knowledge/test RepoKnowledgeTestInput: reads one link as a review
-//     would. 200, KnowledgeTestView.
+//   - POST /knowledge/test RepoKnowledgeTestInput: looks up the docs of a text
+//     as a review would. 200, KnowledgeTestView; 409 with no model entry, or
+//     when a limit is reached.
 //
 // The PUT and the Test are for admins and maintainers of the owner team (403,
 // and 404 for who doesn't see the repository). The audit actions are
@@ -2768,7 +2779,7 @@ type KnowledgeTestInput struct {
 // nothing can be read here, or "". That can be too many tools, which a review
 // checks first and in the same way (knowledge.NewOffered). ImageNote says that
 // the Job image is too old for a review to read a doc, or has no version as its
-// tag, or ""; a Test still reads, so a source can be set up before the image is
+// tag, or ""; a Test still works, so a source can be set up before the image is
 // changed. When the owner team has no source, both are "". With no owner team,
 // Note says that, and ImageNote is "". CanEdit is whether the session may switch
 // and test.
@@ -2810,9 +2821,10 @@ type RepoKnowledgeInput struct {
 	On     *bool   `json:"on"`
 }
 
-// RepoKnowledgeTestInput is the body of a repository's Test: one link.
+// RepoKnowledgeTestInput is the body of a repository's Test: what an MR
+// description would say, 1 to 16 KiB.
 type RepoKnowledgeTestInput struct {
-	Link string `json:"link"`
+	Text string `json:"text"`
 }
 
 // RunKnowledgeView is what the lookup in the knowledge base did for a run. Note

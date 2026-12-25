@@ -32,7 +32,6 @@ const (
 	docsSecret    = "kb-docs-token-SECRET-901"
 	docsToken     = "Bearer " + docsSecret
 	docsTokenTwo  = "Bearer kb-docs-token-SECRET-902"
-	docLink       = "https://docs.example.com/d/42"
 	docText       = "The export has one line for each order. DOC-MARKER-31"
 	readOnlyCheck = `tick "I checked that this tool only reads"`
 )
@@ -90,10 +89,10 @@ func connectBody(address string) map[string]any {
 	return map[string]any{"url": address, "headerName": "Authorization", "headerValue": docsToken}
 }
 
-// testBody is the body of a Test of sourceBody with a link.
-func testBody(address, link string, edit func(m map[string]any)) map[string]any {
+// testBody is the body of a Test of sourceBody with a text.
+func testBody(address, text string, edit func(m map[string]any)) map[string]any {
 	return sourceBody(address, func(m map[string]any) {
-		m["link"] = link
+		m["text"] = text
 		if edit != nil {
 			edit(m)
 		}
@@ -151,16 +150,21 @@ var (
 	maintainerScope = knowledgeScope{team: store.Team{ID: 3, Name: "Payments"}, role: RoleMaintainer}
 )
 
-func callKnowledge(t *testing.T, d *Dashboard, h knowledgeHandler, sc knowledgeScope, body any) *httptest.ResponseRecorder {
+// knowledgeRequest is a request with body, of a person who is no admin.
+func knowledgeRequest(t *testing.T, body any) *http.Request {
 	t.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequest("POST", knowledgeURL, strings.NewReader(string(data)))
-	r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, Session{AccountID: 7, Username: "someone"}))
+	return r.WithContext(context.WithValue(r.Context(), sessionKey{}, Session{AccountID: 7, Username: "someone"}))
+}
+
+func callKnowledge(t *testing.T, d *Dashboard, h knowledgeHandler, sc knowledgeScope, body any) *httptest.ResponseRecorder {
+	t.Helper()
 	rec := httptest.NewRecorder()
-	h(d, rec, r, sc)
+	h(d, rec, knowledgeRequest(t, body), sc)
 	return rec
 }
 
@@ -215,7 +219,7 @@ func TestKnowledgeOpenServer(t *testing.T) {
 		body map[string]any
 	}{
 		"Connect": {callConnect, maintainerScope, connectBody(address)},
-		"Test":    {callTest, maintainerScope, testBody(address, docLink, nil)},
+		"Test":    {callTest, maintainerScope, testBody(address, testText, nil)},
 		"Save":    {callAdd, adminScope, sourceBody(address, nil)},
 	} {
 		before := asked(s)
@@ -276,7 +280,7 @@ func TestKnowledgeSaveProbeFlake(t *testing.T) {
 		address := s.Start(t)
 		const text = "could not check that this server needs the header; try again"
 		wantRefused(t, callKnowledge(t, d, callAdd, adminScope, sourceBody(address, nil)), "Save, "+what, http.StatusBadRequest, text)
-		wantRefused(t, callKnowledge(t, d, callTest, adminScope, testBody(address, docLink, nil)), "Test, "+what, http.StatusBadRequest, text)
+		wantRefused(t, callKnowledge(t, d, callTest, adminScope, testBody(address, testText, nil)), "Test, "+what, http.StatusBadRequest, text)
 		if failed.Load() == 0 || called(s) != 0 {
 			t.Errorf("%s: %d requests without the header, %d tools called; want some and none", what, failed.Load(), called(s))
 		}
@@ -368,10 +372,6 @@ func TestKnowledgeSaveRefusals(t *testing.T) {
 	// Connect and Test look at the fields too.
 	bad := connectBody("https://bot:pw@docs.example.com/mcp")
 	wantRefused(t, callKnowledge(t, d, callConnect, maintainerScope, bad), "Connect with a password", http.StatusBadRequest, userInfo)
-	for _, link := range []string{"", "42", "see " + docLink, docLink + "\n" + docLink, docLink + " x"} {
-		wantRefused(t, callKnowledge(t, d, callTest, adminScope, testBody(address, link, nil)), "Test with the link "+link,
-			http.StatusBadRequest, "paste one http or https link")
-	}
 	if n := asked(s); n != 0 {
 		t.Fatalf("the server got %d requests for refused fields", n)
 	}
@@ -385,7 +385,7 @@ func TestKnowledgeSaveRefusals(t *testing.T) {
 		{"one bad tool of 2", set("tools", []any{pageTool(), map[string]any{"name": "getSpace"}}), `tool "getSpace": ` + readOnlyCheck},
 	} {
 		wantRefused(t, callKnowledge(t, d, callAdd, adminScope, sourceBody(address, tc.edit)), tc.name, http.StatusBadRequest, tc.want)
-		wantRefused(t, callKnowledge(t, d, callTest, adminScope, testBody(address, docLink, tc.edit)), "Test, "+tc.name, http.StatusBadRequest, tc.want)
+		wantRefused(t, callKnowledge(t, d, callTest, adminScope, testBody(address, testText, tc.edit)), "Test, "+tc.name, http.StatusBadRequest, tc.want)
 	}
 	if n := called(s); n != 0 {
 		t.Errorf("%d tools were called by refused forms", n)
@@ -417,7 +417,7 @@ func TestKnowledgeOneAtATime(t *testing.T) {
 	before := asked(s)
 	for what, rec := range map[string]*httptest.ResponseRecorder{
 		"Connect": callKnowledge(t, d, callConnect, adminScope, connectBody(address)),
-		"Test":    callKnowledge(t, d, callTest, adminScope, testBody(address, docLink, nil)),
+		"Test":    callKnowledge(t, d, callTest, adminScope, testBody(address, testText, nil)),
 		"Save":    callKnowledge(t, d, callAdd, adminScope, sourceBody(address, nil)),
 	} {
 		wantRefused(t, rec, "a second "+what, http.StatusTooManyRequests, "a test is already running")
@@ -469,58 +469,6 @@ func TestKnowledgeEndpoint(t *testing.T) {
 		}
 		if msg == "" && (e.URL != tc.url || e.HeaderName != "X-Token") {
 			t.Errorf("%s: endpoint %s with %s", tc.name, e.URL, e.HeaderName)
-		}
-	}
-}
-
-// What a Test says about a server that it can't use, before its audit entry.
-func TestKnowledgeTestRead(t *testing.T) {
-	t.Parallel()
-	d := storelessDashboard(t)
-	s := docsServer()
-	address := s.Start(t)
-	stopped := docsServer()
-	stopped.Answer = func(w http.ResponseWriter, _ *http.Request) bool {
-		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
-			conn.Close()
-		}
-		return true
-	}
-	stoppedURL := stopped.Start(t)
-	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = io.WriteString(w, "<h1>INNER-PAGE-55</h1>")
-	}))
-	t.Cleanup(page.Close)
-
-	const single = "no MCP server answered at this address"
-	const refused = "the server refused the header value (HTTP 401)"
-	for _, tc := range []struct {
-		name, url, value, link string
-		view                   mcp.View
-		result                 knowledge.Result
-		reason                 string // its start
-	}{
-		{"a server that works", address, docsToken, docLink, mcp.ViewNew, knowledge.ResultIgnored, ""},
-		{"cut, admin", stoppedURL, docsToken, docLink, mcp.ViewAdmin, knowledge.ResultFailed, "cannot reach the server: "},
-		{"cut, new URL", stoppedURL, docsToken, docLink, mcp.ViewNew, knowledge.ResultFailed, single},
-		{"closed port, admin", closedAddress, docsToken, docLink, mcp.ViewAdmin, knowledge.ResultFailed, "cannot reach the server: "},
-		{"closed port, new URL", closedAddress, docsToken, docLink, mcp.ViewNew, knowledge.ResultFailed, single},
-		{"HTML, admin", page.URL, docsToken, docLink, mcp.ViewAdmin, knowledge.ResultFailed, "not an MCP server"},
-		{"HTML, new URL", page.URL, docsToken, docLink, mcp.ViewNew, knowledge.ResultFailed, single},
-		{"401, admin", address, docsTokenTwo, docLink, mcp.ViewAdmin, knowledge.ResultFailed, refused},
-		{"401, saved URL", address, docsTokenTwo, docLink, mcp.ViewSaved, knowledge.ResultFailed, refused},
-		{"401, new URL", address, docsTokenTwo, docLink, mcp.ViewNew, knowledge.ResultFailed, single},
-	} {
-		source := knowledge.Source{Name: "Docs", URL: tc.url, HeaderName: "Authorization", HeaderValue: tc.value,
-			Tools: []knowledge.Tool{{Name: "getPage"}}}
-		row, text, err := d.readTestLink(ctx, source, tc.link, tc.view)
-		if err != nil {
-			t.Errorf("%s: %v", tc.name, err)
-			continue
-		}
-		if row.Result != tc.result || !strings.HasPrefix(row.Reason, tc.reason) || (tc.view != mcp.ViewAdmin && row.Reason != tc.reason) || text != "" {
-			t.Errorf("%s: %+v, %q", tc.name, row, text)
 		}
 	}
 }
@@ -759,8 +707,8 @@ func TestKnowledgeLog(t *testing.T) {
 		{callAdd, sourceBody(openURL, nil), openURL, "save", "refused"},
 		{callAdd, sourceBody(closedAddress, nil), closedAddress, "save", "failed"},
 		{callAdd, sourceBody(address, noTick), address, "save", "refused"},
-		{callTest, testBody(openURL, docLink, nil), openURL, "test", "refused"},
-		{callTest, testBody(address, docLink, noTick), address, "test", "refused"},
+		{callTest, testBody(openURL, testText, nil), openURL, "test", "refused"},
+		{callTest, testBody(address, testText, noTick), address, "test", "refused"},
 	} {
 		before := len(logs.String())
 		sc := maintainerScope
@@ -923,7 +871,7 @@ func TestKnowledgeNewURLNeedsHeader(t *testing.T) {
 		connect := connectBody(address)
 		without(id)(connect)
 		wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/connect", connect), "Connect to "+address, http.StatusBadRequest, refusal)
-		wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(address, docLink, without(id))), "Test at "+address, http.StatusBadRequest, refusal)
+		wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(address, testText, without(id))), "Test at "+address, http.StatusBadRequest, refusal)
 		wantRefused(t, te.sendJSON(te.maintainer, "PUT", base+"/"+source.ID, sourceBody(address, without(nil))), "Save of "+address, http.StatusBadRequest, refusal)
 	}
 	if n := asked(second); n != 0 {
@@ -942,9 +890,9 @@ func TestKnowledgeNewURLNeedsHeader(t *testing.T) {
 	connect = connectBody(newURL)
 	id(connect)
 	decode[KnowledgeConnectView](t, te.sendJSON(te.maintainer, "POST", base+"/connect", connect), "Connect with the value", http.StatusOK)
-	if v := decode[KnowledgeTestView](t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(newURL, docLink, id)), "Test with the value", http.StatusOK); v.Result != "ignored" {
-		t.Errorf("Test with the value = %+v", v)
-	}
+	te.modelAt(0, "global", (&lookupModel{}).start(t).url)
+	wantView(t, "Test with the value", decode[KnowledgeTestView](t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(newURL, testText, id)),
+		"Test with the value", http.StatusOK), readView("global"))
 	if v := decode[KnowledgeSourceView](t, te.sendJSON(te.maintainer, "PUT", base+"/"+source.ID, sourceBody(newURL, nil)), "Save with the value", http.StatusOK); v.URL != newURL {
 		t.Errorf("saved = %+v", v)
 	}
@@ -1124,7 +1072,7 @@ func TestKnowledgeTeamRoles(t *testing.T) {
 			"change":  {"PUT", base + "/" + id, sourceBody(address, without(nil))},
 			"remove":  {"DELETE", base + "/" + id, nil},
 			"connect": {"POST", base + "/connect", connect},
-			"test":    {"POST", base + "/test", testBody(address, docLink, withID)},
+			"test":    {"POST", base + "/test", testBody(address, testText, withID)},
 		}
 	}
 	before := asked(s)
@@ -1177,7 +1125,8 @@ func TestKnowledgeTeamRoles(t *testing.T) {
 		t.Errorf("changed = %+v", changed)
 	}
 	withID := without(func(m map[string]any) { m["id"], m["name"] = own.ID, "Pages" })
-	if v := decode[KnowledgeTestView](t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(address, docLink, withID)), "test", http.StatusOK); v.Result != "ignored" {
+	te.modelAt(0, "global", (&lookupModel{}).start(t).url)
+	if v := decode[KnowledgeTestView](t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(address, testText, withID)), "test", http.StatusOK); len(v.Docs) != 1 {
 		t.Errorf("test = %+v", v)
 	}
 	wantCode(t, te.send(te.maintainer, "DELETE", base+"/"+own.ID, ""), "remove", http.StatusNoContent)
@@ -1187,7 +1136,7 @@ func TestKnowledgeTeamRoles(t *testing.T) {
 	host := hostOf(t, address)
 	for action, want := range map[string]string{
 		"knowledge_source_changed": "Payments: Pages (" + host + ") (name)",
-		"knowledge_tested":         "Payments: Pages, link=" + docLink + ", result=ignored",
+		"knowledge_tested":         "Payments: Pages tool=getPage result=read",
 		"knowledge_source_removed": "Payments: Pages (" + host + ")",
 	} {
 		if got := auditDetails(te.env, action); !slices.Equal(got, []string{want}) {
@@ -1269,9 +1218,9 @@ func TestKnowledgeReasonByRole(t *testing.T) {
 			if rec.Code != http.StatusBadRequest || !ok(errorOf(t, rec)) {
 				t.Errorf("%s: Connect as %s = %d %s", tc.name, who, rec.Code, rec.Body)
 			}
-			v := decode[KnowledgeTestView](t, te.sendJSON(c, "POST", base+"/test", testBody(tc.address, docLink, tc.edit)), tc.name+": Test as "+who, http.StatusOK)
-			if v.Result != "failed" || !ok(v.Reason) || v.Text != "" {
-				t.Errorf("%s: Test as %s = %+v", tc.name, who, v)
+			rec = te.sendJSON(c, "POST", base+"/test", testBody(tc.address, testText, tc.edit))
+			if rec.Code != http.StatusBadRequest || !ok(errorOf(t, rec)) {
+				t.Errorf("%s: Test as %s = %d %s", tc.name, who, rec.Code, rec.Body)
 			}
 		}
 	}

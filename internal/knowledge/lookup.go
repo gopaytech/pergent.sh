@@ -1,3 +1,6 @@
+// Package knowledge finds the docs that a change refers to: a model reads the
+// change's description and calls the tools of the knowledge sources, and
+// pergent.sh checks and makes these calls through MCP. It needs no database.
 package knowledge
 
 import (

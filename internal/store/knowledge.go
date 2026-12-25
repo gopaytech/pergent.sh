@@ -85,7 +85,7 @@ func (s *Store) KnowledgeSources(ctx context.Context, teamID int64) ([]Knowledge
 
 // KnowledgeSourcesFor returns the sources the repositories of team teamID
 // use: the team's own, then the global ones assigned to it, oldest first in
-// each. The order decides which source reads a link that 2 of them match.
+// each. The model gets the tools in this order.
 func (s *Store) KnowledgeSourcesFor(ctx context.Context, teamID int64) ([]KnowledgeSource, error) {
 	return s.knowledgeSources(ctx, `WHERE k.team_id = $1
 		OR (k.team_id IS NULL AND EXISTS (SELECT 1 FROM knowledge_source_teams a WHERE a.source_id = k.id AND a.team_id = $1))

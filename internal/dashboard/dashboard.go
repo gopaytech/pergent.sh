@@ -38,6 +38,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/skillfetch"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/syncmap"
+	"github.com/gopaytech/pergent.sh/internal/toolcall"
 )
 
 // platformTimeout bounds each call to GitLab or GitHub.
@@ -116,6 +117,10 @@ type Options struct {
 	// Save. The engine reads with the same one. Nil means a client that names
 	// no version.
 	MCP *mcp.Client
+	// Models asks the models of a knowledge base Test, as the engine does for a
+	// review. It may reach an internal address, for a team's entry too. Nil means
+	// a new client.
+	Models *toolcall.Client
 }
 
 // Readiness is the engine's side of the Setup tab. RequestScan returns
@@ -276,10 +281,11 @@ type Dashboard struct {
 	// both, as their servers listen on 127.0.0.1 at random ports.
 	memberClient *http.Client
 	memberPort   func(*http.Request) error
-	// mcp is Options.MCP.
-	mcp *mcp.Client
+	// mcp is Options.MCP, and models is Options.Models.
+	mcp    *mcp.Client
+	models *toolcall.Client
 	// modelTests holds the accounts that have a model test, or a Connect, Test
-	// or Save of a knowledge source, running: one at a time per person. A
+	// or Save of the knowledge base, running: one at a time per person. A
 	// handler adds its account and removes it with defer, so a crash or a
 	// request that ends early cannot hold it.
 	modelTestsMu sync.Mutex
@@ -332,6 +338,9 @@ func New(o Options) (*Dashboard, error) {
 	if o.MCP == nil {
 		o.MCP = mcp.NewClient("")
 	}
+	if o.Models == nil {
+		o.Models = toolcall.NewClient()
+	}
 	d := &Dashboard{Auth: auth, Repos: repos, Store: o.Store, Log: o.Log,
 		cfg: o.Config, registry: o.Instances, connector: o.Connector,
 		sources: o.Sources, catalogs: o.Catalogs, fetcher: o.Fetcher, readiness: o.Readiness, securityScans: o.SecurityScans, graphs: o.Graphs, deleteJob: o.DeleteJob, sendCallback: o.SendCallback, substrateProblems: o.SubstrateProblems,
@@ -341,6 +350,7 @@ func New(o Options) (*Dashboard, error) {
 		modelClient: modelcheck.Client(o.HTTPClient), modelTests: map[int64]bool{},
 		memberClient: modelcheck.PublicOnly(o.HTTPClient), memberPort: modelcheck.CheckPort,
 		mcp:          o.MCP,
+		models:       o.Models,
 		inputs:       &inputsCache{entries: map[string]inputsEntry{}, flights: map[string]*inputsFlight{}},
 		builtInRules: rule.Builtin,
 		catalog:      &catalogCache{entries: map[string]catalogEntry{}, flights: map[string]*catalogFlight{}}}

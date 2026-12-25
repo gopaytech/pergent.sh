@@ -2434,16 +2434,22 @@ paths:
     post:
       operationId: testRepositoryKnowledge
       tags: [Repositories]
-      summary: Read one link as a review of the repository would
+      summary: Look up the docs of a text as a review of the repository would
       description: |
-        Who may switch. Reads the link with the stored sources of the owner team
-        and the repository's switches. A `link` that is not one link is 400 `paste
-        one http or https link`. A tool or a source that is off answers `off`, and
-        a link that no pattern matches `ignored`. A repository where nothing is
-        read (public, or its visibility can't be read) answers `off` with the
-        reason, and no server is asked. An admin reads the exact reason of a
-        failed read. The time limit is 30 seconds. Audited as `knowledge_tested`
-        (the source, the tool, the link and the result; never the text).
+        Who may switch. `text` is what the description of a merge request would
+        say; a text of only spaces, or of more than 16 KiB, is 400. The model gets
+        it with the stored sources of the owner team and the repository's switches,
+        calls their tools, and hands over docs, as before a review. It is the entry
+        that the next review would try first. Its tokens count toward the quotas of
+        the repository and the instance and the limits of the entry. With a limit
+        reached, or no entry, the answer is 409 and the model is not asked, for an
+        admin too. Where a review would read nothing (no owner team, too many tools,
+        no tool to use, a public repository, or its visibility can't be read) the
+        answer is 200 with the reason as `note`, and no model or server is asked. A
+        model that fails is 200 with a `note` too. The Job image is not checked. An
+        admin reads the exact errors. The time limit is 120 seconds. Audited as
+        `knowledge_tested` (the source, the tool and the result of each call; never
+        the text, the arguments or a doc).
       x-pergent-access: session
       x-pergent-pattern: POST /api/repositories/{instance}/{rest...}
       security:
@@ -2459,7 +2465,7 @@ paths:
             schema: {$ref: '#/components/schemas/RepoKnowledgeTestInput'}
       responses:
         '200':
-          description: What was read, or why not.
+          description: What the model found, or why nothing.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/KnowledgeTestView'}
@@ -2467,6 +2473,11 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`there is no model entry to test with`, or `the test needs the model, and a limit is reached: ` and the limit. With a project that pergent.sh does not know yet, `this repository is not set up yet: switch it on, or try again in a minute`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
         '429':
           description: '`a test is already running`: one test at a time per person.'
           content:
@@ -4747,16 +4758,22 @@ paths:
     post:
       operationId: testTeamKnowledgeSource
       tags: [Organization]
-      summary: Read one link with the values of the form
+      summary: Look up the docs of a text with the values of the form
       description: |
         Maintainers of the team and admins (a viewer of the team or a
         maintainer of another team 403, anyone else 404).
-        Checks the server and the tools of the form as a Save does, and then reads
-        the link as a review would. A `link` that is not one link is 400 `paste one
-        http or https link`. A read that fails, and a server that can't be used, is
-        200 with `result` `failed` and the reason. The time limit is 30 seconds.
-        Stores nothing. Audited as `knowledge_tested` (the source, the tool, the
-        link and the result; never the text).
+        Checks the server and the tools of the form as a Save does, with the same
+        400s, and needs at least one tool. Then a model gets `text`, what the
+        description of a merge request would say, calls the tools of this source,
+        and hands over docs, as before a review. A text of only spaces, or of more
+        than 16 KiB, is 400. The model is the first of the team's review models that
+        can be used now, or, for a team without its own, of the global ones. Its
+        tokens count toward the limits of that entry. With a limit reached, or no
+        entry, the answer is 409 and the model is not asked, for an admin too. A
+        model that fails, or a call that fails, is 200. The time limit is 120
+        seconds. Stores nothing of the form. Audited as `knowledge_tested` (the
+        source, the tool and the result of each call; never the text, the arguments
+        or a doc).
       x-pergent-access: session
       security:
         - sessionCookie: []
@@ -4770,7 +4787,7 @@ paths:
             schema: {$ref: '#/components/schemas/KnowledgeTestInput'}
       responses:
         '200':
-          description: What was read, or why not.
+          description: What the model found, or why nothing.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/KnowledgeTestView'}
@@ -4778,6 +4795,11 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`there is no model entry to test with`, or `the test needs the model, and a limit is reached: ` and the limit.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
         '429':
           description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
           content:
@@ -6351,10 +6373,11 @@ paths:
     post:
       operationId: testKnowledgeSource
       tags: [Instances and settings]
-      summary: Read one link with the values of the form, for a global source
+      summary: Look up the docs of a text with the values of the form, for a global source
       description: |
         Admins only.
-        As `POST /api/teams/{id}/knowledge/test`. Audited as `knowledge_tested`.
+        As `POST /api/teams/{id}/knowledge/test`, with the first global model that
+        can be used now. Audited as `knowledge_tested`.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -6366,7 +6389,7 @@ paths:
             schema: {$ref: '#/components/schemas/KnowledgeTestInput'}
       responses:
         '200':
-          description: What was read, or why not.
+          description: What the model found, or why nothing.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/KnowledgeTestView'}
@@ -6374,6 +6397,11 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`there is no model entry to test with`, or `the test needs the model, and a limit is reached: ` and the limit.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
         '429':
           description: '`a test is already running`: one Connect, Test or Save at a time per person, and no model test beside it.'
           content:
@@ -9687,21 +9715,40 @@ components:
         description: {type: string, maxLength: 500}
         required: {type: boolean}
     KnowledgeTestView:
-      description: What a Test read.
+      description: What a Test found, and what it used.
       type: object
-      required: [result, reason, source, tool, name, chars, text, ms]
+      required: [entry, ms, note, calls, docs, tokens, tokensMissing]
       properties:
-        result:
-          type: string
-          enum: [read, failed, 'off', ignored]
-          description: '`ignored`: no pattern matches the link. `off`, on a repository only: the source or the tool is switched off there, or with a `reason` nothing is read there at all.'
-        reason: {type: string, description: 'Why the read failed, or why nothing is read in the repository.'}
-        source: {type: string, description: Empty when no tool matched.}
-        tool: {type: string, description: Empty when no tool matched.}
-        name: {type: string, description: 'The doc''s name, from the link. Empty when no tool matched.'}
-        chars: {type: integer, description: 'The length of the text, without the note of a cut.'}
-        text: {type: string, description: 'What a review would get: at most 10,000 characters, and a note when it was cut.'}
-        ms: {type: integer, description: 'The time taken, in milliseconds.'}
+        entry: {type: string, description: 'The model entry that was used: its name, or its provider and model without one. Empty when no model was asked.'}
+        ms: {type: integer, format: int64, description: 'The time taken, in milliseconds.'}
+        note: {type: string, description: 'Why a review would get no doc, or empty. An admin reads the exact error where everyone else reads a general text.'}
+        calls:
+          type: array
+          description: In the order in which they were made.
+          items: {$ref: '#/components/schemas/RunKnowledgeCallView'}
+        docs:
+          type: array
+          description: What a review would get, in the order of the model. Known keys are removed.
+          items: {$ref: '#/components/schemas/KnowledgeTestDocView'}
+        tokens:
+          description: >-
+            What the Test used. Null when it asked no model. Also null, for anyone
+            but an admin, when `note` hides the exact error.
+          oneOf:
+            - $ref: '#/components/schemas/UsageTokensView'
+            - type: 'null'
+        tokensMissing:
+          type: boolean
+          description: The model's provider reported no usage for a request, so the real number is higher. False when `tokens` is null.
+    KnowledgeTestDocView:
+      description: One doc that a review would get.
+      type: object
+      required: [name, source, tool, text]
+      properties:
+        name: {type: string, description: The name that the model gave the doc.}
+        source: {type: string, description: The source's name.}
+        tool: {type: string}
+        text: {type: string, description: 'At most 10,000 characters, and a note when it was cut.'}
     RepoKnowledgeView:
       description: The sources in which a model finds the docs of a repository's reviews.
       type: object
@@ -9715,7 +9762,7 @@ components:
         note: {type: string, description: 'Why nothing can be read here, or empty.'}
         imageNote:
           type: string
-          description: '`Knowledge base needs pergent v0.17.0 or newer` when `jobs.image` is older, or has a digest or a tag that is no version, so no review reads a doc; a Test still reads. Else empty, and empty with no source.'
+          description: '`Knowledge base needs pergent v0.17.0 or newer` when `jobs.image` is older, or has a digest or a tag that is no version, so no review reads a doc; a Test still works. Else empty, and empty with no source.'
         canEdit: {type: boolean, description: The session may switch and test.}
         sources:
           type: array
@@ -9758,9 +9805,9 @@ components:
     RepoKnowledgeTestInput:
       type: object
       additionalProperties: false
-      required: [link]
+      required: [text]
       properties:
-        link: {type: string, description: One http or https link.}
+        text: {type: string, minLength: 1, maxLength: 16384, description: 'What the description of a merge request would say, at most 16 KiB.'}
     RunKnowledgeView:
       description: What the lookup in the knowledge base did for a run.
       type: object
@@ -9851,10 +9898,10 @@ components:
           description: The teams a global source serves. Empty for a team's source.
           items: {type: integer, format: int64}
     KnowledgeTestInput:
-      description: The values of a source's form, and a link.
+      description: The values of a source's form, and a text to test them with.
       type: object
       additionalProperties: false
-      required: [name, url, headerName, link]
+      required: [name, url, headerName, text]
       properties:
         id: {type: string, description: The source being edited.}
         url:
@@ -9879,7 +9926,7 @@ components:
           type: array
           description: The teams a global source serves. Empty for a team's source.
           items: {type: integer, format: int64}
-        link: {type: string, description: One http or https link.}
+        text: {type: string, minLength: 1, maxLength: 16384, description: 'What the description of a merge request would say, at most 16 KiB.'}
     KnowledgeToolInput:
       type: object
       additionalProperties: false

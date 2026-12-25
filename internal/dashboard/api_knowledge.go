@@ -32,13 +32,10 @@ import (
 //   - What went wrong is told with mcp.Reason, for who asks (errorView).
 
 const (
-	// knowledgeSaveLimit is the time for all requests of a Connect or a Save,
-	// and knowledgeTestLimit for those of a Test. Closing the last session can
-	// take knowledgeCloseGrace more. All stay well below the server's 60 s
-	// WriteTimeout.
-	knowledgeSaveLimit  = 45 * time.Second
-	knowledgeTestLimit  = 30 * time.Second
-	knowledgeCloseGrace = 2 * time.Second
+	// knowledgeSaveLimit is the time for all requests of a Connect or a Save, and
+	// for the same ones that come first in a Test. It is well below the server's
+	// 60 s WriteTimeout. A Test then goes on: knowledgeTestLimit.
+	knowledgeSaveLimit = 45 * time.Second
 	// knowledgeHealthTime is how far back the health of a source looks.
 	knowledgeHealthTime = 7 * 24 * time.Hour
 
@@ -56,7 +53,7 @@ const (
 	msgTeamKnowledge        = "only maintainers of this team change its knowledge base"
 	msgBadKnowledgeBody     = `the body must be {"name": ..., "description": ..., "url": ..., "headerName": ..., "headerValue": ..., "tools": [{"name": ..., "checked": ...}], "teams": [...]}`
 	msgBadKnowledgeConnect  = `the body must be {"id": ..., "url": ..., "headerName": ..., "headerValue": ...}`
-	msgBadKnowledgeTest     = `the body must be {"id": ..., "name": ..., "description": ..., "url": ..., "headerName": ..., "headerValue": ..., "tools": [...], "teams": [...], "link": ...}`
+	msgBadKnowledgeTest     = `the body must be {"id": ..., "name": ..., "description": ..., "url": ..., "headerName": ..., "headerValue": ..., "tools": [...], "teams": [...], "text": ...}`
 	msgBadKnowledgeName     = "the source needs a name of at most 100 characters"
 	msgKnowledgeDescription = "the description can have at most 500 characters"
 	msgNoControl            = "can't hold a line break or another control character"
@@ -72,7 +69,6 @@ const (
 	msgBadToolName          = "a tool's name can have at most 200 characters, and no control character"
 	msgTooManySources       = "a team can have at most 20 sources"
 	msgTeamSourceTeams      = "a team's source serves only that team"
-	msgOneLink              = "paste one http or https link"
 	msgServerError          = "the server answered with an error"
 )
 
@@ -273,9 +269,9 @@ func (in KnowledgeSourceInput) typedTools() []knowledge.Tool {
 	return out
 }
 
-// savedTools are the tools that a Save asks the server for: those of the form,
-// or the stored ones when it left them out. A tick was made for one server, so
-// it does not count at a new URL.
+// savedTools are the tools that a Save or a Test asks the server for: those of
+// the form, or the stored ones when it left them out. A tick was made for one
+// server, so it does not count at a new URL.
 func (in KnowledgeSourceInput) savedTools(before store.KnowledgeSource) []knowledge.Tool {
 	if in.Tools != nil {
 		return in.typedTools()
@@ -420,8 +416,8 @@ func (d *Dashboard) logKnowledge(r *http.Request, sc knowledgeScope, what, addre
 	d.Log.Info("dashboard: knowledge server asked", "for", what, "team", sc.team.ID, "host", hostOfURL(address), "result", result, "by", session(r).Username)
 }
 
-// askForForm is askKnowledge for a Connect or a Save (what). ok is false when it
-// answered 400 with why the server can't be used, and logged it.
+// askForForm is askKnowledge for a Connect, a Save or a Test (what). ok is false
+// when it answered 400 with why the server can't be used, and logged it.
 func (d *Dashboard) askForForm(w http.ResponseWriter, r *http.Request, sc knowledgeScope, what string, e mcp.Endpoint, view mcp.View) (knowledgeServer, bool) {
 	ctx, cancel := context.WithTimeout(r.Context(), knowledgeSaveLimit)
 	defer cancel()
@@ -752,79 +748,4 @@ func (d *Dashboard) connectKnowledge(w http.ResponseWriter, r *http.Request, sc 
 		v.Tools = append(v.Tools, tv)
 	}
 	writeJSON(w, http.StatusOK, v)
-}
-
-// --- POST .../knowledge/test ---
-
-// testKnowledge reads one link as a review would, with the source and the tools
-// of the form, all on. It stores nothing but an audit entry, without the text. A
-// server that can't be used is a failed read, not an error.
-func (d *Dashboard) testKnowledge(w http.ResponseWriter, r *http.Request, sc knowledgeScope) {
-	se := session(r)
-	var in KnowledgeTestInput
-	if err := decodeStrictLimit(r, &in, maxKnowledgeBody); err != nil {
-		writeError(w, http.StatusBadRequest, msgBadKnowledgeTest)
-		return
-	}
-	if msg := in.check(sc); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
-	}
-	link := strings.TrimSpace(in.Link)
-	if !slices.Equal(knowledge.Links(link, ""), []string{link}) {
-		writeError(w, http.StatusBadRequest, msgOneLink)
-		return
-	}
-	before, ok := d.storedKnowledge(w, r, sc, in.ID)
-	if !ok {
-		return
-	}
-	e, release, ok := d.startKnowledge(w, r, in.KnowledgeConnectInput, before)
-	if !ok {
-		return
-	}
-	defer release()
-
-	start := time.Now()
-	source := knowledge.Source{ID: before.ID, Name: in.Name, URL: e.URL, HeaderName: e.HeaderName, HeaderValue: e.HeaderValue, Tools: in.typedTools()}
-	row, text, err := d.readTestLink(r.Context(), source, link, sc.errorView(in.URL, before))
-	if err != nil {
-		d.logKnowledge(r, sc, "test", e.URL, "refused")
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	row = knowledge.Redact([]knowledge.Row{row}, d.registry.Redact)[0]
-	detail := sc.label(in.Name)
-	if row.Tool != "" {
-		detail += ", tool=" + row.Tool
-	}
-	d.Log.Info("dashboard: knowledge source tested", "team", sc.team.ID, "source_id", before.ID, "host", hostOfURL(e.URL), "result", string(row.Result), "by", se.Username)
-	d.audit(r.Context(), se, "knowledge_tested", "", "", detail+", link="+row.Link+", result="+string(row.Result))
-	writeJSON(w, http.StatusOK, KnowledgeTestView{Result: string(row.Result), Reason: row.Reason, Source: row.Source, Tool: row.Tool,
-		Name: row.Name, Chars: row.Chars, Text: d.registry.Redact(text), MS: time.Since(start).Milliseconds()})
-}
-
-// readTestLink reads link with source, whose tools are as they were typed,
-// after the checks that a Save does. The error is a refusal of the server or of
-// a tool, for the person to read. Any other problem is in the row.
-func (d *Dashboard) readTestLink(ctx context.Context, source knowledge.Source, link string, view mcp.View) (row knowledge.Row, text string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, knowledgeTestLimit+knowledgeCloseGrace)
-	defer cancel()
-	links := []string{link}
-	server, err := d.askKnowledge(ctx, mcp.Endpoint{URL: source.URL, HeaderName: source.HeaderName, HeaderValue: source.HeaderValue})
-	if refusedServer(err) {
-		return row, "", err
-	}
-	if err != nil {
-		// The plan still tells which tool the link is for.
-		row = knowledge.NewPlan(links, []knowledge.Source{source}, nil).Rows()[0]
-		row.Result, row.Reason = knowledge.ResultFailed, mcp.Reason(err, view)
-		return row, "", nil
-	}
-	if source.Tools, err = offerTools(source.Tools, server.tools); err != nil {
-		return row, "", err
-	}
-	row, text = d.readPlan(ctx, knowledge.NewPlan(links, []knowledge.Source{source}, nil), view)
-	return row, text, nil
 }

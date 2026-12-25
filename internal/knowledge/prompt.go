@@ -46,6 +46,29 @@ func (t Text) message() string {
 	return "Title: " + t.Title + "\nSource branch: " + t.Branch + "\n\nDescription:\n" + description
 }
 
+// withoutComments puts a space in place of every HTML comment: nobody sees them
+// on the page. A comment that is never closed hides the rest of the text. The
+// text can come from anyone, so the work stays linear in its length.
+func withoutComments(s string) string {
+	var b strings.Builder
+	for {
+		start := strings.Index(s, "<!--")
+		if start < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		b.WriteString(s[:start])
+		b.WriteByte(' ')
+		// The search starts at the two dashes of the opening: <!--> is a whole
+		// comment.
+		end := strings.Index(s[start+2:], "-->")
+		if end < 0 {
+			return b.String()
+		}
+		s = s[start+2+end+3:]
+	}
+}
+
 // request is every tool as the model gets it: those of the sources under short
 // made-up names, because two servers can use the same name and providers allow
 // few characters, and hand_over.

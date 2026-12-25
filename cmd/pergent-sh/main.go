@@ -80,7 +80,8 @@ const (
 	defaultConfigPath = "/etc/pergent-sh/config.yaml"
 	shutdownTimeout   = 20 * time.Second
 	// writeTimeout bounds writing a response. It must leave room above the
-	// longest dashboard request (dashboard.AvailableBudget).
+	// longest dashboard request (dashboard.AvailableBudget). A Test of the
+	// knowledge base takes longer and moves its own deadline.
 	writeTimeout = 60 * time.Second
 	// sessionPruneEvery is how often the dashboard's expired sessions are
 	// deleted.
@@ -402,6 +403,8 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		SecurityScans: eng,
 		// Connect, Test and Save of a knowledge source.
 		MCP: mcpClient,
+		// A Test also asks a model.
+		Models: models,
 		// The Substrate switch in Global settings asks this what stops it.
 		// Nothing is checked at startup.
 		SubstrateProblems: substrateChecks.problems,

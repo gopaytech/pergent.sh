@@ -31,6 +31,8 @@ const (
 	noVisibilityNote = "could not check the repository's visibility"
 	switchGone       = "reload the page: this source or tool is gone"
 	tooManyTools     = "Too many tools are on: switch some off"
+	// docLink is what a row of v0.38.0 has.
+	docLink = "https://docs.example.com/d/42"
 )
 
 // visSource is a fakeSource that also tells a repository's visibility. repo
@@ -260,13 +262,10 @@ func (te *teamsEnv) repoKnowledge(c *http.Cookie, target string) RepoKnowledgeVi
 	return decode[RepoKnowledgeView](te.t, te.get(c, target), "GET "+target, http.StatusOK)
 }
 
-// repoTest is a Test of link on the repository of base, without the time it
-// took.
-func (te *teamsEnv) repoTest(c *http.Cookie, base, link string) KnowledgeTestView {
+// repoTest is a Test of testText on the repository of base.
+func (te *teamsEnv) repoTest(c *http.Cookie, base string) KnowledgeTestView {
 	te.t.Helper()
-	v := decode[KnowledgeTestView](te.t, te.sendJSON(c, "POST", base+"/test", map[string]any{"link": link}), "Test "+link, http.StatusOK)
-	v.MS = 0
-	return v
+	return decode[KnowledgeTestView](te.t, te.sendJSON(c, "POST", base+"/test", RepoKnowledgeTestInput{Text: testText}), "Test on "+base, http.StatusOK)
 }
 
 // turn saves one switch of a repository; tool "" is the whole source.
@@ -345,9 +344,9 @@ func TestRepoKnowledge(t *testing.T) {
 // and asks no server.
 func TestRepoKnowledgePublic(t *testing.T) {
 	t.Parallel()
-	te := newTeamsEnv(t)
-	s := docsServer()
-	te.storeSource(te.payments, "Docs", s.Start(t))
+	te, s, _ := newTestEnv(t, nil)
+	model := (&lookupModel{}).start(t)
+	te.modelAt(0, "global", model.url)
 	base := repoKnowledgeURL("acme/payments")
 
 	for _, tc := range []struct {
@@ -362,15 +361,12 @@ func TestRepoKnowledgePublic(t *testing.T) {
 		if v := te.repoKnowledge(te.maintainer, base); v.Note != tc.note || len(v.Sources) != 1 {
 			t.Errorf("%s: %+v, want the note %q and the source", tc.name, v, tc.note)
 		}
-		if got, want := te.repoTest(te.maintainer, base, docLink), (KnowledgeTestView{Result: "off", Reason: tc.note}); got != want {
-			t.Errorf("%s: Test = %+v, want %+v", tc.name, got, want)
-		}
+		wantView(t, tc.name+": Test", te.repoTest(te.maintainer, base), noteView(tc.note))
 	}
-	if n := asked(s); n != 0 {
-		t.Errorf("the server got %d requests", n)
+	if n := asked(s) + model.requests(); n != 0 {
+		t.Errorf("the server and the model got %d requests", n)
 	}
-	off := "link=" + docLink + ", result=off"
-	if got := auditDetails(te.env, "knowledge_tested"); !slices.Equal(got, []string{off, off, off}) {
+	if got := auditDetails(te.env, "knowledge_tested"); !slices.Equal(got, []string{"no call", "no call", "no call"}) {
 		t.Errorf("knowledge_tested = %q", got)
 	}
 
@@ -378,8 +374,9 @@ func TestRepoKnowledgePublic(t *testing.T) {
 	if v := te.repoKnowledge(te.maintainer, base); v.Note != "" {
 		t.Errorf("internal: note %q", v.Note)
 	}
-	if got, want := te.repoTest(te.maintainer, base, docLink), (KnowledgeTestView{Result: "ignored"}); got != want {
-		t.Errorf("internal: Test = %+v, want %+v", got, want)
+	wantView(t, "internal: Test", te.repoTest(te.maintainer, base), readView("global"))
+	if called(s) != 1 {
+		t.Errorf("internal: %d tools were called, want 1", called(s))
 	}
 }
 
@@ -502,12 +499,15 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
 	te.visibility(forge.VisPrivate, nil)
+	te.storeProjects("acme/payments")
+	model := (&lookupModel{}).start(t)
+	te.modelAt(0, "global", model.url)
 	s := docsServer()
 	docs := te.storeSource(te.payments, "Docs", s.Start(t))
 	base := repoKnowledgeURL("acme/payments")
 	const hidden = "/api/repositories/gh/acme/widgets/knowledge" // no team covers it yet
 	const refusal = "only admins and maintainers of the repository's owner team change its knowledge base"
-	link := map[string]any{"link": docLink}
+	body := RepoKnowledgeTestInput{Text: testText}
 
 	for who, c := range map[string]*http.Cookie{
 		"a viewer": te.viewer, "a maintainer of another team": te.otherMaintainer, "a viewer of another team": te.other,
@@ -516,15 +516,15 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 			t.Errorf("%s: %+v", who, v)
 		}
 		wantRefused(t, te.turn(c, base, docs, "", false), who+" switches", http.StatusForbidden, refusal)
-		wantRefused(t, te.sendJSON(c, "POST", base+"/test", link), who+" tests", http.StatusForbidden, refusal)
+		wantRefused(t, te.sendJSON(c, "POST", base+"/test", body), who+" tests", http.StatusForbidden, refusal)
 	}
 	for who, c := range map[string]*http.Cookie{"a viewer": te.viewer, "a maintainer": te.maintainer, "another maintainer": te.otherMaintainer} {
 		wantCode(t, te.get(c, hidden), who+" reads an unseen repository", http.StatusNotFound)
 		wantCode(t, te.turn(c, hidden, docs, "", false), who+" switches an unseen repository", http.StatusNotFound)
-		wantCode(t, te.sendJSON(c, "POST", hidden+"/test", link), who+" tests an unseen repository", http.StatusNotFound)
+		wantCode(t, te.sendJSON(c, "POST", hidden+"/test", body), who+" tests an unseen repository", http.StatusNotFound)
 	}
-	if n := asked(s); n != 0 {
-		t.Errorf("the refused requests sent %d requests to the server", n)
+	if n := asked(s) + model.requests(); n != 0 {
+		t.Errorf("the refused requests sent %d requests to the server and the model", n)
 	}
 	if off := te.knowledgeOff("acme/payments"); len(off) != 0 {
 		t.Errorf("a refused write switched %v off", off)
@@ -534,23 +534,18 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 	}
 
 	decode[RepoKnowledgeView](t, te.turn(te.maintainer, base, docs, "", false), "a maintainer switches", http.StatusOK)
-	if got := te.repoTest(te.maintainer, base, docLink); got.Result != "ignored" {
-		t.Errorf("a maintainer tests = %+v", got)
-	}
 	decode[RepoKnowledgeView](t, te.turn(te.admin, base, docs, "", true), "an admin switches", http.StatusOK)
-	if got := te.repoTest(te.admin, base, docLink); got.Result != "ignored" {
-		t.Errorf("an admin tests = %+v", got)
-	}
+	wantView(t, "a maintainer tests", te.repoTest(te.maintainer, base), readView("global"))
+	wantView(t, "an admin tests", te.repoTest(te.admin, base), readView("global"))
 
-	for _, text := range []string{"", "see " + docLink, docLink + " " + docLink, "ftp://docs.example.com/d/42"} {
-		wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", map[string]any{"link": text}), "Test of "+text,
-			http.StatusBadRequest, "paste one http or https link")
-	}
+	wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", RepoKnowledgeTestInput{Text: " \n"}), "Test of no text", http.StatusBadRequest, badTestText)
+	wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", RepoKnowledgeTestInput{Text: strings.Repeat("a", 16<<10+1)}), "Test of a long text",
+		http.StatusBadRequest, badTestText)
 	release, ok := te.d.startModelTest(te.accountID("maintainer@example.com"))
 	if !ok {
 		t.Fatal("a test is still marked as running")
 	}
-	wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", link), "a second test", http.StatusTooManyRequests, "a test is already running")
+	wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", body), "a second test", http.StatusTooManyRequests, testRunning)
 	release()
 
 	// With no owner team there is nothing to switch. A maintainer who sees the
@@ -561,11 +556,9 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 		t.Errorf("a maintainer with no owner team reads %+v", v)
 	}
 	wantRefused(t, te.turn(te.maintainer, hidden, docs, "", true), "a maintainer switches with no owner team", http.StatusForbidden, noOwnerNote)
-	wantRefused(t, te.sendJSON(te.maintainer, "POST", hidden+"/test", link), "a maintainer tests with no owner team", http.StatusForbidden, noOwnerNote)
+	wantRefused(t, te.sendJSON(te.maintainer, "POST", hidden+"/test", body), "a maintainer tests with no owner team", http.StatusForbidden, noOwnerNote)
 	wantRefused(t, te.turn(te.admin, hidden, docs, "", true), "an admin switches with no owner team", http.StatusBadRequest, switchGone)
-	if got, want := te.repoTest(te.admin, hidden, docLink), (KnowledgeTestView{Result: "ignored"}); got != want {
-		t.Errorf("an admin tests with no owner team = %+v", got)
-	}
+	wantView(t, "an admin tests with no owner team", te.repoTest(te.admin, hidden), noteView(noOwnerNote))
 }
 
 // The page says that too many tools are on until enough are switched off, and

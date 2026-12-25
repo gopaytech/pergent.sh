@@ -633,10 +633,7 @@ func (d *dispatcher) lookUp(ctx context.Context, q *knowledgeQuestion) knowledge
 		}
 		return out
 	}
-	entry := d.entry.Entry
-	model := toolcall.Target{Provider: entry.LLM.Provider, Model: entry.LLM.Model, BaseURL: entry.LLM.BaseURL,
-		Key: entry.Key, MaxOutput: int(entry.LLM.MaxOutput)}
-	return l.Ask(ctx, q.text, q.offered, model, d.teamEntry())
+	return l.Ask(ctx, q.text, q.offered, d.entry.Entry.LookupTarget(), d.teamEntry())
 }
 
 // storeLookupTokens stores what a lookup used, on the entry it used: the review
