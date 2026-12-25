@@ -551,6 +551,18 @@ func TestMetricsScanSkillLabel(t *testing.T) {
 	}
 }
 
+// A lookup's tokens are labelled skill="knowledge-lookup", not "(other)".
+func TestMetricsLookupSkillLabel(t *testing.T) {
+	on := []settings.Effective{metricsEff("main", "acme/widgets", []string{"security"}, nil)}
+	totals := store.MetricsTotals{Tokens: []store.TokenTotal{
+		{Instance: "main", Project: "acme/widgets", Skill: "knowledge-lookup", Model: "m", Tokens: store.TokenSum{In: 7}, Rows: 1},
+	}}
+	out := metricsText(t, snapshotOf(totals, on, nil))
+	if want := `skill="knowledge-lookup",model="m",kind="input"} 7`; !strings.Contains(out, want) {
+		t.Errorf("metrics lack %q:\n%s", want, out)
+	}
+}
+
 // A scan is counted by the status it ended in, an open finding by its
 // severity, each under the repository's name; a repository that is switched
 // off is "(switched off)", and a status or severity this code does not know

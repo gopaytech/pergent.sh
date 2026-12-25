@@ -221,10 +221,12 @@ type RunDetailView struct {
 	CIJobs []CIJobResultView `json:"ciJobs"`
 	// CIDeadline is when a run waiting for CI stops waiting; null when it
 	// isn't waiting for CI.
-	CIDeadline *time.Time      `json:"ciDeadline"`
-	Tokens     UsageTokensView `json:"tokens"`
-	Files      FilesView       `json:"files"`
-	Skills     []SkillView     `json:"skills"`
+	CIDeadline *time.Time `json:"ciDeadline"`
+	// Tokens is what the run used, its knowledge base lookup included when
+	// Knowledge shows the tokens of that.
+	Tokens UsageTokensView `json:"tokens"`
+	Files  FilesView       `json:"files"`
+	Skills []SkillView     `json:"skills"`
 	// RulesUsed is whether the image that reviewed knows path rules (its
 	// result has a rules object); false for an older image or no result.
 	RulesUsed bool `json:"rulesUsed"`
@@ -253,7 +255,7 @@ type RunDetailView struct {
 	// it did not start. The key is left out for any other run.
 	MultiReview *RunMultiReviewView `json:"multiReview,omitempty"`
 	// Knowledge is what the run read of the linked docs; null for a run that
-	// had no link to list and no note.
+	// had no link to list, no note and no tokens to show.
 	Knowledge *RunKnowledgeView `json:"knowledge"`
 }
 
@@ -1971,17 +1973,19 @@ type UsageClientView struct {
 	MoreTenants int               `json:"moreTenants"`
 }
 
-// UsageOverviewView is GET /api/admin/usage (admins). Tokens and Reviews
-// cover the repositories and the clients.
+// UsageOverviewView is GET /api/admin/usage (admins). Tokens is the
+// repositories, the clients and Tests: the Tests of knowledge sources, which
+// belong to no repository. Reviews covers the repositories and the clients.
 type UsageOverviewView struct {
 	Days         int                      `json:"days"`
 	Tokens       UsageTokensView          `json:"tokens"`
+	Tests        UsageTokensView          `json:"tests"`
 	Reviews      int64                    `json:"reviews"`
 	Daily        []UsageDayView           `json:"daily"`
 	Repositories []UsageRepositoryRowView `json:"repositories"`
 	Clients      []UsageClientView        `json:"clients"`
-	// Models are what each model used, busiest first, over every review of
-	// the period: the API clients' too.
+	// Models are what each model used in the period, busiest first: they add
+	// up to Tokens.
 	Models []UsageNamedView `json:"models"`
 }
 
@@ -2048,10 +2052,12 @@ type TeamUsageRepoView struct {
 // admins): what the repositories the team owned used in the last Days days.
 // PartialRange is true when the range starts before the oldest usage row
 // with any owner team: rows written before that have none, so the team's
-// numbers start there.
+// numbers start there. Tests are the Tests of the team's knowledge sources:
+// Tokens is the repositories plus Tests.
 type TeamUsageView struct {
 	Days         int                 `json:"days"`
 	Tokens       UsageTokensView     `json:"tokens"`
+	Tests        UsageTokensView     `json:"tests"`
 	Reviews      int64               `json:"reviews"`
 	Daily        []UsageDayView      `json:"daily"`
 	Repositories []TeamUsageRepoView `json:"repositories"`
@@ -2805,10 +2811,15 @@ type RepoKnowledgeTestInput struct {
 }
 
 // RunKnowledgeView is what a run read of the linked docs. Note says why it
-// read nothing, or "".
+// read nothing, or "". Tokens is what the lookup of this run used, null when it
+// asked no model or this reader may not see it (lookupTokens). TokensMissing
+// says that a provider reported no usage for a request, so the real number is
+// higher.
 type RunKnowledgeView struct {
-	Note  string                 `json:"note"`
-	Links []RunKnowledgeLinkView `json:"links"`
+	Note          string                 `json:"note"`
+	Links         []RunKnowledgeLinkView `json:"links"`
+	Tokens        *UsageTokensView       `json:"tokens"`
+	TokensMissing bool                   `json:"tokensMissing"`
 }
 
 // RunKnowledgeLinkView is one link of a run, with the names the source and the

@@ -149,15 +149,15 @@ func tokenKinds(t store.TokenSum, rows int64) []kindCount {
 // snapshotOf turns the totals into the metrics. A repository is named only if
 // it is in on (matched ignoring case, as the platforms do, and spelled as on
 // has it), and a skill only if the library or a switched-on repository's own
-// lists name it, or it is the fixed impact check; everything else gets
-// labelSwitchedOff or labelOtherSkill and is added to the others with the same
-// labels. A verdict is one of the three pergent writes, or labelOtherVerdict.
+// lists name it, or it is the impact check, a security scan or a knowledge base
+// lookup; everything else gets labelSwitchedOff or labelOtherSkill and is added
+// to the others with the same labels. A verdict is one of the three pergent writes, or labelOtherVerdict.
 // A step is one of the five a failed review records, or labelOtherStep.
 // No merge request number, title or other text a person wrote is a label.
 func snapshotOf(t store.MetricsTotals, on []settings.Effective, library []store.LibrarySkill) metrics.Snapshot {
 	type repoKey struct{ instance, project string }
 	repos := make(map[repoKey]string, len(on))
-	skills := map[string]bool{result.ImpactSkill: true, security.UsageSkill: true}
+	skills := map[string]bool{result.ImpactSkill: true, security.UsageSkill: true, store.KnowledgeLookupSkill: true}
 	for _, s := range library {
 		skills[s.Name] = true
 	}

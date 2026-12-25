@@ -22,6 +22,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/instances"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/toolcall"
 )
 
 // --- fixtures ---
@@ -2530,5 +2531,144 @@ func TestForgetInputs(t *testing.T) {
 	getJSON[InputsView](e, c, "/api/repositories/main/acme/widgets/inputs")
 	if src.callCount() == calls {
 		t.Error("after ForgetInputs the kept view was used")
+	}
+}
+
+// A review's page shows the tokens of its lookup alone and in its total. With an
+// error that the note hides, or before the lookup is recorded, only an admin
+// sees them: they would tell that something answered at the address.
+func TestReviewShowsLookupTokens(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	now := e.clock.now()
+	const hiddenNote = "No doc was read: the model did not answer"
+	record := func(run, note, adminNote string) {
+		t.Helper()
+		if err := e.st.SetRunKnowledge(ctx, run, nil, note, &store.LookupRecord{Key: "k", Ended: adminNote == "", AdminNote: adminNote, At: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	number := int64(0)
+	reviewed := func() string {
+		t.Helper()
+		number++
+		return e.usageRun(runFix{project: "acme/widgets", number: number, head: head('a'), result: cleanResult(head('a')),
+			outcome: OutcomeApproved, approved: true}, usageSkill("code-review", "no_blocking_issues", 100, 10))
+	}
+	used := toolcall.Usage{In: 8000, Out: 200, CacheRead: ptr(int64(5)), CacheWrite: ptr(int64(0)), Reasoning: ptr(int64(9))}
+
+	open := reviewed()
+	e.lookupUsage(open, "acme/widgets", number, 0, used)
+	record(open, "The lookup found nothing to read in the description", "")
+	unreported := reviewed()
+	e.lookupUsage(unreported, "acme/widgets", number, 0, toolcall.Usage{Missing: true})
+	record(unreported, "", "")
+	hidden := reviewed()
+	partly := used
+	partly.Missing = true
+	e.lookupUsage(hidden, "acme/widgets", number, 0, partly)
+	record(hidden, hiddenNote, "the model refused the key (HTTP 401)")
+	unrecorded := reviewed()
+	e.lookupUsage(unrecorded, "acme/widgets", number, 0, used)
+	none := reviewed()
+	record(none, "Same docs as the review before, read again", "")
+	// A push replaced it, so the lookup is all it used.
+	number++
+	replaced := e.addRun(runFix{project: "acme/widgets", number: number, head: head('b'), state: store.Superseded, undispatched: true})
+	e.lookupUsage(replaced, "acme/widgets", number, 0, used)
+	record(replaced, "", "")
+
+	own := store.TokenSum{In: 100, Out: 10}
+	lookup := store.TokenSum{In: 8000, Out: 200, CacheRead: 5, Reasoning: 9}
+	missing := store.TokenSum{Unknown: 1}
+	plus := func(a, b store.TokenSum) store.TokenSum { a.Add(b); return a }
+	viewer, admin := e.userOnMain(false, "acme/widgets"), e.operator()
+	for _, c := range []struct {
+		name    string
+		cookie  *http.Cookie
+		run     string
+		total   store.TokenSum
+		tokens  *store.TokenSum // of the lookup
+		missing bool
+	}{
+		{"a viewer", viewer, open, plus(own, lookup), &lookup, false},
+		{"no usage reported", viewer, unreported, plus(own, missing), &missing, true},
+		{"hidden from a viewer", viewer, hidden, own, nil, false},
+		{"hidden, an admin", admin, hidden, plus(own, lookup), &lookup, true},
+		{"not recorded yet, a viewer", viewer, unrecorded, own, nil, false},
+		{"not recorded yet, an admin", admin, unrecorded, plus(own, lookup), &lookup, false},
+		{"asked no model", admin, none, own, nil, false},
+		{"replaced by a push", viewer, replaced, lookup, &lookup, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := getJSON[RunDetailView](e, c.cookie, "/api/runs/"+c.run)
+			if v.Tokens != usageTokens(c.total) {
+				t.Errorf("tokens = %+v; want %+v", v.Tokens, usageTokens(c.total))
+			}
+			k := v.Knowledge
+			if c.tokens == nil {
+				if k != nil && (k.Tokens != nil || k.TokensMissing) {
+					t.Errorf("knowledge = %+v; want no tokens and none missing", k)
+				}
+				return
+			}
+			if k == nil || k.Tokens == nil || *k.Tokens != usageTokens(*c.tokens) || k.TokensMissing != c.missing || k.Links == nil {
+				t.Errorf("knowledge = %+v; want %+v, missing %v", k, usageTokens(*c.tokens), c.missing)
+			}
+		})
+	}
+	if v := getJSON[RunDetailView](e, viewer, "/api/runs/"+hidden); v.Knowledge == nil || v.Knowledge.Note != hiddenNote {
+		t.Errorf("knowledge = %+v; want the note", v.Knowledge)
+	}
+}
+
+// A multi review's total has the tokens of its lookup once, on the page of each
+// of its runs. The number alone is on the page of the run that made it.
+func TestMultiReviewCountsLookupOnce(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	now := e.clock.now()
+	split := e.addRun(runFix{project: "acme/widgets", number: 3, head: head('a'), state: store.Superseded, outcome: OutcomeFellBack,
+		reason: store.OutcomeJudgeFailed, at: now.Add(-2 * time.Hour)})
+	retry := e.addRun(runFix{project: "acme/widgets", number: 3, head: head('a'), result: cleanResult(head('a')),
+		outcome: OutcomeApproved, approved: true, at: now.Add(-30 * time.Minute)})
+	e.exec(`UPDATE runs SET attempt_of = $2::uuid WHERE id = $1::uuid`, retry, split)
+	r1 := e.addReviewer(split, reviewerFix{number: 1, state: "done", chain: []string{"sonnet"}, entry: "sonnet", provider: "anthropic",
+		model: "claude-sonnet-4", position: 1, result: cleanResult(head('a')), at: now.Add(-100 * time.Minute)})
+	e.addReviewUsage(split, r1, 1, "code-review", "sonnet", "anthropic", "claude-sonnet-4", 100, 10)
+	if err := e.st.RecordUsage(ctx, retry, []store.SkillUsage{usageSkill("code-review", "no_blocking_issues", 20, 2)}); err != nil {
+		t.Fatal(err)
+	}
+	zero := int64(0)
+	e.lookupUsage(split, "acme/widgets", 3, 0, toolcall.Usage{In: 1000, CacheRead: &zero, CacheWrite: &zero, Reasoning: &zero})
+
+	viewer, admin := e.userOnMain(false, "acme/widgets"), e.operator()
+	check := func(what string, cookie *http.Cookie, seen bool) {
+		t.Helper()
+		total := store.TokenSum{In: 100, Out: 10}
+		if seen {
+			total.In += 1000
+		}
+		for _, id := range []string{split, retry} {
+			v := getJSON[RunDetailView](e, cookie, "/api/runs/"+id)
+			if v.MultiReview == nil || v.MultiReview.Total != usageTokens(total) {
+				t.Errorf("%s: multi review of run %s = %+v; want the total %+v", what, id, v.MultiReview, usageTokens(total))
+			}
+			if got, want := v.Knowledge != nil && v.Knowledge.Tokens != nil, seen && id == split; got != want {
+				t.Errorf("%s: run %s shows the tokens of the lookup: %v; want %v", what, id, got, want)
+			}
+			if id == retry && v.Tokens != usageTokens(store.TokenSum{In: 20, Out: 2}) {
+				t.Errorf("%s: the later run's tokens = %+v; want its own", what, v.Tokens)
+			}
+		}
+	}
+	for _, c := range []struct{ what, adminNote string }{{"hidden", "the connection was refused"}, {"open", ""}} {
+		for _, id := range []string{split, retry} { // the later run got a copy
+			if err := e.st.SetRunKnowledge(ctx, id, nil, "a note", &store.LookupRecord{Key: "k", AdminNote: c.adminNote, At: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(c.what+", a viewer", viewer, c.adminNote == "")
+		check(c.what+", an admin", admin, true)
 	}
 }

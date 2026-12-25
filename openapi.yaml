@@ -2129,7 +2129,8 @@ paths:
         (`days`, or `from` and `to`), counted as in `GET /api/admin/usage`: each day, each
         skill and each model busiest first, and the 1,000 busiest merge requests
         with the title and address of their latest review (`moreMergeRequests`
-        is true when more used tokens). `platform`, `webURL` ("" when the
+        is true when more used tokens). The tokens of knowledge base lookups are
+        the skill `knowledge-lookup`, and no count of reviews has them. `platform`, `webURL` ("" when the
         instance's address is unknown) and `reviews` (runs that left usage, a
         security scan left out) come with it. `skills[].failed`
         counts the runs in which the skill failed; it is 0 for a model.
@@ -4807,7 +4808,8 @@ paths:
         (`only maintainers of this team see its usage`), anyone else 404.
         Tokens used in the period (`days`, or `from` and `to`) by the repositories the team
         owned when the usage was written, so a repository that moved to
-        another team leaves its earlier tokens with the old one. A multi
+        another team leaves its earlier tokens with the old one, and by the
+        Tests of the team's knowledge sources (`tests`). `tokens` is both. A multi
         review counts each reviewer and the judge on its own model, once.
         `daily` is every UTC day of the period, zeros included, oldest first; `repositories` and
         `models` are busiest first. Totals and rankings add all tokens: input,
@@ -5414,7 +5416,10 @@ paths:
         days before it, from midnight UTC), or the days `from` to `to`. The total, every UTC
         day (a day with no usage has zero tokens, oldest first) and the
         repositories and the API clients, busiest first (a client lists its
-        tenants). `tokens` and `reviews` cover both, as `daily` does. Every
+        tenants). `tests` is what the Tests of knowledge sources used, which
+        belong to no repository. `tokens` is the repositories, the clients and
+        `tests`, as `daily` and `models` are; `reviews` covers the first two. A
+        knowledge base lookup counts its tokens and is not a review. Every
         total and ranking adds all tokens: input, cache read, cache write, output and reasoning;
         `cacheRead`, `cacheWrite` and `reasoning` are also given on their own. `unknown` counts the review-and-skill rows whose pergent
         did not report those three counts, so a result from an older pergent
@@ -5446,8 +5451,8 @@ paths:
       tags: [Usage]
       summary: Export usage as CSV
       description: |
-        Admins only. One row a run and skill, oldest first, in the period (`days`, or
-        `from` and `to`), for every repository or, with `instance` and `project`, for one
+        Admins only. One row a run and skill, and one a knowledge base lookup, oldest
+        first, in the period (`days`, or `from` and `to`), for every repository or, with `instance` and `project`, for one
         (a repository that is not stored is the header alone). `instance` and
         `project` go together: one without the other is 400. Columns:
         `reported_at` (RFC 3339, UTC), `instance`, `repository` (the path the
@@ -5457,8 +5462,11 @@ paths:
         report them), `findings`, `blocking`, `provider` (empty for a review
         from before providers were recorded), `source` (`global` or `team`:
         whose key paid) and `tokens` (all 5 token counts added up; a count
-        pergent did not report is 0). There are no titles and no
-        text a person wrote, and no dismissals. A text cell that starts with
+        pergent did not report is 0). A lookup has the skill
+        `knowledge-lookup`, the trigger `knowledge_lookup`, an empty `verdict` and
+        no findings. A Test in a repository is such a row with the merge request
+        0, and a Test of a source has no repository and no row. There are no
+        titles and no text a person wrote, and no dismissals. A text cell that starts with
         `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front, so
         that a spreadsheet does not read it as a formula. The rows are streamed
         and stop at 200,000, with no mark. If the stream fails after it began,
@@ -9746,9 +9754,20 @@ components:
     RunKnowledgeView:
       description: What a run read of the docs that the change's description links to.
       type: object
-      required: [note, links]
+      required: [note, links, tokens, tokensMissing]
       properties:
         note: {type: string, description: 'Why the run read nothing, or empty.'}
+        tokens:
+          description: >-
+            What the lookup of this run used, also in the run's `tokens`. Null when
+            it asked no model. Also null, for anyone but an admin, when `note` hides
+            the exact error, or when the lookup is not recorded yet.
+          oneOf:
+          - $ref: '#/components/schemas/UsageTokensView'
+          - type: 'null'
+        tokensMissing:
+          type: boolean
+          description: The model's provider reported no usage for a request, so the real number is higher. False when `tokens` is null.
         links:
           type: array
           description: In the order of the links.
@@ -11032,7 +11051,7 @@ components:
           type: string
           description: Why the built-in rules the repository chose were left out of this review (its image can't load only those); empty when they were not.
         knowledge:
-          description: What the run read of the linked docs; null for a run with no link to list and no note.
+          description: What the run read of the linked docs; null for a run with no link to list, no note and no tokens to show.
           oneOf:
             - $ref: '#/components/schemas/RunKnowledgeView'
             - type: 'null'
@@ -11083,7 +11102,10 @@ components:
           type: [string, 'null']
           format: date-time
           description: When a run waiting for CI stops waiting; null when it is not waiting for CI.
-        tokens: {$ref: '#/components/schemas/UsageTokensView'}
+        tokens:
+          description: What the run used, the tokens that `knowledge` shows included.
+          allOf:
+          - $ref: '#/components/schemas/UsageTokensView'
         files: {$ref: '#/components/schemas/FilesView'}
         skills:
           type: array
@@ -11106,8 +11128,9 @@ components:
     RunMultiReviewView:
       description: A multi review on its run's page. When it did not start, `off` says why, `reviewers` is
         empty and `judge` is null. Otherwise one row per reviewer, the judge this run judged with, and the
-        tokens of the whole review (every reviewer attempt and every judge run), the same on each attempt's
-        page. The merged findings are the run's own result; raw reviewer findings are only in the member logs.
+        tokens of the whole review (every reviewer attempt, every judge run, and the knowledge base lookup
+        when the reader may see its tokens), the same on each attempt's page. The merged findings are the
+        run's own result; raw reviewer findings are only in the member logs.
         The run's own tokens stay in `tokens`. Names are entry and model names, never a key or a base URL.
       type: object
       required: [reviewers, judge, total]
@@ -12312,14 +12335,21 @@ components:
     UsageOverviewView:
       description: Body of `GET /api/admin/usage`.
       type: object
-      required: [days, tokens, reviews, daily, repositories, clients, models]
+      required: [days, tokens, tests, reviews, daily, repositories, clients, models]
       properties:
         models:
           type: array
-          description: What each model used, busiest first, over every review of the period, the API clients' too.
+          description: What each model used in the period, busiest first. They add up to `tokens`.
           items: {$ref: '#/components/schemas/UsageNamedView'}
         days: {type: integer}
-        tokens: {$ref: '#/components/schemas/UsageTokensView'}
+        tokens:
+          description: The repositories, the clients and `tests` together.
+          allOf:
+          - $ref: '#/components/schemas/UsageTokensView'
+        tests:
+          description: What the Tests of knowledge sources used. They belong to no repository.
+          allOf:
+          - $ref: '#/components/schemas/UsageTokensView'
         reviews: {type: integer, format: int64}
         daily:
           type: array
@@ -12335,10 +12365,17 @@ components:
     TeamUsageView:
       description: Body of `GET /api/teams/{id}/usage`. Never another team's numbers.
       type: object
-      required: [days, tokens, reviews, daily, repositories, models, partialRange]
+      required: [days, tokens, tests, reviews, daily, repositories, models, partialRange]
       properties:
         days: {type: integer}
-        tokens: {$ref: '#/components/schemas/UsageTokensView'}
+        tokens:
+          description: The repositories and `tests` together.
+          allOf:
+          - $ref: '#/components/schemas/UsageTokensView'
+        tests:
+          description: What the Tests of the team's knowledge sources used. They belong to no repository.
+          allOf:
+          - $ref: '#/components/schemas/UsageTokensView'
         reviews: {type: integer, format: int64}
         daily:
           type: array

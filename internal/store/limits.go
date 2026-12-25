@@ -86,6 +86,9 @@ type EntryTokens struct {
 // Any other run counts its run_usage rows on the run's entry. A run with no
 // entry (before chains) counts on none. A pinned Review API review counts on
 // its entry, which its run records.
+//
+// A knowledge base lookup, or a Test of one, counts on its own entry and owner
+// team, which its row has: the review can end up on another entry.
 var entryTokensSQL = `SELECT source, entry_id, COALESCE(owner_team_id, 0), sum(tokens)::bigint FROM (
 		SELECT COALESCE(r.model_source, 'global') AS source, r.model_entry_id AS entry_id, u.owner_team_id,
 			` + allTokensOf("u") + ` AS tokens
@@ -101,7 +104,10 @@ var entryTokensSQL = `SELECT source, entry_id, COALESCE(owner_team_id, 0), sum(t
 		SELECT COALESCE(NULLIF(j.model_source, ''), 'global'), j.model_entry_id, u.owner_team_id, ` + allTokensOf("b") + `
 		FROM run_usage_by_model b JOIN review_judges j ON j.run_id = b.run_id AND NOT j.no_judge
 			LEFT JOIN run_usage u ON u.run_id = b.run_id AND u.skill = b.skill
-		WHERE b.part = 'judge' AND b.reported_at >= $1 AND j.model_entry_id <> '') x
+		WHERE b.part = 'judge' AND b.reported_at >= $1 AND j.model_entry_id <> ''
+		UNION ALL
+		SELECT source, entry_id, owner_team_id, ` + allTokensSQL + `
+		FROM lookup_usage WHERE reported_at >= $1 AND entry_id <> '') x
 	GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`
 
 // EntryTokensSince returns what each entry used from since on, by reported
