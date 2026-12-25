@@ -337,7 +337,8 @@ func TestToolSchema(t *testing.T) {
 	t.Parallel()
 	t.Run("listed", func(t *testing.T) {
 		t.Parallel()
-		cases := map[string]struct{ schema, want string }{
+		const invalid = "its input schema is not valid"
+		cases := map[string]struct{ schema, want, problem string }{
 			"nested": {`{
 				"type": "object", "required": ["filter"], "$schema": "https://json-schema.org/draft/2020-12/schema",
 				"properties": {"filter": {"type": "object", "properties": {"tags": {"type": "array", "items":
@@ -345,12 +346,13 @@ func TestToolSchema(t *testing.T) {
 				"additionalProperties": false, "maximum": 9007199254740993
 			}`, `{"$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"maximum":9007199254740993,` +
 				`"properties":{"filter":{"properties":{"tags":{"items":{"anyOf":[{"enum":["a<b&c>d"],"type":"string"},{"type":"null"}]},"type":"array"}},"type":"object"}},` +
-				`"required":["filter"],"type":"object"}`},
-			"null":          {`null`, `{}`},
-			"a list":        {`[{"type":"object"}]`, `{}`},
-			"a text":        {`"object"`, `{}`},
-			"a name twice":  {`{"properties":{"a":{"type":"string"}},"properties":{"b":{"type":"string","type":"integer"}}}`, `{"properties":{"b":{"type":"integer"}}}`},
-			"a NUL in text": {`{"description":"a\u0000b\nc","pattern":"d\ud800"}`, "{\"description\":\"a b\\nc\",\"pattern\":\"d\ufffd\"}"},
+				`"required":["filter"],"type":"object"}`, ""},
+			"null":          {`null`, `{}`, ""},
+			"a list":        {`[{"type":"object"}]`, `{}`, invalid},
+			"a text":        {`"object"`, `{}`, invalid},
+			"a name twice":  {`{"properties":{"a":{"type":"string"}},"properties":{"b":{"type":"string","type":"integer"}}}`, `{"properties":{"b":{"type":"integer"}}}`, ""},
+			"tiny numbers":  {`{"minimum":1e-1000000,"maximum":0e-1000000}`, `{"maximum":0,"minimum":0}`, ""},
+			"a NUL in text": {`{"description":"a\u0000b\nc","pattern":"d\ud800"}`, "{\"description\":\"a b\\nc\",\"pattern\":\"d\ufffd\"}", invalid},
 		}
 		fake := &mcptest.Server{}
 		for name, c := range cases {
@@ -361,15 +363,18 @@ func TestToolSchema(t *testing.T) {
 			t.Fatalf("%d tools, %v", len(tools), err)
 		}
 		for _, tool := range tools {
-			if got := string(tool.Schema); got != cases[tool.Name].want {
-				t.Errorf("%s: schema %s, want %s", tool.Name, got, cases[tool.Name].want)
+			c := cases[tool.Name]
+			if got := string(tool.Schema); got != c.want || tool.Problem != c.problem {
+				t.Errorf("%s: schema %s, problem %q; want %s, %q", tool.Name, got, tool.Problem, c.want, c.problem)
 			}
-			// The lookup reads the stored schema as the list did. Not so for a
-			// name that was there twice: the list merges the two, and the stored
-			// schema has the last one.
-			inputs, problem := ParseSchema(tool.Schema)
-			if tool.Name != "a name twice" && (!reflect.DeepEqual(inputs, tool.Inputs) || problem != tool.Problem) {
-				t.Errorf("%s: ParseSchema = %+v, %q; the list has %+v, %q", tool.Name, inputs, problem, tool.Inputs, tool.Problem)
+			// The lookup reads the stored schema of an offered tool as the list
+			// did. Not so for a name that was there twice: the list merges the
+			// two, and the stored schema has the last one.
+			if tool.Problem != "" || tool.Name == "a name twice" {
+				continue
+			}
+			if inputs, problem := ParseSchema(tool.Schema); !reflect.DeepEqual(inputs, tool.Inputs) || problem != "" {
+				t.Errorf("%s: ParseSchema = %+v, %q; the list has %+v", tool.Name, inputs, problem, tool.Inputs)
 			}
 		}
 	})
@@ -385,32 +390,72 @@ func TestToolSchema(t *testing.T) {
 		}
 	})
 
-	// The server wrote the schema, so anything can be in it.
-	t.Run("odd input", func(t *testing.T) {
+	// The server wrote the schema, so anything can be in it. A tool with a
+	// schema that would break a later step can't be offered.
+	t.Run("what a schema holds", func(t *testing.T) {
 		t.Parallel()
+		const invalid = "its input schema is not valid"
 		deep := func(open, close string, n int) string { return strings.Repeat(open, n) + strings.Repeat(close, n) }
-		for name, c := range map[string]struct {
-			schema  string
-			inputs  []Input
-			problem string
-		}{
-			"nothing":                     {schema: ""},
-			"null":                        {schema: "null"},
-			"a number":                    {schema: "5"},
-			"broken":                      {schema: `{"properties":{"a":`},
-			"two values":                  {schema: `{} {}`},
-			"deeper than JSON is read":    {schema: deep("[", "]", 100_000)},
-			"very deep":                   {schema: `{"x":` + deep("[", "]", 9000) + `}`, problem: "its inputs are described in more than 16 KiB"},
-			"properties is not an object": {schema: `{"properties":[1],"required":{"a":1}}`},
-			"odd properties": {schema: `{"properties":{"":5,"a":null},"required":["",5]}`,
-				inputs: []Input{{Name: "", Required: true}, {Name: "a"}}},
-			"a line break in a name": {schema: `{"properties":{"a\nb":{}}}`,
-				inputs: []Input{{Name: "a b"}}, problem: "pergent.sh can't send this tool's inputs"},
+		for _, c := range []struct{ schema, problem string }{
+			// Missing or null is a tool with no inputs.
+			{"", ""},
+			{"null", ""},
+			{"{}", ""},
+			// Not an object.
+			{"5", invalid},
+			{"true", invalid},
+			{`"object"`, invalid},
+			{`[{}]`, invalid},
+			{`{"properties":{"a":`, invalid},
+			{`{} {}`, invalid},
+			{deep("[", "]", 100_000), invalid},
+			{`{"properties":null,"required":null}`, ""},
+			{`{"properties":[1]}`, invalid},
+			{`{"properties":5}`, invalid},
+			{`{"properties":"a"}`, invalid},
+			{`{"properties":{"a":true,"b":false,"c":{}}}`, ""},
+			{`{"properties":{"a":5}}`, invalid},
+			{`{"properties":{"a":null}}`, invalid},
+			{`{"properties":{"a":"string"}}`, invalid},
+			{`{"properties":{"a":[]}}`, invalid},
+			{`{"required":[]}`, ""},
+			{`{"required":["a",""]}`, ""},
+			{`{"required":"a"}`, invalid},
+			{`{"required":{"a":1}}`, invalid},
+			{`{"required":["a",5]}`, invalid},
+			{`{"required":[null]}`, invalid},
+			// A database can't store these.
+			{`{"description":"a\u0000"}`, invalid},
+			{`{"properties":{"a":{"enum":["\u0000"]}}}`, invalid},
+			{`{"$defs":{"a\u0000":{}}}`, invalid},
+			{`{"properties":{"a":{"maximum":1e400}}}`, invalid},
+			{`{"x":[-1e400]}`, invalid},
+			{`{"maximum":1e308,"minimum":-1.5,"default":18446744073709551616}`, ""},
+			{`{"x":` + deep("[", "]", 9000) + `}`, "its inputs are described in more than 16 KiB"},
+			// A problem that a tool has today keeps its text.
+			{`{"properties":{"a\u0000b":{}}}`, "pergent.sh can't send this tool's inputs"},
+			{`{"properties":{"a\nb":{}}}`, "pergent.sh can't send this tool's inputs"},
+			{`{"properties":{"a":{"type":"string","x-mcp-header":"A B"}},"required":[5]}`, problemHeader},
+			{`{"properties":{"` + strings.Repeat("a", 201) + `":5}}`, problemInputName},
 		} {
-			inputs, problem := ParseSchema(json.RawMessage(c.schema))
-			if !reflect.DeepEqual(inputs, c.inputs) || problem != c.problem {
-				t.Errorf("%s: %+v, %q; want %+v, %q", name, inputs, problem, c.inputs, c.problem)
+			if _, problem := ParseSchema(json.RawMessage(c.schema)); problem != c.problem {
+				t.Errorf("%.80s: problem %q, want %q", c.schema, problem, c.problem)
 			}
+		}
+	})
+
+	t.Run("a normal schema", func(t *testing.T) {
+		t.Parallel()
+		inputs, problem := ParseSchema(json.RawMessage(`{"type":"object","required":["filter"],"additionalProperties":false,
+			"$defs":{"state":{"type":"string","enum":["open","done"]}},
+			"properties":{
+				"filter":{"type":"object","required":["state"],"properties":{"state":{"$ref":"#/$defs/state"},
+					"tags":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"null"}]}}}},
+				"limit":{"anyOf":[{"type":"integer","maximum":100},{"type":"null"}],"default":null},
+				"state":{"$ref":"#/$defs/state"}}}`))
+		want := []Input{{Name: "filter", Type: "object", Required: true}, {Name: "limit", Type: "integer"}, {Name: "state"}}
+		if problem != "" || !reflect.DeepEqual(inputs, want) {
+			t.Errorf("ParseSchema = %+v, %q; want %+v", inputs, problem, want)
 		}
 	})
 }
@@ -456,9 +501,10 @@ func TestToolSchemaTooLarge(t *testing.T) {
 	destructive.Annotations.DestructiveHint = true
 	header := json.RawMessage(`{"x-mcp-header":"X","description":"` + strings.Repeat("a", 16<<10) + `"}`)
 	for want, w := range map[string]wireTool{
-		problemDestructive: destructive,
-		problemName:        {Name: strings.Repeat("a", 201), InputSchema: large},
-		problemHeader:      {Name: "t", InputSchema: header},
+		"its input schema is not valid": {Name: "t", InputSchema: json.RawMessage(`{"required":1,"description":"` + strings.Repeat("a", 16<<10) + `"}`)},
+		problemDestructive:              destructive,
+		problemName:                     {Name: strings.Repeat("a", 201), InputSchema: large},
+		problemHeader:                   {Name: "t", InputSchema: header},
 	} {
 		if tool, _ := s.tool(w); tool.Problem != want {
 			t.Errorf("problem %q, want %q", tool.Problem, want)

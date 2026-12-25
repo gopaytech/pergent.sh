@@ -39,6 +39,7 @@ const (
 	problemInputs      = "this tool has more than 100 inputs"
 	problemInputName   = "this tool has an input name of more than 200 characters"
 	problemSchema      = "its inputs are described in more than 16 KiB"
+	problemNotValid    = "its input schema is not valid"
 )
 
 // Tool is one tool of a server.
@@ -226,10 +227,76 @@ func (s *Session) parseSchema(raw json.RawMessage) (clean json.RawMessage, input
 		problem = problemInput
 	case badHeader || nestedHeader(raw):
 		problem = problemHeader
+	case !validSchema(raw):
+		problem = problemNotValid
 	case len(clean) > maxSchema:
 		problem = problemSchema
 	}
 	return clean, inputs, problem
+}
+
+// validSchema reports whether a later step can use the schema as the server
+// wrote it: it is missing, null, or an object whose properties and required
+// have the shape that JSON Schema gives them, and a database can store it.
+func validSchema(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	if !json.Valid(raw) {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var node any
+	_ = d.Decode(&node) // it is valid
+	if node == nil {
+		return true
+	}
+	root, ok := node.(map[string]any)
+	if !ok {
+		return false
+	}
+	if below := root["properties"]; below != nil {
+		properties, ok := below.(map[string]any)
+		if !ok {
+			return false
+		}
+		for _, p := range properties {
+			switch p.(type) {
+			case map[string]any, bool:
+			default:
+				return false
+			}
+		}
+	}
+	if below := root["required"]; below != nil {
+		names, ok := below.([]any)
+		if !ok || slices.ContainsFunc(names, func(name any) bool { _, ok := name.(string); return !ok }) {
+			return false
+		}
+	}
+	return storable(root)
+}
+
+// storable reports whether a database can store a decoded JSON value: no text
+// or name in it holds U+0000, and no number is too large for a float64.
+func storable(node any) bool {
+	switch node := node.(type) {
+	case string:
+		return !strings.ContainsRune(node, 0)
+	case json.Number:
+		_, err := node.Float64()
+		return err == nil
+	case map[string]any:
+		for name, below := range node {
+			if !storable(name) || !storable(below) {
+				return false
+			}
+		}
+	case []any:
+		return !slices.ContainsFunc(node, func(below any) bool { return !storable(below) })
+	}
+	return true
 }
 
 // cleanSchema is a schema as it leaves the package: a compacted object with
@@ -257,6 +324,10 @@ func (s *Session) clean(node any) any {
 	case json.Number:
 		if s.redact(node.String()) != node.String() {
 			return s.redact(node.String())
+		}
+		// A database can't store a number such as 1e-1000000 as it is written.
+		if f, err := node.Float64(); err == nil && f == 0 {
+			return json.Number("0")
 		}
 	case map[string]any:
 		out := make(map[string]any, len(node))
