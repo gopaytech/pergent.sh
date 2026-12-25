@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -145,7 +146,9 @@ func TestTools(t *testing.T) {
 			}, ""
 		})
 		tools, err := s.Tools(t.Context())
-		if want := []Tool{{Name: "a"}, {Name: "d"}}; err != nil || !reflect.DeepEqual(tools, want) {
+		// A tool with no schema has no inputs.
+		none := json.RawMessage(`{}`)
+		if want := []Tool{{Name: "a", Schema: none}, {Name: "d", Schema: none}}; err != nil || !reflect.DeepEqual(tools, want) {
 			t.Errorf("Tools = %+v, %v", tools, err)
 		}
 	})
@@ -217,6 +220,9 @@ func TestTools(t *testing.T) {
 				{Name: "key", Type: "string", Description: "The key", Required: true, Header: "Key"},
 			},
 		}, {Name: "plain"}} // a name that is empty or can't be kept is left out
+		for i := range tools {
+			tools[i].Schema = nil // TestToolSchema
+		}
 		if err != nil || !reflect.DeepEqual(tools, want) {
 			got, _ := json.Marshal(tools)
 			t.Errorf("Tools = %s, %v", got, err)
@@ -321,6 +327,141 @@ func TestLongNames(t *testing.T) {
 			if len([]rune(text)) > 200 {
 				t.Errorf("%s: a text of %d characters is left", name, len([]rune(text)))
 			}
+		}
+	}
+}
+
+// The schema of a tool goes to the database and to a model: whole, compacted
+// and with no copy of the header value.
+func TestToolSchema(t *testing.T) {
+	t.Parallel()
+	t.Run("listed", func(t *testing.T) {
+		t.Parallel()
+		cases := map[string]struct{ schema, want string }{
+			"nested": {`{
+				"type": "object", "required": ["filter"], "$schema": "https://json-schema.org/draft/2020-12/schema",
+				"properties": {"filter": {"type": "object", "properties": {"tags": {"type": "array", "items":
+					{"anyOf": [{"type": "string", "enum": ["a<b&c>d"]}, {"type": "null"}]}}}}},
+				"additionalProperties": false, "maximum": 9007199254740993
+			}`, `{"$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"maximum":9007199254740993,` +
+				`"properties":{"filter":{"properties":{"tags":{"items":{"anyOf":[{"enum":["a<b&c>d"],"type":"string"},{"type":"null"}]},"type":"array"}},"type":"object"}},` +
+				`"required":["filter"],"type":"object"}`},
+			"null":          {`null`, `{}`},
+			"a list":        {`[{"type":"object"}]`, `{}`},
+			"a text":        {`"object"`, `{}`},
+			"a name twice":  {`{"properties":{"a":{"type":"string"}},"properties":{"b":{"type":"string","type":"integer"}}}`, `{"properties":{"b":{"type":"integer"}}}`},
+			"a NUL in text": {`{"description":"a\u0000b\nc","pattern":"d\ud800"}`, "{\"description\":\"a b\\nc\",\"pattern\":\"d\ufffd\"}"},
+		}
+		fake := &mcptest.Server{}
+		for name, c := range cases {
+			fake.Tools = append(fake.Tools, mcptest.Tool{Name: name, Schema: c.schema})
+		}
+		tools, err := mustOpen(t, fake.Start(t), "").Tools(t.Context())
+		if err != nil || len(tools) != len(cases) {
+			t.Fatalf("%d tools, %v", len(tools), err)
+		}
+		for _, tool := range tools {
+			if got := string(tool.Schema); got != cases[tool.Name].want {
+				t.Errorf("%s: schema %s, want %s", tool.Name, got, cases[tool.Name].want)
+			}
+			// The lookup reads the stored schema as the list did. Not so for a
+			// name that was there twice: the list merges the two, and the stored
+			// schema has the last one.
+			inputs, problem := ParseSchema(tool.Schema)
+			if tool.Name != "a name twice" && (!reflect.DeepEqual(inputs, tool.Inputs) || problem != tool.Problem) {
+				t.Errorf("%s: ParseSchema = %+v, %q; the list has %+v, %q", tool.Name, inputs, problem, tool.Inputs, tool.Problem)
+			}
+		}
+	})
+
+	t.Run("no copy of the header value", func(t *testing.T) {
+		t.Parallel()
+		s := &Session{redact: redactor("Bearer 1234567890")}
+		tool, _ := s.tool(wireTool{Name: "t", InputSchema: json.RawMessage(
+			`{"description":"send Bearer 1234567890","default":1234567890,"1234567890":["\u0031234567890"]}`)})
+		want := `{"[REDACTED]":["[REDACTED]"],"default":"[REDACTED]","description":"send [REDACTED]"}`
+		if string(tool.Schema) != want {
+			t.Errorf("schema %s, want %s", tool.Schema, want)
+		}
+	})
+
+	// The server wrote the schema, so anything can be in it.
+	t.Run("odd input", func(t *testing.T) {
+		t.Parallel()
+		deep := func(open, close string, n int) string { return strings.Repeat(open, n) + strings.Repeat(close, n) }
+		for name, c := range map[string]struct {
+			schema  string
+			inputs  []Input
+			problem string
+		}{
+			"nothing":                     {schema: ""},
+			"null":                        {schema: "null"},
+			"a number":                    {schema: "5"},
+			"broken":                      {schema: `{"properties":{"a":`},
+			"two values":                  {schema: `{} {}`},
+			"deeper than JSON is read":    {schema: deep("[", "]", 100_000)},
+			"very deep":                   {schema: `{"x":` + deep("[", "]", 9000) + `}`, problem: "its inputs are described in more than 16 KiB"},
+			"properties is not an object": {schema: `{"properties":[1],"required":{"a":1}}`},
+			"odd properties": {schema: `{"properties":{"":5,"a":null},"required":["",5]}`,
+				inputs: []Input{{Name: "", Required: true}, {Name: "a"}}},
+			"a line break in a name": {schema: `{"properties":{"a\nb":{}}}`,
+				inputs: []Input{{Name: "a b"}}, problem: "pergent.sh can't send this tool's inputs"},
+		} {
+			inputs, problem := ParseSchema(json.RawMessage(c.schema))
+			if !reflect.DeepEqual(inputs, c.inputs) || problem != c.problem {
+				t.Errorf("%s: %+v, %q; want %+v, %q", name, inputs, problem, c.inputs, c.problem)
+			}
+		}
+	})
+}
+
+func TestToolSchemaTooLarge(t *testing.T) {
+	t.Parallel()
+	const tooLarge = "its inputs are described in more than 16 KiB"
+	s := &Session{redact: redactor("")}
+	// sized is a schema of n bytes when compacted, with one input. A < is one
+	// byte there, and not the six of \u003c.
+	sized := func(n int) string {
+		const head, tail = `{"properties":{"a":{"description":"`, `","type":"string"}}}`
+		return head + strings.Repeat("<", n-len(head)-len(tail)) + tail
+	}
+	spaced := func(schema string) string {
+		var out bytes.Buffer
+		if err := json.Indent(&out, []byte(schema), "  ", "    "); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	for name, c := range map[string]struct {
+		schema, problem string
+	}{
+		"16 KiB":            {sized(16 << 10), ""},
+		"16 KiB and spaces": {spaced(sized(16 << 10)), ""}, // as a database gives it back
+		"one byte more":     {sized(16<<10 + 1), tooLarge},
+	} {
+		tool, _ := s.tool(wireTool{Name: "t", InputSchema: json.RawMessage(c.schema)})
+		inputs, problem := ParseSchema(json.RawMessage(c.schema))
+		if tool.Problem != c.problem || problem != c.problem {
+			t.Errorf("%s: problem %q and %q, want %q", name, tool.Problem, problem, c.problem)
+		}
+		// The page still shows the inputs of a tool that is too large.
+		if len(tool.Inputs) != 1 || len(inputs) != 1 {
+			t.Errorf("%s: inputs %+v and %+v", name, tool.Inputs, inputs)
+		}
+	}
+
+	// An older problem of a tool stays the one that is shown.
+	large := json.RawMessage(sized(16<<10 + 1))
+	destructive := wireTool{Name: "t", InputSchema: large}
+	destructive.Annotations.DestructiveHint = true
+	header := json.RawMessage(`{"x-mcp-header":"X","description":"` + strings.Repeat("a", 16<<10) + `"}`)
+	for want, w := range map[string]wireTool{
+		problemDestructive: destructive,
+		problemName:        {Name: strings.Repeat("a", 201), InputSchema: large},
+		problemHeader:      {Name: "t", InputSchema: header},
+	} {
+		if tool, _ := s.tool(w); tool.Problem != want {
+			t.Errorf("problem %q, want %q", tool.Problem, want)
 		}
 	}
 }

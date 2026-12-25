@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -27,6 +28,8 @@ const (
 	maxToolDescription  = 1000
 	maxInputDescription = 500
 	maxInputs           = 100
+	// maxSchema is the most bytes of a tool's compacted input schema.
+	maxSchema = 16 << 10
 
 	headerKey          = "x-mcp-header"
 	problemHeader      = "pergent.sh can't send this tool's inputs (x-mcp-header)"
@@ -35,6 +38,7 @@ const (
 	problemName        = "this tool's name has more than 200 characters"
 	problemInputs      = "this tool has more than 100 inputs"
 	problemInputName   = "this tool has an input name of more than 200 characters"
+	problemSchema      = "its inputs are described in more than 16 KiB"
 )
 
 // Tool is one tool of a server.
@@ -43,8 +47,11 @@ type Tool struct {
 	// ReadOnly and Destructive are the server's hints, true only when it says
 	// so.
 	ReadOnly, Destructive bool
-	Inputs                []Input // by name
-	Problem               string  // why the tool can't be offered, or empty
+	// Schema is the input schema, compacted: an object, {} when the server gave
+	// none.
+	Schema  json.RawMessage
+	Inputs  []Input // by name
+	Problem string  // why the tool can't be offered, or empty
 }
 
 // Input is one input of a tool.
@@ -153,12 +160,37 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 	if t.Name == "" || !s.shown(w.Name) {
 		return Tool{}, false
 	}
+	var problem string
+	t.Schema, t.Inputs, problem = s.parseSchema(w.InputSchema)
+	switch {
+	case t.Destructive:
+		t.Problem = problemDestructive
+	case utf8.RuneCountInString(w.Name) > maxName:
+		t.Problem = problemName
+	default:
+		t.Problem = problem
+	}
+	return t, true
+}
+
+// ParseSchema reads the input schema of a tool: its first 100 inputs, by name,
+// and why a tool with this schema can't be offered, or "". Any text can be
+// given to it.
+func ParseSchema(schema json.RawMessage) (inputs []Input, problem string) {
+	_, inputs, problem = (&Session{redact: redactor("")}).parseSchema(schema)
+	return inputs, problem
+}
+
+// parseSchema is ParseSchema for the schema as the server wrote it, and also
+// returns the schema as it leaves the package.
+func (s *Session) parseSchema(raw json.RawMessage) (clean json.RawMessage, inputs []Input, problem string) {
 	// A schema that is not as expected gives the parts that can be read.
 	var schema struct {
 		Properties map[string]json.RawMessage `json:"properties"`
 		Required   []string                   `json:"required"`
 	}
-	_ = json.Unmarshal(w.InputSchema, &schema)
+	_ = json.Unmarshal(raw, &schema)
+	clean = s.cleanSchema(raw)
 	headers := map[string]bool{}
 	badInput, longInput, badHeader := false, false, false
 	names := slices.Sorted(maps.Keys(schema.Properties))
@@ -183,23 +215,62 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 				in.Header, headers[key] = header, true
 			}
 		}
-		t.Inputs = append(t.Inputs, in)
+		inputs = append(inputs, in)
 	}
 	switch {
-	case t.Destructive:
-		t.Problem = problemDestructive
-	case utf8.RuneCountInString(w.Name) > maxName:
-		t.Problem = problemName
 	case len(names) > maxInputs:
-		t.Problem = problemInputs
+		problem = problemInputs
 	case longInput:
-		t.Problem = problemInputName
+		problem = problemInputName
 	case badInput:
-		t.Problem = problemInput
-	case badHeader || nestedHeader(w.InputSchema):
-		t.Problem = problemHeader
+		problem = problemInput
+	case badHeader || nestedHeader(raw):
+		problem = problemHeader
+	case len(clean) > maxSchema:
+		problem = problemSchema
 	}
-	return t, true
+	return clean, inputs, problem
+}
+
+// cleanSchema is a schema as it leaves the package: a compacted object with
+// every text made safe, so that a database can store it, and with each name of
+// an object once, in sorted order. It is {} for a schema that is missing or is
+// not an object.
+func (s *Session) cleanSchema(raw json.RawMessage) json.RawMessage {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber() // a large number keeps every digit
+	var root map[string]any
+	var out bytes.Buffer
+	e := json.NewEncoder(&out)
+	e.SetEscapeHTML(false)
+	if d.Decode(&root) != nil || root == nil || e.Encode(s.clean(root)) != nil {
+		return json.RawMessage("{}")
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
+}
+
+// clean is plain for every text of a decoded JSON value, the names in it too.
+func (s *Session) clean(node any) any {
+	switch node := node.(type) {
+	case string:
+		return s.plain(node, "\n\t")
+	case json.Number:
+		if s.redact(node.String()) != node.String() {
+			return s.redact(node.String())
+		}
+	case map[string]any:
+		out := make(map[string]any, len(node))
+		// In order: of two names that become the same, the last one stays.
+		for _, name := range slices.Sorted(maps.Keys(node)) {
+			out[s.plain(name, "")] = s.clean(node[name])
+		}
+		return out
+	case []any:
+		for i := range node {
+			node[i] = s.clean(node[i])
+		}
+	}
+	return node
 }
 
 // isToken reports whether s can be a part of a header name.

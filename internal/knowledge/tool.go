@@ -103,22 +103,46 @@ func (i Input) Value(link string, values map[string]string) (json.RawMessage, er
 type Tool struct {
 	Name        string           `json:"name"`
 	Description string           `json:"description,omitempty"`
+	Schema      json.RawMessage  `json:"schema,omitempty"` // the input schema, as saved
 	Patterns    []string         `json:"patterns"`
 	Inputs      map[string]Input `json:"inputs"`
 	Checked     bool             `json:"checked,omitempty"` // a person says it only reads
+}
+
+// Ready reports whether the tool has a stored input schema, which a model needs
+// to call it. A tool that an older release saved has none.
+func (t Tool) Ready() bool { return len(t.Schema) > 0 }
+
+// offerable says why the server's tool can't be offered, or nil. checked is the
+// person's tick that it only reads.
+func offerable(server mcp.Tool, checked bool) error {
+	switch {
+	case server.Destructive:
+		return errors.New("this tool can change or delete data")
+	case server.Problem != "":
+		return errors.New(server.Problem)
+	case !server.ReadOnly && !checked:
+		return errors.New(`tick "I checked that this tool only reads"`)
+	}
+	return nil
+}
+
+// Choose returns the server's tool as a Save stores it. A model writes its
+// arguments, so it has no pattern and no input. The error text is shown to the
+// person who saves the source.
+func Choose(t mcp.Tool, checked bool) (Tool, error) {
+	if err := offerable(t, checked); err != nil {
+		return Tool{}, err
+	}
+	return Tool{Name: t.Name, Description: t.Description, Schema: t.Schema, Checked: checked}, nil
 }
 
 // Offer checks t against the server's tool and returns it as it is stored,
 // with the description, the types and the header names the server gave. The
 // error text is shown to the person who saves the source.
 func Offer(t Tool, server mcp.Tool) (Tool, error) {
-	switch {
-	case server.Destructive:
-		return Tool{}, errors.New("this tool can change or delete data")
-	case server.Problem != "":
-		return Tool{}, errors.New(server.Problem)
-	case !server.ReadOnly && !t.Checked:
-		return Tool{}, errors.New(`tick "I checked that this tool only reads"`)
+	if err := offerable(server, t.Checked); err != nil {
+		return Tool{}, err
 	}
 	out := Tool{Name: server.Name, Description: server.Description, Inputs: map[string]Input{}, Checked: t.Checked}
 
