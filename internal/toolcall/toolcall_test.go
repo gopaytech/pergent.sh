@@ -278,12 +278,15 @@ func TestCallIDs(t *testing.T) {
 func TestWireSchema(t *testing.T) {
 	t.Parallel()
 	const deep = `{"a":{"anyOf":[{"type":"string"},{"enum":["<x>"]}],"oneOf":[],"allOf":[],"not":{},"$schema":"s"}}`
+	const empty = `{"type":"object","properties":{}}`
 	for in, want := range map[string]string{
-		`{}`:                                     `{"type":"object"}`,
-		``:                                       `{"type":"object"}`,
-		`null`:                                   `{"type":"object"}`,
-		`[1]`:                                    `{"type":"object"}`,
-		`{"type":["object","null"],"title":"T"}`: `{"title":"T","type":"object"}`,
+		`{}`:                                     empty,
+		``:                                       empty,
+		`null`:                                   empty,
+		`[1]`:                                    empty,
+		`{"type":"object"}`:                      empty,
+		`{"properties":null}`:                    empty,
+		`{"type":["object","null"],"title":"T"}`: `{"title":"T","type":"object","properties":{}}`,
 		`{"$schema":"s","type":"object","anyOf":[{}],"oneOf":[{}],"allOf":[{}],"not":{},"enum":[1],"required":["a"],"properties":` + deep + `}`: `{"type":"object","required":["a"],"properties":` + deep + `}`,
 	} {
 		var g, w any
@@ -432,9 +435,9 @@ func TestNextErrors(t *testing.T) {
 		{"cut off", false, says(strings.Replace(openAIAnswer(`{"content":"x"}`), `"stop"`, `"length"`, 1)), cutOff, Usage{In: 1, Out: 1}},
 		{"Anthropic, cut off", true, says(strings.Replace(anthropicAnswer(`[]`), "end_turn", "max_tokens", 1)), cutOff, Usage{In: 1, Out: 1}},
 		{"Anthropic, context full", true, says(strings.Replace(anthropicAnswer(`[]`), "end_turn", "model_context_window_exceeded", 1)), cutOff, Usage{In: 1, Out: 1}},
-		{"a closed connection", false, raw(""), noAnswer, Usage{}},
+		{"a closed connection", false, raw(""), noAnswer, Usage{Missing: true}},
 		{"half an answer", false, raw("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{" + secret), noAnswer, Usage{Missing: true}},
-		{"not HTTP", false, raw(secret + "\r\n\r\n"), noAnswer, Usage{}},
+		{"not HTTP", false, raw(secret + "\r\n\r\n"), noAnswer, Usage{Missing: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -456,7 +459,7 @@ func TestNextErrors(t *testing.T) {
 		})
 	}
 
-	// Nothing is reached. The address rule refuses fe80::1 before a connection
+	// Nothing is reached, so no tokens can be used. The address rule refuses fe80::1 before a connection
 	// starts, and with no zone it can't be sent anywhere.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -464,10 +467,14 @@ func TestNextErrors(t *testing.T) {
 	}
 	ln.Close()
 	for _, address := range []string{"http://" + ln.Addr().String(), "http://[fe80::1]", "https://[fe80::1]", "ftp://docs.example.com", "http://"} {
-		_, err := start(t, false, address, Target{Key: key}, nil).Next(t.Context(), nil)
+		v := start(t, false, address, Target{Key: key}, nil)
+		_, err := v.Next(t.Context(), nil)
 		var e *Error
 		if !errors.As(err, &e) || *e != (Error{Text: noAnswer}) {
 			t.Errorf("%s: %+v, want %q", address, err, noAnswer)
+		}
+		if got := v.Usage(); got != (Usage{}) {
+			t.Errorf("%s: usage = %s, want none missing", address, show(got))
 		}
 	}
 }
@@ -603,21 +610,23 @@ func (r *reads) Read(b []byte) (int, error) {
 func TestNextEndsWithContext(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name   string
-		inBody bool // the context ends while the client reads the body
-		size   int  // of the request
-		answer func(w http.ResponseWriter, done <-chan struct{})
+		name    string
+		inBody  bool // the context ends while the client reads the body
+		size    int  // of the request
+		missing bool // the model may have used tokens
+		answer  func(w http.ResponseWriter, done <-chan struct{})
 	}{
-		{name: "no answer"},
-		// The request is larger than the buffers, so the client's write waits.
+		{name: "no answer", missing: true},
+		// The request is larger than the buffers, so the client's write waits:
+		// the model never got it whole.
 		{name: "a request that nobody reads", size: 16 << 20},
-		{name: "a body that stops", inBody: true, answer: func(w http.ResponseWriter, _ <-chan struct{}) {
+		{name: "a body that stops", inBody: true, missing: true, answer: func(w http.ResponseWriter, _ <-chan struct{}) {
 			_, _ = io.WriteString(w, `{"choices":`)
 			_ = http.NewResponseController(w).Flush()
 		}},
 		// Nothing comes out of an endless gzip of empty blocks, so the size
 		// limit never ends it.
-		{name: "an endless gzip", inBody: true, answer: func(w http.ResponseWriter, done <-chan struct{}) {
+		{name: "an endless gzip", inBody: true, missing: true, answer: func(w http.ResponseWriter, done <-chan struct{}) {
 			w.Header().Set("Content-Encoding", "gzip")
 			zw, out := gzip.NewWriter(w), http.NewResponseController(w)
 			for {
@@ -664,8 +673,8 @@ func TestNextEndsWithContext(t *testing.T) {
 				if err == nil || err.Error() != "the model did not answer" {
 					t.Errorf("Next: %v", err)
 				}
-				if v.Usage().Missing != c.inBody {
-					t.Errorf("usage = %s, want missing %t", show(v.Usage()), c.inBody)
+				if v.Usage().Missing != c.missing {
+					t.Errorf("usage = %s, want missing %t", show(v.Usage()), c.missing)
 				}
 			case <-time.After(5 * time.Second): // only a broken client waits for it
 				t.Error("Next did not end with its context")

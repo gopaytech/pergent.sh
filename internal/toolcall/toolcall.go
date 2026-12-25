@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/modelcheck"
@@ -171,14 +172,20 @@ func (v *Conversation) send(ctx context.Context) (data []byte, public bool, prob
 	if v.tr == nil {
 		return nil, false, noAnswer
 	}
-	req := v.req.Clone(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
-		remote, err := netip.ParseAddrPort(info.Conn.RemoteAddr().String())
-		public = err == nil && modelcheck.IsPublic(remote.Addr())
-	}}))
+	var sent atomic.Bool // the goroutine that writes the request sets it
+	req := v.req.Clone(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			remote, err := netip.ParseAddrPort(info.Conn.RemoteAddr().String())
+			public = err == nil && modelcheck.IsPublic(remote.Addr())
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) { sent.Store(info.Err == nil) },
+	}))
 	body := v.body()
 	req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	resp, err := v.tr.RoundTrip(req)
 	if err != nil {
+		// The model may have worked on a request that it got whole.
+		v.usage.Missing = v.usage.Missing || sent.Load()
 		return nil, public, noAnswer
 	}
 	// The body of a 101 is the connection itself, and no context ends a read of
@@ -189,7 +196,7 @@ func (v *Conversation) send(ctx context.Context) (data []byte, public bool, prob
 	}
 	data, err = io.ReadAll(http.MaxBytesReader(nil, resp.Body, maxAnswer))
 	if err != nil {
-		v.usage.Missing = true // the model did answer
+		v.usage.Missing = true
 		var large *http.MaxBytesError
 		if errors.As(err, &large) {
 			return nil, public, tooLarge
@@ -274,9 +281,10 @@ func encode(v any) json.RawMessage {
 func isNull(v json.RawMessage) bool { return len(v) == 0 || string(v) == "null" }
 
 // wireSchema is the schema of a tool in the form that every provider takes: an
-// object, without the words at its top that some of them refuse there. One tool
-// that a provider refuses would make it refuse the whole request. The words
-// stay inside the inputs, and the tool's own server still checks a call.
+// object with properties, without the words at its top that some of them refuse
+// there. One tool that a provider refuses would make it refuse the whole
+// request. The words stay inside the inputs, and the tool's own server still
+// checks a call.
 func wireSchema(schema json.RawMessage) json.RawMessage {
 	fields := map[string]json.RawMessage{}
 	if json.Unmarshal(schema, &fields) != nil || fields == nil {
@@ -286,5 +294,8 @@ func wireSchema(schema json.RawMessage) json.RawMessage {
 		delete(fields, word)
 	}
 	fields["type"] = encode("object")
+	if isNull(fields["properties"]) { // a tool with no inputs
+		fields["properties"] = json.RawMessage("{}")
+	}
 	return encode(fields)
 }

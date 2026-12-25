@@ -7,7 +7,10 @@ import "encoding/json"
 type Usage struct {
 	In, Out                          int64
 	CacheRead, CacheWrite, Reasoning *int64
-	Missing                          bool // an answer had no usage
+	// Missing says that the model may have used tokens that are not counted
+	// here: it got a request whole, and no usage came back. An answer with an
+	// error status does not count as such.
+	Missing bool
 }
 
 // maxTokens is the most that one number of a provider counts for: an absurd one
