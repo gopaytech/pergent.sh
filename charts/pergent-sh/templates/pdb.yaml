@@ -1,4 +1,7 @@
-{{- if and (gt (int .Values.replicaCount) 1) .Values.podDisruptionBudget.enabled }}
+{{- /* The value is missing after an upgrade with --reuse-values from a chart
+without it: then the budget is on, as by default. */ -}}
+{{- $budget := default dict .Values.podDisruptionBudget -}}
+{{- if and (gt (int (include "pergent-sh.replicas" .)) 1) (or (kindIs "invalid" $budget.enabled) $budget.enabled) }}
 # A node drain leaves at least one pod to take the webhooks and the results of
 # the Jobs. Not for one replica: the budget would block every drain.
 apiVersion: policy/v1
@@ -10,6 +13,11 @@ metadata:
     {{- include "pergent-sh.labels" . | nindent 4 }}
 spec:
   minAvailable: 1
+  {{- if semverCompare ">=1.27-0" .Capabilities.KubeVersion.Version }}
+  # In an outage of Postgres no pod is ready. Without this the budget would then
+  # block every node drain until the database is back.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  {{- end }}
   selector:
     matchLabels:
       {{- include "pergent-sh.selectorLabels" . | nindent 6 }}

@@ -1,11 +1,11 @@
-# -- Number of pergent.sh pods. Every pod serves requests, and one of them at a time runs the engine. First upgrade to this release with 1 replica, and raise replicaCount only when that has worked: earlier releases are made for one pod, and those up to 0.37.0 take no lease, so their engine would run next to the new one. With graphs.enabled, more than 1 needs graphs.persistence.accessMode ReadWriteMany. See docs/concepts/high-availability.md.
+# -- Number of pergent.sh pods. Every pod serves requests, and one of them at a time runs the engine. When you come from a release without replicaCount, first upgrade with 1 replica, and raise replicaCount only when that has worked: those releases are made for one pod, and those up to 0.37.0 take no lease, so their engine would run next to the new one. With graphs.enabled, more than 1 needs graphs.persistence.accessMode ReadWriteMany. See docs/concepts/high-availability.md.
 replicaCount: 1
 
-# -- Rollout strategy of the Deployment. Empty means Recreate for one replica, and RollingUpdate with maxUnavailable 0 and maxSurge 1 for more. Your own value is used as it is.
+# -- Rollout strategy of the Deployment. Empty means Recreate for one replica, and RollingUpdate with maxUnavailable 0 and maxSurge 1 for more. Going from several replicas back to 1 stops the service for a short time, because the strategy is Recreate then. Your own value is used as it is.
 strategy: {}
 
 podDisruptionBudget:
-  # -- Create a PodDisruptionBudget with minAvailable 1, so a node drain leaves at least one pod. Only with a replicaCount above 1.
+  # -- Create a PodDisruptionBudget with minAvailable 1, so a node drain leaves at least one ready pod. From Kubernetes 1.27 on, pods that are not ready do not block a drain. Only with a replicaCount above 1.
   enabled: true
 
 image:

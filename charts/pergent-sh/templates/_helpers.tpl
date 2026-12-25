@@ -63,6 +63,20 @@ to this chart's Service and need no public route. config.callback_url wins.
 {{- end -}}
 
 {{/*
+The number of replicas, and the access mode of the graphs volume. Both are
+missing after an upgrade with --reuse-values from a chart that did not have
+them, and then the default holds. Not `default`: it would turn 0 into 1.
+*/}}
+{{- define "pergent-sh.replicas" -}}
+{{- if kindIs "invalid" .Values.replicaCount -}}1{{- else -}}{{ .Values.replicaCount }}{{- end -}}
+{{- end -}}
+
+{{- define "pergent-sh.graphsAccessMode" -}}
+{{- $mode := .Values.graphs.persistence.accessMode -}}
+{{- if kindIs "invalid" $mode -}}ReadWriteOnce{{- else -}}{{ $mode }}{{- end -}}
+{{- end -}}
+
+{{/*
 Settings the chart fixes. Failing here beats a service that starts and cannot
 reach its Jobs, or whose Jobs land where the Role does not reach.
 */}}
@@ -96,13 +110,13 @@ reach its Jobs, or whose Jobs land where the Role does not reach.
 {{- if and .Values.graphs.enabled (not $dashboard.url) -}}
 {{- fail "graphs.enabled needs config.dashboard.url: a repository turns its Code graph on in the dashboard" -}}
 {{- end -}}
-{{- if not (regexMatch "^(0|[1-9][0-9]*)$" (toString .Values.replicaCount)) -}}
-{{- fail (printf "replicaCount (%q) must be a whole number, 0 or more" (toString .Values.replicaCount)) -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)$" (include "pergent-sh.replicas" .)) -}}
+{{- fail (printf "replicaCount (%q) must be a whole number, 0 or more" (include "pergent-sh.replicas" .)) -}}
 {{- end -}}
-{{- if not (has .Values.graphs.persistence.accessMode (list "ReadWriteOnce" "ReadWriteMany" "ReadWriteOncePod")) -}}
+{{- if not (has (include "pergent-sh.graphsAccessMode" .) (list "ReadWriteOnce" "ReadWriteMany" "ReadWriteOncePod")) -}}
 {{- fail "graphs.persistence.accessMode must be ReadWriteOnce, ReadWriteMany or ReadWriteOncePod" -}}
 {{- end -}}
-{{- if and (gt (int .Values.replicaCount) 1) .Values.graphs.enabled (ne .Values.graphs.persistence.accessMode "ReadWriteMany") -}}
+{{- if and (gt (int (include "pergent-sh.replicas" .)) 1) .Values.graphs.enabled (ne (include "pergent-sh.graphsAccessMode" .) "ReadWriteMany") -}}
 {{- fail "replicaCount above 1 with graphs.enabled needs graphs.persistence.accessMode: ReadWriteMany, because every pod reads and writes the code graphs" -}}
 {{- end -}}
 {{- if or (hasKey .Values "ingress") (hasKey .Values "dashboardIngress") -}}

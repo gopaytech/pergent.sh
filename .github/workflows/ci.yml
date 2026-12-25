@@ -202,14 +202,16 @@ jobs:
           test "$(echo "$pod" | grep -c 'path: /readyz$')" = 1
           test "$(echo "$pod" | grep -c 'path: /healthz$')" = 2
           echo "$pod" | grep -A2 'readinessProbe:$' | grep -q 'path: /readyz$'
+          # The check of the database takes up to 2 s, and the kubelet waits 1 by default.
+          echo "$pod" | grep -A5 'readinessProbe:$' | grep -q 'timeoutSeconds: 3$'
           echo "$pod" | grep -q 'replicas: 1$'
           echo "$pod" | grep -q 'type: Recreate$'
           if echo "$one" | grep -qE 'PodDisruptionBudget|podAntiAffinity|RollingUpdate'; then
             echo "one replica renders a setting for several" >&2
             exit 1
           fi
-          # Several replicas: a rollout with no gap, a budget and a spread over the
-          # nodes. A replicaCount that is a string counts the same.
+          # Several replicas: a rollout that starts the new pod first, a budget and a
+          # spread over the nodes. A replicaCount that is a string counts the same.
           for set in --set --set-string; do
             three=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
               "$set" replicaCount=3)
@@ -222,6 +224,29 @@ jobs:
             echo "$three" | grep -q 'preferredDuringSchedulingIgnoredDuringExecution:$'
             echo "$three" | grep -q 'topologyKey: kubernetes.io/hostname$'
           done
+          # The budget and the spread select the pods of the Deployment. selector
+          # prints what is under each selector of a file, without the indentation.
+          selector() { awk '/^ *(selector|labelSelector):$/{n=match($0, /[^ ]/); f=1; next} f && match($0, /[^ ]/) > n{sub(/^ +/, ""); print; next} {f=0}'; }
+          pods=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=3 --show-only templates/deployment.yaml)
+          budget=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=3 --show-only templates/pdb.yaml)
+          want=$(echo "$pods" | sed '/^  template:$/q' | selector)
+          echo "$want" | grep -q '^app.kubernetes.io/name: pergent-sh$'
+          test "$(echo "$pods" | sed -n '/podAntiAffinity:$/,$p' | selector)" = "$want"
+          test "$(echo "$budget" | selector)" = "$want"
+          # Pods that are not ready do not block a node drain. Kubernetes knows the
+          # field by default from 1.27 on.
+          new=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=3 --kube-version 1.30.0)
+          echo "$new" | grep -q 'unhealthyPodEvictionPolicy: AlwaysAllow$'
+          old=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=3 --kube-version 1.26.0)
+          echo "$old" | grep -q 'minAvailable: 1$'
+          if echo "$old" | grep -q 'unhealthyPodEvictionPolicy'; then
+            echo "Kubernetes 1.26 gets unhealthyPodEvictionPolicy" >&2
+            exit 1
+          fi
           # An own strategy or affinity replaces the default, and the budget can be off.
           own=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
             --set replicaCount=3 --set strategy.type=Recreate)
@@ -284,6 +309,29 @@ jobs:
             exit 1
           fi
           echo "$out" | grep -q 'accessMode must be'
+          # helm upgrade --reuse-values from an older chart passes none of the new
+          # values (null removes a default). The render is the one with the defaults.
+          missing=(--set strategy=null --set podDisruptionBudget=null --set graphs.persistence.accessMode=null)
+          out=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            "${missing[@]}" --set replicaCount=null)
+          test "$out" = "$one"
+          out=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set config.dashboard.url=https://pergent-dashboard.example.com --set graphs.enabled=true \
+            "${missing[@]}" --set replicaCount=null)
+          test "$out" = "$graphs"
+          two=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=2)
+          echo "$two" | grep -q '^kind: PodDisruptionBudget$'
+          out=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            "${missing[@]}" --set replicaCount=2)
+          test "$out" = "$two"
+          if out=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set config.dashboard.url=https://pergent-dashboard.example.com --set graphs.enabled=true \
+            "${missing[@]}" --set replicaCount=2 2>&1); then
+            echo "2 replicas were accepted with no graphs.persistence.accessMode" >&2
+            exit 1
+          fi
+          echo "$out" | grep -q 'needs graphs.persistence.accessMode: ReadWriteMany'
 
   # Publishes the newest main build as ghcr.io/gopaytech/pergent.sh:main and
   # :sha-<short sha>. Not on pull requests. `latest` stays the release tag

@@ -11,7 +11,7 @@ metadata:
     {{- include "pergent-sh.labels" . | nindent 4 }}
 spec:
   accessModes:
-    - {{ .Values.graphs.persistence.accessMode }}
+    - {{ include "pergent-sh.graphsAccessMode" . }}
   {{- with .Values.graphs.persistence.storageClass }}
   storageClassName: {{ . | quote }}
   {{- end }}
