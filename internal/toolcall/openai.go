@@ -2,7 +2,6 @@ package toolcall
 
 import (
 	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -51,12 +50,18 @@ type openAIChoice struct {
 
 // blocked reports whether the choice says that the provider held the answer
 // back. An unknown reason does not count: an odd local server must not fail every
-// lookup. Some providers write a word before the reason, such as
-// "function_call_filter: MALFORMED_FUNCTION_CALL".
+// lookup. Some providers write 2 words, so the first one and the last one count:
+// "content_filter: RECITATION", "function_call_filter: MALFORMED_FUNCTION_CALL".
 func (c openAIChoice) blocked() bool {
-	reason := strings.ToLower(c.FinishReason[strings.LastIndexByte(c.FinishReason, ' ')+1:])
-	if slices.Contains([]string{"content_filter", "refusal", "error", "malformed_function_call"}, reason) {
-		return true
+	const between = " :"
+	first, last := c.FinishReason, c.FinishReason[strings.LastIndexAny(c.FinishReason, between)+1:]
+	if end := strings.IndexAny(first, between); end >= 0 {
+		first = first[:end]
+	}
+	for _, reason := range []string{"content_filter", "refusal", "error", "malformed_function_call"} {
+		if strings.EqualFold(first, reason) || strings.EqualFold(last, reason) {
+			return true
+		}
 	}
 	var refusal string
 	return c.Message != nil && json.Unmarshal(c.Message.Refusal, &refusal) == nil && refusal != ""

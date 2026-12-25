@@ -529,6 +529,8 @@ func TestNextErrors(t *testing.T) {
 		{"malformed_function_call", false, stopped("MALFORMED_FUNCTION_CALL", `{}`), blocked, Usage{In: 9}},
 		// As Gemini writes it in this format.
 		{"malformed_function_call after a word", false, stopped("function_call_filter: MALFORMED_FUNCTION_CALL", `{}`), blocked, Usage{In: 9}},
+		{"content_filter before a word", false, stopped("content_filter: RECITATION", `{}`), blocked, Usage{In: 9}},
+		{"unknown words", false, stopped("stop: no error here", `{"content":"done"}`), "", Usage{In: 9}},
 		{"the text of a refusal", false, stopped("stop", `{"content":null,"refusal":"`+secret+`"}`), blocked, Usage{In: 9}},
 		{"an empty refusal", false, stopped("stop", `{"content":"done","refusal":""}`), "", Usage{In: 9}},
 		{"a refusal that is no text", false, stopped("stop", `{"content":"done","refusal":false}`), "", Usage{In: 9}},
