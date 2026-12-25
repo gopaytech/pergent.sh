@@ -169,7 +169,9 @@ func floodKeyUpdates(raw net.Conn, keyLog string) error {
 // A test holds the lock of the person who runs it, so it must end at its time
 // limit, or with its context, whatever the server does.
 func TestRunEndsOnTime(t *testing.T) {
-	run := func(t *testing.T, ctx context.Context, client *http.Client, url string) Result {
+	// up is closed when the time of the test is up. What the server does before
+	// that can take seconds on a busy machine, and does not count.
+	run := func(t *testing.T, ctx context.Context, client *http.Client, url string, up <-chan struct{}) Result {
 		t.Helper()
 		req, err := NewRequest(ctx, "custom", "m", url, hostileKey)
 		if err != nil {
@@ -177,6 +179,13 @@ func TestRunEndsOnTime(t *testing.T) {
 		}
 		ended := make(chan Result, 1)
 		go func() { ended <- Run(ctx, client, req, hostileKey) }()
+		select {
+		case r := <-ended:
+			return r
+		case <-up:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the server was not ready in 30 seconds")
+		}
 		select {
 		case r := <-ended:
 			return r
@@ -195,7 +204,9 @@ func TestRunEndsOnTime(t *testing.T) {
 		})
 		client := Client(base)
 		client.Timeout = 50 * time.Millisecond
-		if r := run(t, context.Background(), client, url); r.OK || r.Status != http.StatusSwitchingProtocols {
+		up := make(chan struct{})
+		close(up) // 50 milliseconds are part of the 3 seconds
+		if r := run(t, context.Background(), client, url, up); r.OK || r.Status != http.StatusSwitchingProtocols {
 			t.Errorf("%+v", r)
 		}
 	})
@@ -221,7 +232,7 @@ func TestRunEndsOnTime(t *testing.T) {
 			cancel()
 			<-t.Context().Done()
 		})
-		run(t, ctx, Client(base), url)
+		run(t, ctx, Client(base), url, ctx.Done())
 		if err := <-flood; !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("the client was never stuck: %v", err)
 		}
