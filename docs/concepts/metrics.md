@@ -51,10 +51,10 @@ The leader exports everything, and the others export only `pergent_sh_engine_lea
 Join the pods with `max` first:
 
 ```
-sum by (repository) (increase(max without (pod, instance) (pergent_tokens_total)[1d:1m]))
+sum by (repository) (increase(max without (pod, instance, node) (pergent_tokens_total{repository!="(switched off)"})[1d:1m]))
 ```
 
-`without` keeps the labels of the metric, such as `repository` and `model`. Put every label in it that differs between your pods: `node` too, when your Prometheus sets it.
+`without` keeps the labels of the metric, such as `repository` and `model`. Put every label in it that differs between your pods. A label that your Prometheus does not set does no harm. `1m` is the default scrape interval of the chart.
 
 ## Reading the labels
 
@@ -90,7 +90,7 @@ rate(pergent_tokens_total{repository!="(switched off)"}[5m])
 
 Its other panels leave out `(switched off)`. Reviews are rare next to a scrape, so its charts show bars of at least an hour.
 
-Its queries do not join the pods yet, so with several replicas its totals can be too high: see [Several pods](#several-pods).
+Its queries join the pods, so several replicas do not make its totals too high: see [Several pods](#several-pods). They join on the labels `pod`, `instance` and `node`. If your Prometheus gives the pods other labels of their own, such as `kubernetes_pod_name`, add them to `without` in every query. The queries read one value per minute. With a shorter `metrics.serviceMonitor.interval` they still work.
 
 A series only exists from its first count, so `increase()` can't see the count that created it: the first review of a new repository, skill or model is missing from the charts. Totals on the [Usage](usage.md) page include it.
 

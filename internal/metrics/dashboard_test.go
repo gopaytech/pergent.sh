@@ -81,6 +81,27 @@ func TestDashboardLeavesOutSwitchedOff(t *testing.T) {
 	}
 }
 
+// joined is a selector with its pods joined: each pod that led has series of
+// its own with the same totals. "without" keeps every other label, so two
+// installs in one Prometheus stay apart.
+const joined = `max without \(pod, instance, node\) \(pergent_[a-z_]+\{[^}]*\}\)`
+
+// With several pods a total is in the series of each pod that led, so a query
+// that reads the series of the pods apart counts it more than once. Every
+// query joins the pods first, and increase() reads the joined series.
+func TestDashboardJoinsThePods(t *testing.T) {
+	join := regexp.MustCompile(joined)
+	increase := regexp.MustCompile(`increase\(` + joined + `\[\$__(range|interval):1m\]\)`)
+	for _, expr := range dashboardExprs(t) {
+		if rest := join.ReplaceAllString(expr, ""); strings.Contains(rest, "pergent_") {
+			t.Errorf("a query reads the series of each pod apart: %s", expr)
+		}
+		if rest := increase.ReplaceAllString(expr, ""); regexp.MustCompile(`increase|rate\(`).MatchString(rest) {
+			t.Errorf("a query counts before it joins the pods: %s", expr)
+		}
+	}
+}
+
 // The API metrics are by client: a query asks for a client and never filters
 // by the repository labels they do not have, and none names a tenant.
 func TestDashboardAPIQueriesUseClient(t *testing.T) {
