@@ -41,11 +41,20 @@ Values are read from the database at each scrape, so they survive a restart and 
 
 ## Several pods
 
-With [several replicas](high-availability.md), Prometheus must scrape every pod. The address of the Service reaches another pod at each scrape, so use the ServiceMonitor, or a discovery of the pods or the endpoints of the `-metrics` Service (`kubernetes_sd_configs`).
+With [several replicas](high-availability.md), Prometheus must scrape every pod. The address of the Service reaches only one of the pods at each scrape, so use the ServiceMonitor, or a discovery of the pods or the endpoints of the `-metrics` Service (`kubernetes_sd_configs`).
 
-- **The leader exports everything.** The others export only `pergent_sh_engine_leader`, at 0. So a `sum` over the pods counts nothing twice.
-- **A new leader starts new series,** because its pod has other labels. An `increase()` over that moment can be a little off.
-- **After a lost lease, two pods can export everything** until the work of the old leader has ended. A `sum` is too high in that time.
+The leader exports everything, and the others export only `pergent_sh_engine_leader`, at 0. Each pod that leads has series of its own, with the same totals from the database. So a plain query can count too much:
+
+- **`increase()` and `rate()`,** when a pod leads, stops leading and leads again. Its series has a gap, and `increase()` ignores the gap. What was counted in the gap is then in the series of both leaders, and a `sum` counts it twice.
+- **`sum`,** after a lost lease. Two pods can export everything until the work of the old leader has ended.
+
+Join the pods with `max` first:
+
+```
+sum by (repository) (increase(max without (pod, instance) (pergent_tokens_total)[1d:1m]))
+```
+
+`without` keeps the labels of the metric, such as `repository` and `model`. Put every label in it that differs between your pods: `node` too, when your Prometheus sets it.
 
 ## Reading the labels
 
@@ -80,6 +89,8 @@ rate(pergent_tokens_total{repository!="(switched off)"}[5m])
 [`docs/grafana/pergent-sh.json`](../grafana/pergent-sh.json) is an example dashboard in seven rows: Overview, Reviews, Tokens, Skills and findings, **API clients** (API reviews by result, API tokens by client, API callbacks by outcome), the row `Model chains` (fallbacks by class, entries skipped now) and **Security scans** (scans by status, open findings by severity, scan tokens by kind). In Grafana, open **Dashboards**, then **New**, then **Import**, and pick your Prometheus data source at the top. The Instance, Repository, Skill and Model filters fill in from the metrics. They do not apply to the API clients row, whose metrics have a `client` label and none of those, or to the `Model chains` row.
 
 Its other panels leave out `(switched off)`. Reviews are rare next to a scrape, so its charts show bars of at least an hour.
+
+Its queries do not join the pods yet, so with several replicas its totals can be too high: see [Several pods](#several-pods).
 
 A series only exists from its first count, so `increase()` can't see the count that created it: the first review of a new repository, skill or model is missing from the charts. Totals on the [Usage](usage.md) page include it.
 

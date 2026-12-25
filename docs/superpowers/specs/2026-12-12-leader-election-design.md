@@ -163,7 +163,7 @@ Step 2 needs no time limit and no generation column. The new term has claimed no
 
 - The 5-minute safety net in `WatchOnce` stays as it is.
 - `RecoverLegacyPanels` and then the usage backfills run at the start of a term, in that order, as today.
-- The first term reconciles every repository before its first pass, as a start does today. That can take minutes. A term skips it when a full reconcile finished less than an hour ago, on any pod with the same config file and image, and after this process started. So a lost lease does not hold up the reviews. It skips the pruning of the review logs and the fate sweep too. It does the approval sweep right after its first pass: when terms end every few minutes, the 5-minute timer of the sweep never comes, and an approval of an old commit could stay. The next full reconcile comes when that hour is over. The time of the last one is in Postgres, in the table `last_reconcile`.
+- A term reconciles every repository before its first pass, as a start does today. That can take minutes, and the reviews wait for it. It skips this only when a full reconcile finished less than an hour ago, on any pod with the same config file and image, and after this process started. So a lost lease rarely holds up the reviews. A term that skips it also skips the pruning of the review logs and the fate sweep. It does the approval sweep right after its first pass: when terms end every few minutes, the 5-minute timer of the sweep never comes, and an approval of an old commit could stay. The next full reconcile comes when that hour is over. The time of the last one is in Postgres, in the table `last_reconcile`.
 - A comment command the old leader had claimed is taken again after 5 minutes (`commandLease`), as after a restart today.
 - A readiness scan, security scan or graph build that was recorded but not launched fails after its launch deadline, as after a restart today. The owner can run it again.
 
@@ -209,7 +209,7 @@ Each limit moves to Postgres, so N pods do not give N times the allowance.
 
 | Limit | New |
 | --- | --- |
-| Password attempts per IP (20 in 5 minutes) | Table `login_attempts (ip, at)`. Count and insert run under an advisory transaction lock per IP, so parallel attempts cannot all pass. A refused attempt is not counted, as today |
+| Password attempts per IP (20 in 5 minutes) | Table `login_attempts (client, at)`. `client` is the IP address, or a hash of what the header held when that is not an address. Count and insert run under an advisory transaction lock per IP, so parallel attempts cannot all pass. A refused attempt is not counted, as today |
 | Review API requests per hour per key | Table `api_rate_limits (key_id, full_at)`: the time the key's allowance is full again. One upsert decides, and a refusal still says how long to wait |
 | Security source downloads per scan (1 at a time, 3 in all) | On `security_scans`: `source_tries`, `source_holder`, `source_until`. `source_until` is 1 minute ahead and is moved on while the download runs. Only its holder clears it. A pod that dies blocks the next try for at most 1 minute |
 

@@ -4,7 +4,7 @@ pergent.sh can run in several pods. When one pod stops, the others go on. The de
 
 **Every pod** serves the dashboard, the webhooks, the review API and the results of the Jobs. **One pod, the leader,** also runs the engine: it starts Jobs, posts reviews, approves and answers commands. More pods do not make reviews faster.
 
-The leader holds a lease in Postgres. After a clean stop it finishes its step and gives the lease back, and another pod leads within about 2 seconds. After a crash, another pod leads within about 17 seconds. Reviews that run in their Jobs go on.
+The leader holds a lease in Postgres. After a clean stop it finishes its step and gives the lease back, and another pod leads within about 2 seconds. After a crash, another pod leads within about 17 seconds. Reviews that run in their Jobs go on, but [new reviews can wait longer](#what-can-take-longer).
 
 ## Turn it on
 
@@ -19,18 +19,19 @@ The chart then replaces pods one at a time, prefers a different node for each po
 | --- | --- |
 | Postgres | It must be highly available itself. When it is down, no pod is ready and no pod leads. The pods do not restart. |
 | A direct connection | Or a pooler in session mode. See [`DATABASE_URL`](../reference/configuration.md#environment-variables). |
-| Room for connections | Each pod opens its pool (`pool_max_conns` in `DATABASE_URL`), up to 2 for the lease, 1 to hear the other pods, and 1 more while it stores or deletes a [code graph](code-graph.md). A rollout adds one pod for a short time. |
+| Room for connections | Each pod opens its pool, up to 2 for the lease, 1 to hear the other pods, and 1 for each [code graph](code-graph.md) that it stores or deletes at that moment. Set the size of the pool with `pool_max_conns` in `DATABASE_URL`. The default is 4, or the number of CPUs that the process sees when that is more, and a CPU limit does not lower it. During a rollout, count twice the pods: one that stops can keep its connections for up to 60 seconds, and the new ones do not wait for it. |
 | A `ReadWriteMany` volume | Only with code graphs. The chart does not render without it. |
 
 An existing volume claim can't change its access mode. To move the code graphs:
 
-1. Set `graphs.enabled: false` and upgrade. Wait until the claim, whose name ends in `-graphs`, is gone.
+1. Set `graphs.enabled: false` and upgrade. Wait until the claim, whose name ends in `-graphs`, is gone. With Argo CD, only a sync that prunes deletes it.
 2. Set `graphs.enabled: true` and `graphs.persistence.accessMode: ReadWriteMany`, with a storage class that supports it, and upgrade.
 
 The next review of each repository asks for a new graph, and runs without one.
 
 ## What can take longer
 
+- **New reviews, after the leader changes.** A new leader first checks the setup of every repository on GitLab or GitHub. With many repositories this can take minutes. It skips the check when a pod finished one less than an hour ago, with the same config file and image, and after the pod of the new leader started. So the first leader after an upgrade or a config change does it, and sometimes one after a crash. Until the check ends, no new review starts, and no finished review, approval or answer to a command is posted. The dashboard, the webhooks and the running Jobs go on, and the events and results are stored for the leader.
 - A change in the dashboard reaches the other pods in seconds. When a message between pods is lost, it takes about a minute.
 - The setup of a repository that was just switched on or off usually starts in seconds. When that message is lost, it takes about 5 minutes.
 
@@ -49,10 +50,11 @@ The next review of each repository asks for a new graph, and runs without one.
 - **The log.** A pod that starts to lead logs `this pod leads`. One that waits logs `another pod holds the lease; this pod serves requests and waits to lead`.
 - **The metric.** `pergent_sh_engine_leader` is 1 on the leader and 0 on the others. Prometheus must scrape every pod: see [Several pods](metrics.md#several-pods).
 
-Set an alert that fires after 2 minutes (it needs `metrics.enabled: true`):
+Set an alert that fires after 2 minutes (it needs `metrics.enabled: true`). Put your own namespace in both parts. Without it, a second install in the same Prometheus makes the sum 2, and the alert fires for ever:
 
 ```
-sum(pergent_sh_engine_leader) != 1 or absent(pergent_sh_engine_leader)
+sum(pergent_sh_engine_leader{namespace="pergent-sh"}) != 1
+  or absent(pergent_sh_engine_leader{namespace="pergent-sh"})
 ```
 
 When no pod leads for minutes, check:
