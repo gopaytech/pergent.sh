@@ -1,0 +1,148 @@
+package toolcall
+
+import (
+	"encoding/json"
+	"strconv"
+)
+
+// openAI is the format of /chat/completions.
+type openAI struct {
+	used map[string]bool // the IDs of all calls so far
+	made int             // how many of them pergent.sh numbered
+}
+
+// head sets no limit for the answer: providers have two names for it, and each
+// one refuses the other.
+func (*openAI) head(t Target, system, text string, tools []Tool) ([]field, []json.RawMessage) {
+	fields := []field{{"model", encode(t.Model)}}
+	var list []json.RawMessage
+	for _, tool := range tools {
+		list = append(list, object(field{"type", encode("function")}, field{"function", object(
+			field{"name", encode(tool.Name)},
+			field{"description", encode(tool.Description)},
+			field{"parameters", wireSchema(tool.Schema)},
+		)}))
+	}
+	if len(list) > 0 { // an empty list is refused
+		fields = append(fields, field{"tools", array(list)})
+	}
+	return fields, []json.RawMessage{
+		object(field{"role", encode("system")}, field{"content", encode(system)}),
+		object(field{"role", encode("user")}, field{"content", encode(text)}),
+	}
+}
+
+func (o *openAI) read(data []byte) (answer, string) {
+	var r struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      *struct {
+				Content          json.RawMessage `json:"content"`
+				ReasoningContent json.RawMessage `json:"reasoning_content"`
+				ReasoningDetails json.RawMessage `json:"reasoning_details"`
+				ExtraContent     json.RawMessage `json:"extra_content"`
+				ToolCalls        json.RawMessage `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage json.RawMessage `json:"usage"`
+	}
+	err := json.Unmarshal(data, &r)
+	a := answer{usage: openAIUsage(r.Usage)}
+	if err != nil || len(r.Choices) == 0 || r.Choices[0].Message == nil {
+		return a, unread
+	}
+	if r.Choices[0].FinishReason == "length" {
+		return a, cutOff
+	}
+	m := r.Choices[0].Message
+	toolCalls, calls, ok := o.calls(m.ToolCalls)
+	if !ok {
+		return a, unread
+	}
+	a.calls = calls
+
+	// Some servers want these back: without its reasoning or its signature, the
+	// next request is refused. Others refuse a field that they don't know, so
+	// nothing else goes back.
+	if isNull(m.Content) {
+		m.Content = json.RawMessage("null")
+	}
+	fields := []field{{"role", encode("assistant")}, {"content", m.Content}}
+	for _, f := range []field{
+		{"reasoning_content", m.ReasoningContent},
+		{"reasoning_details", m.ReasoningDetails},
+		{"extra_content", m.ExtraContent},
+		{"tool_calls", toolCalls},
+	} {
+		if !isNull(f.value) {
+			fields = append(fields, f)
+		}
+	}
+	a.message = object(fields...)
+	return a, ""
+}
+
+// calls reads the calls of an answer, and returns them as they go back too.
+// That is as received, unless an ID is empty or was there before: then all
+// calls of the answer get new ones, because a result names its call by the ID.
+func (o *openAI) calls(data json.RawMessage) (back json.RawMessage, calls []Call, ok bool) {
+	if isNull(data) {
+		return nil, nil, true
+	}
+	var list []struct {
+		ID       string `json:"id"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(data, &list) != nil {
+		return nil, nil, false
+	}
+	if len(list) == 0 {
+		return nil, nil, true
+	}
+	seen, unique := map[string]bool{}, true
+	for _, c := range list {
+		unique = unique && c.ID != "" && !seen[c.ID] && !o.used[c.ID]
+		seen[c.ID] = true
+		calls = append(calls, Call{ID: c.ID, Name: c.Function.Name, Arguments: c.Function.Arguments})
+	}
+	if !unique {
+		var objects []map[string]json.RawMessage
+		if json.Unmarshal(data, &objects) != nil {
+			return nil, nil, false
+		}
+		for i := range calls {
+			if objects[i] == nil { // the call is null
+				return nil, nil, false
+			}
+			calls[i].ID = o.newID()
+			objects[i]["id"] = encode(calls[i].ID)
+		}
+		data, _ = json.Marshal(objects)
+	}
+	for _, c := range calls {
+		o.used[c.ID] = true
+	}
+	return data, calls, true
+}
+
+// newID is an ID that no call of the conversation has.
+func (o *openAI) newID() string {
+	for {
+		o.made++
+		if id := "call_" + strconv.Itoa(o.made); !o.used[id] {
+			return id
+		}
+	}
+}
+
+// results leaves Failed out: the format has no field for it.
+func (*openAI) results(results []Result) []json.RawMessage {
+	var out []json.RawMessage
+	for _, r := range results {
+		out = append(out, object(field{"role", encode("tool")}, field{"tool_call_id", encode(r.ID)}, field{"content", encode(r.Text)}))
+	}
+	return out
+}

@@ -2,8 +2,8 @@
 // the tools and calls one, and it is the only code that talks to those servers.
 //
 // Anyone who adds a source types its URL, so the server behind it may be
-// hostile. Every connection is checked against the address rules (see
-// checkAddress), no redirect or proxy is used, an answer is at most 1 MiB and
+// hostile. Every connection is checked against the address rules (see package
+// netguard), no redirect or proxy is used, an answer is at most 1 MiB and
 // takes at most 30 seconds, and no text that leaves the package holds the
 // header value.
 package mcp
@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/netguard"
 )
 
 const (
@@ -57,6 +59,12 @@ type Client struct {
 // NewClient returns a client that names itself pergent.sh with this version.
 func NewClient(version string) *Client {
 	return &Client{version: version, http: transport("http"), https: transport("https")}
+}
+
+// transport refuses http:// to a public address: the header value would go over
+// the internet in plain text.
+func transport(scheme string) *http.Transport {
+	return netguard.Transport(scheme, false, requestTimeout, maxHeader)
 }
 
 // Session is one connection to a server. Once it is open, it is safe to use

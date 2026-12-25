@@ -38,6 +38,9 @@ func TestNewRequestOpenAICompatible(t *testing.T) {
 		t.Fatalf("headers %v", req.Header)
 	}
 	want := `{"model":"m","messages":[{"role":"user","content":"Reply with OK"}]}`
+	if req.ContentLength != int64(len(want)) || req.GetBody == nil {
+		t.Fatalf("ContentLength %d, GetBody set: %t", req.ContentLength, req.GetBody != nil)
+	}
 	if got := bodyOf(t, req); got != want {
 		t.Fatalf("body %s", got)
 	}
@@ -108,6 +111,28 @@ func TestNewRequestTable(t *testing.T) {
 		}
 		if req.Header.Get("Authorization") != "Bearer k" {
 			t.Errorf("%s: headers %v", p, req.Header)
+		}
+	}
+}
+
+func TestPrepare(t *testing.T) {
+	for _, c := range []struct {
+		provider, base, url string
+		anthropic           bool
+	}{
+		{"anthropic", "", "https://api.anthropic.com/v1/messages", true},
+		{"anthropic", "https://llm.example.com/v1/", "https://llm.example.com/v1/chat/completions", false},
+		{"openai", "", "https://api.openai.com/v1/chat/completions", false},
+	} {
+		req, anthropic, err := Prepare(context.Background(), c.provider, c.base, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.Method != http.MethodPost || req.URL.String() != c.url || anthropic != c.anthropic || req.Body != nil {
+			t.Errorf("%s %q: %s %s, anthropic %t, body %v", c.provider, c.base, req.Method, req.URL, anthropic, req.Body)
+		}
+		if req.Header.Values("Authorization") != nil || req.Header.Values("x-api-key") != nil {
+			t.Errorf("%s %q: a key header without a key", c.provider, c.base)
 		}
 	}
 }

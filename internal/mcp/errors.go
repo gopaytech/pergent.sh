@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/gopaytech/pergent.sh/internal/modelcheck"
+	"github.com/gopaytech/pergent.sh/internal/netguard"
 )
 
 // maxErrorText is the most characters of a text of the server that an error
@@ -158,10 +159,10 @@ func transient(status int) bool {
 func (s *Session) netError(ctx context.Context, err error) *failure {
 	var large *http.MaxBytesError
 	switch {
-	case errors.Is(err, errLinkLocal):
-		return &failure{kind: badAddress, detail: errLinkLocal.Error()}
-	case errors.Is(err, errPublicHTTP):
-		return &failure{kind: badAddress, detail: errPublicHTTP.Error()}
+	case errors.Is(err, netguard.ErrLinkLocal):
+		return &failure{kind: badAddress, detail: netguard.ErrLinkLocal.Error()}
+	case errors.Is(err, netguard.ErrPublicHTTP):
+		return &failure{kind: badAddress, detail: netguard.ErrPublicHTTP.Error()}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return &failure{kind: timedOut}
 	case ctx.Err() != nil:

@@ -64,58 +64,72 @@ type anthropicBody struct {
 	MaxTokens int       `json:"max_tokens"`
 }
 
-// NewRequest builds the one fixed test request for an entry. An empty key
-// sends no key header at all: the entry needs no key.
-func NewRequest(ctx context.Context, provider, model, baseURL, key string) (*http.Request, error) {
-	msgs := []message{{Role: "user", Content: prompt}}
+// Prepare builds a request to an entry's provider without a body: the address
+// and the headers. anthropic says that the provider speaks the Anthropic
+// format, and not the OpenAI one. An empty key sends no key header at all: the
+// entry needs no key.
+func Prepare(ctx context.Context, provider, baseURL, key string) (req *http.Request, anthropic bool, err error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL != "" {
 		u, err := url.Parse(baseURL)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		// url.Parse keeps no mark of an empty fragment ("/purge#"): look for the "#".
 		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(baseURL, "#") {
-			return nil, ErrQueryOrFragment
+			return nil, false, ErrQueryOrFragment
 		}
 	}
 
-	if baseURL == "" && provider == "anthropic" {
-		body, err := json.Marshal(anthropicBody{Model: model, Messages: msgs, MaxTokens: 16})
-		if err != nil {
-			return nil, err
+	anthropic = baseURL == "" && provider == "anthropic"
+	address := anthropicURL
+	if !anthropic {
+		if baseURL == "" {
+			u, ok := providerURLs[provider]
+			if !ok {
+				return nil, false, ErrNoAddress
+			}
+			baseURL = u
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, anthropicURL, bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
+		address = baseURL + "/chat/completions"
+	}
+	req, err = http.NewRequestWithContext(ctx, http.MethodPost, address, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if anthropic {
 		if key != "" {
 			req.Header.Set("x-api-key", key)
 		}
 		req.Header.Set("anthropic-version", anthropicVer)
-		return req, nil
-	}
-
-	if baseURL == "" {
-		u, ok := providerURLs[provider]
-		if !ok {
-			return nil, ErrNoAddress
-		}
-		baseURL = u
-	}
-	body, err := json.Marshal(openAIBody{Model: model, Messages: msgs})
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if key != "" {
+	} else if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
+	return req, anthropic, nil
+}
+
+// NewRequest builds the one fixed test request for an entry. An empty key
+// sends no key header at all: the entry needs no key.
+func NewRequest(ctx context.Context, provider, model, baseURL, key string) (*http.Request, error) {
+	req, anthropic, err := Prepare(ctx, provider, baseURL, key)
+	if err != nil {
+		return nil, err
+	}
+	msgs := []message{{Role: "user", Content: prompt}}
+	var body []byte
+	if anthropic {
+		body, err = json.Marshal(anthropicBody{Model: model, Messages: msgs, MaxTokens: 16})
+	} else {
+		body, err = json.Marshal(openAIBody{Model: model, Messages: msgs})
+	}
+	if err != nil {
+		return nil, err
+	}
+	// As http.NewRequest sets it for a body of bytes.
+	req.ContentLength = int64(len(body))
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	req.Body, _ = req.GetBody()
 	return req, nil
 }
 
