@@ -716,10 +716,10 @@ func TestRunKnowledge(t *testing.T) {
 			Result: knowledge.ResultFailed, Reason: "the server said: no such page", ReadAt: te.clock.now()},
 		{Link: docLink, SourceID: docs, Source: "Docs", Tool: "getPage", Name: "42", Result: knowledge.ResultRead, Chars: 57, ReadAt: te.clock.now()},
 		{Link: "https://docs.example.com/other", Result: knowledge.ResultIgnored},
-	}, ""); err != nil {
+	}, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := te.st.SetRunKnowledge(ctx, noted, nil, noAccess); err != nil {
+	if err := te.st.SetRunKnowledge(ctx, noted, nil, noAccess, nil); err != nil {
 		t.Fatal(err)
 	}
 

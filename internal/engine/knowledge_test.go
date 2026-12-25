@@ -673,7 +673,7 @@ func TestKnowledgeOldRows(t *testing.T) {
 	at := func(iid int64, head byte, description string, rows []knowledge.Row, note string) string {
 		t.Helper()
 		id := queueDocs(t, env, iid, sha(head), description)
-		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, note); err != nil {
+		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, note, nil); err != nil {
 			t.Fatal(err)
 		}
 		dispatch(t, env)
@@ -980,7 +980,7 @@ func TestKnowledgeReviewersAfterRestart(t *testing.T) {
 		if r := env.Run(id); r.State != store.Waiting || r.SkipReason != store.WaitReviewers {
 			t.Fatalf("run = %s/%q; want a multi review\n%s", r.State, r.SkipReason, env.Logs())
 		}
-		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, ""); err != nil {
+		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		mr := authoredBy(openMR(iid, head), docAuthor)
@@ -1144,7 +1144,7 @@ func TestPublishKnowledgeLine(t *testing.T) {
 			// would cut it in two.
 			{Link: docLink + "1", Source: "Tracker", Tool: "getIssue", Name: pad + testLLMKey, Result: knowledge.ResultRead},
 		}
-		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, ""); err != nil {
+		if err := env.Store.SetRunKnowledge(env.ctx, id, rows, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		return id

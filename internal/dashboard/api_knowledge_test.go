@@ -1345,7 +1345,7 @@ func TestKnowledgeHealthShown(t *testing.T) {
 		row(global.ID, "4", knowledge.ResultRead, day, ""),
 		row(global.ID, "5", knowledge.ResultRead, 2*day, ""),
 		row(global.ID, "6", knowledge.ResultFailed, day, said),
-	}, ""); err != nil {
+	}, "", nil); err != nil {
 		t.Fatal(err)
 	}
 

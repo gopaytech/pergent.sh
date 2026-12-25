@@ -61,16 +61,21 @@ func wantRunKnowledge(t *testing.T, s *Store, runID string, want []knowledge.Row
 	if note != wantNote {
 		t.Errorf("note = %q, want %q", note, wantNote)
 	}
+	wantKnowledgeRows(t, "run "+runID, got, want)
+}
+
+func wantKnowledgeRows(t *testing.T, what string, got, want []knowledge.Row) {
+	t.Helper()
 	if len(got) != len(want) {
-		t.Fatalf("rows = %+v, want %+v", got, want)
+		t.Fatalf("%s: rows = %+v, want %+v", what, got, want)
 	}
 	for i := range got {
 		if !got[i].ReadAt.Equal(want[i].ReadAt) {
-			t.Errorf("row %d read at %v, want %v", i, got[i].ReadAt, want[i].ReadAt)
+			t.Errorf("%s: row %d read at %v, want %v", what, i, got[i].ReadAt, want[i].ReadAt)
 		}
 		got[i].ReadAt = want[i].ReadAt
 		if got[i] != want[i] {
-			t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
+			t.Errorf("%s: row %d = %+v, want %+v", what, i, got[i], want[i])
 		}
 	}
 }
@@ -407,7 +412,7 @@ func TestKnowledgeRemovals(t *testing.T) {
 	run := enqueue(t, s, mr1, "a1")
 	row := knowledge.Row{Link: "https://docs.example.com/d/1", SourceID: global, Source: "Global docs",
 		Tool: "read_doc", Name: "1", Result: knowledge.ResultRead, Chars: 10, ReadAt: t0}
-	if err := s.SetRunKnowledge(ctx, run, []knowledge.Row{row}, ""); err != nil {
+	if err := s.SetRunKnowledge(ctx, run, []knowledge.Row{row}, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := s.DeleteKnowledgeSource(ctx, global); err != nil || !ok {
@@ -449,26 +454,26 @@ func TestSetRunKnowledge(t *testing.T) {
 		{Link: "https://docs.example.com/d/2", SourceID: source, Source: "Docs", Tool: "read_doc", Name: "2",
 			Result: knowledge.ResultOverLimit},
 	}
-	if err := s.SetRunKnowledge(ctx, run, first, "a note"); err != nil {
+	if err := s.SetRunKnowledge(ctx, run, first, "a note", nil); err != nil {
 		t.Fatal(err)
 	}
 	wantRunKnowledge(t, s, run, first, "a note")
 
 	second := []knowledge.Row{{Link: "https://docs.example.com/d/3", SourceID: source, Source: "Docs", Tool: "read_doc",
 		Name: "3", Result: knowledge.ResultFailed, Reason: "the server said: no such doc", ReadAt: at.Add(time.Second)}}
-	if err := s.SetRunKnowledge(ctx, run, second, ""); err != nil {
+	if err := s.SetRunKnowledge(ctx, run, second, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	wantRunKnowledge(t, s, run, second, "")
 
 	// A row with no result is a mistake, and nothing changes.
-	if err := s.SetRunKnowledge(ctx, run, []knowledge.Row{{Link: "https://docs.example.com/d/4"}}, "lost"); err == nil {
+	if err := s.SetRunKnowledge(ctx, run, []knowledge.Row{{Link: "https://docs.example.com/d/4"}}, "lost", nil); err == nil {
 		t.Error("a row with no result was stored")
 	}
 	wantRunKnowledge(t, s, run, second, "")
 
 	const note = "Knowledge base needs pergent v0.17.0 or newer"
-	if err := s.SetRunKnowledge(ctx, run, nil, note); err != nil {
+	if err := s.SetRunKnowledge(ctx, run, nil, note, nil); err != nil {
 		t.Fatal(err)
 	}
 	wantRunKnowledge(t, s, run, nil, note)
@@ -476,7 +481,7 @@ func TestSetRunKnowledge(t *testing.T) {
 	if ok, err := s.DeleteKnowledgeSource(ctx, source); err != nil || !ok {
 		t.Fatalf("DeleteKnowledgeSource = %v, %v", ok, err)
 	}
-	if err := s.SetRunKnowledge(ctx, run, first[:1], ""); err != nil {
+	if err := s.SetRunKnowledge(ctx, run, first[:1], "", nil); err != nil {
 		t.Fatalf("a row of a removed source: %v", err)
 	}
 	gone := first[0]
@@ -484,7 +489,7 @@ func TestSetRunKnowledge(t *testing.T) {
 	wantRunKnowledge(t, s, run, []knowledge.Row{gone}, "")
 
 	for _, id := range []string{"00000000-0000-0000-0000-000000000000", "not-a-run"} {
-		if err := s.SetRunKnowledge(ctx, id, second, ""); err == nil {
+		if err := s.SetRunKnowledge(ctx, id, second, "", nil); err == nil {
 			t.Errorf("SetRunKnowledge(%s) of no run = nil; want an error", id)
 		}
 		if rows, note, err := s.RunKnowledge(ctx, id); err != nil || len(rows) != 0 || note != "" {
@@ -500,10 +505,10 @@ func TestClaimQueuedKnowledge(t *testing.T) {
 	s := newStore(t)
 	rows, note, none := enqueue(t, s, mr1, "a1"), enqueue(t, s, mr2, "b1"), enqueue(t, s, mr3, "c1")
 	read := []knowledge.Row{{Link: "https://docs.example.com/d/1", Result: knowledge.ResultRead}}
-	if err := s.SetRunKnowledge(ctx, rows, read, ""); err != nil {
+	if err := s.SetRunKnowledge(ctx, rows, read, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRunKnowledge(ctx, note, nil, "a note"); err != nil {
+	if err := s.SetRunKnowledge(ctx, note, nil, "a note", nil); err != nil {
 		t.Fatal(err)
 	}
 	claimAt := time.Now().Add(time.Hour)
@@ -527,7 +532,7 @@ func TestClaimQueuedKnowledge(t *testing.T) {
 	want(map[string]bool{rows: true, note: true, none: false})
 
 	for _, id := range []string{rows, note} {
-		if err := s.SetRunKnowledge(ctx, id, nil, ""); err != nil {
+		if err := s.SetRunKnowledge(ctx, id, nil, "", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -550,7 +555,7 @@ func TestDropRunKnowledge(t *testing.T) {
 		rows = append(rows, knowledge.Row{Link: "https://docs.example.com/d/" + string(r), Result: r, Chars: 7})
 	}
 	for _, id := range []string{run, other} {
-		if err := s.SetRunKnowledge(ctx, id, rows, "a note"); err != nil {
+		if err := s.SetRunKnowledge(ctx, id, rows, "a note", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -595,7 +600,7 @@ func TestKnowledgeHealth(t *testing.T) {
 			row(c, knowledge.ResultRead, t0.Add(time.Minute), ""),
 		}},
 	} {
-		if err := s.SetRunKnowledge(ctx, enqueue(t, s, run.mr, run.head), run.rows, ""); err != nil {
+		if err := s.SetRunKnowledge(ctx, enqueue(t, s, run.mr, run.head), run.rows, "", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -634,7 +639,7 @@ func TestKnowledgeHealth(t *testing.T) {
 	}
 	for i, rows := range [][]knowledge.Row{first, first, again} {
 		id := enqueue(t, s, MRKey{Instance: mr1.Instance, ProjectID: 7, IID: int64(10 + i)}, "d1")
-		if err := s.SetRunKnowledge(ctx, id, rows, ""); err != nil {
+		if err := s.SetRunKnowledge(ctx, id, rows, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		if i == 1 {

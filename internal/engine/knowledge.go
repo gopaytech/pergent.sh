@@ -501,7 +501,7 @@ func (d *dispatcher) recordKnowledge(ctx context.Context, result knowledgeResult
 	// A copy without keys: the store and the review's page get no key that a
 	// link holds. The tools got the link as it is.
 	rows := d.redactRows(result.rows)
-	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, rows, result.note); err != nil {
+	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, rows, result.note, nil); err != nil {
 		d.warnKnowledge("reviewing without the linked docs: what was read can't be stored", err)
 		return false
 	}
@@ -518,7 +518,7 @@ func (d *dispatcher) clearKnowledge(ctx context.Context) {
 	if d.isMember() || !d.run.KnowledgeRecorded {
 		return
 	}
-	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, nil, ""); err != nil {
+	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, nil, "", nil); err != nil {
 		d.warnKnowledge("reviewing without the linked docs: what an earlier dispatch recorded of them can't be cleared", err)
 	}
 }
