@@ -868,6 +868,26 @@ func TestPublishApprovesWhenCIStillPasses(t *testing.T) {
 	}
 }
 
+// The time that the CI reads took in the last publish pass does not count in the
+// next one.
+func TestPublishStartsWithAllItsCITime(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	head := sha('a')
+	id := reportPassed(t, env, head)
+	serveCI(env, head, "success", "success")
+	env.Engine.ciSpent = map[string]time.Duration{testInstance: ciApproveBudget}
+
+	publish(t, env)
+
+	if r := env.Run(id); r.State != store.Published || !r.Approved {
+		t.Errorf("run = %s, approved %v; want published and approved\n%s", r.State, r.Approved, env.Logs())
+	}
+	if n := ciReads(env); n != 1 {
+		t.Errorf("CI was read %d times, want 1", n)
+	}
+}
+
 // CI can't be read just before the approval: nothing is posted, and the publish
 // is tried again. It approves once the platform answers.
 func TestPublishWaitsForCIItCannotRead(t *testing.T) {

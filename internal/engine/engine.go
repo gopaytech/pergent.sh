@@ -146,6 +146,12 @@ type Engine struct {
 	// checks the published reviews too. Only the engine loop touches it.
 	ciSweeps int
 
+	// ciSpent is the time that the CI reads just before an approval took in this
+	// publish pass, by instance (confirmCI, ciApproveBudget). PublishOnce empties
+	// it before each pass, so a new term has nothing to forget. Only the publish
+	// loop touches it, so it needs no lock.
+	ciSpent map[string]time.Duration
+
 	// ciWake says that a CI event may be due (wakeCI). The events are in
 	// Postgres, so a restart or another pod loses none.
 	ciOnce sync.Once

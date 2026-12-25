@@ -497,7 +497,8 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	// What the other pods store and ask for. The first reload comes when the pod
 	// listens: a change can come between connectAll and then.
 	follow := &podSync{listen: st.Listen, hear: eng.Hear, wakeAll: eng.WakeAll,
-		reload: newReloader(reg, dash, conn, log).run, every: reloadEvery, retry: listenRetry, log: log}
+		reload: newReloader(reg, dash, log).run, connect: newConnecter(reg, conn, log).run,
+		every: reloadEvery, retry: listenRetry, log: log}
 	loops = append(loops, follow.run)
 	// Results stored before usage was recorded are read here, after the
 	// server listens: parsing each (up to 10 MB) must never hold up startup.

@@ -26,49 +26,64 @@ const (
 	// Registry.Load holds a lock that a write of the dashboard needs too, so a
 	// database that hangs must not hold up that write for long.
 	reloadReadLimit = 10 * time.Second
-	// reloadConnectLimit is the time that connector.Sync gets in a reload. Each
-	// instance has connectTimeout in it, and its other calls to the database have
-	// no limit of their own.
+	// reloadConnectLimit is the time that connector.Sync gets after a reload.
+	// Each instance has connectTimeout in it, and its other calls to the database
+	// have no limit of their own.
 	reloadConnectLimit = time.Minute
 )
 
-// podSync keeps this pod in step with the other pods. It hears their signals,
-// and it reloads what this pod keeps in memory. It runs on every pod.
+// podSync keeps this pod in step with the other pods. It hears their signals, it
+// reloads what this pod keeps in memory, and then it connects the instances that
+// changed. It runs on every pod.
 type podSync struct {
 	listen  func(ctx context.Context, ready func(), hear func(store.Signal)) error // store.Listen
 	hear    func(store.Signal)                                                     // every signal but config; it must not block
 	wakeAll func()                                                                 // for the signals that were missed; it must not block
 	reload  func(context.Context)
+	// connect comes after a reload, also after one with a step that failed. It
+	// can run next to a later reload, but never next to itself.
+	connect func(context.Context)
 	// every is the time between two reloads that nobody asked for, and retry the
 	// time until listen is called again.
 	every, retry time.Duration
 	log          *slog.Logger
 }
 
-// run listens and reloads until ctx is done. Each has a goroutine of its own, so
-// a platform that is slow to connect holds up no wake-up, and the reloads go on
-// when no signal comes. It returns when both have ended.
+// run listens, reloads and connects until ctx is done. Each has a goroutine of its
+// own, so a platform that is slow to connect holds up no wake-up and no reload,
+// and the reloads go on when no signal comes. It returns when all three have
+// ended.
 func (p *podSync) run(ctx context.Context) {
-	// Room for one: a request that waits already covers the next ones, and one
-	// that comes during a reload makes one more.
-	asked := make(chan struct{}, 1)
-	ask := func() {
+	reloads, askReload := requests()
+	connects, askConnect := requests()
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		p.listenOn(ctx, askReload)
+	}()
+	go func() {
+		defer wg.Done()
+		p.reloadOn(ctx, reloads, askConnect)
+	}()
+	go func() {
+		defer wg.Done()
+		p.connectOn(ctx, connects)
+	}()
+	wg.Wait()
+}
+
+// requests is a channel of requests, and what asks for one without blocking. It
+// has room for one: a request that waits already covers the next ones, and one
+// that comes while the last one is dealt with makes one more.
+func requests() (asked <-chan struct{}, ask func()) {
+	c := make(chan struct{}, 1)
+	return c, func() {
 		select {
-		case asked <- struct{}{}:
+		case c <- struct{}{}:
 		default:
 		}
 	}
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		p.listenOn(ctx, ask)
-	}()
-	go func() {
-		defer wg.Done()
-		p.reloadOn(ctx, asked)
-	}()
-	wg.Wait()
 }
 
 // listenOn listens until ctx is done, and starts again after each failure. An
@@ -109,8 +124,8 @@ func (p *podSync) listenOn(ctx context.Context, ask func()) {
 }
 
 // reloadOn reloads on each request, and when none came for p.every, until ctx is
-// done.
-func (p *podSync) reloadOn(ctx context.Context, asked <-chan struct{}) {
+// done. It asks for a connect after each reload.
+func (p *podSync) reloadOn(ctx context.Context, asked <-chan struct{}, askConnect func()) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -122,10 +137,27 @@ func (p *podSync) reloadOn(ctx context.Context, asked <-chan struct{}) {
 			return
 		}
 		p.reload(ctx)
+		askConnect()
 	}
 }
 
-// reloadStep is one part of a reload. what says in the log what it does, after
+// connectOn connects on each request until ctx is done. It has no timer of its
+// own: the reload that comes after p.every asks for it.
+func (p *podSync) connectOn(ctx context.Context, asked <-chan struct{}) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-asked:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		p.connect(ctx)
+	}
+}
+
+// reloadStep is one part of a reloader. what says in the log what it does, after
 // "couldn't".
 type reloadStep struct {
 	what    string
@@ -134,15 +166,18 @@ type reloadStep struct {
 	failing bool // the last try failed
 }
 
-// reloader reads again what a pod keeps in memory of the database.
+// reloader brings a part of what a pod keeps in memory in line with the database,
+// step by step.
 type reloader struct {
 	steps  []reloadStep
 	redact func(string) string // cleans an error for the log
 	log    *slog.Logger
 }
 
-// newReloader is the reload of a pod. dash is nil when the dashboard is off.
-func newReloader(reg *instances.Registry, dash *dashboard.Dashboard, conn *connector, log *slog.Logger) *reloader {
+// newReloader is the reload of a pod (podSync.reload): what it reads from the
+// database. It asks no platform, so none can hold it up. dash is nil when the
+// dashboard is off.
+func newReloader(reg *instances.Registry, dash *dashboard.Dashboard, log *slog.Logger) *reloader {
 	steps := []reloadStep{
 		{what: "reload the instances", limit: reloadReadLimit, do: reg.Load},
 		{what: "reload the models", limit: reloadReadLimit, do: reg.LoadLLM},
@@ -151,8 +186,15 @@ func newReloader(reg *instances.Registry, dash *dashboard.Dashboard, conn *conne
 		steps = append(steps, reloadStep{what: "forget the kept skills and instructions", limit: reloadReadLimit,
 			do: func(context.Context) error { dash.ForgetInputs(); return nil }})
 	}
-	steps = append(steps, reloadStep{what: "connect the changed instances", limit: reloadConnectLimit, do: conn.Sync})
 	return &reloader{steps: steps, redact: reg.Redact, log: log}
+}
+
+// newConnecter is what a pod does after a reload (podSync.connect): it connects
+// the instances that changed in reg.
+func newConnecter(reg *instances.Registry, conn *connector, log *slog.Logger) *reloader {
+	return &reloader{steps: []reloadStep{
+		{what: "connect the changed instances", limit: reloadConnectLimit, do: conn.Sync},
+	}, redact: reg.Redact, log: log}
 }
 
 // run does every step, also after one that failed or hit its limit: the pod then
@@ -160,7 +202,8 @@ func newReloader(reg *instances.Registry, dash *dashboard.Dashboard, conn *conne
 // logged at Error when it starts to fail, and at Debug until it works again. The
 // text of the error does not count: that of a network error can hold a local
 // port, which differs at every try. When ctx ends the pod stops, and nothing
-// failed. It must not run twice at the same time.
+// failed. One reloader must not run twice at the same time; the reload and the
+// connect of a pod are two, and may run next to each other.
 func (r *reloader) run(ctx context.Context) {
 	for i := range r.steps {
 		s := &r.steps[i]

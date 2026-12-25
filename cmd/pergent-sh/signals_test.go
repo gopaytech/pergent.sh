@@ -77,6 +77,9 @@ func listenNever(ctx context.Context, _ func(), _ func(store.Signal)) error {
 	return ctx.Err()
 }
 
+// connectNothing is a connect with nothing to do.
+func connectNothing(context.Context) {}
+
 func send(t *testing.T, signals chan<- store.Signal, sig store.Signal) {
 	t.Helper()
 	select {
@@ -92,7 +95,8 @@ func TestPodSyncReloadsOnConfigAndRoutesTheRest(t *testing.T) {
 	log, _ := debugLog()
 	startPodSync(t, &podSync{
 		listen: listenTo(signals), hear: func(sig store.Signal) { heard <- sig }, wakeAll: func() {},
-		reload: func(context.Context) { reloads <- struct{}{} }, every: time.Hour, retry: time.Hour, log: log,
+		reload: func(context.Context) { reloads <- struct{}{} }, connect: connectNothing,
+		every: time.Hour, retry: time.Hour, log: log,
 	})
 
 	for _, want := range []store.Signal{
@@ -142,7 +146,7 @@ func TestPodSyncMergesReloads(t *testing.T) {
 			case <-ctx.Done():
 			}
 		},
-		every: time.Hour, retry: time.Hour, log: log,
+		connect: connectNothing, every: time.Hour, retry: time.Hour, log: log,
 	})
 
 	send(t, signals, store.Signal{Kind: store.SignalConfig})
@@ -161,6 +165,114 @@ func TestPodSyncMergesReloads(t *testing.T) {
 	case <-started:
 		t.Error("100 signals during one reload made more than one reload after it")
 	case <-time.After(waitShort):
+	}
+}
+
+// An instance that hangs holds up its own connect, and no reload. What was asked
+// for meanwhile is one more connect.
+func TestAHangingConnectHoldsUpNoReload(t *testing.T) {
+	signals := make(chan store.Signal)
+	reloads, connects, release := make(chan struct{}, 16), make(chan struct{}, 16), make(chan struct{})
+	var started, running atomic.Int32
+	log, _ := debugLog()
+	startPodSync(t, &podSync{
+		listen: listenTo(signals), hear: func(store.Signal) {}, wakeAll: func() {},
+		reload: func(ctx context.Context) {
+			n := started.Add(1)
+			reloads <- struct{}{}
+			if n == 4 {
+				// While this one runs, those before it have asked for their
+				// connect, and no other request comes.
+				<-ctx.Done()
+			}
+		},
+		connect: func(ctx context.Context) {
+			if running.Add(1) > 1 {
+				t.Error("two connects at the same time")
+			}
+			defer running.Add(-1)
+			connects <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		},
+		every: time.Hour, retry: time.Hour, log: log,
+	})
+
+	send(t, signals, store.Signal{Kind: store.SignalConfig})
+	waitFor(t, reloads, "the first reload")
+	waitFor(t, connects, "the first connect starts")
+	for range 3 {
+		send(t, signals, store.Signal{Kind: store.SignalConfig})
+		waitFor(t, reloads, "a reload while a connect hangs")
+	}
+	select {
+	case <-connects:
+		t.Error("a connect started while another one ran")
+	case <-time.After(waitShort):
+	}
+
+	for _, want := range []bool{true, false} {
+		select {
+		case release <- struct{}{}:
+		case <-time.After(waitLong):
+			t.Fatal("no connect waits for its release")
+		}
+		if want {
+			waitFor(t, connects, "one more connect follows")
+			continue
+		}
+		select {
+		case <-connects:
+			t.Error("the reloads during one connect made more than one connect after it")
+		case <-time.After(waitShort):
+		}
+	}
+}
+
+// A connect needs what the reload read, so it starts after the end of the reload
+// that asked for it, also when a step of that reload failed.
+func TestConnectComesAfterAReload(t *testing.T) {
+	signals := make(chan store.Signal)
+	reloading, release, seen := make(chan struct{}, 16), make(chan struct{}), make(chan int32, 16)
+	var ended atomic.Int32
+	log, _ := debugLog()
+	r := &reloader{log: log, redact: func(s string) string { return s }, steps: []reloadStep{
+		{what: "fail", limit: time.Hour, do: func(context.Context) error { return errors.New("away") }},
+		{what: "wait", limit: time.Hour, do: func(ctx context.Context) error {
+			reloading <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil
+		}},
+	}}
+	startPodSync(t, &podSync{
+		listen: listenTo(signals), hear: func(store.Signal) {}, wakeAll: func() {},
+		reload:  func(ctx context.Context) { r.run(ctx); ended.Add(1) },
+		connect: func(context.Context) { seen <- ended.Load() },
+		every:   time.Hour, retry: time.Hour, log: log,
+	})
+
+	for want := int32(1); want <= 3; want++ {
+		send(t, signals, store.Signal{Kind: store.SignalConfig})
+		waitFor(t, reloading, "a config signal makes a reload")
+		select {
+		case <-seen:
+			t.Error("a connect started before the end of the reload")
+		case <-time.After(waitShort):
+		}
+		release <- struct{}{}
+		select {
+		case got := <-seen:
+			if got != want {
+				t.Errorf("connect %d came after %d reloads", want, got)
+			}
+		case <-time.After(waitLong):
+			t.Fatal("no connect after the reload")
+		}
 	}
 }
 
@@ -194,8 +306,8 @@ func TestPodSyncAfterAReconnect(t *testing.T) {
 			return ctx.Err()
 		},
 		hear: func(store.Signal) {}, wakeAll: func() { wakes.Add(1) },
-		reload: func(context.Context) { reloads.Add(1); reloaded <- struct{}{} },
-		every:  time.Hour, retry: time.Millisecond, log: log,
+		reload:  func(context.Context) { reloads.Add(1); reloaded <- struct{}{} },
+		connect: connectNothing, every: time.Hour, retry: time.Millisecond, log: log,
 	})
 
 	select {
@@ -216,7 +328,8 @@ func TestPodSyncAfterAReconnect(t *testing.T) {
 	wantLines(t, logs, "ERROR", 0)
 }
 
-// The reloads go on whether the listener fails again and again, or hangs.
+// The reloads go on whether the listener fails again and again, or hangs, and the
+// connects with them.
 func TestPodSyncReloadsWithoutSignals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -227,7 +340,7 @@ func TestPodSyncReloadsWithoutSignals(t *testing.T) {
 		{"it hangs", listenNever, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reloads := make(chan struct{})
+			reloads, connects := make(chan struct{}), make(chan struct{})
 			log, logs := debugLog()
 			stop := startPodSync(t, &podSync{
 				listen: tc.listen, hear: func(store.Signal) {}, wakeAll: func() { t.Error("wakeAll with no connection") },
@@ -237,10 +350,17 @@ func TestPodSyncReloadsWithoutSignals(t *testing.T) {
 					case <-ctx.Done():
 					}
 				},
+				connect: func(ctx context.Context) {
+					select {
+					case connects <- struct{}{}:
+					case <-ctx.Done():
+					}
+				},
 				every: 50 * time.Millisecond, retry: time.Millisecond, log: log,
 			})
 			for range 5 {
 				waitFor(t, reloads, "the next reload")
+				waitFor(t, connects, "the next connect")
 			}
 			stop()
 			wantLines(t, logs, "WARN", tc.warns)
@@ -248,37 +368,55 @@ func TestPodSyncReloadsWithoutSignals(t *testing.T) {
 	}
 }
 
-// The pod stops while a reload runs: the reload is cut off, run waits for both
-// goroutines, and nothing is logged as a failure.
+// The pod stops while a reload and a connect run: both are cut off, run waits for
+// all its goroutines, and nothing is logged as a failure.
 func TestPodSyncStops(t *testing.T) {
 	log, logs := debugLog()
-	started := make(chan struct{})
-	var listenEnded, reloadEnded atomic.Bool
-	r := &reloader{log: log, redact: func(s string) string { return s }, steps: []reloadStep{
-		{what: "hang", limit: time.Hour, do: func(ctx context.Context) error {
-			close(started)
-			<-ctx.Done()
-			return ctx.Err()
-		}},
-		{what: "never start", limit: time.Hour, do: func(context.Context) error {
-			t.Error("the next step ran after the pod stopped")
-			return nil
-		}},
-	}}
+	reloading, connecting := make(chan struct{}), make(chan struct{})
+	var reloads atomic.Int32
+	var listenEnded, reloadEnded, connectEnded atomic.Bool
+	hang := func(started chan struct{}) *reloader {
+		return &reloader{log: log, redact: func(s string) string { return s }, steps: []reloadStep{
+			{what: "hang", limit: time.Hour, do: func(ctx context.Context) error {
+				close(started)
+				<-ctx.Done()
+				return ctx.Err()
+			}},
+			{what: "never start", limit: time.Hour, do: func(context.Context) error {
+				t.Error("the next step ran after the pod stopped")
+				return nil
+			}},
+		}}
+	}
+	reload, connect := hang(reloading), hang(connecting)
 	stop := startPodSync(t, &podSync{
 		listen: func(ctx context.Context, ready func(), hear func(store.Signal)) error {
 			defer listenEnded.Store(true)
 			ready()
+			select {
+			case <-connecting:
+				hear(store.Signal{Kind: store.SignalConfig})
+			case <-ctx.Done():
+			}
 			return listenNever(ctx, ready, hear)
 		},
 		hear: func(store.Signal) {}, wakeAll: func() {},
-		reload: func(ctx context.Context) { defer reloadEnded.Store(true); r.run(ctx) },
-		every:  time.Hour, retry: time.Hour, log: log,
+		reload: func(ctx context.Context) {
+			if reloads.Add(1) == 1 {
+				return // it asks for the connect
+			}
+			defer reloadEnded.Store(true)
+			reload.run(ctx)
+		},
+		connect: func(ctx context.Context) { defer connectEnded.Store(true); connect.run(ctx) },
+		every:   time.Hour, retry: time.Hour, log: log,
 	})
-	waitFor(t, started, "the reload runs")
+	waitFor(t, connecting, "the connect runs")
+	waitFor(t, reloading, "the reload runs")
 	stop()
-	if !listenEnded.Load() || !reloadEnded.Load() {
-		t.Errorf("run returned before its goroutines: listener ended %v, reload ended %v", listenEnded.Load(), reloadEnded.Load())
+	if !listenEnded.Load() || !reloadEnded.Load() || !connectEnded.Load() {
+		t.Errorf("run returned before its goroutines: listener ended %v, reload ended %v, connect ended %v",
+			listenEnded.Load(), reloadEnded.Load(), connectEnded.Load())
 	}
 	if out := logs.String(); out != "" {
 		t.Errorf("a pod that stops logged:\n%s", out)
@@ -340,9 +478,9 @@ func TestReloadLogsAFailureOnce(t *testing.T) {
 	wantLines(t, logs, "ERROR", 3)
 }
 
-// What a pod reloads, in this order, with and without the dashboard. An
-// instance that is new in the registry is in use after it, and an LLM key never
-// reaches the log.
+// What a pod reloads, in this order, with and without the dashboard, and what it
+// connects after that. An instance that is new in the registry is in use only
+// after the connect, and an LLM key never reaches the log.
 func TestReloaderOfAPod(t *testing.T) {
 	const key = "sk-llm-key-example"
 	t.Setenv("RELOAD_LLM_KEY", key)
@@ -357,25 +495,32 @@ func TestReloaderOfAPod(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := newReloader(c.reg, dash, c, c.log)
-		var got []string
-		for _, s := range r.steps {
-			got = append(got, s.what)
+		r, conn := newReloader(c.reg, dash, c.log), newConnecter(c.reg, c, c.log)
+		names := func(r *reloader) (out []string) {
+			for _, s := range r.steps {
+				out = append(out, s.what)
+			}
+			return out
 		}
-		want := []string{"reload the instances", "reload the models", "forget the kept skills and instructions", "connect the changed instances"}
+		got, want := names(r), []string{"reload the instances", "reload the models", "forget the kept skills and instructions"}
 		if url == "" {
-			want = slices.Delete(want, 2, 3)
+			want = want[:2]
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("dashboard %q: steps %q, want %q", url, got, want)
 		}
+		if got, want := names(conn), []string{"connect the changed instances"}; !slices.Equal(got, want) {
+			t.Errorf("dashboard %q: steps of the connect %q, want %q", url, got, want)
+		}
 
 		r.run(context.Background())
+		notInUse(t, c, "lab")
+		conn.run(context.Background())
 		inUse(t, c, "lab", oldHook)
 		wantLines(t, logs, "ERROR", 0)
 
 		d.err = errors.New("refused with " + key)
-		r.run(context.Background())
+		conn.run(context.Background())
 		wantLines(t, logs, "ERROR", 1)
 		if out := logs.String(); strings.Contains(out, key) {
 			t.Errorf("the log holds the LLM key:\n%s", out)
@@ -388,28 +533,29 @@ func TestReloaderOfAPod(t *testing.T) {
 
 // testPod is what a pod has of the instances, and its routes.
 type testPod struct {
-	conn     *connector
-	routes   http.Handler
-	reloaded chan struct{} // the end of each reload, when there is room
+	conn      *connector
+	routes    http.Handler
+	connected chan struct{} // the end of each connect, when there is room
 }
 
 // startPod starts a pod on st that listens with listen.
 func startPod(t *testing.T, st *store.Store, listen func(context.Context, func(), func(store.Signal)) error, every time.Duration) *testPod {
 	t.Helper()
 	cfg := &config.Config{}
-	p := &testPod{conn: newConnector(t, cfg, nil, st), reloaded: make(chan struct{}, 1)}
+	p := &testPod{conn: newConnector(t, cfg, nil, st), connected: make(chan struct{}, 1)}
 	if err := p.conn.connectAll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	p.routes = server.Routes(server.Deps{Config: cfg, Instances: p.conn.reg, WebhookSecrets: p.conn.gitlabHooks,
 		GitHubWebhookSecrets: p.conn.githubHooks, Store: st, Log: discard()})
-	reload := newReloader(p.conn.reg, nil, p.conn, discard()).run
+	connect := newConnecter(p.conn.reg, p.conn, discard()).run
 	startPodSync(t, &podSync{
 		listen: listen, hear: func(store.Signal) {}, wakeAll: func() {},
-		reload: func(ctx context.Context) {
-			reload(ctx)
+		reload: newReloader(p.conn.reg, nil, discard()).run,
+		connect: func(ctx context.Context) {
+			connect(ctx)
 			select {
-			case p.reloaded <- struct{}{}:
+			case p.connected <- struct{}{}:
 			default:
 			}
 		},
@@ -473,9 +619,9 @@ func TestAChangedWebhookSecretReachesTheOtherPod(t *testing.T) {
 				if code := p.webhook(oldHook); code != http.StatusOK {
 					t.Fatalf("pod %d: the old secret = %d before the change, want 200", i, code)
 				}
-				// With signals, this is the reload that ready asks for. After it,
-				// only a signal can bring the change within the hour.
-				waitFor(t, p.reloaded, "the first reload")
+				// With signals, this is the connect after the reload that ready asks
+				// for. After it, only a signal can bring the change within the hour.
+				waitFor(t, p.connected, "the first connect")
 			}
 
 			// The dashboard of a stores the new secrets and connects with them.
@@ -576,7 +722,7 @@ func TestServeFollowsAndWakesTheLeader(t *testing.T) {
 			default:
 			}
 		},
-		reload: func(context.Context) {}, every: time.Hour, retry: 10 * time.Millisecond, log: discard(),
+		reload: func(context.Context) {}, connect: connectNothing, every: time.Hour, retry: 10 * time.Millisecond, log: discard(),
 	})
 	waitFor(t, listening, "the leader listens")
 

@@ -51,8 +51,10 @@ var ciSweepBudget = 30 * time.Second
 // so tests can shorten it.
 var ciDispatchBudget = 60 * time.Second
 
-// ciApproveBudget bounds the CI read just before one approval (confirmCI), which
-// runs on the engine loop. A variable so tests can shorten it.
+// ciApproveBudget bounds the CI reads just before the approvals of one instance in
+// one publish pass, all together (confirmCI). They run on the engine loop, so a
+// slow platform can't hold it up for each approval again. A variable so tests can
+// shorten it.
 var ciApproveBudget = 30 * time.Second
 
 // ciDroppedMsg is logged when the inputs have no room for ci-results.md.
@@ -508,10 +510,12 @@ func (e *Engine) updateCI(ctx context.Context, st ciStore, reader forge.CIReader
 //
 // It reads nothing for a run with no blocking job in its snapshot, when the
 // repository chooses no jobs any more (jobs), or on a platform whose CI can't be
-// read.
+// read. Such a run needs none of the time below.
 //
-// A read that fails, or takes longer than ciApproveBudget, is an error, so the
-// approval waits for the next publish. On the last try every job is unreadable
+// The reads of one instance share ciApproveBudget in a publish pass. A read that
+// fails, or takes longer than what is left of it, is an error, so the approval
+// waits for the next publish. With nothing left no request is sent, and that is
+// the same error: it counts as a try. On the last try every job is unreadable
 // instead: the review is posted, not approved, and its status is failed. A
 // give-up would post no comment, could set a neutral status, which is success on
 // GitLab, and would be final. The sweep looks at an unreadable job again.
@@ -520,12 +524,10 @@ func (e *Engine) updateCI(ctx context.Context, st ciStore, reader forge.CIReader
 // superseded meanwhile (store.ErrRunGone), which has no next try.
 func (e *Engine) confirmCI(ctx context.Context, st ciStore, plat Platform, run store.Run, jobs []store.CIJob) (store.Run, error) {
 	reader, canRead := ciReader(plat)
-	if !canRead || !slices.ContainsFunc(run.CIJobs, func(j store.CIJobResult) bool { return j.Blocks }) {
+	if !canRead || len(jobs) == 0 || !slices.ContainsFunc(run.CIJobs, func(j store.CIJobResult) bool { return j.Blocks }) {
 		return run, nil
 	}
-	bctx, bcancel := context.WithTimeout(ctx, ciApproveBudget)
-	defer bcancel()
-	next, changed, err := rereadCI(bctx, reader, plat, run, jobs)
+	next, changed, err := e.rereadCIInTime(ctx, reader, plat, run, jobs)
 	log := e.log().With("run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath, "mr", run.MR.IID)
 	what := "a CI job's result changed just before the approval; the review is decided with the new one"
 	if err != nil {
@@ -547,6 +549,28 @@ func (e *Engine) confirmCI(ctx context.Context, st ciStore, plat Platform, run s
 	log.Info(what)
 	run.CIJobs = next
 	return run, nil
+}
+
+// rereadCIInTime is rereadCI with what is left of ciApproveBudget for the instance
+// of run in this publish pass. It notes in ciSpent what the read took. With
+// nothing left it reads nothing and fails.
+func (e *Engine) rereadCIInTime(ctx context.Context, reader forge.CIReader, plat Platform, run store.Run, jobs []store.CIJob) (next []store.CIJobResult, changed bool, err error) {
+	instance := run.MR.Instance
+	left := ciApproveBudget - e.ciSpent[instance]
+	if left <= 0 {
+		return nil, false, errors.New("the CI jobs could not be read in time in this pass")
+	}
+	// The real clock, as for the deadline, and taken before it: a read that is cut
+	// off leaves nothing.
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, left)
+	defer cancel()
+	next, changed, err = rereadCI(ctx, reader, plat, run, jobs)
+	if e.ciSpent == nil {
+		e.ciSpent = map[string]time.Duration{}
+	}
+	e.ciSpent[instance] += time.Since(began)
+	return next, changed, err
 }
 
 // unreadableResults is stored with every job unreadable, as after a read that

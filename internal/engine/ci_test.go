@@ -129,6 +129,13 @@ func shortDispatchBudget(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { ciDispatchBudget = old })
 }
 
+// shortApproveBudget makes ciApproveBudget d for the test.
+func shortApproveBudget(t *testing.T, d time.Duration) {
+	old := ciApproveBudget
+	ciApproveBudget = d
+	t.Cleanup(func() { ciApproveBudget = old })
+}
+
 func (f *ciForge) RecentCINames(context.Context, forge.CITarget) ([]string, error) { return nil, nil }
 
 func (f *ciForge) SetStatus(_ context.Context, _ int64, _ string, s forge.StatusState, description string) error {
@@ -894,9 +901,7 @@ func TestConfirmCI(t *testing.T) {
 	read := func(r ci.Result) *ciForge {
 		return &ciForge{snap: snapshot(true, ci.Job{Result: r, Ended: r != ci.Running}, ci.Job{Result: ci.Passed, Ended: true})}
 	}
-	old := ciApproveBudget
-	ciApproveBudget = 50 * time.Millisecond
-	t.Cleanup(func() { ciApproveBudget = old })
+	shortApproveBudget(t, 50*time.Millisecond)
 
 	for _, tc := range []struct {
 		name   string
@@ -963,6 +968,116 @@ func TestConfirmCI(t *testing.T) {
 	if got, err := e.confirmCI(context.Background(), &memCI{}, Platform{Forge: &noCIForge{}}, run, ciJobsSet.Jobs); err != nil || !reflect.DeepEqual(got, run) {
 		t.Errorf("a platform with no CI: %+v, %v; want the run as it was", got, err)
 	}
+}
+
+// The reads before the approvals of one instance share their time in a publish
+// pass. When it is used up, no request is sent, and the other instances don't
+// notice.
+func TestConfirmCISharesItsTime(t *testing.T) {
+	const (
+		last   = store.MaxPublishAttempts - 1
+		noTime = "could not be read in time in this pass"
+	)
+	passed := store.CIJobResult{Name: "test", Result: "passed", Read: "log", Blocks: true}
+	advisory, unreadable := passed, passed
+	advisory.Blocks = false
+	unreadable.Result, unreadable.Reason = "unreadable", "error"
+	works := func() *ciForge {
+		return &ciForge{snap: snapshot(true, ci.Job{Result: ci.Passed, Ended: true}, ci.Job{Result: ci.Passed, Ended: true})}
+	}
+	runOf := func(instance string, tries int, job store.CIJobResult) store.Run {
+		run := ciRun()
+		run.State, run.MR.Instance, run.Attempts, run.CIJobs = store.Reported, instance, tries, []store.CIJobResult{job}
+		return run
+	}
+	ctx := context.Background()
+
+	t.Run("a slow instance", func(t *testing.T) {
+		shortApproveBudget(t, 50*time.Millisecond)
+		e, _ := ciEngine()
+		st, slow, other := &memCI{}, &ciForge{slow: time.Minute}, works()
+		main := Platform{Forge: slow}
+
+		begin := time.Now()
+		_, err := e.confirmCI(ctx, st, main, runOf("main", 0, passed), ciJobsSet.Jobs)
+		if took := time.Since(begin); err == nil || took < ciApproveBudget || took > slow.slow/2 {
+			t.Errorf("the first read: %v after %v, want an error after about %v", err, took, ciApproveBudget)
+		}
+		for range 2 {
+			_, err := e.confirmCI(ctx, st, main, runOf("main", 0, passed), ciJobsSet.Jobs)
+			if err == nil || !strings.Contains(err.Error(), noTime) {
+				t.Errorf("a run with no time left: %v, want %q", err, noTime)
+			}
+		}
+		if len(slow.reads) != 1 || len(st.Calls()) != 0 {
+			t.Errorf("%d reads, store calls %v; want 1 read and no call", len(slow.reads), st.Calls())
+		}
+		if _, err := e.confirmCI(ctx, st, Platform{Forge: other}, runOf("other", 0, passed), ciJobsSet.Jobs); err != nil || len(other.reads) != 1 {
+			t.Errorf("the other instance: %v after %d reads, want no error after 1", err, len(other.reads))
+		}
+
+		// What needs no read needs no time.
+		spent := e.ciSpent["main"]
+		for name, tc := range map[string]struct {
+			plat Platform
+			job  store.CIJobResult
+			jobs []store.CIJob
+		}{
+			"no blocking job":         {main, advisory, ciJobsSet.Jobs},
+			"no jobs chosen any more": {main, passed, nil},
+			"no reader":               {Platform{Forge: &noCIForge{}}, passed, ciJobsSet.Jobs},
+		} {
+			if _, err := e.confirmCI(ctx, st, tc.plat, runOf("main", 0, tc.job), tc.jobs); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if e.ciSpent["main"] != spent {
+			t.Errorf("runs that read nothing took %v", e.ciSpent["main"]-spent)
+		}
+
+		// A shutdown is no failed read, also with no time left.
+		gone, stop := context.WithCancel(ctx)
+		stop()
+		if _, err := e.confirmCI(gone, st, main, runOf("main", last, passed), ciJobsSet.Jobs); err == nil || len(st.Calls()) != 0 {
+			t.Errorf("a shutdown on the last try: %v, store calls %v; want an error and no call", err, st.Calls())
+		}
+		// On the last try the jobs are unreadable, as after a failed read.
+		got, err := e.confirmCI(ctx, st, main, runOf("main", last, passed), ciJobsSet.Jobs)
+		if want := []store.CIJobResult{unreadable}; err != nil || !reflect.DeepEqual(got.CIJobs, want) || !reflect.DeepEqual(st.stored, want) {
+			t.Errorf("the last try: %+v, %v, stored %+v; want %+v", got.CIJobs, err, st.stored, want)
+		}
+		if len(slow.reads) != 1 {
+			t.Errorf("%d reads, want 1", len(slow.reads))
+		}
+
+		// The next pass.
+		e.ciSpent = nil
+		if _, err := e.confirmCI(ctx, st, main, runOf("main", 0, passed), ciJobsSet.Jobs); err == nil || len(slow.reads) != 2 {
+			t.Errorf("the next pass: %v after %d reads, want an error after 2", err, len(slow.reads))
+		}
+	})
+
+	t.Run("a read gets what is left", func(t *testing.T) {
+		shortApproveBudget(t, time.Hour)
+		e, _ := ciEngine()
+		works := works()
+		works.slow = 10 * time.Millisecond
+		if _, err := e.confirmCI(ctx, &memCI{}, Platform{Forge: works}, runOf("main", 0, passed), ciJobsSet.Jobs); err != nil {
+			t.Fatal(err)
+		}
+		if e.ciSpent["main"] < works.slow {
+			t.Errorf("a read of %v that worked counts for %v", works.slow, e.ciSpent["main"])
+		}
+
+		e.ciSpent["main"] = ciApproveBudget - 50*time.Millisecond
+		slow := &ciForge{slow: time.Minute}
+		if _, err := e.confirmCI(ctx, &memCI{}, Platform{Forge: slow}, runOf("main", 0, passed), ciJobsSet.Jobs); !errors.Is(err, context.DeadlineExceeded) || len(slow.reads) != 1 {
+			t.Errorf("a read with little time left: %v after %d reads, want it cut off", err, len(slow.reads))
+		}
+		if e.ciSpent["main"] < ciApproveBudget {
+			t.Errorf("a read that was cut off left %v", ciApproveBudget-e.ciSpent["main"])
+		}
+	})
 }
 
 // A run in any other state is left alone.

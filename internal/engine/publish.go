@@ -83,6 +83,8 @@ func (e *Engine) PublishOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("publish: list reported runs: %w", err)
 	}
+	// The CI reads of this pass have all their time (confirmCI).
+	e.ciSpent = nil
 	for _, run := range runs {
 		log := e.log().With("run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath,
 			"mr", run.MR.IID, "head", run.HeadSHA)
