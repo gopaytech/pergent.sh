@@ -45,8 +45,9 @@ type Signal struct {
 
 // The limits of the connection of Listen. listenIdle is the longest quiet time
 // before a ping checks that the connection still works, and listenPingTimeout is
-// for each statement: LISTEN and that ping. They are variables only so that a
-// test can shorten them.
+// for each statement: LISTEN and that ping. The connect and the ping of a
+// GraphLock have the same limits. They are variables only so that a test can
+// shorten them.
 var (
 	listenIdle           = 30 * time.Second
 	listenConnectTimeout = 5 * time.Second
@@ -84,20 +85,11 @@ func (s *Store) Notify(ctx context.Context, sigs ...Signal) error {
 //
 // It has a connection of its own, so it takes no place in the pool.
 func (s *Store) Listen(ctx context.Context, ready func(), hear func(Signal)) error {
-	cfg := s.pool.Config().ConnConfig // a copy, with the search path
-	if t := cfg.ConnectTimeout; t <= 0 || t > listenConnectTimeout {
-		cfg.ConnectTimeout = listenConnectTimeout
-	}
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	conn, err := s.connectAlone(ctx)
 	if err != nil {
 		return fmt.Errorf("store: listen: connect: %w", err)
 	}
-	defer func() {
-		// ctx is often cancelled here, and the server should still be told.
-		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), listenCloseTimeout)
-		defer cancel()
-		_ = conn.Close(closeCtx)
-	}()
+	defer closeAlone(conn)
 	// A server or a pooler can take the connection and then hang.
 	startCtx, cancel := context.WithTimeout(ctx, listenPingTimeout)
 	_, err = conn.Exec(startCtx, "LISTEN "+signalChannel)
@@ -129,6 +121,24 @@ func (s *Store) Listen(ctx context.Context, ready func(), hear func(Signal)) err
 			return fmt.Errorf("store: listen: %w", err)
 		}
 	}
+}
+
+// connectAlone opens a connection that is not one of the pool. The caller closes
+// it with closeAlone.
+func (s *Store) connectAlone(ctx context.Context) (*pgx.Conn, error) {
+	cfg := s.pool.Config().ConnConfig // a copy, with the search path
+	if t := cfg.ConnectTimeout; t <= 0 || t > listenConnectTimeout {
+		cfg.ConnectTimeout = listenConnectTimeout
+	}
+	return pgx.ConnectConfig(ctx, cfg)
+}
+
+// closeAlone closes a connection of connectAlone. It takes no context: the one
+// of the caller is often cancelled by then, and the server should still be told.
+func closeAlone(conn *pgx.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), listenCloseTimeout)
+	defer cancel()
+	_ = conn.Close(ctx)
 }
 
 func ping(ctx context.Context, conn *pgx.Conn) error {

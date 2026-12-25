@@ -222,11 +222,9 @@ type Engine struct {
 	upgradeMu   sync.Mutex
 	upgradeDone bool
 
-	// graphWant holds the head checks WantGraph asked for; graphMu orders
-	// writing a graph's file against deleting it (one replica).
+	// graphWant holds the head checks WantGraph asked for.
 	graphOnce sync.Once
 	graphWant chan RepoKey
-	graphMu   sync.Mutex
 
 	scanWakeOnce sync.Once
 	scanWake     chan struct{}
