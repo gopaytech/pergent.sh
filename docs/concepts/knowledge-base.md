@@ -138,7 +138,7 @@ A push does not ask the model again when nothing has changed. pergent.sh reads t
 | The first lookup of an MR | It asks the model. |
 | A push, and nothing below has changed | It reads the same docs again. When the last lookup found no doc, it reads nothing. |
 | A push after a change of the title, the description or the branch name | It asks. |
-| A push after a change of the tools that are on, or of the saved text of a source or a tool | It asks. |
+| A push after a change of the tools that are on, or of the saved text of a source or a tool, or of the URL of a source | It asks. |
 | The first push after an upgrade that changed the instructions to the model | It asks. |
 | A push after a lookup that failed or reached the time limit, or after a doc that could not be read again | It asks. |
 | A person: `@<bot> review`, `@<bot> review failed`, **Re-run** or **Start review** | It asks. |

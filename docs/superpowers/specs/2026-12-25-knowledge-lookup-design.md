@@ -73,7 +73,7 @@ The one-step rule is an instruction in the prompt. pergent.sh can't tell for sur
 
 ### A new push on the same MR
 
-Pushes are common and descriptions rarely change, so a push does not ask the model again when nothing it would read has changed: the title, the description, the branch name, and the tools that are on, with their saved descriptions and inputs.
+Pushes are common and descriptions rarely change, so a push does not ask the model again when nothing it would read has changed: the title, the description, the branch name, and the tools that are on, with their saved descriptions and inputs. A source that was replaced, or that has another URL, counts as a change too: the old arguments were made for another server. A new header value does not.
 
 - pergent.sh takes the last lookup of the MR that ended normally, and repeats the calls of the docs it handed over, with the same names and reasons. Search calls are not repeated, because their answers never reach a review. The docs are read fresh.
 - The checks on the repository and the author, and the 120 seconds, apply as always.

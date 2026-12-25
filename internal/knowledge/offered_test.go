@@ -100,7 +100,8 @@ func TestOfferedKey(t *testing.T) {
 	}{
 		"nothing":              {text: base, same: true},
 		"the header value":     {text: base, change: func(s *Source) { s.HeaderValue = "Bearer new-example" }, same: true},
-		"the address":          {text: base, change: func(s *Source) { s.URL = "https://b.example" }, same: true},
+		"the address":          {text: base, change: func(s *Source) { s.URL = "https://b.example" }},
+		"the source's ID":      {text: base, change: func(s *Source) { s.ID = "2" }},
 		"spaces in a schema":   {text: base, change: func(s *Source) { s.Tools[1].Schema = json.RawMessage(" " + searchSchema) }, same: true},
 		"a hidden comment":     {text: Text{Title: "Retry", Description: "See<!-- x -->PROJ-1", Branch: "retry"}, same: true},
 		"the title":            {text: Text{Title: "Retry 2", Description: "See PROJ-1", Branch: "retry"}},

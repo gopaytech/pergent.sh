@@ -71,10 +71,17 @@ func NewOffered(sources []Source, off Off) (Offered, error) {
 func (o Offered) Empty() bool { return len(o.tools) == 0 }
 
 // Key is the hex SHA-256 of all that a model would read for t before its first
-// call. As long as it is the same, the docs of an earlier lookup are still the
-// right ones.
+// call, and of the ID and the URL of each tool's source. As long as it is the
+// same, the docs of an earlier lookup are still the right ones: arguments that
+// were made for one server must not be repeated on another. The header value is
+// left out: a new token reads the same docs.
 func (o Offered) Key(t Text) string {
-	data, _ := json.Marshal([]any{systemPrompt, t.message(), o.request()}) // texts and valid JSON always encode
+	servers := make([][2]string, len(o.tools)) // by tool
+	for i, tool := range o.tools {
+		source := o.sources[tool.source]
+		servers[i] = [2]string{source.ID, source.URL}
+	}
+	data, _ := json.Marshal([]any{systemPrompt, t.message(), o.request(), servers}) // texts and valid JSON always encode
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
