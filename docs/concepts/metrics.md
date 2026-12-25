@@ -12,7 +12,7 @@ This starts a second server that answers `GET /metrics` and nothing else. The ma
 
 The chart adds its own `ClusterIP` Service on port 9090, named like the main one plus `-metrics`. A `service.type: LoadBalancer` on the main Service never carries it.
 
-Point Prometheus at `http://<that Service>.<namespace>.svc:9090/metrics`, or set `metrics.serviceMonitor.enabled: true` (needs the Prometheus Operator's CRDs). `metrics.serviceMonitor.interval` is 60s by default, and `metrics.serviceMonitor.labels` adds the labels your Prometheus selects by.
+With one replica, point Prometheus at `http://<that Service>.<namespace>.svc:9090/metrics`, or set `metrics.serviceMonitor.enabled: true` (needs the Prometheus Operator's CRDs). With more, that address is not enough: see [Several pods](#several-pods). `metrics.serviceMonitor.interval` is 60s by default, and `metrics.serviceMonitor.labels` adds the labels your Prometheus selects by.
 
 ## Metrics
 
@@ -35,9 +35,17 @@ Point Prometheus at `http://<that Service>.<namespace>.svc:9090/metrics`, or set
 | `pergent_missed_pushes_total` | counter | `platform_instance` | Reviews queued by the 10-minute check for a push that no webhook reported. A rise means webhooks are being lost: check the webhook in the platform and the network path to `public_url`. |
 | `pergent_sh_engine_leader` | gauge | none | 1 on the pod that runs the engine (the leader), 0 on the others. Only the leader exports the other metrics. |
 
-Values are read from the database at each scrape, so they survive a restart and include earlier reviews.
+Values are read from the database at each scrape, so they survive a restart and include earlier reviews. Only `pergent_sh_engine_leader` is about the pod itself.
 
 **Dropped attempts.** An attempt dropped for the next entry of its review models is not a review: the attempt after it is. So it is left out of `pergent_reviews_total`, `pergent_reviews_no_result_total` and `pergent_skill_runs_total`, and a fallback never raises the failure rate. Its tokens were spent, so `pergent_tokens_total` keeps them. `pergent_model_fallback_total` counts it.
+
+## Several pods
+
+With [several replicas](high-availability.md), Prometheus must scrape every pod. The address of the Service reaches another pod at each scrape, so use the ServiceMonitor, or a discovery of the pods or the endpoints of the `-metrics` Service (`kubernetes_sd_configs`).
+
+- **The leader exports everything.** The others export only `pergent_sh_engine_leader`, at 0. So a `sum` over the pods counts nothing twice.
+- **A new leader starts new series,** because its pod has other labels. An `increase()` over that moment can be a little off.
+- **After a lost lease, two pods can export everything** until the work of the old leader has ended. A `sum` is too high in that time.
 
 ## Reading the labels
 

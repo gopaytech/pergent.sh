@@ -712,7 +712,7 @@ func (s *Store) EnqueueRerun(ctx context.Context, mr MRKey, projectPath, headSHA
 // merge request of the project projectID on instance, starts left out. A run since superseded still counts; a
 // later attempt of a review (EnqueueAttempt) is not one anybody asked for and never counts. The count and
 // the EnqueueRerun after it are not one step, so a cap checked with them is
-// exact for one caller at a time (one engine replica's command step) and
+// exact for one caller at a time (the command step of the pod that leads) and
 // may be overshot by a few by concurrent button presses.
 func (s *Store) CountReruns(ctx context.Context, mr *MRKey, instance string, projectID int64, since time.Time) (int, error) {
 	var iid *int64

@@ -200,7 +200,7 @@ func (s *Store) PruneDeliveries(ctx context.Context, before time.Time) (int, err
 // CommandDone or to a CommandNoop. A command still being answered has no
 // outcome yet, so the one being checked never finds itself: the caller passes
 // its CreatedAt less the window. The rule assumes one processor answers
-// commands, one after another (one engine replica): two answered at once
+// commands, one after another (the pod that leads): two answered at once
 // could both find nothing.
 func (s *Store) RecentCommand(ctx context.Context, mr MRKey, kind, arg string, since time.Time) (bool, error) {
 	var found bool

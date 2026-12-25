@@ -35,6 +35,7 @@
 | [Security scan](concepts/security-scan.md) | A whole-repository security audit of the default branch, started by hand, with findings you can dismiss |
 | [Usage](concepts/usage.md) | Where the model tokens go |
 | [Metrics](concepts/metrics.md) | Prometheus metrics |
+| [High availability](concepts/high-availability.md) | Run several replicas: how to turn it on, what it needs, and which pod leads |
 | [Skill results](concepts/skill-results.md) | What became of each skill's findings |
 | [Inline findings](concepts/inline-findings.md) | Findings as threads on the diff |
 | [Incremental reviews](concepts/incremental-reviews.md) | Review only what changed |

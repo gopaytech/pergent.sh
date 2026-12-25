@@ -25,7 +25,7 @@ Tests for the store and the end-to-end flow skip unless `PERGENT_SH_TEST_DATABAS
 
 Migrations in `internal/store/migrations` run at startup, in order. A migration must leave the previous release working on the migrated database, so add columns with a default or NULL. Don't edit a migration that has been released.
 
-From 0.38.0 on, two releases can run at the same time during a rollout. A change must be safe while the old and the new release both read and write.
+Two releases can run and write at the same time during a rolling update. Every change must be safe then: the migration, and what each release writes and reads.
 
 ## Releasing
 
