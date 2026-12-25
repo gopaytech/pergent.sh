@@ -33,6 +33,7 @@ Point Prometheus at `http://<that Service>.<namespace>.svc:9090/metrics`, or set
 | `pergent_security_scans_total` | counter | `platform_instance`, `repository`, `status`, `scope` | Security scans that ended. `status` is `complete`, `partial`, `failed` or `(other)`. `scope` is `full` (no categories picked) or `scoped` (some categories picked), or `(other)`. A queued or running scan is not counted. A scan's tokens are in `pergent_tokens_total` with `skill="security-scan"`. |
 | `pergent_security_findings_open` | gauge | `platform_instance`, `repository`, `severity` | Open security findings. `severity` is `critical`, `high`, `medium`, `low` or `(other)`. A dismissed or fixed finding lowers it. Graph it as it is, without `rate()`. |
 | `pergent_missed_pushes_total` | counter | `platform_instance` | Reviews queued by the 10-minute check for a push that no webhook reported. A rise means webhooks are being lost: check the webhook in the platform and the network path to `public_url`. |
+| `pergent_sh_engine_leader` | gauge | none | 1 on the pod that runs the engine (the leader), 0 on the others. Only the leader exports the other metrics. |
 
 Values are read from the database at each scrape, so they survive a restart and include earlier reviews.
 

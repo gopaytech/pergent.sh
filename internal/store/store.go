@@ -7,6 +7,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"net"
 	"path"
 	"regexp"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -130,6 +132,38 @@ func connect(ctx context.Context, cfg *pgxpool.Config, schema string) (*Store, e
 
 // Close releases the connection pool.
 func (s *Store) Close() { s.pool.Close() }
+
+// Ping checks that the pool has a connection and that the database answers on
+// it. Its error does not name the user, the host or the database, so it can go
+// to a log.
+func (s *Store) Ping(ctx context.Context) error { return pingError(s.pool.Ping(ctx)) }
+
+// pingError is the cause of a failed ping, without the names and addresses that
+// pgx and net add to it.
+func pingError(err error) error {
+	var (
+		pg      *pgconn.PgError
+		dns     *net.DNSError
+		op      *net.OpError
+		connect *pgconn.ConnectError
+	)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("store: ping: %w", context.DeadlineExceeded)
+	case errors.As(err, &pg):
+		// The message can name the user.
+		return fmt.Errorf("store: ping: the database refused it: SQLSTATE %s", pg.Code)
+	case errors.As(err, &dns): // before OpError, which can hold one
+		return fmt.Errorf("store: ping: look up the host: %s", dns.Err)
+	case errors.As(err, &op):
+		return fmt.Errorf("store: ping: %s: %w", op.Op, op.Err)
+	case errors.As(err, &connect):
+		return errors.New("store: ping: couldn't connect")
+	}
+	return fmt.Errorf("store: ping: %w", err)
+}
 
 // Now returns the database's clock at the call (clock_timestamp, not the start
 // of a transaction). The runs' created_at comes from this clock, so a time that

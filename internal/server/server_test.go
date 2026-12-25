@@ -315,7 +315,7 @@ func TestPagesWrapTheAppOnly(t *testing.T) {
 			t.Errorf("GET %s = %d, wrapped %q, type %q; want the app, wrapped", p, rec.Code, rec.Header().Get("X-Wrapped"), rec.Header().Get("Content-Type"))
 		}
 	}
-	for _, p := range []string{"/api/me", "/auth/logout", "/healthz"} {
+	for _, p := range []string{"/api/me", "/auth/logout", "/healthz", "/readyz"} {
 		if rec := status(mux, http.MethodGet, p); rec.Header().Get("X-Wrapped") != "" {
 			t.Errorf("GET %s went through Pages", p)
 		}

@@ -460,6 +460,9 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		SkillFetches: fetchResults, ReadinessScans: scanResults, Graphs: graphs, ReviewAPI: api, Log: log,
 		SecurityScans: secResults, SecuritySources: secSources, SecuritySourceLimit: cfg.Security.MaxSourceBytes,
 		Actors: substrateRunner,
+		// On the normal pool: a pod that gets no connection of it can't serve
+		// requests either.
+		Ready: st.Ping,
 	})
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -529,7 +532,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	if metricsLn != nil {
 		log.Info("serving metrics", "listen", cfg.MetricsListen)
 		source := metricsSource(st, &settings.Resolver{Config: cfg, Store: st, Instances: reg}, reg.AllModels)
-		loops = append(loops, serveMetrics(metricsLn, metricsHandler(source, log), log))
+		loops = append(loops, serveMetrics(metricsLn, metricsHandler(podMetrics(eng.Leads, source), log), log))
 	}
 	if dash != nil {
 		prune := pruneSessions(dash.Auth.PruneSessions, time.Now, log)

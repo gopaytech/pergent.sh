@@ -1,7 +1,7 @@
 // Package metrics writes pergent.sh's metrics in the Prometheus text
 // exposition format, version 0.0.4, by hand: the format is small and the
-// service has no other use for a client library. Every value is computed
-// from the database at each scrape, so the counters survive restarts.
+// service has no other use for a client library. Every value but EngineLeader is
+// computed from the database at each scrape, so the counters survive restarts.
 package metrics
 
 import (
@@ -17,7 +17,7 @@ import (
 )
 
 // The metric names. All are counters except FindingsDismissed,
-// ModelEntryExhausted and SecurityFindingsOpen, which are gauges.
+// ModelEntryExhausted, SecurityFindingsOpen and EngineLeader, which are gauges.
 const (
 	TokensTotal            = "pergent_tokens_total"
 	ReviewsTotal           = "pergent_reviews_total"
@@ -40,6 +40,9 @@ const (
 	// MissedPushesTotal counts the reviews the sweep queued for pushes that
 	// no webhook reported.
 	MissedPushesTotal = "pergent_missed_pushes_total"
+	// EngineLeader is the one metric that every pod exports. New does not
+	// declare it (Leader).
+	EngineLeader = "pergent_sh_engine_leader"
 )
 
 // names lists the metrics New declares, with their help text.
@@ -83,6 +86,16 @@ type Sample struct {
 type Metric struct {
 	Name, Help, Type string
 	Samples          []Sample
+}
+
+// Leader is the EngineLeader metric of a pod.
+func Leader(leads bool) Metric {
+	m := Metric{Name: EngineLeader, Type: "gauge", Samples: []Sample{{}},
+		Help: "1 on the pod that runs the engine, 0 on the others. Only that pod exports the other metrics."}
+	if leads {
+		m.Samples[0].Value = 1
+	}
+	return m
 }
 
 // Snapshot is the counters at one moment.

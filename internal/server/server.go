@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -80,7 +81,11 @@ type Deps struct {
 	// outlives its request (the usage writes), so the owner of the store can
 	// wait for it before closing or dropping the store. May be nil.
 	Background *sync.WaitGroup
-	Log        *slog.Logger
+	// Ready gives an error when this pod can't serve requests: it asks the
+	// database. GET /readyz logs the error, so it must hold no secret. Nil: the
+	// pod is always ready.
+	Ready func(context.Context) error
+	Log   *slog.Logger
 }
 
 // Routes serves:
@@ -106,6 +111,7 @@ type Deps struct {
 //   - GET /actors/{name}/bundle and POST /actors/{name}/status: the work and the
 //     reports of a run on Substrate (404 when Actors is not set);
 //   - GET /healthz: 200 "ok";
+//   - GET /readyz: 200 "ok", or 503 "not ready" when Ready gives an error;
 //   - /v1/: the review API (reviewapi.Handler), when ReviewAPI is set and
 //     dashboard.url is configured;
 //   - when Dashboard is set and dashboard.url is configured: /auth/ and /api/
@@ -163,6 +169,7 @@ func Routes(d Deps) *http.ServeMux {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "ok")
 	})
+	mux.Handle("GET /readyz", &readyHandler{ready: d.Ready, log: d.Log})
 	if d.ReviewAPI != nil && d.Config != nil && d.Config.DashboardEnabled() {
 		d.ReviewAPI.Routes(mux)
 	}

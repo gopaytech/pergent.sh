@@ -23,10 +23,6 @@ const (
 	leaseTryEvery = 2 * time.Second
 	// leaseCallTimeout is the limit of one lease statement.
 	leaseCallTimeout = 3 * time.Second
-	// leaseWaitWarn is how long a wait for the lease is normal. After a crash the
-	// old lease runs out much sooner. With several replicas a long wait is normal
-	// too, so the warning must change before they are allowed.
-	leaseWaitWarn = time.Minute
 	// leaseReturnWarn is how long the work of a lost term may take to end. Its
 	// context is cancelled, so it ends in seconds.
 	leaseReturnWarn = time.Minute
@@ -46,17 +42,15 @@ type Elector struct {
 	Log    *slog.Logger
 
 	// The tests set shorter times. Zero means the constant.
-	ttl, stopAfter, renewEvery, tryEvery, callTimeout, waitWarn, returnWarn time.Duration
+	ttl, stopAfter, renewEvery, tryEvery, callTimeout, returnWarn time.Duration
 
 	// Only the goroutine of Run uses the fields below.
 
 	// failing is true from a failed statement to the next good one.
 	failing bool
-	// waitFrom is when the lease was refused for the first time since this pod
-	// last won it, zero when it was not. waitWarned says that the log has the
-	// warning about this wait.
-	waitFrom   time.Time
-	waitWarned bool
+	// waiting is true from the first time the lease was refused until this pod
+	// wins it.
+	waiting bool
 }
 
 // Run takes part in the election until ctx is done. While this pod leads, lead
@@ -90,7 +84,7 @@ func (e *Elector) acquire(ctx context.Context) (term *Term, sentAt time.Time) {
 		e.noteRefused()
 		return nil, sentAt
 	}
-	e.waitFrom, e.waitWarned = time.Time{}, false
+	e.waiting = false
 	return NewTerm(e.Holder, generation, sentAt, cmp.Or(e.stopAfter, leaseStopAfter)), sentAt
 }
 
@@ -249,20 +243,12 @@ func (e *Elector) noteLost(term *Term) {
 	e.Log.Warn("the lease is lost: "+why, "generation", term.Generation())
 }
 
-// noteRefused logs that this pod waits for the lease: once when the wait begins,
-// and once more when it is too long. A pod with no lease starts no review, and
-// nothing else in its log says why. A failed try does not end the wait.
+// noteRefused logs that this pod waits for the lease, once for each wait: with
+// several replicas a long wait is normal. A failed try does not end the wait.
 func (e *Elector) noteRefused() {
-	if e.waitFrom.IsZero() {
-		e.waitFrom = time.Now()
-		e.Log.Info("the lease is not free; waiting for it")
+	if e.waiting {
 		return
 	}
-	waited := time.Since(e.waitFrom)
-	if e.waitWarned || waited <= cmp.Or(e.waitWarn, leaseWaitWarn) {
-		return
-	}
-	e.waitWarned = true
-	e.Log.Warn("still waiting for the lease, so this pod starts no review: look for another pod that leads, "+
-		"and check the row in engine_lease and the clock of Postgres", "waited", waited.Round(time.Second))
+	e.waiting = true
+	e.Log.Info("another pod holds the lease; this pod serves requests and waits to lead")
 }

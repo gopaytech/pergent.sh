@@ -27,7 +27,7 @@ info:
     | `/v1/...` | systems that ask for reviews (the review API) | `Authorization: Bearer <key>`, a client key an admin made |
     | `/auth/...` | the dashboard in a browser | none, or the sign-in cookies |
     | `/api/...` | the dashboard in a browser | session cookie, plus `X-CSRF-Token` on writes |
-    | `/healthz` | probes | none |
+    | `/healthz`, `/readyz` | probes | none |
     | `/metrics` | Prometheus, on the `metrics_listen` port only | none: the port is not exposed through `public_url` |
 
     **Conditional routes.** `/auth/`, `/api/` and `/v1/` exist only when
@@ -860,6 +860,32 @@ paths:
               schema:
                 type: string
                 const: ok
+  /readyz:
+    get:
+      operationId: getReadiness
+      tags: [Health]
+      summary: Readiness check
+      description: |
+        Says whether this pod can serve requests: it asks the database, for 2
+        seconds at most. It does not matter whether the pod runs the engine.
+        The cause of a 503 is in the log, never in the answer.
+      x-pergent-access: none
+      security: []
+      responses:
+        '200':
+          description: The text `ok`.
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: ok
+        '503':
+          description: The database does not answer. The text `not ready`.
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: not ready
   /metrics:
     get:
       operationId: getMetrics
@@ -874,6 +900,8 @@ paths:
         metrics port answers nothing else. One scrape runs at a time: another
         that arrives meanwhile is a 503 with an empty body. A failure reading
         the database is a 500 with an empty body; the error is in the log.
+        With several pods, only the one that runs the engine exports these. The
+        others answer with the gauge `pergent_sh_engine_leader` alone, at 0.
       x-pergent-access: none
       security: []
       servers:
@@ -968,7 +996,7 @@ paths:
               schema: {$ref: '#/components/schemas/ErrorBody'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503':
-          description: No hashing slot was free in time.
+          description: No hashing slot was free in time, or the attempt could not be counted in time, because the database is slow or too many attempts came at once.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorBody'}
@@ -1008,7 +1036,7 @@ paths:
               schema: {$ref: '#/components/schemas/ErrorBody'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503':
-          description: No hashing slot was free in time.
+          description: No hashing slot was free in time, or the attempt could not be counted in time, because the database is slow or too many attempts came at once.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorBody'}

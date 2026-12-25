@@ -757,6 +757,15 @@ func TestServeFollowsAndWakesTheLeader(t *testing.T) {
 		_ = resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	})
+	// Another pod leads, and this one is ready too.
+	eventually(t, "the pod is ready", func() bool {
+		resp, err := client.Get("http://" + addr + "/readyz")
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	})
 
 	if err := st.UpsertDashboardRepo(context.Background(), store.DashboardRepo{Instance: "lab", Project: "acme/gadgets",
 		CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {

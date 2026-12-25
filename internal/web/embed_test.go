@@ -38,7 +38,7 @@ func TestSPAFallback(t *testing.T) {
 			t.Errorf("GET %s content type = %q", p, ct)
 		}
 	}
-	for _, p := range []string{"/api/", "/api/me", "/auth/login", "/auth/callback", "/webhooks/gitlab/main", "/runs/1/result", "/healthz", "/healthz/x"} {
+	for _, p := range []string{"/api/", "/api/me", "/auth/login", "/auth/callback", "/webhooks/gitlab/main", "/runs/1/result", "/healthz", "/healthz/x", "/readyz", "/readyz/x"} {
 		if rec := get(h, http.MethodGet, p); rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", p, rec.Code)
 		}

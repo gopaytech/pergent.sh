@@ -260,3 +260,20 @@ func TestMetricsMissedPushes(t *testing.T) {
 		}
 	}
 }
+
+// The page of a pod that does not lead has the leader gauge and nothing else,
+// with its 0.
+func TestMetricsLeader(t *testing.T) {
+	for leads, value := range map[bool]string{false: "0", true: "1"} {
+		var buf bytes.Buffer
+		if err := Write(&buf, Snapshot{Metrics: []Metric{Leader(leads)}}); err != nil {
+			t.Fatal(err)
+		}
+		want := "# HELP pergent_sh_engine_leader 1 on the pod that runs the engine, 0 on the others. Only that pod exports the other metrics.\n" +
+			"# TYPE pergent_sh_engine_leader gauge\n" +
+			"pergent_sh_engine_leader " + value + "\n"
+		if got := buf.String(); got != want {
+			t.Errorf("leads %v: the page =\n%s\nwant\n%s", leads, got, want)
+		}
+	}
+}

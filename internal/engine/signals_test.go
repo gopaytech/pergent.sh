@@ -411,6 +411,26 @@ func TestAPodBetweenTwoTerms(t *testing.T) {
 	wantAsked(t, e, "graphs 1")
 }
 
+// Leads is true from the start of a term to its end. [no database]
+func TestLeads(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	e := signalEngine(t, "a", &now)
+	want := func(when string, leads bool) {
+		t.Helper()
+		if got := e.Leads(); got != leads {
+			t.Errorf("%s: Leads = %v, want %v", when, got, leads)
+		}
+	}
+	want("before a term", false)
+	startTerm(t, e)
+	want("in a term", true)
+	e.EndTerm()
+	want("after the term", false)
+	startTerm(t, e)
+	want("in the next term", true)
+}
+
 // A pod that never leads must not grow. The oldest requests go first.
 // [no database]
 func TestAFollowerRemembersOnlySoMuch(t *testing.T) {

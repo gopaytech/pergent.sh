@@ -322,7 +322,7 @@ func (a *Auth) fromHeader(r *http.Request) (email string, status headerStatus) {
 // web.Handler lists them and the Job callbacks: never pages. A prefix that
 // ends in "/" owns only the paths under it: /security-scans itself is the
 // Security scans page, and its Job callbacks are under /security-scans/.
-var reservedPrefixes = []string{"/api", "/auth", "/webhooks", "/runs", "/healthz", "/skill-fetches", "/readiness-scans",
+var reservedPrefixes = []string{"/api", "/auth", "/webhooks", "/runs", "/healthz", "/readyz", "/skill-fetches", "/readiness-scans",
 	"/security-scans/"}
 
 // isPagePath reports whether p is a page of the web app: the shell the

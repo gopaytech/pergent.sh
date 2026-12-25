@@ -142,6 +142,15 @@ func (e *Engine) stopLeading() {
 	e.leads = false
 }
 
+// Leads says whether this pod is in a term, from StartTerm to EndTerm. During a
+// takeover two pods can say so for a few seconds. It never waits for long,
+// because nothing blocks under signalMu.
+func (e *Engine) Leads() bool {
+	e.signalMu.Lock()
+	defer e.signalMu.Unlock()
+	return e.leads
+}
+
 // do hands sig to its loop in this process. The caller holds signalMu, so nothing
 // here may block.
 func (e *Engine) do(sig store.Signal) {
