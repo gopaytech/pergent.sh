@@ -1,0 +1,16 @@
+{{- if and (gt (int .Values.replicaCount) 1) .Values.podDisruptionBudget.enabled }}
+# A node drain leaves at least one pod to take the webhooks and the results of
+# the Jobs. Not for one replica: the budget would block every drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pergent-sh.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pergent-sh.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "pergent-sh.selectorLabels" . | nindent 6 }}
+{{- end }}

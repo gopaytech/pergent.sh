@@ -6,13 +6,23 @@ metadata:
   labels:
     {{- include "pergent-sh.labels" . | nindent 4 }}
 spec:
-  # One replica only: each pod counts the limits (password attempts, requests to
-  # the review API) for itself, and code graphs are written for one pod. Recreate
-  # keeps an old and a new pod from overlapping during a rollout: releases up to
-  # 0.37.0 take no lease, so their engine would run next to the new one.
-  replicas: 1
+  replicas: {{ int .Values.replicaCount }}
   strategy:
+    {{- if .Values.strategy }}
+    {{- toYaml .Values.strategy | nindent 4 }}
+    {{- else if gt (int .Values.replicaCount) 1 }}
+    # A new pod is ready before an old one stops, so a rollout has no gap. The
+    # lease in Postgres keeps the engine on one pod at a time.
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- else }}
+    # One replica is the default. Recreate keeps its old and its new pod from
+    # overlapping. That matters when you come from a release up to 0.37.0: those
+    # take no lease, so their engine would run next to the new one.
     type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       {{- include "pergent-sh.selectorLabels" . | nindent 6 }}
@@ -104,10 +114,14 @@ spec:
               port: 8080
             failureThreshold: 30
             periodSeconds: 5
+          # /readyz asks the database, for 2 s at most, so a pod that does not
+          # reach it gets no requests. The other two probes ask /healthz, which
+          # never looks at the database: an outage of Postgres restarts no pod.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: 8080
+            timeoutSeconds: 3
             periodSeconds: 10
           livenessProbe:
             httpGet:
@@ -159,9 +173,21 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- if .Values.affinity }}
       affinity:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+      {{- else if gt (int .Values.replicaCount) 1 }}
+      # Spread the pods over the nodes. Preferred, not required: with fewer nodes
+      # than replicas, and during a rollout, every pod still gets a node.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "pergent-sh.selectorLabels" . | nindent 20 }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:

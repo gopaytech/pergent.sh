@@ -96,6 +96,15 @@ reach its Jobs, or whose Jobs land where the Role does not reach.
 {{- if and .Values.graphs.enabled (not $dashboard.url) -}}
 {{- fail "graphs.enabled needs config.dashboard.url: a repository turns its Code graph on in the dashboard" -}}
 {{- end -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)$" (toString .Values.replicaCount)) -}}
+{{- fail (printf "replicaCount (%q) must be a whole number, 0 or more" (toString .Values.replicaCount)) -}}
+{{- end -}}
+{{- if not (has .Values.graphs.persistence.accessMode (list "ReadWriteOnce" "ReadWriteMany" "ReadWriteOncePod")) -}}
+{{- fail "graphs.persistence.accessMode must be ReadWriteOnce, ReadWriteMany or ReadWriteOncePod" -}}
+{{- end -}}
+{{- if and (gt (int .Values.replicaCount) 1) .Values.graphs.enabled (ne .Values.graphs.persistence.accessMode "ReadWriteMany") -}}
+{{- fail "replicaCount above 1 with graphs.enabled needs graphs.persistence.accessMode: ReadWriteMany, because every pod reads and writes the code graphs" -}}
+{{- end -}}
 {{- if or (hasKey .Values "ingress") (hasKey .Values "dashboardIngress") -}}
 {{- fail "ingress and dashboardIngress were removed: the chart creates only a Service; route to it yourself (see the README, \"Exposing pergent.sh\")" -}}
 {{- end -}}

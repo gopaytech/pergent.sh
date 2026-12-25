@@ -194,6 +194,96 @@ jobs:
           echo "$sub" | grep -q 'path: token$'
           echo "$sub" | grep -q 'mountPath: /var/run/secrets/substrate$'
           echo "$sub" | grep -A2 'mountPath: /var/run/secrets/substrate$' | grep -q 'readOnly: true$'
+          # One replica by default: Recreate, no budget and no spread. Only the
+          # readiness probe asks /readyz, so an outage of Postgres restarts no pod.
+          one=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml)
+          pod=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --show-only templates/deployment.yaml)
+          test "$(echo "$pod" | grep -c 'path: /readyz$')" = 1
+          test "$(echo "$pod" | grep -c 'path: /healthz$')" = 2
+          echo "$pod" | grep -A2 'readinessProbe:$' | grep -q 'path: /readyz$'
+          echo "$pod" | grep -q 'replicas: 1$'
+          echo "$pod" | grep -q 'type: Recreate$'
+          if echo "$one" | grep -qE 'PodDisruptionBudget|podAntiAffinity|RollingUpdate'; then
+            echo "one replica renders a setting for several" >&2
+            exit 1
+          fi
+          # Several replicas: a rollout with no gap, a budget and a spread over the
+          # nodes. A replicaCount that is a string counts the same.
+          for set in --set --set-string; do
+            three=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+              "$set" replicaCount=3)
+            echo "$three" | grep -q 'replicas: 3$'
+            echo "$three" | grep -q 'type: RollingUpdate$'
+            echo "$three" | grep -q 'maxUnavailable: 0$'
+            echo "$three" | grep -q 'maxSurge: 1$'
+            echo "$three" | grep -q '^kind: PodDisruptionBudget$'
+            echo "$three" | grep -q 'minAvailable: 1$'
+            echo "$three" | grep -q 'preferredDuringSchedulingIgnoredDuringExecution:$'
+            echo "$three" | grep -q 'topologyKey: kubernetes.io/hostname$'
+          done
+          # An own strategy or affinity replaces the default, and the budget can be off.
+          own=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=3 --set strategy.type=Recreate)
+          echo "$own" | grep -q 'type: Recreate$'
+          if echo "$own" | grep -qE 'RollingUpdate|rollingUpdate|maxSurge'; then
+            echo "an own strategy does not replace the default" >&2
+            exit 1
+          fi
+          own=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=3 \
+            --set 'affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].topologyKey=topology.kubernetes.io/zone')
+          echo "$own" | grep -q 'topologyKey: topology.kubernetes.io/zone$'
+          if echo "$own" | grep -qE 'preferredDuringScheduling|kubernetes\.io/hostname'; then
+            echo "an own affinity does not replace the default" >&2
+            exit 1
+          fi
+          own=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=3 --set podDisruptionBudget.enabled=false)
+          echo "$own" | grep -q 'replicas: 3$'
+          if echo "$own" | grep -q 'PodDisruptionBudget'; then
+            echo "podDisruptionBudget.enabled=false still renders a budget" >&2
+            exit 1
+          fi
+          # 0 stops the service. It counts as one replica for the rest.
+          zero=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set replicaCount=0)
+          echo "$zero" | grep -q 'replicas: 0$'
+          echo "$zero" | grep -q 'type: Recreate$'
+          if echo "$zero" | grep -qE 'PodDisruptionBudget|podAntiAffinity'; then
+            echo "replicaCount=0 renders a setting for several replicas" >&2
+            exit 1
+          fi
+          for bad in -1 1.5 two; do
+            if out=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+              --set "replicaCount=$bad" 2>&1); then
+              echo "replicaCount=$bad was accepted" >&2
+              exit 1
+            fi
+            echo "$out" | grep -q 'must be a whole number'
+          done
+          # Every pod mounts the code graphs, so several replicas need a volume
+          # that several nodes can write.
+          echo "$graphs" | grep -q -- '- ReadWriteOnce$'
+          if out=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set config.dashboard.url=https://pergent-dashboard.example.com --set graphs.enabled=true \
+            --set replicaCount=2 2>&1); then
+            echo "2 replicas were accepted with a ReadWriteOnce graphs volume" >&2
+            exit 1
+          fi
+          echo "$out" | grep -q 'needs graphs.persistence.accessMode: ReadWriteMany'
+          rwx=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set config.dashboard.url=https://pergent-dashboard.example.com --set graphs.enabled=true \
+            --set replicaCount=2 --set graphs.persistence.accessMode=ReadWriteMany)
+          echo "$rwx" | grep -q 'replicas: 2$'
+          echo "$rwx" | grep -q -- '- ReadWriteMany$'
+          if out=$(helm template t charts/pergent-sh --namespace pergent-sh -f charts/pergent-sh/ci-values.yaml \
+            --set config.dashboard.url=https://pergent-dashboard.example.com --set graphs.enabled=true \
+            --set graphs.persistence.accessMode=ReadWriteSome 2>&1); then
+            echo "an unknown graphs.persistence.accessMode was accepted" >&2
+            exit 1
+          fi
+          echo "$out" | grep -q 'accessMode must be'
 
   # Publishes the newest main build as ghcr.io/gopaytech/pergent.sh:main and
   # :sha-<short sha>. Not on pull requests. `latest` stays the release tag

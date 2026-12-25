@@ -1,3 +1,13 @@
+# -- Number of pergent.sh pods. Every pod serves requests, and one of them at a time runs the engine. First upgrade to this release with 1 replica, and raise replicaCount only when that has worked: earlier releases are made for one pod, and those up to 0.37.0 take no lease, so their engine would run next to the new one. With graphs.enabled, more than 1 needs graphs.persistence.accessMode ReadWriteMany. See docs/concepts/high-availability.md.
+replicaCount: 1
+
+# -- Rollout strategy of the Deployment. Empty means Recreate for one replica, and RollingUpdate with maxUnavailable 0 and maxSurge 1 for more. Your own value is used as it is.
+strategy: {}
+
+podDisruptionBudget:
+  # -- Create a PodDisruptionBudget with minAvailable 1, so a node drain leaves at least one pod. Only with a replicaCount above 1.
+  enabled: true
+
 image:
   # -- Image repository.
   repository: ghcr.io/gopaytech/pergent.sh
@@ -168,7 +178,8 @@ metrics:
 # changes. With them on, a repository's maintainers can turn on its Code graph
 # switch in the dashboard: pergent.sh builds a graph of the default branch in a
 # Job and gives it to the reviews of changes into that branch. The graphs are
-# kept on a ReadWriteOnce volume mounted only on the pergent.sh pod.
+# kept on a volume that every pergent.sh pod mounts and no Job does. It is
+# ReadWriteOnce by default, which is enough for one replica.
 graphs:
   # -- Keep code graphs: a PVC, and the graph build image. Needs the dashboard (config.dashboard.url), where the switch is.
   enabled: false
@@ -182,6 +193,8 @@ graphs:
     size: 5Gi
     # -- Storage class of the graphs volume. Empty uses the cluster's default.
     storageClass: ""
+    # -- Access mode of the graphs volume: ReadWriteOnce, ReadWriteMany or ReadWriteOncePod. A replicaCount above 1 needs ReadWriteMany, and a storage class that supports it. An existing volume can't change its access mode: turn graphs off, let the claim be deleted, and turn them on again with the new mode. The graphs are then built again.
+    accessMode: ReadWriteOnce
 
 # -- Resources of the pergent.sh pod.
 resources:
@@ -199,5 +212,5 @@ podLabels: {}
 nodeSelector: {}
 # -- Tolerations of the pod.
 tolerations: []
-# -- Affinity of the pod.
+# -- Affinity of the pod. Empty with a replicaCount above 1 means a preferred spread over the nodes (pod anti-affinity on kubernetes.io/hostname). Your own value replaces it completely.
 affinity: {}
