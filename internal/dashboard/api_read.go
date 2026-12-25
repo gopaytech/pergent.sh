@@ -751,11 +751,22 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "loading what a review read", err)
 		return
 	}
+	if admin {
+		// The exact error, when the note hides it.
+		rec, _, err := d.Store.RunLookup(ctx, run.ID)
+		if err != nil {
+			d.failed(w, r, "loading the lookup of a review", err)
+			return
+		}
+		if rec.AdminNote != "" {
+			note = rec.AdminNote
+		}
+	}
 	view.Knowledge = runKnowledgeView(rows, note)
 	lookup, missing, looked := d.lookupTokens(ctx, run.ID, admin)
 	if looked {
 		if view.Knowledge == nil {
-			view.Knowledge = &RunKnowledgeView{Links: []RunKnowledgeLinkView{}}
+			view.Knowledge = &RunKnowledgeView{Calls: []RunKnowledgeCallView{}}
 		}
 		t := usageTokens(lookup)
 		view.Knowledge.Tokens, view.Knowledge.TokensMissing = &t, missing

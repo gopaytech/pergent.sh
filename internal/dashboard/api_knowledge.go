@@ -1,10 +1,11 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -20,8 +21,8 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
-// The sources of the knowledge base: MCP servers that reviews read linked docs
-// from. A person types the address of a server, and pergent.sh sends it a
+// The sources of the knowledge base: MCP servers where a model finds the docs of
+// a review. A person types the address of a server, and pergent.sh sends it a
 // secret, so 3 rules hold for every request that reaches a server:
 //
 //   - A stored header value goes only to the very URL it was saved with
@@ -41,22 +42,19 @@ const (
 	// knowledgeHealthTime is how far back the health of a source looks.
 	knowledgeHealthTime = 7 * 24 * time.Hour
 
-	// maxKnowledgeBody bounds a form: 100 patterns and the inputs of 50 tools
-	// do not fit in maxWriteBody.
+	// maxKnowledgeBody bounds a form: the names of 50 tools and a long header
+	// value may not fit in maxWriteBody.
 	maxKnowledgeBody        = 1 << 20
 	maxKnowledgeName        = 100
 	maxKnowledgeDescription = 500
-	maxKnowledgeText        = 2000 // of the URL, and of an input
+	maxKnowledgeURL         = 2000
 	maxKnowledgeTools       = 50
-	maxToolPatterns         = 20
-	maxSourcePatterns       = 100 // knowledge.Distinct compares every pair
-	maxPatternChars         = 500
 	maxToolName             = 200
 	maxTeamSources          = 20 // each review and each list loads them all
 	minKnowledgeSecret      = 8
 
 	msgTeamKnowledge        = "only maintainers of this team change its knowledge base"
-	msgBadKnowledgeBody     = `the body must be {"name": ..., "description": ..., "url": ..., "headerName": ..., "headerValue": ..., "tools": [{"name": ..., "patterns": [...], "inputs": {...}, "checked": ...}], "teams": [...]}`
+	msgBadKnowledgeBody     = `the body must be {"name": ..., "description": ..., "url": ..., "headerName": ..., "headerValue": ..., "tools": [{"name": ..., "checked": ...}], "teams": [...]}`
 	msgBadKnowledgeConnect  = `the body must be {"id": ..., "url": ..., "headerName": ..., "headerValue": ...}`
 	msgBadKnowledgeTest     = `the body must be {"id": ..., "name": ..., "description": ..., "url": ..., "headerName": ..., "headerValue": ..., "tools": [...], "teams": [...], "link": ...}`
 	msgBadKnowledgeName     = "the source needs a name of at most 100 characters"
@@ -134,6 +132,8 @@ var ownReasons = []string{
 	"no MCP server answered at this address",
 	"the server refused the header value (HTTP ",
 	"no answer in 30 seconds",
+	"not finished in time",
+	"this tool is off now",
 	"the answer is larger than 1 MiB",
 	"the answer has no text",
 	"the server asked for more input, which a review can't give",
@@ -194,7 +194,7 @@ func (in *KnowledgeConnectInput) checkServer() string {
 	u, err := url.Parse(in.URL)
 	switch {
 	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "",
-		utf8.RuneCountInString(in.URL) > maxKnowledgeText, strings.ContainsFunc(in.URL, isLineOrControl):
+		utf8.RuneCountInString(in.URL) > maxKnowledgeURL, strings.ContainsFunc(in.URL, isLineOrControl):
 		return msgBadKnowledgeURL
 	case u.User != nil:
 		return msgKnowledgeURLUser
@@ -243,9 +243,8 @@ func (in *KnowledgeSourceInput) check(sc knowledgeScope) string {
 	if len(in.Tools) > maxKnowledgeTools {
 		return "a source can offer at most 50 tools"
 	}
-	names, patterns := map[string]bool{}, 0
-	for i := range in.Tools {
-		t := &in.Tools[i]
+	names := map[string]bool{}
+	for _, t := range in.Tools {
 		// A Test puts the name in the audit log, also when the server has no
 		// such tool.
 		if utf8.RuneCountInString(t.Name) > maxToolName || strings.ContainsFunc(t.Name, isLineOrControl) {
@@ -256,28 +255,6 @@ func (in *KnowledgeSourceInput) check(sc knowledgeScope) string {
 			return fmt.Sprintf("the tool %q is in the list twice", t.Name)
 		}
 		names[t.Name] = true
-		var kept []string
-		for _, p := range t.Patterns {
-			if p = strings.TrimSpace(p); p != "" {
-				kept = append(kept, p)
-			}
-		}
-		t.Patterns, patterns = kept, patterns+len(kept)
-		switch {
-		case len(kept) > maxToolPatterns:
-			return "a tool can have at most 20 link patterns"
-		case patterns > maxSourcePatterns:
-			return "a source can have at most 100 link patterns"
-		case slices.ContainsFunc(kept, func(p string) bool { return utf8.RuneCountInString(p) > maxPatternChars }):
-			return "a link pattern can have at most 500 characters"
-		}
-		// An input with no text is not sent.
-		maps.DeleteFunc(t.Inputs, func(_, text string) bool { return text == "" })
-		for _, text := range t.Inputs {
-			if utf8.RuneCountInString(text) > maxKnowledgeText {
-				return "the text of an input can have at most 2,000 characters"
-			}
-		}
 	}
 	if !sc.global() && len(in.Teams) > 0 {
 		return msgTeamSourceTeams
@@ -291,17 +268,29 @@ func (in *KnowledgeSourceInput) check(sc knowledgeScope) string {
 func (in KnowledgeSourceInput) typedTools() []knowledge.Tool {
 	out := make([]knowledge.Tool, 0, len(in.Tools))
 	for _, t := range in.Tools {
-		inputs := make(map[string]knowledge.Input, len(t.Inputs))
-		for name, text := range t.Inputs {
-			inputs[name] = knowledge.Input{Text: text}
-		}
-		out = append(out, knowledge.Tool{Name: t.Name, Patterns: t.Patterns, Inputs: inputs, Checked: t.Checked})
+		out = append(out, knowledge.Tool{Name: t.Name, Checked: t.Checked})
 	}
 	return out
 }
 
-// offerTools checks the typed tools against the server's and returns them as
-// they are stored. The error text is shown to the person.
+// savedTools are the tools that a Save asks the server for: those of the form,
+// or the stored ones when it left them out. A tick was made for one server, so
+// it does not count at a new URL.
+func (in KnowledgeSourceInput) savedTools(before store.KnowledgeSource) []knowledge.Tool {
+	if in.Tools != nil {
+		return in.typedTools()
+	}
+	out := make([]knowledge.Tool, 0, len(before.Tools))
+	for _, t := range before.Tools {
+		out = append(out, knowledge.Tool{Name: t.Name, Checked: t.Checked && in.URL == before.URL})
+	}
+	return out
+}
+
+// offerTools returns the typed tools as they are stored, with the description
+// and the input schema of the server. Of a typed one only the name and the tick
+// count. One that the server no longer has, or that can't be offered, is an
+// error: none is left out silently. The error text is shown to the person.
 func offerTools(typed []knowledge.Tool, server []mcp.Tool) ([]knowledge.Tool, error) {
 	out := make([]knowledge.Tool, 0, len(typed))
 	for _, t := range typed {
@@ -309,27 +298,34 @@ func offerTools(typed []knowledge.Tool, server []mcp.Tool) ([]knowledge.Tool, er
 		if i < 0 {
 			return nil, fmt.Errorf("the server has no tool %q", t.Name)
 		}
-		offered, err := knowledge.Offer(t, server[i])
+		offered, err := knowledge.Choose(server[i], t.Checked)
 		if err != nil {
 			return nil, fmt.Errorf("tool %q: %w", t.Name, err)
 		}
 		out = append(out, offered)
 	}
-	if err := knowledge.Distinct(out); err != nil {
-		return nil, err
-	}
 	return out, nil
 }
 
+// needsReconnect reports whether a tool has no input schema: v0.38.0 saved it,
+// and no model gets it until a Save asks the server.
+func needsReconnect(tools []knowledge.Tool) bool {
+	return slices.ContainsFunc(tools, func(t knowledge.Tool) bool { return !t.Ready() })
+}
+
 // needsServer reports whether a Save of the form must ask the server. One that
-// changes the name, the description or the teams, and nothing else, does not.
-// One that changes nothing does: it reads the server's tools again.
+// changes the name, the description or the teams, and nothing else, does not:
+// the stored tools stay as they are. But when it lists the tools of a source
+// that needs a reconnect, it does, because that is how a person reconnects it.
+// One that changes nothing does too: it reads the server's tools again.
 func (in KnowledgeSourceInput) needsServer(before store.KnowledgeSource) bool {
-	sameTools := slices.EqualFunc(in.Tools, before.Tools, func(a KnowledgeToolInput, b knowledge.Tool) bool {
-		return a.Name == b.Name && a.Checked == b.Checked && slices.Equal(a.Patterns, b.Patterns) &&
-			maps.EqualFunc(a.Inputs, b.Inputs, func(text string, in knowledge.Input) bool { return text == in.Text })
-	})
-	if in.URL != before.URL || in.HeaderName != before.HeaderName || in.HeaderValue != "" || !sameTools {
+	if in.URL != before.URL || in.HeaderName != before.HeaderName || in.HeaderValue != "" {
+		return true
+	}
+	if in.Tools != nil && (needsReconnect(before.Tools) ||
+		!slices.EqualFunc(in.Tools, before.Tools, func(a KnowledgeToolInput, b knowledge.Tool) bool {
+			return a.Name == b.Name && a.Checked == b.Checked
+		})) {
 		return true
 	}
 	return in.Name == before.Name && in.Description == before.Description && slices.Equal(in.Teams, before.Teams)
@@ -489,22 +485,16 @@ func (d *Dashboard) knowledgeViews(ctx context.Context, sc knowledgeScope, sourc
 	}
 	out := make([]KnowledgeSourceView, 0, len(sources))
 	for _, k := range sources {
-		manages, h := sc.manages(k), health[k.ID]
+		h := health[k.ID]
 		v := KnowledgeSourceView{ID: k.ID, Name: k.Name, Description: k.Description,
-			HeaderBroken: k.Open(d.Auth.box.Open).HeaderBroken, ServerName: k.ServerName, ServerVersion: k.ServerVersion,
+			HeaderBroken: k.Open(d.Auth.box.Open).HeaderBroken, Reconnect: needsReconnect(k.Tools),
+			ServerName: k.ServerName, ServerVersion: k.ServerVersion,
 			Tools: make([]KnowledgeToolView, 0, len(k.Tools)), Teams: []TeamRef{},
 			Health: KnowledgeHealthView{Read: h.Read, Failed: h.Failed, LastError: sc.lastError(k, h.LastError)}}
 		for _, t := range k.Tools {
-			tv := KnowledgeToolView{Name: t.Name, Description: t.Description, Patterns: nonNilStrings(t.Patterns),
-				Inputs: map[string]string{}, Checked: t.Checked}
-			if manages {
-				for name, in := range t.Inputs {
-					tv.Inputs[name] = in.Text
-				}
-			}
-			v.Tools = append(v.Tools, tv)
+			v.Tools = append(v.Tools, KnowledgeToolView{Name: t.Name, Description: t.Description, Checked: t.Checked})
 		}
-		if manages {
+		if sc.manages(k) {
 			v.URL, v.HeaderName = k.URL, k.HeaderName
 			for _, id := range k.Teams {
 				if name, ok := names[id]; ok { // else removed since the source was read
@@ -515,6 +505,27 @@ func (d *Dashboard) knowledgeViews(ctx context.Context, sc knowledgeScope, sourc
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// sameTools reports whether 2 lists of stored tools are equal. The database
+// writes a schema with other spaces and in another order, so a schema is
+// compared by its value.
+func sameTools(a, b []knowledge.Tool) bool {
+	return slices.EqualFunc(a, b, func(a, b knowledge.Tool) bool {
+		same := sameJSON(a.Schema, b.Schema)
+		a.Schema, b.Schema = nil, nil
+		return same && reflect.DeepEqual(a, b)
+	})
+}
+
+// sameJSON reports whether 2 JSON texts have the same value, or are the same
+// text when one of them is none.
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return bytes.Equal(a, b)
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 // knowledgeChanges names the fields that a Save changed, for the audit log.
@@ -529,7 +540,7 @@ func knowledgeChanges(before, after store.KnowledgeSource, newValue bool) []stri
 		{"url", before.URL != after.URL},
 		{"header_name", before.HeaderName != after.HeaderName},
 		{"header_value", newValue},
-		{"tools", !reflect.DeepEqual(before.Tools, after.Tools)},
+		{"tools", !sameTools(before.Tools, after.Tools)},
 		{"teams", !slices.Equal(before.Teams, after.Teams)},
 	} {
 		if f.is {
@@ -627,7 +638,7 @@ func (d *Dashboard) saveKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 		if !ok {
 			return
 		}
-		tools, err := offerTools(in.typedTools(), server.tools)
+		tools, err := offerTools(in.savedTools(before), server.tools)
 		if err != nil {
 			d.logKnowledge(r, sc, "save", e.URL, "refused")
 			writeError(w, http.StatusBadRequest, err.Error())

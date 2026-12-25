@@ -254,8 +254,8 @@ type RunDetailView struct {
 	// attempt of its judge: its reviewers, the judge and the total, or why
 	// it did not start. The key is left out for any other run.
 	MultiReview *RunMultiReviewView `json:"multiReview,omitempty"`
-	// Knowledge is what the run read of the linked docs; null for a run that
-	// had no link to list, no note and no tokens to show.
+	// Knowledge is what the lookup in the knowledge base did for the run; null
+	// for a run that made no call and has no note and no tokens to show.
 	Knowledge *RunKnowledgeView `json:"knowledge"`
 }
 
@@ -2594,10 +2594,10 @@ type SecurityDefaultsView struct {
 
 // --- The knowledge base ---
 //
-// A source is an MCP server that reviews read linked docs from. A global one
-// is the admins' and serves the teams it is assigned to; a team's serves that
-// team, and its maintainers and the admins manage it. The routes are the same
-// for both, under /api/admin/knowledge and /api/teams/{id}/knowledge
+// A source is an MCP server where a model finds the docs of a review. A global
+// one is the admins' and serves the teams it is assigned to; a team's serves
+// that team, and its maintainers and the admins manage it. The routes are the
+// same for both, under /api/admin/knowledge and /api/teams/{id}/knowledge
 // (api_knowledge.go):
 //
 //   - GET: KnowledgeSourcesView.
@@ -2605,7 +2605,7 @@ type SecurityDefaultsView struct {
 //     for a name that is taken. A team can have at most 20 (400).
 //   - PUT /{source} KnowledgeSourceInput: replaces it. 200,
 //     KnowledgeSourceView. With no headerValue the stored one stays, but a new
-//     URL needs it typed again (400).
+//     URL needs it typed again (400). With tools left out the stored ones stay.
 //   - DELETE /{source}: 204.
 //   - POST /connect KnowledgeConnectInput: asks a server what tools it has.
 //     200, KnowledgeConnectView; nothing is stored.
@@ -2630,9 +2630,10 @@ type KnowledgeSourcesView struct {
 }
 
 // KnowledgeSourceView is one source. Who does not manage it gets URL and
-// HeaderName as "", the Inputs of its tools empty and no Teams. HeaderBroken: the
-// stored header value can't be opened, so nothing is read until it is typed
-// again. ServerName and ServerVersion are what the server said at the last
+// HeaderName as "" and no Teams. HeaderBroken: the stored header value can't be
+// opened, so nothing is read until it is typed again. Reconnect: a tool has no
+// input schema, because v0.38.0 saved it, and no model gets it until a Save asks
+// the server. ServerName and ServerVersion are what the server said at the last
 // save. Teams are those a global source is assigned to.
 type KnowledgeSourceView struct {
 	ID            string              `json:"id"`
@@ -2641,6 +2642,7 @@ type KnowledgeSourceView struct {
 	URL           string              `json:"url"`
 	HeaderName    string              `json:"headerName"`
 	HeaderBroken  bool                `json:"headerBroken"`
+	Reconnect     bool                `json:"reconnect"`
 	ServerName    string              `json:"serverName"`
 	ServerVersion string              `json:"serverVersion"`
 	Tools         []KnowledgeToolView `json:"tools"`
@@ -2649,17 +2651,15 @@ type KnowledgeSourceView struct {
 }
 
 // KnowledgeToolView is one tool that a source offers. Description is the
-// server's. Inputs is the text of each input that has one: {url}, {name} or a
-// fixed value. Checked: a person says that the tool only reads.
+// server's. Checked: a person says that the tool only reads.
 type KnowledgeToolView struct {
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	Patterns    []string          `json:"patterns"`
-	Inputs      map[string]string `json:"inputs"`
-	Checked     bool              `json:"checked"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Checked     bool   `json:"checked"`
 }
 
-// KnowledgeHealthView is how the reads of a source went in the last 7 days.
+// KnowledgeHealthView is how the calls to a source went in the last 7 days. Read
+// is the ones that worked, a search too.
 // LastError is the reason of the newest failed one. On a team, that of a global
 // source leaves out what the server said.
 type KnowledgeHealthView struct {
@@ -2724,7 +2724,9 @@ type KnowledgeConnectInput struct {
 }
 
 // KnowledgeSourceInput is the body of a Save. ID may be left out; a PUT takes
-// only the one of its path. Teams is for a global source: the teams it serves.
+// only the one of its path. Tools left out (nil) keeps the stored ones: a change
+// of the name then asks no server, also for a source that needs a Reconnect.
+// Teams is for a global source: the teams it serves.
 type KnowledgeSourceInput struct {
 	KnowledgeConnectInput
 	Name        string               `json:"name"`
@@ -2733,12 +2735,11 @@ type KnowledgeSourceInput struct {
 	Teams       []int64              `json:"teams"`
 }
 
-// KnowledgeToolInput is one tool that a source shall offer.
+// KnowledgeToolInput is one tool that a source shall offer. Its description and
+// its input schema come from the server.
 type KnowledgeToolInput struct {
-	Name     string            `json:"name"`
-	Patterns []string          `json:"patterns"`
-	Inputs   map[string]string `json:"inputs"`
-	Checked  bool              `json:"checked"`
+	Name    string `json:"name"`
+	Checked bool   `json:"checked"`
 }
 
 // KnowledgeTestInput is the body of a Test: the values of the form, and a link.
@@ -2764,7 +2765,8 @@ type KnowledgeTestInput struct {
 
 // RepoKnowledgeView is the sources that a repository uses: those of its owner
 // team, the team's own first. Team is null with no owner team. Note says why
-// nothing can be read here, by a review or a Test, or "". ImageNote says that
+// nothing can be read here, or "". That can be too many tools, which a review
+// checks first and in the same way (knowledge.NewOffered). ImageNote says that
 // the Job image is too old for a review to read a doc, or has no version as its
 // tag, or ""; a Test still reads, so a source can be set up before the image is
 // changed. When the owner team has no source, both are "". With no owner team,
@@ -2779,23 +2781,24 @@ type RepoKnowledgeView struct {
 }
 
 // RepoKnowledgeSourceView is one source of a repository. Global: an admin's,
-// assigned to the owner team. It has no URL, header or inputs, for anyone.
+// assigned to the owner team. It has no URL or header, for anyone. Reconnect is
+// as in KnowledgeSourceView.
 type RepoKnowledgeSourceView struct {
 	ID          string                  `json:"id"`
 	Name        string                  `json:"name"`
 	Description string                  `json:"description"`
 	Global      bool                    `json:"global"`
 	On          bool                    `json:"on"`
+	Reconnect   bool                    `json:"reconnect"`
 	Tools       []RepoKnowledgeToolView `json:"tools"`
 }
 
 // RepoKnowledgeToolView is one tool of a source. On is its own switch: a tool
 // of a source that is off reads nothing either way.
 type RepoKnowledgeToolView struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Patterns    []string `json:"patterns"`
-	On          bool     `json:"on"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	On          bool   `json:"on"`
 }
 
 // RepoKnowledgeInput is one switch of a repository, a source or one of its
@@ -2812,27 +2815,33 @@ type RepoKnowledgeTestInput struct {
 	Link string `json:"link"`
 }
 
-// RunKnowledgeView is what a run read of the linked docs. Note says why it
-// read nothing, or "". Tokens is what the lookup of this run used, null when it
+// RunKnowledgeView is what the lookup in the knowledge base did for a run. Note
+// says why it read nothing, or that it repeated an earlier lookup, or "". An
+// admin of the repository reads the exact error in it where everyone else reads a
+// general one. Tokens is what the lookup of this run used, null when it
 // asked no model or this reader may not see it (lookupTokens). TokensMissing
 // says that a provider reported no usage for a request, so the real number is
 // higher.
 type RunKnowledgeView struct {
 	Note          string                 `json:"note"`
-	Links         []RunKnowledgeLinkView `json:"links"`
+	Calls         []RunKnowledgeCallView `json:"calls"`
 	Tokens        *UsageTokensView       `json:"tokens"`
 	TokensMissing bool                   `json:"tokensMissing"`
 }
 
-// RunKnowledgeLinkView is one link of a run, with the names the source and the
-// tool had. Result is a knowledge.Result, Name the doc's name and Reason why
-// the read failed, which may be a text of the source's server.
-type RunKnowledgeLinkView struct {
-	Link   string `json:"link"`
-	Source string `json:"source"`
-	Tool   string `json:"tool"`
-	Name   string `json:"name"`
-	Result string `json:"result"`
-	Chars  int    `json:"chars"`
-	Reason string `json:"reason"`
+// RunKnowledgeCallView is one call of a tool, with the names the source and the
+// tool had. Arguments is the JSON object that the tool got, without known keys.
+// Result is a knowledge.Result. Name is the doc's name, when the model handed the
+// answer over. Reason is then the model's sentence that says why, and for a
+// failed call the error, which may be a text of the source's server. A run of
+// v0.38.0 has one for each link in place of a call: with Link, and no Arguments.
+type RunKnowledgeCallView struct {
+	Link      string `json:"link"`
+	Source    string `json:"source"`
+	Tool      string `json:"tool"`
+	Arguments string `json:"arguments"`
+	Name      string `json:"name"`
+	Result    string `json:"result"`
+	Chars     int    `json:"chars"`
+	Reason    string `json:"reason"`
 }

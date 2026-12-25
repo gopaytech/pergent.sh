@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
+	"github.com/gopaytech/pergent.sh/internal/forge"
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
 	"github.com/gopaytech/pergent.sh/internal/mcp"
 	"github.com/gopaytech/pergent.sh/internal/mcp/mcptest"
@@ -70,10 +71,9 @@ func called(s *mcptest.Server) int {
 	return n
 }
 
-// pageTool offers getPage for the links to pages.
-func pageTool() map[string]any {
-	return map[string]any{"name": "getPage", "patterns": []string{"https://docs.example.com/d/{id}"}, "inputs": map[string]string{"id": "{id}"}}
-}
+// pageTool offers getPage, and spaceTool getSpace, which needs the tick.
+func pageTool() map[string]any  { return map[string]any{"name": "getPage"} }
+func spaceTool() map[string]any { return map[string]any{"name": "getSpace", "checked": true} }
 
 // sourceBody is the body that adds the source "Docs" at the URL; edit may
 // change it.
@@ -290,6 +290,9 @@ func TestKnowledgeSaveRefusals(t *testing.T) {
 	t.Parallel()
 	d := storelessDashboard(t)
 	s := docsServer()
+	s.Tools = append(s.Tools,
+		mcptest.Tool{Name: "large", ReadOnly: yes(), Schema: `{"type":"object","description":"` + strings.Repeat("a", 16<<10) + `"}`},
+		mcptest.Tool{Name: "broken", ReadOnly: yes(), Schema: `{"type":"object","properties":[]}`})
 	address := s.Start(t)
 	set := func(key string, value any) func(map[string]any) {
 		return func(m map[string]any) { m[key] = value }
@@ -301,10 +304,6 @@ func TestKnowledgeSaveRefusals(t *testing.T) {
 			m["tools"] = []any{pt}
 		}
 	}
-	inputs := func(in map[string]string) func(map[string]any) {
-		return tool(func(m map[string]any) { m["inputs"] = in })
-	}
-	many := func(n int, pattern string) []string { return slices.Repeat([]string{pattern}, n) }
 	const (
 		badName     = "the source needs a name of at most 100 characters"
 		controlText = "can't hold a line break or another control character"
@@ -350,18 +349,9 @@ func TestKnowledgeSaveRefusals(t *testing.T) {
 		{"a tool twice", set("tools", []any{pageTool(), pageTool()}), `the tool "getPage" is in the list twice`},
 		{"a tool name with a NUL", tool(func(m map[string]any) { m["name"] = "get\x00Page" }), badTool},
 		{"a long tool name", tool(func(m map[string]any) { m["name"] = strings.Repeat("a", 201) }), badTool},
-		{"too many patterns", tool(func(m map[string]any) { m["patterns"] = many(21, "https://docs.example.com/a") }), "a tool can have at most 20 link patterns"},
-		{"too many patterns of all tools", func(m map[string]any) {
-			var tools []any
-			for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
-				tools = append(tools, map[string]any{"name": name, "patterns": many(20, "https://docs.example.com/"+name)})
-			}
-			m["tools"] = tools
-		}, "a source can have at most 100 link patterns"},
-		{"long pattern", tool(func(m map[string]any) {
-			m["patterns"] = []string{"https://docs.example.com/" + strings.Repeat("a", 476)}
-		}), "a link pattern can have at most 500 characters"},
-		{"long input", inputs(map[string]string{"id": strings.Repeat("1", 2001)}), "the text of an input can have at most 2,000 characters"},
+		{"a link pattern", tool(func(m map[string]any) { m["patterns"] = []string{"https://docs.example.com/d/{id}"} }), msgBadKnowledgeBody},
+		{"an input", tool(func(m map[string]any) { m["inputs"] = map[string]string{"id": "1"} }), msgBadKnowledgeBody},
+		{"a schema", tool(func(m map[string]any) { m["schema"] = map[string]any{"type": "object"} }), msgBadKnowledgeBody},
 		{"a source's ID", set("id", "some-source"), msgBadKnowledgeBody},
 		{"unknown field", set("token", "x"), msgBadKnowledgeBody},
 	}
@@ -389,15 +379,10 @@ func TestKnowledgeSaveRefusals(t *testing.T) {
 	for _, tc := range []refusal{
 		{"unknown tool", tool(func(m map[string]any) { m["name"] = "x" }), `the server has no tool "x"`},
 		{"a tool that deletes", tool(func(m map[string]any) { m["name"], m["checked"] = "deletePage", true }), `tool "deletePage": this tool can change or delete data`},
-		{"no tick", tool(func(m map[string]any) { m["name"], m["inputs"] = "getSpace", nil }), `tool "getSpace": ` + readOnlyCheck},
-		{"no pattern", tool(func(m map[string]any) { m["patterns"] = []string{" "} }), `tool "getPage": add a link pattern`},
-		{"bad pattern", tool(func(m map[string]any) { m["patterns"] = []string{"docs.example.com/{id}"} }), `tool "getPage": a link pattern starts with https:// or http://`},
-		{"unknown input", inputs(map[string]string{"id": "{id}", "page": "1"}), `tool "getPage": the server has no input "page"`},
-		{"required input", inputs(nil), `tool "getPage": the input "id" needs a value`},
-		{"fixed value of another type", inputs(map[string]string{"id": "one"}), `tool "getPage": the input "id": "one" is not a whole number`},
-		{"unknown placeholder", inputs(map[string]string{"id": "{key}"}), `tool "getPage": the link pattern https://docs.example.com/d/{id} has no {key}`},
-		{"one link for 2 tools", set("tools", []any{pageTool(), map[string]any{"name": "getSpace", "checked": true,
-			"patterns": []string{"https://docs.example.com/**"}}}), `"getPage" and "getSpace" can read the same link`},
+		{"no tick", tool(func(m map[string]any) { m["name"] = "getSpace" }), `tool "getSpace": ` + readOnlyCheck},
+		{"a tool with a large schema", tool(func(m map[string]any) { m["name"], m["checked"] = "large", true }), `tool "large": its inputs are described in more than 16 KiB`},
+		{"a tool with a broken schema", tool(func(m map[string]any) { m["name"] = "broken" }), `tool "broken": its input schema is not valid`},
+		{"one bad tool of 2", set("tools", []any{pageTool(), map[string]any{"name": "getSpace"}}), `tool "getSpace": ` + readOnlyCheck},
 	} {
 		wantRefused(t, callKnowledge(t, d, callAdd, adminScope, sourceBody(address, tc.edit)), tc.name, http.StatusBadRequest, tc.want)
 		wantRefused(t, callKnowledge(t, d, callTest, adminScope, testBody(address, docLink, tc.edit)), "Test, "+tc.name, http.StatusBadRequest, tc.want)
@@ -488,8 +473,7 @@ func TestKnowledgeEndpoint(t *testing.T) {
 	}
 }
 
-// What a Test reads, before its audit entry. TestKnowledgeFormTest has the
-// whole route.
+// What a Test says about a server that it can't use, before its audit entry.
 func TestKnowledgeTestRead(t *testing.T) {
 	t.Parallel()
 	d := storelessDashboard(t)
@@ -516,65 +500,27 @@ func TestKnowledgeTestRead(t *testing.T) {
 		view                   mcp.View
 		result                 knowledge.Result
 		reason                 string // its start
-		doc, text              string
 	}{
-		{"a page", address, docsToken, docLink, mcp.ViewNew, knowledge.ResultRead, "", "42", docText},
-		{"a missing page", address, docsToken, "https://docs.example.com/d/7", mcp.ViewNew, knowledge.ResultFailed, "the server said: no such page", "7", ""},
-		{"no pattern", address, docsToken, "https://docs.example.com/other", mcp.ViewNew, knowledge.ResultIgnored, "", "", ""},
-		{"cut, admin", stoppedURL, docsToken, docLink, mcp.ViewAdmin, knowledge.ResultFailed, "cannot reach the server: ", "42", ""},
-		{"cut, new URL", stoppedURL, docsToken, docLink, mcp.ViewNew, knowledge.ResultFailed, single, "42", ""},
-		{"closed port, admin", closedAddress, docsToken, docLink, mcp.ViewAdmin, knowledge.ResultFailed, "cannot reach the server: ", "42", ""},
-		{"closed port, new URL", closedAddress, docsToken, docLink, mcp.ViewNew, knowledge.ResultFailed, single, "42", ""},
-		{"HTML, admin", page.URL, docsToken, docLink, mcp.ViewAdmin, knowledge.ResultFailed, "not an MCP server", "42", ""},
-		{"HTML, new URL", page.URL, docsToken, docLink, mcp.ViewNew, knowledge.ResultFailed, single, "42", ""},
-		{"401, admin", address, docsTokenTwo, docLink, mcp.ViewAdmin, knowledge.ResultFailed, refused, "42", ""},
-		{"401, saved URL", address, docsTokenTwo, docLink, mcp.ViewSaved, knowledge.ResultFailed, refused, "42", ""},
-		{"401, new URL", address, docsTokenTwo, docLink, mcp.ViewNew, knowledge.ResultFailed, single, "42", ""},
+		{"a server that works", address, docsToken, docLink, mcp.ViewNew, knowledge.ResultIgnored, ""},
+		{"cut, admin", stoppedURL, docsToken, docLink, mcp.ViewAdmin, knowledge.ResultFailed, "cannot reach the server: "},
+		{"cut, new URL", stoppedURL, docsToken, docLink, mcp.ViewNew, knowledge.ResultFailed, single},
+		{"closed port, admin", closedAddress, docsToken, docLink, mcp.ViewAdmin, knowledge.ResultFailed, "cannot reach the server: "},
+		{"closed port, new URL", closedAddress, docsToken, docLink, mcp.ViewNew, knowledge.ResultFailed, single},
+		{"HTML, admin", page.URL, docsToken, docLink, mcp.ViewAdmin, knowledge.ResultFailed, "not an MCP server"},
+		{"HTML, new URL", page.URL, docsToken, docLink, mcp.ViewNew, knowledge.ResultFailed, single},
+		{"401, admin", address, docsTokenTwo, docLink, mcp.ViewAdmin, knowledge.ResultFailed, refused},
+		{"401, saved URL", address, docsTokenTwo, docLink, mcp.ViewSaved, knowledge.ResultFailed, refused},
+		{"401, new URL", address, docsTokenTwo, docLink, mcp.ViewNew, knowledge.ResultFailed, single},
 	} {
 		source := knowledge.Source{Name: "Docs", URL: tc.url, HeaderName: "Authorization", HeaderValue: tc.value,
-			Tools: []knowledge.Tool{{Name: "getPage", Patterns: []string{"https://docs.example.com/d/{id}"}, Inputs: map[string]knowledge.Input{"id": {Text: "{id}"}}}}}
+			Tools: []knowledge.Tool{{Name: "getPage"}}}
 		row, text, err := d.readTestLink(ctx, source, tc.link, tc.view)
 		if err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
-		tool := "getPage"
-		if tc.result == knowledge.ResultIgnored {
-			tool = ""
-		}
-		if row.Result != tc.result || !strings.HasPrefix(row.Reason, tc.reason) || (tc.view != mcp.ViewAdmin && row.Reason != tc.reason) ||
-			row.Name != tc.doc || row.Tool != tool || text != tc.text || row.Chars != len(tc.text) {
+		if row.Result != tc.result || !strings.HasPrefix(row.Reason, tc.reason) || (tc.view != mcp.ViewAdmin && row.Reason != tc.reason) || text != "" {
 			t.Errorf("%s: %+v, %q", tc.name, row, text)
-		}
-	}
-	if n := called(s); n != 2 {
-		t.Errorf("%d tools were called, want 2", n)
-	}
-}
-
-// No part of an LLM key is left where a Test cuts a long doc, on the form of a
-// source and on the card of a repository. It sets a variable of the environment,
-// so it is not parallel.
-func TestKnowledgeTestCutsNoKey(t *testing.T) {
-	const key = "not-a-real-key-example"
-	t.Setenv("KNOWLEDGE_TEST_LLM_KEY", key)
-	d := storelessDashboard(t)
-	d.cfg.LLM = config.LLM{APIKeyEnv: "KNOWLEDGE_TEST_LLM_KEY"}
-	s := docsServer()
-	s.Tools[0].Text = func(map[string]any) (string, bool) { return strings.Repeat("x", 9990) + key, false }
-	source := knowledge.Source{Name: "Docs", URL: s.Start(t), HeaderName: "Authorization", HeaderValue: docsToken,
-		Tools: []knowledge.Tool{{Name: "getPage", Patterns: []string{"https://docs.example.com/d/{id}"}, Inputs: map[string]knowledge.Input{"id": {Text: "{id}"}}}}}
-
-	_, form, err := d.readTestLink(ctx, source, docLink, mcp.ViewAdmin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source.Tools[0].Inputs = map[string]knowledge.Input{"id": {Text: "{id}", Type: "integer"}}
-	_, card := d.testRepoLink(ctx, []knowledge.Source{source}, nil, "", docLink, mcp.ViewAdmin)
-	want := strings.Repeat("x", 9990) + "***"
-	for where, text := range map[string]string{"the form": form, "the card": card} {
-		if text != want {
-			t.Errorf("%s: the text ends with %q, want %q", where, strings.TrimLeft(text, "x"), "***")
 		}
 	}
 }
@@ -619,6 +565,8 @@ func TestKnowledgeLastError(t *testing.T) {
 		"no MCP server answered at this address": "",
 		"the server refused the header value (HTTP 401)":             "",
 		"no answer in 30 seconds":                                    "",
+		"not finished in time":                                       "",
+		"this tool is off now":                                       "",
 		"the answer is larger than 1 MiB":                            "",
 		"the answer has no text":                                     "",
 		"the server asked for more input, which a review can't give": "",
@@ -649,6 +597,144 @@ func TestKnowledgeLastError(t *testing.T) {
 	}
 }
 
+// Which Save asks the server. The stored tools stay as they are in one that does
+// not, so a person reconnects an old source by a Save that lists its tools.
+func TestKnowledgeNeedsServer(t *testing.T) {
+	t.Parallel()
+	ready := knowledge.Tool{Name: "getPage", Schema: json.RawMessage(`{}`)}
+	ticked := knowledge.Tool{Name: "getSpace", Schema: json.RawMessage(`{}`), Checked: true}
+	old := knowledge.Tool{Name: "getPage", Patterns: []string{"https://docs.example.com/d/{id}"}}
+	stored := func(tools ...knowledge.Tool) store.KnowledgeSource {
+		return store.KnowledgeSource{ID: "s1", Name: "Docs", URL: "https://docs.example.com/mcp", HeaderName: "Authorization", Teams: []int64{3}, Tools: tools}
+	}
+	list := func(tools ...KnowledgeToolInput) []KnowledgeToolInput {
+		return append([]KnowledgeToolInput{}, tools...)
+	}
+	page, space := KnowledgeToolInput{Name: "getPage"}, KnowledgeToolInput{Name: "getSpace", Checked: true}
+	rename := func(in *KnowledgeSourceInput) { in.Name = "Pages" }
+	for _, tc := range []struct {
+		name   string
+		before store.KnowledgeSource
+		tools  []KnowledgeToolInput
+		edit   func(in *KnowledgeSourceInput)
+		want   bool
+	}{
+		{"no change", stored(ready), list(page), nil, true},
+		{"no change, tools left out", stored(ready), nil, nil, true},
+		{"a new name", stored(ready, ticked), list(page, space), rename, false},
+		{"a new name, tools left out", stored(ready), nil, rename, false},
+		{"a new description", stored(ready), list(page), func(in *KnowledgeSourceInput) { in.Description = "New" }, false},
+		{"new teams", stored(ready), list(page), func(in *KnowledgeSourceInput) { in.Teams = nil }, false},
+		{"a new URL", stored(ready), nil, func(in *KnowledgeSourceInput) { in.URL += "/" }, true},
+		{"a new header name", stored(ready), nil, func(in *KnowledgeSourceInput) { in.HeaderName = "X-Token" }, true},
+		{"a value", stored(ready), nil, func(in *KnowledgeSourceInput) { in.HeaderValue = docsToken }, true},
+		{"a new name and one more tool", stored(ready), list(page, space), rename, true},
+		{"a new name and a tick", stored(ready), list(KnowledgeToolInput{Name: "getPage", Checked: true}), rename, true},
+		{"a new name and no tool", stored(ready), list(), rename, true},
+		{"old, a new name, tools left out", stored(old), nil, rename, false},
+		{"old, a new name, the same tools", stored(old), list(page), rename, true},
+		{"one of 2 old, a new name, the same tools", stored(ticked, old), list(space, page), rename, true},
+		{"old, no change", stored(old), list(page), nil, true},
+	} {
+		in := KnowledgeSourceInput{KnowledgeConnectInput: KnowledgeConnectInput{URL: tc.before.URL, HeaderName: tc.before.HeaderName},
+			Name: tc.before.Name, Teams: tc.before.Teams, Tools: tc.tools}
+		if tc.edit != nil {
+			tc.edit(&in)
+		}
+		if got := in.needsServer(tc.before); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The tools that a Save stores have the server's description and schema. Those
+// that the form left out are the stored ones, and a tick holds for one server.
+func TestKnowledgeSavedTools(t *testing.T) {
+	t.Parallel()
+	const address, schema = "https://docs.example.com/mcp", `{"type":"object"}`
+	server := []mcp.Tool{{Name: "getPage", Description: "New text", ReadOnly: true, Schema: json.RawMessage(schema)},
+		{Name: "getSpace", Schema: json.RawMessage(schema)}}
+	page := knowledge.Tool{Name: "getPage", Description: "New text", Schema: json.RawMessage(schema)}
+	space := knowledge.Tool{Name: "getSpace", Schema: json.RawMessage(schema), Checked: true}
+	before := store.KnowledgeSource{ID: "s1", URL: address, Tools: []knowledge.Tool{
+		{Name: "getPage", Description: "Old text", Patterns: []string{"https://docs.example.com/d/{id}"}, Inputs: map[string]knowledge.Input{"id": {Text: "{id}"}}},
+		{Name: "getSpace", Checked: true}}}
+	gone := before
+	gone.Tools = []knowledge.Tool{{Name: "getOld"}}
+	for _, tc := range []struct {
+		name, url string
+		before    store.KnowledgeSource
+		tools     []KnowledgeToolInput
+		want      []knowledge.Tool
+		refusal   string
+	}{
+		{"listed", address, before, []KnowledgeToolInput{{Name: "getSpace", Checked: true}}, []knowledge.Tool{space}, ""},
+		{"none listed", address, before, []KnowledgeToolInput{}, []knowledge.Tool{}, ""},
+		{"left out", address, before, nil, []knowledge.Tool{page, space}, ""},
+		{"left out at a new URL", address + "/", before, nil, nil, `tool "getSpace": ` + readOnlyCheck},
+		{"left out for a new source", address, store.KnowledgeSource{}, nil, []knowledge.Tool{}, ""},
+		{"left out, and the server lost one", address, gone, nil, nil, `the server has no tool "getOld"`},
+	} {
+		in := KnowledgeSourceInput{KnowledgeConnectInput: KnowledgeConnectInput{URL: tc.url}, Tools: tc.tools}
+		got, err := offerTools(in.savedTools(tc.before), server)
+		refusal := ""
+		if err != nil {
+			refusal = err.Error()
+		}
+		if !reflect.DeepEqual(got, tc.want) || refusal != tc.refusal {
+			t.Errorf("%s: %+v, %q; want %+v, %q", tc.name, got, refusal, tc.want, tc.refusal)
+		}
+	}
+}
+
+// A tool that reads no link and takes a list can be offered: a model writes its
+// arguments.
+func TestSaveSearchTool(t *testing.T) {
+	t.Parallel()
+	const schema = `{"properties":{"filter":{"properties":{"tags":{"items":{"type":"string"},"type":"array"}},"type":"object"}},"required":["filter"],"type":"object"}`
+	server := []mcp.Tool{{Name: "search", Description: "Finds pages.", ReadOnly: true, Schema: json.RawMessage(schema),
+		Inputs: []mcp.Input{{Name: "filter", Type: "object", Required: true}}}}
+	got, err := offerTools([]knowledge.Tool{{Name: "search"}}, server)
+	want := []knowledge.Tool{{Name: "search", Description: "Finds pages.", Schema: json.RawMessage(schema)}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("offerTools = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// The audit log says that the tools changed only when they did: the database
+// writes a schema in its own way.
+func TestKnowledgeChangedTools(t *testing.T) {
+	t.Parallel()
+	tool := func(schema string) knowledge.Tool {
+		return knowledge.Tool{Name: "getPage", Description: "Reads a page.", Schema: json.RawMessage(schema)}
+	}
+	const compact = `{"properties":{"id":{"maximum":1e2,"type":"integer"}},"type":"object"}`
+	other := tool(compact)
+	other.Description = "Reads one page."
+	ticked := tool(compact)
+	ticked.Checked = true
+	old := knowledge.Tool{Name: "getPage", Description: "Reads a page.", Patterns: []string{"https://docs.example.com/d/{id}"}}
+	for _, tc := range []struct {
+		name    string
+		a, b    []knowledge.Tool
+		changed bool
+	}{
+		{"as the database writes it", []knowledge.Tool{tool(`{"type": "object", "properties": {"id": {"type": "integer", "maximum": 100}}}`)}, []knowledge.Tool{tool(compact)}, false},
+		{"none", nil, []knowledge.Tool{}, false},
+		{"old ones", []knowledge.Tool{old}, []knowledge.Tool{old}, false},
+		{"another schema", []knowledge.Tool{tool(`{"type":"object"}`)}, []knowledge.Tool{tool(compact)}, true},
+		{"another description", []knowledge.Tool{other}, []knowledge.Tool{tool(compact)}, true},
+		{"a tick", []knowledge.Tool{ticked}, []knowledge.Tool{tool(compact)}, true},
+		{"an old one", []knowledge.Tool{old}, []knowledge.Tool{tool(compact)}, true},
+		{"one more", []knowledge.Tool{tool(compact)}, []knowledge.Tool{tool(compact), ticked}, true},
+	} {
+		changed := knowledgeChanges(store.KnowledgeSource{Tools: tc.a}, store.KnowledgeSource{Tools: tc.b}, false)
+		if got := slices.Equal(changed, []string{"tools"}); got != tc.changed || (!got && len(changed) != 0) {
+			t.Errorf("%s: changed %q, want the tools: %v", tc.name, changed, tc.changed)
+		}
+	}
+}
+
 // Each time a server was asked and not used, and each Connect, leaves a log
 // line that says who sent a request where. It holds nothing of the form but the
 // host, and nothing that the server said.
@@ -660,11 +746,7 @@ func TestKnowledgeLog(t *testing.T) {
 	s, open := docsServer(), docsServer()
 	open.Token = ""
 	address, openURL := s.Start(t)+"/PATH-77?q=QUERY-77", open.Start(t)
-	noPattern := func(m map[string]any) {
-		pt := pageTool()
-		pt["patterns"] = nil
-		m["tools"] = []any{pt}
-	}
+	noTick := func(m map[string]any) { m["tools"] = []any{map[string]any{"name": "getSpace"}} }
 	for _, tc := range []struct {
 		h            knowledgeHandler
 		body         map[string]any
@@ -676,9 +758,9 @@ func TestKnowledgeLog(t *testing.T) {
 		{callConnect, connectBody(closedAddress), closedAddress, "connect", "failed"},
 		{callAdd, sourceBody(openURL, nil), openURL, "save", "refused"},
 		{callAdd, sourceBody(closedAddress, nil), closedAddress, "save", "failed"},
-		{callAdd, sourceBody(address, noPattern), address, "save", "refused"},
+		{callAdd, sourceBody(address, noTick), address, "save", "refused"},
 		{callTest, testBody(openURL, docLink, nil), openURL, "test", "refused"},
-		{callTest, testBody(address, docLink, noPattern), address, "test", "refused"},
+		{callTest, testBody(address, docLink, noTick), address, "test", "refused"},
 	} {
 		before := len(logs.String())
 		sc := maintainerScope
@@ -757,17 +839,13 @@ func TestKnowledgeSave(t *testing.T) {
 	}))
 	teams := []TeamRef{{ID: te.payments, Name: "Payments"}, {ID: te.widgets, Name: "Widgets"}}
 	want := KnowledgeSourceView{ID: added.ID, Name: "Docs", Description: "The team's pages", URL: address, HeaderName: "Authorization",
-		ServerName: "mcptest", ServerVersion: "1.0.0", Teams: teams, Tools: []KnowledgeToolView{{Name: "getPage", Description: "Reads a page.",
-			Patterns: []string{"https://docs.example.com/d/{id}"}, Inputs: map[string]string{"id": "{id}"}}}}
+		ServerName: "mcptest", ServerVersion: "1.0.0", Teams: teams, Tools: []KnowledgeToolView{{Name: "getPage", Description: "Reads a page."}}}
 	if added.ID == "" || !reflect.DeepEqual(added, want) {
 		t.Errorf("added = %+v\nwant %+v", added, want)
 	}
 	row := te.storedSource(added.ID)
 	if strings.Contains(string(row.HeaderSealed), docsSecret) || te.openedValue(added.ID) != docsToken {
 		t.Errorf("the header value is not stored sealed: %q", row.HeaderSealed)
-	}
-	if got := row.Tools[0].Inputs["id"]; got != (knowledge.Input{Text: "{id}", Type: "integer"}) {
-		t.Errorf("the stored input = %+v, want the server's type", got)
 	}
 	if row.CreatedAt.IsZero() || !row.UpdatedAt.Equal(row.CreatedAt) {
 		t.Errorf("times = %v, %v", row.CreatedAt, row.UpdatedAt)
@@ -864,7 +942,7 @@ func TestKnowledgeNewURLNeedsHeader(t *testing.T) {
 	connect = connectBody(newURL)
 	id(connect)
 	decode[KnowledgeConnectView](t, te.sendJSON(te.maintainer, "POST", base+"/connect", connect), "Connect with the value", http.StatusOK)
-	if v := decode[KnowledgeTestView](t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(newURL, docLink, id)), "Test with the value", http.StatusOK); v.Result != "read" {
+	if v := decode[KnowledgeTestView](t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(newURL, docLink, id)), "Test with the value", http.StatusOK); v.Result != "ignored" {
 		t.Errorf("Test with the value = %+v", v)
 	}
 	if v := decode[KnowledgeSourceView](t, te.sendJSON(te.maintainer, "PUT", base+"/"+source.ID, sourceBody(newURL, nil)), "Save with the value", http.StatusOK); v.URL != newURL {
@@ -902,9 +980,7 @@ func TestKnowledgeSaveKeepsURLAndValueTogether(t *testing.T) {
 	first := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		first <- te.sendJSON(te.maintainer, "PUT", target, sourceBody(slowURL, without(func(m map[string]any) {
-			pt := pageTool()
-			pt["patterns"] = []string{"https://docs.example.com/p/{id}"}
-			m["tools"] = []any{pt}
+			m["tools"] = []any{pageTool(), spaceTool()}
 		})))
 	}()
 	select {
@@ -928,8 +1004,9 @@ func TestKnowledgeSaveKeepsURLAndValueTogether(t *testing.T) {
 	}
 }
 
-// A new name, description or list of teams needs no server. A new pattern
-// does, and so does a save that changes nothing: it reads the tools again.
+// A new name, description or list of teams needs no server, and keeps the stored
+// schemas. One more tool does, and so does a save that changes nothing: it reads
+// the tools again.
 func TestKnowledgeSaveWithoutServer(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
@@ -948,6 +1025,7 @@ func TestKnowledgeSaveWithoutServer(t *testing.T) {
 	source := te.addSource(te.admin, knowledgeURL, sourceBody(address, nil))
 	target := knowledgeURL + "/" + source.ID
 	down.Store(true)
+	tools := te.storedSource(source.ID).Tools
 
 	before := asked(s)
 	body := func(edit func(m map[string]any)) map[string]any { return sourceBody(address, without(edit)) }
@@ -967,7 +1045,8 @@ func TestKnowledgeSaveWithoutServer(t *testing.T) {
 	}
 	saved := te.storedSource(source.ID)
 	if saved.Name != "Pages" || saved.Description != "" || !slices.Equal(saved.Teams, []int64{te.payments}) ||
-		saved.URL != address || te.openedValue(source.ID) != docsToken || len(saved.Tools) != 1 || saved.ServerName != "mcptest" {
+		saved.URL != address || te.openedValue(source.ID) != docsToken || saved.ServerName != "mcptest" ||
+		needsReconnect(saved.Tools) || !reflect.DeepEqual(saved.Tools, tools) {
 		t.Errorf("stored = %+v", saved)
 	}
 	if got, want := auditDetails(te.env, "knowledge_source_changed"), []string{
@@ -978,11 +1057,9 @@ func TestKnowledgeSaveWithoutServer(t *testing.T) {
 
 	same := func(m map[string]any) { m["name"], m["description"], m["teams"] = "Pages", "", []int64{te.payments} }
 	for what, edit := range map[string]func(m map[string]any){
-		"a new pattern": func(m map[string]any) {
+		"one more tool": func(m map[string]any) {
 			same(m)
-			pt := pageTool()
-			pt["patterns"] = []string{"https://docs.example.com/p/{id}"}
-			m["tools"] = []any{pt}
+			m["tools"] = []any{pageTool(), spaceTool()}
 		},
 		"no change": same,
 	} {
@@ -1007,16 +1084,12 @@ func TestKnowledgeTeamRoles(t *testing.T) {
 	own := te.addSource(te.maintainer, base, sourceBody(address, nil))
 	global := te.addSource(te.admin, knowledgeURL, sourceBody(address, func(m map[string]any) { m["teams"] = []int64{te.payments} }))
 	te.addSource(te.admin, knowledgeURL, sourceBody(address, func(m map[string]any) { m["name"] = "Not assigned" }))
-	if own.URL != address || own.HeaderName != "Authorization" || !maps.Equal(own.Tools[0].Inputs, map[string]string{"id": "{id}"}) || len(own.Teams) != 0 {
+	if own.URL != address || own.HeaderName != "Authorization" || len(own.Teams) != 0 {
 		t.Errorf("the maintainer's own source = %+v", own)
 	}
 
 	hidden := func(v KnowledgeSourceView) KnowledgeSourceView {
 		v.URL, v.HeaderName, v.Teams = "", "", []TeamRef{}
-		v.Tools = slices.Clone(v.Tools)
-		for i := range v.Tools {
-			v.Tools[i].Inputs = map[string]string{}
-		}
 		return v
 	}
 	list := func(c *http.Cookie, who string) KnowledgeSourcesView {
@@ -1104,7 +1177,7 @@ func TestKnowledgeTeamRoles(t *testing.T) {
 		t.Errorf("changed = %+v", changed)
 	}
 	withID := without(func(m map[string]any) { m["id"], m["name"] = own.ID, "Pages" })
-	if v := decode[KnowledgeTestView](t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(address, docLink, withID)), "test", http.StatusOK); v.Text != docText {
+	if v := decode[KnowledgeTestView](t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(address, docLink, withID)), "test", http.StatusOK); v.Result != "ignored" {
 		t.Errorf("test = %+v", v)
 	}
 	wantCode(t, te.send(te.maintainer, "DELETE", base+"/"+own.ID, ""), "remove", http.StatusNoContent)
@@ -1114,7 +1187,7 @@ func TestKnowledgeTeamRoles(t *testing.T) {
 	host := hostOf(t, address)
 	for action, want := range map[string]string{
 		"knowledge_source_changed": "Payments: Pages (" + host + ") (name)",
-		"knowledge_tested":         "Payments: Pages, tool=getPage, link=" + docLink + ", result=read",
+		"knowledge_tested":         "Payments: Pages, link=" + docLink + ", result=ignored",
 		"knowledge_source_removed": "Payments: Pages (" + host + ")",
 	} {
 		if got := auditDetails(te.env, action); !slices.Equal(got, []string{want}) {
@@ -1197,7 +1270,7 @@ func TestKnowledgeReasonByRole(t *testing.T) {
 				t.Errorf("%s: Connect as %s = %d %s", tc.name, who, rec.Code, rec.Body)
 			}
 			v := decode[KnowledgeTestView](t, te.sendJSON(c, "POST", base+"/test", testBody(tc.address, docLink, tc.edit)), tc.name+": Test as "+who, http.StatusOK)
-			if v.Result != "failed" || !ok(v.Reason) || v.Text != "" || v.Tool != "getPage" || v.Name != "42" {
+			if v.Result != "failed" || !ok(v.Reason) || v.Text != "" {
 				t.Errorf("%s: Test as %s = %+v", tc.name, who, v)
 			}
 		}
@@ -1205,123 +1278,119 @@ func TestKnowledgeReasonByRole(t *testing.T) {
 	te.wantNoSecret(docsSecret, "INNER-PAGE-55")
 }
 
-// Test reads one link with the tools of the form, stored or not, and records
-// that it did, without the text.
-func TestKnowledgeFormTest(t *testing.T) {
+// A Save stores the server's schema of each tool, and no pattern or input. The
+// next Save reads the tools again.
+func TestSaveStoresSchema(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
-	key := te.addKnownKey()
 	s := docsServer()
-	quoteKey(s, key)
 	address := s.Start(t)
-	base := teamURL(te.payments, "/knowledge")
-	test := func(link string, edit func(m map[string]any)) KnowledgeTestView {
+	source := te.addSource(te.maintainer, teamURL(te.payments, "/knowledge"), sourceBody(address, func(m map[string]any) {
+		m["tools"] = []any{pageTool(), spaceTool()}
+	}))
+	if source.Reconnect || !reflect.DeepEqual(source.Tools, []KnowledgeToolView{{Name: "getPage", Description: "Reads a page."},
+		{Name: "getSpace", Description: "Reads a space.", Checked: true}}) {
+		t.Errorf("added = %+v", source)
+	}
+	wantStored := func(what string) {
 		t.Helper()
-		v := decode[KnowledgeTestView](t, te.sendJSON(te.maintainer, "POST", base+"/test", testBody(address, link, edit)), "Test "+link, http.StatusOK)
-		v.MS = 0
-		return v
-	}
-	if got, want := test(docLink, nil), (KnowledgeTestView{Result: "read", Source: "Docs", Tool: "getPage", Name: "42", Chars: len(docText), Text: docText}); got != want {
-		t.Errorf("a page = %+v\nwant %+v", got, want)
-	}
-	if n := called(s); n != 1 {
-		t.Errorf("%d tools were called, want 1", n)
-	}
-	const missing = "https://docs.example.com/d/7"
-	if got, want := test(missing, nil), (KnowledgeTestView{Result: "failed", Reason: "the server said: no such page", Source: "Docs", Tool: "getPage", Name: "7"}); got != want {
-		t.Errorf("a missing page = %+v\nwant %+v", got, want)
-	}
-	const other = "https://docs.example.com/other"
-	calls := called(s)
-	if got, want := test(other, nil), (KnowledgeTestView{Result: "ignored"}); got != want {
-		t.Errorf("a link that matches nothing = %+v\nwant %+v", got, want)
-	}
-	if n := called(s); n != calls {
-		t.Error("a tool was called for a link that matches nothing")
-	}
-
-	// The tools of the form count, not the stored ones.
-	source := te.addSource(te.maintainer, base, sourceBody(address, nil))
-	if got := test(other+"/42", without(func(m map[string]any) {
-		m["id"] = source.ID
-		pt := pageTool()
-		pt["patterns"] = []string{"https://docs.example.com/other/{id}"}
-		m["tools"] = []any{pt}
-	})); got.Text != docText {
-		t.Errorf("with the form's pattern = %+v", got)
-	}
-	if got := te.storedSource(source.ID).Tools[0].Patterns; !slices.Equal(got, []string{"https://docs.example.com/d/{id}"}) {
-		t.Errorf("a Test stored the pattern %q", got)
-	}
-
-	// A key in a link is in no answer, log or audit entry, also not a part of
-	// it: a page's number must be a number, and the reason quotes the value cut.
-	keyed := KnowledgeTestView{Result: "failed", Reason: "***", Source: "Docs", Tool: "getPage", Name: "***"}
-	if got := test("https://docs.example.com/d/"+key, nil); got != keyed {
-		t.Errorf("a key in the link = %+v\nwant %+v", got, keyed)
-	}
-	// Nor is a key that a doc holds.
-	if got := test(keyPage, nil); got.Result != "read" || got.Text != keyPageRedacted {
-		t.Errorf("a doc with a key = %+v", got)
-	}
-
-	want := []string{
-		"Payments: Docs, tool=getPage, link=" + docLink + ", result=read",
-		"Payments: Docs, tool=getPage, link=" + missing + ", result=failed",
-		"Payments: Docs, link=" + other + ", result=ignored",
-		"Payments: Docs, tool=getPage, link=" + other + "/42, result=read",
-		"Payments: Docs, tool=getPage, link=https://docs.example.com/d/***, result=failed",
-		"Payments: Docs, tool=getPage, link=" + keyPage + ", result=read",
-	}
-	if got := auditDetails(te.env, "knowledge_tested"); !slices.Equal(got, want) {
-		t.Errorf("knowledge_tested = %q\nwant %q", got, want)
-	}
-	for _, entry := range te.auditEntries() {
-		if strings.Contains(entry.Detail, "DOC-MARKER-31") {
-			t.Errorf("an audit entry holds the text: %q", entry.Detail)
+		tools := te.storedSource(source.ID).Tools
+		if len(tools) != 2 {
+			t.Fatalf("%s: stored %+v", what, tools)
+		}
+		for i, tool := range tools {
+			if !sameJSON(tool.Schema, json.RawMessage(s.Tools[i].Schema)) || tool.Patterns != nil || tool.Inputs != nil {
+				t.Errorf("%s: stored %+v with the schema %s\nwant the server's %s", what, tool, tool.Schema, s.Tools[i].Schema)
+			}
 		}
 	}
-	if strings.Contains(te.logs.String(), "DOC-MARKER-31") {
-		t.Error("a log line holds the text")
+	wantStored("added")
+
+	target := teamURL(te.payments, "/knowledge/") + source.ID
+	again := func(what string) {
+		t.Helper()
+		te.clock.advance(time.Second)
+		decode[KnowledgeSourceView](t, te.sendJSON(te.maintainer, "PUT", target, sourceBody(address, without(func(m map[string]any) {
+			m["tools"] = []any{pageTool(), spaceTool()}
+		}))), what, http.StatusOK)
+		wantStored(what)
 	}
-	te.wantNoSecret(docsSecret, "example-example-")
+	again("no change")
+	te.exec(`UPDATE knowledge_sources SET tools = jsonb_set(tools, '{0,schema}', '{"type": "object"}') WHERE id = $1`, source.ID)
+	again("a schema that the server changed")
+	want := []string{"Payments: Docs (" + hostOf(t, address) + ") (tools)"} // of the second one only
+	if got := auditDetails(te.env, "knowledge_source_changed"); !slices.Equal(got, want) {
+		t.Errorf("knowledge_source_changed = %q, want %q", got, want)
+	}
 }
 
-// addKnownKey adds a model of Payments whose key the dashboard redacts, and
-// returns the key: clearly fake, and longer than what a name keeps.
-func (te *teamsEnv) addKnownKey() string {
-	te.t.Helper()
-	key := "not-a-real-key-" + strings.Repeat("example-", 12)
-	te.addTeamModel(te.maintainer, te.payments, "keyed", key)
-	if err := te.reg.LoadTeamModels(ctx); err != nil {
-		te.t.Fatal(err)
-	}
-	if !slices.Contains(te.reg.LLMKeys(), key) {
-		te.t.Fatal("the key is not one that is redacted")
-	}
-	return key
-}
+// A source that v0.38.0 saved still loads, and says that it needs a reconnect,
+// until a Save that lists its tools asks the server. Its teams and the switches
+// of a repository stay.
+func TestSaveOldSource(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	te.visibility(forge.VisPrivate, nil)
+	s := docsServer()
+	address := s.Start(t)
+	id := te.storeSource(0, "Docs", address, te.payments)
+	te.exec(`UPDATE knowledge_sources SET tools = $2::jsonb WHERE id = $1`, id, `[{"name":"getPage","description":"Reads a page.",`+
+		`"patterns":["https://docs.example.com/d/{id}"],"inputs":{"id":{"text":"{id}","type":"integer"}}}]`)
+	page := knowledge.Switch{Source: id, Tool: "getPage"}
+	repo := repoKnowledgeURL("acme/payments")
+	decode[RepoKnowledgeView](t, te.turn(te.maintainer, repo, id, "getPage", false), "switch off", http.StatusOK)
+	old := te.storedSource(id)
 
-// keyPage is a page that quotes a key, and keyPageRedacted is its text as a
-// Test shows it.
-const (
-	keyPage         = "https://docs.example.com/d/43"
-	keyPageRedacted = "The key of the export is ***."
-)
-
-// quoteKey makes s, a docsServer that has no request yet, answer keyPage with a
-// text that holds key.
-func quoteKey(s *mcptest.Server, key string) {
-	page := s.Tools[0].Text
-	s.Tools[0].Text = func(args map[string]any) (string, bool) {
-		if args["id"] == 43.0 {
-			return "The key of the export is " + key + ".", false
+	check := func(what string, reconnect bool) {
+		t.Helper()
+		list := decode[KnowledgeSourcesView](t, te.get(te.admin, knowledgeURL), "list", http.StatusOK)
+		if len(list.Sources) != 1 || list.Sources[0].Reconnect != reconnect || len(list.Sources[0].Tools) != 1 ||
+			!slices.Equal(list.Sources[0].Teams, []TeamRef{{ID: te.payments, Name: "Payments"}}) {
+			t.Errorf("%s: list = %+v, want reconnect %v", what, list.Sources, reconnect)
 		}
-		return page(args)
+		v := te.repoKnowledge(te.viewer, repo)
+		if len(v.Sources) != 1 || v.Sources[0].Reconnect != reconnect || !v.Sources[0].On || len(v.Sources[0].Tools) != 1 || v.Sources[0].Tools[0].On {
+			t.Errorf("%s: repository = %+v, want reconnect %v", what, v, reconnect)
+		}
+		if off := te.knowledgeOff("acme/payments"); !maps.Equal(off, knowledge.Off{page: true}) {
+			t.Errorf("%s: switched off = %v", what, off)
+		}
+	}
+	save := func(what, name string, tools any) {
+		t.Helper()
+		body := sourceBody(address, without(func(m map[string]any) {
+			m["name"], m["teams"], m["tools"] = name, []int64{te.payments}, tools
+		}))
+		if tools == nil {
+			delete(body, "tools")
+		}
+		v := decode[KnowledgeSourceView](t, te.sendJSON(te.admin, "PUT", knowledgeURL+"/"+id, body), what, http.StatusOK)
+		if v.Reconnect != (tools == nil) {
+			t.Errorf("%s = %+v", what, v)
+		}
+	}
+	check("before", true)
+
+	save("a new name", "Pages", nil)
+	check("a new name", true)
+	if got := te.storedSource(id); asked(s) != 0 || got.Name != "Pages" || !reflect.DeepEqual(got.Tools, old.Tools) {
+		t.Errorf("a new name: %d requests, stored %+v; want none, and the tools as they were", asked(s), got)
+	}
+
+	// The person also typed a better name, as the page invites to.
+	save("a reconnect", "Pages of the team", []any{pageTool()})
+	check("a reconnect", false)
+	if got := te.storedSource(id).Tools[0]; !got.Ready() || got.Patterns != nil || got.Inputs != nil || asked(s) == 0 {
+		t.Errorf("a reconnect: stored %+v", got)
+	}
+	host := hostOf(t, address)
+	if got, want := auditDetails(te.env, "knowledge_source_changed"), []string{"Pages (" + host + ") (name, description)",
+		"Pages of the team (" + host + ") (name, tools)"}; !slices.Equal(got, want) {
+		t.Errorf("knowledge_source_changed = %q, want %q", got, want)
 	}
 }
 
-// Every list shows how the reads of the last 7 days went.
+// Every list shows how the calls of the last 7 days went.
 func TestKnowledgeHealthShown(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)

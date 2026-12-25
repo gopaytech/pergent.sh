@@ -2612,7 +2612,7 @@ func TestReviewShowsLookupTokens(t *testing.T) {
 				}
 				return
 			}
-			if k == nil || k.Tokens == nil || *k.Tokens != usageTokens(*c.tokens) || k.TokensMissing != c.missing || k.Links == nil {
+			if k == nil || k.Tokens == nil || *k.Tokens != usageTokens(*c.tokens) || k.TokensMissing != c.missing || k.Calls == nil {
 				t.Errorf("knowledge = %+v; want %+v, missing %v", k, usageTokens(*c.tokens), c.missing)
 			}
 		})

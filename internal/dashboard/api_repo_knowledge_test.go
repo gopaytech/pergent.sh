@@ -2,12 +2,14 @@ package dashboard
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +17,6 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/forge"
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
-	"github.com/gopaytech/pergent.sh/internal/mcp"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/syncmap"
@@ -29,6 +30,7 @@ const (
 	publicNote       = "Knowledge base is off for public repositories"
 	noVisibilityNote = "could not check the repository's visibility"
 	switchGone       = "reload the page: this source or tool is gone"
+	tooManyTools     = "Too many tools are on: switch some off"
 )
 
 // visSource is a fakeSource that also tells a repository's visibility. repo
@@ -49,11 +51,18 @@ func (s *visSource) Visibility(ctx context.Context, repo string) (forge.Visibili
 	return s.vis, s.err
 }
 
-// pagesTool is getPage as a source stores it, for the links of
-// https://docs.example.com/{path}/{id}.
-func pagesTool(path string) knowledge.Tool {
-	return knowledge.Tool{Name: "getPage", Description: "Reads a page.", Patterns: []string{"https://docs.example.com/" + path + "/{id}"},
-		Inputs: map[string]knowledge.Input{"id": {Text: "{id}", Type: "integer"}}}
+// storedTool is a tool as a source stores it.
+func storedTool(name string) knowledge.Tool {
+	return knowledge.Tool{Name: name, Description: "Reads a page.", Schema: json.RawMessage(`{"properties":{"id":{"type":"integer"}},"type":"object"}`)}
+}
+
+// storedTools are n of them, with names that start with prefix.
+func storedTools(prefix string, n int) []knowledge.Tool {
+	out := make([]knowledge.Tool, n)
+	for i := range out {
+		out[i] = storedTool(prefix + strconv.Itoa(i))
+	}
+	return out
 }
 
 // --- without a database ---
@@ -88,7 +97,9 @@ func TestRepoKnowledgeVisibility(t *testing.T) {
 }
 
 // The page says why nothing is read here, and apart from that that the Job
-// image is too old for a review: only of a repository that has a source.
+// image is too old for a review: only of a repository that has a source. As in a
+// review, too many tools come before the visibility, and what is off or needs a
+// reconnect does not count.
 func TestRepoKnowledgeView(t *testing.T) {
 	t.Parallel()
 	d := storelessDashboard(t)
@@ -96,7 +107,10 @@ func TestRepoKnowledgeView(t *testing.T) {
 	d.sources.Set("main", &visSource{vis: forge.VisPrivate})
 	d.sources.Set("open", &visSource{vis: forge.VisPublic})
 	team := store.Team{ID: 3, Name: "Payments"}
-	sources := []store.KnowledgeSource{{ID: "s1", TeamID: 3, Name: "Docs", Tools: []knowledge.Tool{{Name: "getPage"}}}}
+	sources := []store.KnowledgeSource{{ID: "s1", TeamID: 3, Name: "Docs", Tools: []knowledge.Tool{storedTool("getPage")}}}
+	many := []store.KnowledgeSource{{ID: "s1", TeamID: 3, Tools: storedTools("a", 50)}, {ID: "s2", Tools: storedTools("b", 15)}}
+	old := []store.KnowledgeSource{many[0], {ID: "s2", Tools: slices.Clone(many[1].Tools)}}
+	old[1].Tools[3] = knowledge.Tool{Name: "b3", Patterns: []string{"https://docs.example.com/d/{id}"}}
 	for _, tc := range []struct {
 		name, image, instance string
 		rs                    repoSources
@@ -108,73 +122,21 @@ func TestRepoKnowledgeView(t *testing.T) {
 		{"no image", "", "main", repoSources{team: team, sources: sources}, "", imageNeeded},
 		{"a new image", newImage, "main", repoSources{team: team, sources: sources}, "", ""},
 		{"public, an old image", oldImage, "open", repoSources{team: team, sources: sources}, publicNote, imageNeeded},
+		{"65 tools", newImage, "main", repoSources{team: team, sources: many}, tooManyTools, ""},
+		{"65 tools, public, an old image", oldImage, "open", repoSources{team: team, sources: many}, tooManyTools, imageNeeded},
+		{"65 tools, one off", newImage, "main", repoSources{team: team, sources: many, off: knowledge.Off{{Source: "s2", Tool: "b3"}: true}}, "", ""},
+		{"65 tools, a source off", newImage, "open", repoSources{team: team, sources: many, off: knowledge.Off{{Source: "s2"}: true}}, publicNote, ""},
+		{"65 tools, one needs a reconnect", newImage, "main", repoSources{team: team, sources: old}, "", ""},
 	} {
 		d.cfg.Jobs.Image = tc.image
 		v := d.describeRepoKnowledge(ctx, settings.Effective{Instance: tc.instance, Project: "acme/payments"}, tc.rs, true)
 		if v.Note != tc.note || v.ImageNote != tc.imageNote || !v.CanEdit || v.Sources == nil || len(v.Sources) != len(tc.rs.sources) {
 			t.Errorf("%s: %+v, want the notes %q and %q", tc.name, v, tc.note, tc.imageNote)
 		}
-	}
-}
-
-// What a repository's Test reads: as a review would, with its switches. A
-// server is asked only for a link that is read. The Job image doesn't count, so
-// a source can be set up before the image is changed.
-func TestRepoKnowledgeRead(t *testing.T) {
-	t.Parallel()
-	d := storelessDashboard(t)
-	d.cfg.Jobs.Image = oldImage
-	s := docsServer()
-	address := s.Start(t)
-	source := func(url string) []knowledge.Source {
-		return []knowledge.Source{{ID: "s1", Name: "Docs", URL: url, HeaderName: "Authorization", HeaderValue: docsToken,
-			Tools: []knowledge.Tool{pagesTool("d")}}}
-	}
-	matched := knowledge.Row{Source: "Docs", SourceID: "s1", Tool: "getPage", Name: "42", Link: docLink}
-	with := func(result knowledge.Result, reason string, chars int) knowledge.Row {
-		row := matched
-		row.Result, row.Reason, row.Chars = result, reason, chars
-		return row
-	}
-	const other = "https://docs.example.com/other"
-	for _, tc := range []struct {
-		name    string
-		sources []knowledge.Source
-		off     knowledge.Off
-		note    string
-		link    string
-		view    mcp.View
-		want    knowledge.Row // Reason: its start
-		text    string
-		asks    bool
-	}{
-		{"a page", source(address), nil, "", docLink, mcp.ViewSaved, with(knowledge.ResultRead, "", len(docText)), docText, true},
-		{"the tool is off", source(address), knowledge.Off{{Source: "s1", Tool: "getPage"}: true}, "", docLink, mcp.ViewSaved,
-			with(knowledge.ResultOff, "", 0), "", false},
-		{"the source is off", source(address), knowledge.Off{{Source: "s1"}: true}, "", docLink, mcp.ViewSaved,
-			with(knowledge.ResultOff, "", 0), "", false},
-		{"no source covers the link", source(address), nil, "", other, mcp.ViewSaved,
-			knowledge.Row{Link: other, Result: knowledge.ResultIgnored}, "", false},
-		{"no source", nil, nil, "", docLink, mcp.ViewSaved, knowledge.Row{Link: docLink, Result: knowledge.ResultIgnored}, "", false},
-		{"nothing is read here", source(address), nil, publicNote, docLink, mcp.ViewAdmin,
-			knowledge.Row{Link: docLink, Result: knowledge.ResultOff, Reason: publicNote}, "", false},
-		{"no server, maintainer", source(closedAddress), nil, "", docLink, mcp.ViewSaved,
-			with(knowledge.ResultFailed, "no MCP server answered at this address", 0), "", false},
-		{"no server, admin", source(closedAddress), nil, "", docLink, mcp.ViewAdmin,
-			with(knowledge.ResultFailed, "cannot reach the server: ", 0), "", false},
-	} {
-		before := asked(s)
-		row, text := d.testRepoLink(ctx, tc.sources, tc.off, tc.note, tc.link, tc.view)
-		reason := row.Reason
-		if tc.view == mcp.ViewAdmin && strings.HasPrefix(reason, tc.want.Reason) {
-			reason = tc.want.Reason
-		}
-		row.Reason, row.ReadAt = reason, time.Time{}
-		if row != tc.want || text != tc.text {
-			t.Errorf("%s: %+v, %q\nwant %+v, %q", tc.name, row, text, tc.want, tc.text)
-		}
-		if got := asked(s) > before; got != tc.asks {
-			t.Errorf("%s: the server was asked: %v, want %v", tc.name, got, tc.asks)
+		for i, k := range v.Sources {
+			if want := tc.rs.sources[i].ID == "s2" && !tc.rs.sources[i].Tools[3].Ready(); k.Reconnect != want {
+				t.Errorf("%s: source %s: reconnect %v, want %v", tc.name, k.ID, k.Reconnect, want)
+			}
 		}
 	}
 }
@@ -243,21 +205,24 @@ func TestRepoKnowledgeSwitches(t *testing.T) {
 	}
 }
 
-// A run's page has no knowledge for a run that has neither a link nor a note.
+// A run's page has no knowledge for a run that has neither a row nor a note.
 func TestRunKnowledgeRows(t *testing.T) {
 	t.Parallel()
 	if got := runKnowledgeView(nil, ""); got != nil {
 		t.Errorf("neither = %+v, want null", got)
 	}
-	if got, want := runKnowledgeView(nil, publicNote), (&RunKnowledgeView{Note: publicNote, Links: []RunKnowledgeLinkView{}}); !reflect.DeepEqual(got, want) {
+	if got, want := runKnowledgeView(nil, publicNote), (&RunKnowledgeView{Note: publicNote, Calls: []RunKnowledgeCallView{}}); !reflect.DeepEqual(got, want) {
 		t.Errorf("a note alone = %+v, want %+v", got, want)
 	}
 	rows := []knowledge.Row{
-		{Link: docLink, SourceID: "s1", Source: "Docs", Tool: "getPage", Name: "42", Result: knowledge.ResultRead, Chars: 7, ReadAt: time.Now()},
+		{SourceID: "s1", Source: "Docs", Tool: "search", Arguments: `{"q":"refunds"}`, Result: knowledge.Searched, Chars: 90, ReadAt: time.Now()},
+		{SourceID: "s1", Source: "Docs", Tool: "getPage", Arguments: `{"id":42}`, Name: "Refunds PRD", Result: knowledge.ResultRead, Chars: 7,
+			Reason: "The description names it.", ReadAt: time.Now()},
 		{Link: "https://docs.example.com/other", Result: knowledge.ResultOverLimit, Reason: "why"},
 	}
-	want := &RunKnowledgeView{Links: []RunKnowledgeLinkView{
-		{Link: docLink, Source: "Docs", Tool: "getPage", Name: "42", Result: "read", Chars: 7},
+	want := &RunKnowledgeView{Calls: []RunKnowledgeCallView{
+		{Source: "Docs", Tool: "search", Arguments: `{"q":"refunds"}`, Result: "searched", Chars: 90},
+		{Source: "Docs", Tool: "getPage", Arguments: `{"id":42}`, Name: "Refunds PRD", Result: "read", Chars: 7, Reason: "The description names it."},
 		{Link: "https://docs.example.com/other", Result: "over_limit", Reason: "why"},
 	}}
 	if got := runKnowledgeView(rows, ""); !reflect.DeepEqual(got, want) {
@@ -274,11 +239,11 @@ func (e *env) visibility(vis forge.Visibility, err error) {
 
 // storeSource stores a source as a Save would and returns its ID: of team, or
 // with 0 a global one for teams. A source stored later has a later time.
-func (te *teamsEnv) storeSource(team int64, name, path, address string, teams ...int64) string {
+func (te *teamsEnv) storeSource(team int64, name, address string, teams ...int64) string {
 	te.t.Helper()
 	id, err := te.st.CreateKnowledgeSource(ctx, store.KnowledgeSource{TeamID: team, Name: name, Description: "The " + name + " pages",
 		URL: address, HeaderName: "Authorization", HeaderSealed: te.d.Auth.box.Seal([]byte(docsToken)),
-		Tools: []knowledge.Tool{pagesTool(path)}, Teams: teams, CreatedAt: te.clock.now(), UpdatedAt: te.clock.now()})
+		Tools: []knowledge.Tool{storedTool("getPage")}, Teams: teams, CreatedAt: te.clock.now(), UpdatedAt: te.clock.now()})
 	if err != nil {
 		te.t.Fatal(err)
 	}
@@ -339,21 +304,21 @@ func TestRepoKnowledge(t *testing.T) {
 	te.cfg.Jobs.Image = newImage
 	const address = "https://kb.example.com/PATH-88"
 	// The global one is the older one, and still comes second.
-	wiki := te.storeSource(0, "Wiki", "w", address, te.payments)
-	docs := te.storeSource(te.payments, "Docs", "d", address)
-	te.storeSource(te.widgets, "Widgets docs", "x", address)
-	te.storeSource(0, "Widgets wiki", "y", address, te.widgets)
+	wiki := te.storeSource(0, "Wiki", address, te.payments)
+	docs := te.storeSource(te.payments, "Docs", address)
+	te.storeSource(te.widgets, "Widgets docs", address)
+	te.storeSource(0, "Widgets wiki", address, te.widgets)
 
-	source := func(id, name, path string, global bool) RepoKnowledgeSourceView {
+	source := func(id, name string, global bool) RepoKnowledgeSourceView {
 		return RepoKnowledgeSourceView{ID: id, Name: name, Description: "The " + name + " pages", Global: global, On: true,
-			Tools: []RepoKnowledgeToolView{{Name: "getPage", Description: "Reads a page.", Patterns: []string{"https://docs.example.com/" + path + "/{id}"}, On: true}}}
+			Tools: []RepoKnowledgeToolView{{Name: "getPage", Description: "Reads a page.", On: true}}}
 	}
 	for who, tc := range map[string]struct {
 		c       *http.Cookie
 		canEdit bool
 	}{"a viewer": {te.viewer, false}, "a maintainer": {te.maintainer, true}, "an admin": {te.admin, true}} {
 		want := RepoKnowledgeView{Team: &TeamRef{ID: te.payments, Name: "Payments"}, CanEdit: tc.canEdit,
-			Sources: []RepoKnowledgeSourceView{source(docs, "Docs", "d", false), source(wiki, "Wiki", "w", true)}}
+			Sources: []RepoKnowledgeSourceView{source(docs, "Docs", false), source(wiki, "Wiki", true)}}
 		rec := te.get(tc.c, payments)
 		if got := decode[RepoKnowledgeView](t, rec, who, http.StatusOK); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s = %+v\nwant %+v", who, got, want)
@@ -382,7 +347,7 @@ func TestRepoKnowledgePublic(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
 	s := docsServer()
-	te.storeSource(te.payments, "Docs", "d", s.Start(t))
+	te.storeSource(te.payments, "Docs", s.Start(t))
 	base := repoKnowledgeURL("acme/payments")
 
 	for _, tc := range []struct {
@@ -409,14 +374,12 @@ func TestRepoKnowledgePublic(t *testing.T) {
 		t.Errorf("knowledge_tested = %q", got)
 	}
 
-	// An internal repository is read, so the server was not left alone by
-	// chance.
 	te.visibility(forge.VisInternal, nil)
 	if v := te.repoKnowledge(te.maintainer, base); v.Note != "" {
 		t.Errorf("internal: note %q", v.Note)
 	}
-	if got := te.repoTest(te.maintainer, base, docLink); got.Result != "read" || got.Text != docText {
-		t.Errorf("internal: Test = %+v", got)
+	if got, want := te.repoTest(te.maintainer, base, docLink), (KnowledgeTestView{Result: "ignored"}); got != want {
+		t.Errorf("internal: Test = %+v, want %+v", got, want)
 	}
 }
 
@@ -427,12 +390,12 @@ func TestRepoKnowledgeSwitch(t *testing.T) {
 	te := newTeamsEnv(t)
 	te.visibility(forge.VisPrivate, nil)
 	const address = "https://kb.example.com/mcp"
-	docs := te.storeSource(te.payments, "Docs", "d", address)
-	wiki := te.storeSource(0, "Wiki", "w", address, te.payments)
+	docs := te.storeSource(te.payments, "Docs", address)
+	wiki := te.storeSource(0, "Wiki", address, te.payments)
 	// Docs has no tool of this name.
 	te.exec(`UPDATE knowledge_sources SET tools = replace(tools::text, 'getPage', 'getSpace')::jsonb WHERE id = $1`, wiki)
-	parked := te.storeSource(0, "Parked", "p", address, te.widgets)
-	other := te.storeSource(te.widgets, "Other", "o", address)
+	parked := te.storeSource(0, "Parked", address, te.widgets)
+	other := te.storeSource(te.widgets, "Other", address)
 	// Switches that the page does not show: of a source that is not assigned,
 	// and of a tool that Docs does not offer now.
 	hidden := []knowledge.Switch{{Source: parked}, {Source: docs, Tool: "getOld"}}
@@ -540,7 +503,7 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 	te := newTeamsEnv(t)
 	te.visibility(forge.VisPrivate, nil)
 	s := docsServer()
-	docs := te.storeSource(te.payments, "Docs", "d", s.Start(t))
+	docs := te.storeSource(te.payments, "Docs", s.Start(t))
 	base := repoKnowledgeURL("acme/payments")
 	const hidden = "/api/repositories/gh/acme/widgets/knowledge" // no team covers it yet
 	const refusal = "only admins and maintainers of the repository's owner team change its knowledge base"
@@ -571,13 +534,24 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 	}
 
 	decode[RepoKnowledgeView](t, te.turn(te.maintainer, base, docs, "", false), "a maintainer switches", http.StatusOK)
-	if got := te.repoTest(te.maintainer, base, docLink); got.Result != "off" {
+	if got := te.repoTest(te.maintainer, base, docLink); got.Result != "ignored" {
 		t.Errorf("a maintainer tests = %+v", got)
 	}
 	decode[RepoKnowledgeView](t, te.turn(te.admin, base, docs, "", true), "an admin switches", http.StatusOK)
-	if got := te.repoTest(te.admin, base, docLink); got.Result != "read" {
+	if got := te.repoTest(te.admin, base, docLink); got.Result != "ignored" {
 		t.Errorf("an admin tests = %+v", got)
 	}
+
+	for _, text := range []string{"", "see " + docLink, docLink + " " + docLink, "ftp://docs.example.com/d/42"} {
+		wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", map[string]any{"link": text}), "Test of "+text,
+			http.StatusBadRequest, "paste one http or https link")
+	}
+	release, ok := te.d.startModelTest(te.accountID("maintainer@example.com"))
+	if !ok {
+		t.Fatal("a test is still marked as running")
+	}
+	wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", link), "a second test", http.StatusTooManyRequests, "a test is already running")
+	release()
 
 	// With no owner team there is nothing to switch. A maintainer who sees the
 	// repository reads why, and so does the page.
@@ -594,155 +568,125 @@ func TestRepoKnowledgeRoles(t *testing.T) {
 	}
 }
 
-// A repository's Test reads with its owner team's stored sources and its
-// switches, and records that it did, without the text.
-func TestRepoKnowledgeTest(t *testing.T) {
-	t.Parallel()
-	// A review on this image reads nothing; the Test still reads.
-	te := newTeamsEnvWith(t, func(c *config.Config) { c.Jobs.Image = oldImage })
-	te.visibility(forge.VisPrivate, nil)
-	key := te.addKnownKey()
-	s := docsServer()
-	quoteKey(s, key)
-	address := s.Start(t)
-	docs := te.storeSource(te.payments, "Docs", "d", address)
-	te.storeSource(te.payments, "Down", "down", closedAddress)
-	stale := te.storeSource(te.payments, "Stale", "stale", address)
-	te.exec(`UPDATE knowledge_sources SET header_sealed = $2 WHERE id = $1`, stale, []byte("sealed with another key"))
-	te.storeSource(te.widgets, "Widgets docs", "o", address)
-	base := repoKnowledgeURL("acme/payments")
-	page := func(path string) string { return "https://docs.example.com/" + path + "/42" }
-
-	read := KnowledgeTestView{Result: "read", Source: "Docs", Tool: "getPage", Name: "42", Chars: len(docText), Text: docText}
-	if got := te.repoTest(te.maintainer, base, "  "+page("d")+"\n"); got != read {
-		t.Errorf("a page = %+v\nwant %+v", got, read)
-	}
-	calls := called(s)
-	if got, want := te.repoTest(te.maintainer, base, page("o")), (KnowledgeTestView{Result: "ignored"}); got != want {
-		t.Errorf("a link of another team's source = %+v", got)
-	}
-	down := KnowledgeTestView{Result: "failed", Reason: "no MCP server answered at this address", Source: "Down", Tool: "getPage", Name: "42"}
-	if got := te.repoTest(te.maintainer, base, page("down")); got != down {
-		t.Errorf("no server, maintainer = %+v\nwant %+v", got, down)
-	}
-	if got := te.repoTest(te.admin, base, page("down")); got.Result != "failed" || !strings.HasPrefix(got.Reason, "cannot reach the server: ") {
-		t.Errorf("no server, admin = %+v", got)
-	}
-	if got, want := te.repoTest(te.maintainer, base, page("stale")), (KnowledgeTestView{Result: "failed", Reason: "type the header value again",
-		Source: "Stale", Tool: "getPage", Name: "42"}); got != want {
-		t.Errorf("a value that can't be opened = %+v\nwant %+v", got, want)
-	}
-	if n := called(s); n != calls {
-		t.Errorf("%d more tools were called", n-calls)
-	}
-
-	off := KnowledgeTestView{Result: "off", Source: "Docs", Tool: "getPage", Name: "42"}
-	before := asked(s)
-	for _, tool := range []string{"getPage", ""} {
-		decode[RepoKnowledgeView](t, te.turn(te.maintainer, base, docs, tool, false), "switch off", http.StatusOK)
-		if got := te.repoTest(te.maintainer, base, page("d")); got != off {
-			t.Errorf("with %q off = %+v\nwant %+v", tool, got, off)
-		}
-		decode[RepoKnowledgeView](t, te.turn(te.maintainer, base, docs, tool, true), "switch on", http.StatusOK)
-	}
-	if n := asked(s) - before; n != 0 {
-		t.Errorf("the server got %d requests for a tool that is off", n)
-	}
-
-	// A key in a link is in no answer, log or audit entry, also not a part of it.
-	keyed := KnowledgeTestView{Result: "failed", Reason: "***", Source: "Docs", Tool: "getPage", Name: "***"}
-	if got := te.repoTest(te.maintainer, base, "https://docs.example.com/d/"+key); got != keyed {
-		t.Errorf("a key in the link = %+v\nwant %+v", got, keyed)
-	}
-	// Nor is a key that a doc holds.
-	if got := te.repoTest(te.maintainer, base, keyPage); got.Result != "read" || got.Text != keyPageRedacted {
-		t.Errorf("a doc with a key = %+v", got)
-	}
-
-	for _, link := range []string{"", "see " + docLink, docLink + " " + docLink, "ftp://docs.example.com/d/42"} {
-		wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", map[string]any{"link": link}), "Test of "+link,
-			http.StatusBadRequest, "paste one http or https link")
-	}
-	wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", map[string]any{"link": docLink, "url": address}), "a URL in the body",
-		http.StatusBadRequest, `the body must be {"link": ...}`)
-	release, ok := te.d.startModelTest(te.accountID("maintainer@example.com"))
-	if !ok {
-		t.Fatal("a test is still marked as running")
-	}
-	defer release()
-	wantRefused(t, te.sendJSON(te.maintainer, "POST", base+"/test", map[string]any{"link": docLink}), "a second test",
-		http.StatusTooManyRequests, "a test is already running")
-
-	entry := func(source, path, result string) string {
-		return "Payments: " + source + ", tool=getPage, link=" + page(path) + ", result=" + result
-	}
-	want := []string{
-		entry("Docs", "d", "read"),
-		"link=" + page("o") + ", result=ignored",
-		entry("Down", "down", "failed"),
-		entry("Down", "down", "failed"),
-		entry("Stale", "stale", "failed"),
-		entry("Docs", "d", "off"),
-		entry("Docs", "d", "off"),
-		"Payments: Docs, tool=getPage, link=https://docs.example.com/d/***, result=failed",
-		"Payments: Docs, tool=getPage, link=" + keyPage + ", result=read",
-	}
-	if got := auditDetails(te.env, "knowledge_tested"); !slices.Equal(got, want) {
-		t.Errorf("knowledge_tested = %q\nwant %q", got, want)
-	}
-	for _, e := range te.auditEntries() {
-		if strings.Contains(e.Detail, "DOC-MARKER-31") {
-			t.Errorf("an audit entry holds the text: %q", e.Detail)
-		}
-	}
-	if strings.Contains(te.logs.String(), "DOC-MARKER-31") {
-		t.Error("a log line holds the text")
-	}
-	te.wantNoSecret(docsSecret, hostOf(t, address), "example-example-")
-}
-
-// A review's page lists the links of its run in order, and why nothing was
-// read, with no ID and no URL of a source.
-func TestRunKnowledge(t *testing.T) {
+// The page says that too many tools are on until enough are switched off, and
+// again when one comes back. The answer of the switch says it too.
+func TestRepoTooManyTools(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
-	docs := te.storeSource(te.payments, "Docs", "d", "https://kb.example.com/PATH-88")
-	run := te.addRun(runFix{project: "acme/payments", number: 1, head: "a1"})
-	noted := te.addRun(runFix{project: "acme/payments", number: 2, head: "a2"})
-	plain := te.addRun(runFix{project: "acme/payments", number: 3, head: "a3"})
-	const noAccess = "No doc was read: the author has no write access"
-	if err := te.st.SetRunKnowledge(ctx, run, []knowledge.Row{
-		{Link: "https://docs.example.com/d/7", SourceID: docs, Source: "Docs", Tool: "getPage", Name: "7",
-			Result: knowledge.ResultFailed, Reason: "the server said: no such page", ReadAt: te.clock.now()},
-		{Link: docLink, SourceID: docs, Source: "Docs", Tool: "getPage", Name: "42", Result: knowledge.ResultRead, Chars: 57, ReadAt: te.clock.now()},
-		{Link: "https://docs.example.com/other", Result: knowledge.ResultIgnored},
-	}, "", nil); err != nil {
-		t.Fatal(err)
+	te.visibility(forge.VisPrivate, nil)
+	var ids []string
+	for _, n := range []int{50, 15} {
+		id, err := te.st.CreateKnowledgeSource(ctx, store.KnowledgeSource{TeamID: te.payments, Name: strconv.Itoa(n) + " tools", URL: "https://kb.example.com/mcp",
+			HeaderName: "Authorization", HeaderSealed: te.d.Auth.box.Seal([]byte(docsToken)), Tools: storedTools("tool", n),
+			CreatedAt: te.clock.now(), UpdatedAt: te.clock.now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
 	}
-	if err := te.st.SetRunKnowledge(ctx, noted, nil, noAccess, nil); err != nil {
-		t.Fatal(err)
+	base := repoKnowledgeURL("acme/payments")
+	if v := te.repoKnowledge(te.viewer, base); v.Note != tooManyTools || len(v.Sources) != 2 {
+		t.Errorf("65 tools = %+v, want the note", v)
 	}
+	for _, tc := range []struct {
+		what, source, tool string
+		on                 bool
+		note               string
+	}{
+		{"a tool off", ids[0], "tool3", false, ""},
+		{"the tool on", ids[0], "tool3", true, tooManyTools},
+		{"a source off", ids[1], "", false, ""},
+		{"the source on", ids[1], "", true, tooManyTools},
+	} {
+		v := decode[RepoKnowledgeView](t, te.turn(te.maintainer, base, tc.source, tc.tool, tc.on), tc.what, http.StatusOK)
+		if v.Note != tc.note {
+			t.Errorf("%s: note %q, want %q", tc.what, v.Note, tc.note)
+		}
+		if again := te.repoKnowledge(te.viewer, base); again.Note != tc.note {
+			t.Errorf("%s, read again: note %q, want %q", tc.what, again.Note, tc.note)
+		}
+	}
+}
 
-	want := &RunKnowledgeView{Links: []RunKnowledgeLinkView{
-		{Link: "https://docs.example.com/d/7", Source: "Docs", Tool: "getPage", Name: "7", Result: "failed", Reason: "the server said: no such page"},
+// A review's page lists the calls of its run in order, and why nothing was read,
+// with no ID and no URL of a source. Only an admin reads the exact error that the
+// note hides.
+func TestRunKnowledgeView(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	docs := te.storeSource(te.payments, "Docs", "https://kb.example.com/PATH-88")
+	const (
+		noAccess = "No doc was read: the author has no write access"
+		general  = "No doc was read: the model did not answer"
+		exact    = "No doc was read: the model refused the key (HTTP 401)"
+		nothing  = "The lookup found nothing to read in the description"
+	)
+	number := int64(0)
+	add := func(rows []knowledge.Row, note string, rec *store.LookupRecord) string {
+		t.Helper()
+		number++
+		run := te.addRun(runFix{project: "acme/payments", number: number, head: "a" + strconv.FormatInt(number, 10)})
+		if err := te.st.SetRunKnowledge(ctx, run, rows, note, rec); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	now := te.clock.now()
+	row := func(tool, arguments, name string, result knowledge.Result, chars int, reason string) knowledge.Row {
+		return knowledge.Row{SourceID: docs, Source: "Docs", Tool: tool, Arguments: arguments, Name: name, Result: result, Chars: chars, Reason: reason, ReadAt: now}
+	}
+	calls := add([]knowledge.Row{
+		row("search", `{"q":"refunds"}`, "", knowledge.Searched, 90, ""),
+		row("getPage", `{"id":42}`, "Refunds PRD", knowledge.ResultRead, 57, "The description names it."),
+		row("getPage", `{"id":7}`, "", knowledge.ResultFailed, 0, "the server said: no such page"),
+	}, "", &store.LookupRecord{Key: "k", Ended: true, At: now})
+	callViews := &RunKnowledgeView{Calls: []RunKnowledgeCallView{
+		{Source: "Docs", Tool: "search", Arguments: `{"q":"refunds"}`, Result: "searched", Chars: 90},
+		{Source: "Docs", Tool: "getPage", Arguments: `{"id":42}`, Name: "Refunds PRD", Result: "read", Chars: 57, Reason: "The description names it."},
+		{Source: "Docs", Tool: "getPage", Arguments: `{"id":7}`, Result: "failed", Reason: "the server said: no such page"},
+	}}
+	oldRow := row("getPage", "", "42", knowledge.ResultRead, 57, "")
+	oldRow.Link = docLink
+	old := add([]knowledge.Row{oldRow, {Link: "https://docs.example.com/other", Result: knowledge.ResultIgnored}}, "", nil)
+	oldViews := &RunKnowledgeView{Calls: []RunKnowledgeCallView{
 		{Link: docLink, Source: "Docs", Tool: "getPage", Name: "42", Result: "read", Chars: 57},
 		{Link: "https://docs.example.com/other", Result: "ignored"},
 	}}
-	rec := te.get(te.viewer, "/api/runs/"+run)
-	if got := decode[RunDetailView](t, rec, "a run", http.StatusOK).Knowledge; !reflect.DeepEqual(got, want) {
-		t.Errorf("knowledge = %+v\nwant %+v", got, want)
+	note := func(text string) *RunKnowledgeView {
+		return &RunKnowledgeView{Note: text, Calls: []RunKnowledgeCallView{}}
 	}
-	for _, hidden := range []string{docs, "kb.example.com", "PATH-88"} {
-		if strings.Contains(rec.Body.String(), hidden) {
-			t.Errorf("the page holds %q: %s", hidden, rec.Body)
+
+	for _, tc := range []struct {
+		name          string
+		run           string
+		viewer, admin *RunKnowledgeView
+	}{
+		{"calls", calls, callViews, callViews},
+		{"links of an old run", old, oldViews, oldViews},
+		{"a note with no lookup", add(nil, noAccess, nil), note(noAccess), note(noAccess)},
+		{"a lookup that hides nothing", add(nil, nothing, &store.LookupRecord{Key: "k", Ended: true, At: now}), note(nothing), note(nothing)},
+		{"a hidden error", add(nil, general, &store.LookupRecord{Key: "k", AdminNote: exact, At: now}), note(general), note(exact)},
+		{"neither", add(nil, "", nil), nil, nil},
+	} {
+		for who, c := range map[string]struct {
+			cookie *http.Cookie
+			want   *RunKnowledgeView
+		}{"a viewer": {te.viewer, tc.viewer}, "a maintainer": {te.maintainer, tc.viewer}, "an admin": {te.admin, tc.admin}} {
+			rec := te.get(c.cookie, "/api/runs/"+tc.run)
+			if got := decode[RunDetailView](t, rec, tc.name, http.StatusOK).Knowledge; !reflect.DeepEqual(got, c.want) {
+				t.Errorf("%s, %s: knowledge = %+v\nwant %+v", tc.name, who, got, c.want)
+			}
+			for _, hidden := range []string{docs, "kb.example.com", "PATH-88"} {
+				if strings.Contains(rec.Body.String(), hidden) {
+					t.Errorf("%s: the page holds %q: %s", tc.name, hidden, rec.Body)
+				}
+			}
+			if tc.viewer == nil && !strings.Contains(rec.Body.String(), `"knowledge":null`) {
+				t.Errorf("%s: %s", tc.name, rec.Body)
+			}
+			if who != "an admin" && strings.Contains(rec.Body.String(), "HTTP 401") {
+				t.Errorf("%s: %s reads the exact error: %s", tc.name, who, rec.Body)
+			}
 		}
-	}
-	got := getJSON[RunDetailView](te.env, te.viewer, "/api/runs/"+noted).Knowledge
-	if want := (&RunKnowledgeView{Note: noAccess, Links: []RunKnowledgeLinkView{}}); !reflect.DeepEqual(got, want) {
-		t.Errorf("a note alone = %+v, want %+v", got, want)
-	}
-	rec = te.get(te.viewer, "/api/runs/"+plain)
-	if got := decode[RunDetailView](t, rec, "a run", http.StatusOK).Knowledge; got != nil || !strings.Contains(rec.Body.String(), `"knowledge":null`) {
-		t.Errorf("neither = %+v: %s", got, rec.Body)
 	}
 }
