@@ -71,6 +71,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/skillfetch"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/syncmap"
+	"github.com/gopaytech/pergent.sh/internal/toolcall"
 	tokenusage "github.com/gopaytech/pergent.sh/internal/usage"
 	"github.com/gopaytech/pergent.sh/internal/webhook"
 )
@@ -322,6 +323,8 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	substrateRunner, substrateChecks := newSubstrate(cfg, clientset, dyn, st, log)
 	// One client for every request to the MCP servers of the knowledge base.
 	mcpClient := mcp.NewClient(version())
+	// And one for the requests to the models that look up docs.
+	models := toolcall.NewClient()
 	// The name tells the engine its own signals from those of the other pods.
 	pod := holderName()
 	eng := &engine.Engine{
@@ -334,8 +337,10 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		Launcher:       launcher,
 		Substrate:      substrateRunner,
 		Box:            box,
-		Knowledge:      &knowledge.Reader{MCP: mcpClient, Redact: reg.Redact},
-		Log:            log,
+		Knowledge: func(redact func(string) string) engine.KnowledgeLookup {
+			return &knowledge.Lookup{Models: models, MCP: mcpClient, Redact: redact, Log: log}
+		},
+		Log: log,
 		// An instance removed in the dashboard is taken out of use once the
 		// engine has finished removing it.
 		OnInstanceRemoved: conn.Disconnect,

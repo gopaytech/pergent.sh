@@ -87,7 +87,7 @@ var settleTimeout = 10 * time.Second
 // failure reason; a GitLab or Kubernetes error requeues it with backoff until
 // the fifth attempt, which reports it. Waiting for GitLab to compute the diff,
 // and a pass cut short by a cancelled ctx, postpone the run without counting
-// an attempt. A run or reviewer that waits for its linked docs keeps its place
+// an attempt. A run or reviewer that waits for its docs keeps its place
 // in the limit (knowledge). An API review shares the queue and the limit, and is
 // started by dispatchAPI. One run's trouble never stops the others. The returned
 // error joins store failures only.
@@ -689,7 +689,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	withImpact := d.mayLink(plat, repo)
 	in.Dismissals, dismissalCounts = d.pastDismissals(ctx, repo, in, mr.AuthorID, withImpact)
 	in.AddDescription(mr.Title, mr.Description)
-	// The linked docs are added before Fit, which drops them first.
+	// The docs are added before Fit, which drops them first.
 	if len(docs) > 0 {
 		in.KnowledgeBase = []byte(d.redact(e.redact(string(docs))))
 	}
@@ -706,7 +706,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 		}
 	}
 	// The open security findings are added before Fit too, which drops them
-	// after the linked docs and before the CI results. Any problem leaves them
+	// after the docs and before the CI results. Any problem leaves them
 	// out.
 	d.addSecurityFindings(ctx, plat, repo, mr, in)
 	hadDocs := len(in.KnowledgeBase) > 0
@@ -782,7 +782,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	}
 	if len(links.Entries) > 0 {
 		if in.Size() > limit && in.KnowledgeBase != nil {
-			// The linked docs go first, as in Fit.
+			// The docs go first, as in Fit.
 			in.KnowledgeBase = nil
 			d.dropKnowledge(ctx)
 		}

@@ -17,54 +17,60 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/policy"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/toolcall"
 )
 
-// The knowledge base: a review gets the docs that the description of its change
-// links to. The read can take a minute, and one loop starts every review, so
-// the review goes back to the queue, a goroutine reads, and the next dispatch
-// takes what it left in memory. The docs are extra: nothing here fails a review
-// or holds it longer than the limit.
+// The knowledge base: a review gets the docs that its change refers to. The
+// model of the review looks them up. That can take 2 minutes, and one loop
+// starts every review, so the review goes back to the queue, a goroutine looks
+// up and reads, and the next dispatch takes what it left in memory. The docs are
+// extra: nothing here fails a review or holds it longer than the limit.
 
-// KnowledgeReader reads the docs of a plan (knowledge.Reader).
-type KnowledgeReader interface {
-	Read(ctx context.Context, p *knowledge.Plan) []knowledge.Doc
+// KnowledgeLookup finds the docs that a change refers to (knowledge.Lookup).
+type KnowledgeLookup interface {
+	Ask(ctx context.Context, t knowledge.Text, o knowledge.Offered, m toolcall.Target, teamEntry bool) knowledge.Outcome
+	Repeat(ctx context.Context, docs []knowledge.Row, o knowledge.Offered) knowledge.Outcome
 }
 
 const (
-	// knowledgeReadLimit is the time for the checks and the read together.
-	knowledgeReadLimit = 60 * time.Second
-	// knowledgeGrace is how much longer a review waits: a read closes its
-	// sessions after its limit.
+	// knowledgeReadLimit is the time for the checks and the lookup together.
+	knowledgeReadLimit = 120 * time.Second
+	// knowledgeGrace is how much longer a review waits: a lookup closes its
+	// sessions in the 2 seconds after its limit, and stores its tokens.
 	knowledgeGrace = 5 * time.Second
-	// knowledgeKeep is how long what a read left stays in memory, for the later
+	// knowledgeTokensLimit is the time to store the tokens of a lookup.
+	knowledgeTokensLimit = 5 * time.Second
+	// knowledgeKeep is how long what a lookup left stays in memory, for the later
 	// attempts, the backup models and the reviewers of the same review.
 	knowledgeKeep = time.Hour
 )
 
-// The notes of a review that read no doc. knowledge.NotePublic and
-// config.KnowledgeBaseImageNote are 2 more.
+// The notes of a review that asked no model. knowledge.NotePublic,
+// knowledge.ErrTooManyTools and config.KnowledgeBaseImageNote are 3 more. The
+// notes of a lookup are in package knowledge.
 const (
 	knowledgeNoteVisibility = "No doc was read: could not check the repository's visibility"
 	knowledgeNoteNoAccess   = "No doc was read: the author has no write access"
 	knowledgeNoteAccess     = "No doc was read: could not check the author's access"
-	knowledgeNoteLimit      = "No doc was read: the 60-second limit was reached"
-	knowledgeNoteInternal   = "No doc was read: pergent.sh had an internal error"
 )
 
 // knowledgeDroppedMsg is logged when the inputs have no room for
 // knowledge-base.md.
-const knowledgeDroppedMsg = "reviewing without the linked docs: the inputs are too large for them"
+const knowledgeDroppedMsg = "reviewing without the docs of the knowledge base: the inputs are too large for them"
 
-// knowledgeResult is what a review gets: the file, nil without a doc, and the
-// rows and the note its run records. The file holds the text of the docs, so it
-// stays in memory.
+// knowledgeResult is what a review gets: the file, nil without a doc, and what
+// its run records. The file holds the text of the docs, so it stays in memory.
 type knowledgeResult struct {
 	file []byte
 	rows []knowledge.Row
 	note string
+	// lookup is nil when none was made. With one there are always rows or a
+	// note: a later dispatch of the run clears the three only when it sees one
+	// of these (Run.KnowledgeRecorded).
+	lookup *store.LookupRecord
 }
 
-// knowledgeReads holds the reads of the reviews, by the ID of a review's first
+// knowledgeReads holds the lookups of the reviews, by the ID of a review's first
 // run. The engine loop starts and takes them; a goroutine only finishes its own.
 type knowledgeReads struct {
 	mu       sync.Mutex
@@ -73,8 +79,11 @@ type knowledgeReads struct {
 	running sync.WaitGroup
 }
 
-// knowledgeRead is one read. knowledgeReads.mu guards its fields.
+// knowledgeRead is one lookup. knowledgeReads.mu guards its fields.
 type knowledgeRead struct {
+	// key is the knowledge.Offered.Key of the lookup, and cancel ends it.
+	key    string
+	cancel context.CancelFunc
 	// deadline is when the review goes on without the docs.
 	deadline time.Time
 	// waiting holds who went back to the queue for this read: the ID of a run or
@@ -90,8 +99,8 @@ type knowledgeRead struct {
 	leftOut bool
 }
 
-// take returns the read of review for id, which no longer waits for it. It is
-// nil without one. A read that is not done at its deadline ends here with the
+// take returns the lookup of review for id, which no longer waits for it. It is
+// nil without one. One that is not done at its deadline ends here with the
 // note about the limit, for every attempt and reviewer alike: what its goroutine
 // leaves later is not used. Until then wait is the time to wait to, and
 // otherwise zero.
@@ -106,15 +115,15 @@ func (k *knowledgeReads) take(review, id string, now time.Time) (r *knowledgeRea
 	if !r.done && now.Before(r.deadline) {
 		return r, r.deadline
 	}
-	r.end(knowledgeResult{note: knowledgeNoteLimit}, now)
+	r.end(knowledgeResult{note: knowledge.NoteLimit, lookup: &store.LookupRecord{Key: r.key, At: now}}, now)
 	return r, time.Time{}
 }
 
-// add starts the read of review.
-func (k *knowledgeReads) add(review string, deadline time.Time) *knowledgeRead {
+// add notes the lookup of review with this key. cancel ends it.
+func (k *knowledgeReads) add(review, key string, deadline time.Time, cancel context.CancelFunc) *knowledgeRead {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	r := &knowledgeRead{deadline: deadline, waiting: map[string]string{}}
+	r := &knowledgeRead{key: key, cancel: cancel, deadline: deadline, waiting: map[string]string{}}
 	if k.byReview == nil {
 		k.byReview = map[string]*knowledgeRead{}
 	}
@@ -205,6 +214,33 @@ func (k *knowledgeReads) due() map[*knowledgeRead][]string {
 	return out
 }
 
+// waitedFor returns the runs that wait for a lookup that is not done.
+func (k *knowledgeReads) waitedFor() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var runs []string
+	for _, r := range k.byReview {
+		if !r.done {
+			runs = slices.AppendSeq(runs, maps.Values(r.waiting))
+		}
+	}
+	return runs
+}
+
+// cancelFor ends the lookups that one of runs waits for. The runs and reviewers
+// that wait for one lookup are of one review, so nobody else needs it.
+func (k *knowledgeReads) cancelFor(runs []string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, r := range k.byReview {
+		for _, run := range r.waiting {
+			if slices.Contains(runs, run) {
+				r.cancel()
+			}
+		}
+	}
+}
+
 // released notes that nobody waits for r any more.
 func (k *knowledgeReads) released(r *knowledgeRead) {
 	k.mu.Lock()
@@ -234,11 +270,19 @@ func (k *knowledgeReads) forget() {
 }
 
 // releaseKnowledge makes the runs and reviewers whose docs are read due at once,
-// and forgets old reads. It is the first step of a pass, so the dispatch after
-// it starts them. What the store refuses stays for the next pass, and a review
-// is due at its deadline anyway.
+// and forgets old lookups. It also ends the lookups of the reviews that are over,
+// as after a newer push: they use tokens and hold a slot for nobody. It is the
+// first step of a pass, so the dispatch after it starts them. What the store
+// refuses stays for the next pass, and a review is due at its deadline anyway.
 func (e *Engine) releaseKnowledge(ctx context.Context) error {
 	var errs []error
+	if waiting := e.knowledgeReads.waitedFor(); len(waiting) > 0 {
+		over, err := e.Store.EndedRuns(ctx, waiting)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("find the reviews that need no docs any more: %w", err))
+		}
+		e.knowledgeReads.cancelFor(over)
+	}
 	for r, runs := range e.knowledgeReads.due() {
 		if err := e.Store.ReleaseKnowledgeWait(ctx, runs, e.now()); err != nil {
 			errs = append(errs, fmt.Errorf("release the reviews whose docs are read: %w", err))
@@ -250,7 +294,7 @@ func (e *Engine) releaseKnowledge(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// knowledgeLine is the line of the comment about the linked docs that run read,
+// knowledgeLine is the line of the comment about the docs that run read,
 // "" for none. o is the outcome of the run: only the comment of a review has the
 // line, so for a failure the rows are not read. The publish waits for this read,
 // as for that of the footer's text. When it fails, the comment has no line and
@@ -261,7 +305,7 @@ func (e *Engine) knowledgeLine(ctx context.Context, run store.Run, o policy.Outc
 	}
 	rows, _, err := e.Store.RunKnowledge(ctx, run.ID)
 	if err != nil {
-		log.Warn("couldn't read which linked docs the review read", "error", e.redact(err.Error()))
+		log.Warn("couldn't read which docs the review read", "error", e.redact(err.Error()))
 		return ""
 	}
 	// Again, for a key that was added after the rows were stored: the line cuts
@@ -278,12 +322,11 @@ func (d *dispatcher) reviewID() string {
 	return d.run.ID
 }
 
-// knowledge returns the docs that the description of mr links to, as
-// knowledge-base.md, nil without one. With waiting the run, or in stageMember
-// the reviewer, went back to the queue until they are read. What the review
-// read, or why it read nothing, is stored on the run. A trouble with the docs is
-// only logged; err is the store's when the run could not be put back, which
-// WatchOnce does later.
+// knowledge returns the docs that mr refers to, as knowledge-base.md, nil
+// without one. With waiting the run, or in stageMember the reviewer, went back to
+// the queue until they are read. What the review read, or why it read nothing, is
+// stored on the run. A trouble with the docs is only logged; err is the store's
+// when the run could not be put back, which WatchOnce does later.
 func (d *dispatcher) knowledge(ctx context.Context, plat Platform, repo settings.Effective, mr forge.Change) (file []byte, waiting bool, err error) {
 	e := d.e
 	if e.Knowledge == nil || d.stage == stageJudge {
@@ -314,26 +357,20 @@ func (d *dispatcher) knowledge(ctx context.Context, plat Platform, repo settings
 			return nil, false, nil
 		}
 		return result.file, false, nil
-	}
-
-	plan, note := d.planKnowledge(ctx, repo, mr)
-	if plan == nil && note == "" {
-		d.clearKnowledge(ctx)
+	case d.isMember():
+		// Nothing is in memory: the run found no doc, or that was before a
+		// restart or an hour ago. A reviewer never asks the model: it could get
+		// other docs than those that the review's page names.
 		return nil, false, nil
 	}
-	if plan != nil && plan.Reads() > 0 {
-		if note = config.KnowledgeBaseImageNote(e.Config.Jobs.Image); note != "" {
-			plan = nil
-		}
-	}
-	if plan == nil || plan.Reads() == 0 {
-		result := knowledgeResult{note: note}
-		if plan != nil {
-			result.rows = plan.Rows()
-		}
-		if !d.isMember() {
-			d.recordKnowledge(ctx, result)
-		}
+
+	q, note := d.planKnowledge(ctx, repo, mr)
+	switch {
+	case q == nil && note == "":
+		d.clearKnowledge(ctx)
+		return nil, false, nil
+	case q == nil:
+		d.recordKnowledge(ctx, knowledgeResult{note: note})
 		return nil, false, nil
 	}
 
@@ -345,71 +382,50 @@ func (d *dispatcher) knowledge(ctx context.Context, plat Platform, repo settings
 	if err := d.postpone(ctx, deadline); err != nil {
 		return nil, false, err
 	}
-	read = reads.add(review, deadline)
+	lctx, cancel := context.WithTimeout(ctx, limit)
+	read = reads.add(review, q.key, deadline, cancel)
 	reads.wait(read, id, release)
-	d.startKnowledge(ctx, read, limit, plat, mr, plan)
+	d.startKnowledge(lctx, read, plat, mr, q)
 	return nil, true, nil
 }
 
-// startKnowledge reads the docs of plan in a goroutine, which ends with ctx, and
-// then wakes the loop.
-func (d *dispatcher) startKnowledge(ctx context.Context, read *knowledgeRead, limit time.Duration, plat Platform, mr forge.Change, plan *knowledge.Plan) {
+// startKnowledge looks up the docs in a goroutine, which ends with ctx, and then
+// wakes the loop.
+func (d *dispatcher) startKnowledge(ctx context.Context, read *knowledgeRead, plat Platform, mr forge.Change, q *knowledgeQuestion) {
 	reads := &d.e.knowledgeReads
 	reads.running.Add(1)
 	go func() {
 		defer reads.running.Done()
-		reads.finish(read, d.readKnowledge(ctx, limit, plat, mr, plan), d.e.now())
+		defer read.cancel()
+		reads.finish(read, d.findKnowledge(ctx, plat, mr, q), d.e.now())
 		d.e.Wake()
 	}()
 }
 
-// knowledgeLinks are the links to read: those of the description, and for a
-// reviewer those that its run says it read. A reviewer reads again only when
-// nothing is in memory any more, after a restart or an hour, and the review's
-// page shows the rows of the run. So a reviewer never has a doc that the page
-// does not name, such as one that failed for the run or whose link came later.
-// The other way round is accepted: the page can name a doc that a reviewer does
-// not have, because its own read failed or its own inputs were too large.
-func (d *dispatcher) knowledgeLinks(ctx context.Context, mr forge.Change) ([]string, error) {
-	if !d.isMember() {
-		return knowledge.Links(mr.Title, mr.Description), nil
-	}
-	rows, _, err := d.e.Store.RunKnowledge(ctx, d.run.ID)
-	if err != nil {
-		return nil, err
-	}
-	var links []string
-	for _, r := range rows {
-		if r.Result == knowledge.ResultRead {
-			links = append(links, r.Link)
-		}
-	}
-	return links, nil
+// knowledgeQuestion is what a lookup starts from. It holds the header values of
+// the sources, so never log one.
+type knowledgeQuestion struct {
+	text    knowledge.Text
+	offered knowledge.Offered
+	key     string // offered.Key(text)
 }
 
-// planKnowledge works out what to read. The plan is nil when no link is there,
-// no team owns the repository or the team has no source, and after an error,
-// which is logged. note is set only after a panic: links are text that anyone
-// can write, and one must not stop the loop that starts every review.
-func (d *dispatcher) planKnowledge(ctx context.Context, repo settings.Effective, mr forge.Change) (plan *knowledge.Plan, note string) {
+// planKnowledge works out what the lookup of mr may call. q is nil when there is
+// nothing to look up: no team owns the repository, it has no tool that is on, or
+// after an error, which is logged. note says why in the cases that people should
+// know about. The text of the change is from anyone, and a panic must not stop
+// the loop that starts every review.
+func (d *dispatcher) planKnowledge(ctx context.Context, repo settings.Effective, mr forge.Change) (q *knowledgeQuestion, note string) {
 	defer func() {
 		if recover() != nil {
 			d.knowledgePanicked()
-			plan, note = nil, knowledgeNoteInternal
+			q, note = nil, knowledge.NoteInternal
 		}
 	}()
-	links, err := d.knowledgeLinks(ctx, mr)
-	if err != nil {
-		d.warnKnowledge("reviewing without the linked docs: what the review read can't be read", err)
-		return nil, ""
-	}
-	if len(links) == 0 {
-		return nil, ""
-	}
 	st := d.e.Store
 	team, owned, err := st.OwnerTeam(ctx, repo.Instance, repo.Project)
 	if err != nil {
-		d.warnKnowledge("reviewing without the linked docs: the owner team can't be read", err)
+		d.warnKnowledge("reviewing without docs: the owner team can't be read", err)
 		return nil, ""
 	}
 	if !owned {
@@ -417,7 +433,7 @@ func (d *dispatcher) planKnowledge(ctx context.Context, repo settings.Effective,
 	}
 	stored, err := st.KnowledgeSourcesFor(ctx, team)
 	if err != nil {
-		d.warnKnowledge("reviewing without the linked docs: the knowledge sources can't be read", err)
+		d.warnKnowledge("reviewing without docs: the knowledge sources can't be read", err)
 		return nil, ""
 	}
 	if len(stored) == 0 {
@@ -425,84 +441,127 @@ func (d *dispatcher) planKnowledge(ctx context.Context, repo settings.Effective,
 	}
 	off, err := st.KnowledgeOff(ctx, repo.Instance, repo.Project)
 	if err != nil {
-		d.warnKnowledge("reviewing without the linked docs: what the repository switched off can't be read", err)
+		d.warnKnowledge("reviewing without docs: what the repository switched off can't be read", err)
 		return nil, ""
 	}
 	sources := make([]knowledge.Source, len(stored))
 	for i, k := range stored {
 		sources[i] = k.Open(d.e.Box.Open)
 	}
-	return knowledge.NewPlan(links, sources, off), ""
+	offered, err := knowledge.NewOffered(sources, off)
+	if err != nil { // only ErrTooManyTools, whose text is the note
+		return nil, err.Error()
+	}
+	if offered.Empty() {
+		return nil, ""
+	}
+	if note := config.KnowledgeBaseImageNote(d.e.Config.Jobs.Image); note != "" {
+		return nil, note
+	}
+	text := knowledge.Text{Title: mr.Title, Description: mr.Description, Branch: mr.SourceBranch}
+	return &knowledgeQuestion{text: text, offered: offered, key: offered.Key(text)}, ""
 }
 
-// readKnowledge checks that the repository is not public and that the author of
-// the change can write to it, and then reads the docs, all within limit. It runs
-// in its own goroutine and writes nothing to the database. A panic gives a note:
-// the review waits for this result.
-func (d *dispatcher) readKnowledge(ctx context.Context, limit time.Duration, plat Platform, mr forge.Change, plan *knowledge.Plan) (result knowledgeResult) {
+// findKnowledge checks that the docs may be read, looks them up and stores the
+// tokens of that, also when ctx ended. It runs in its own goroutine and writes
+// nothing else to the database. A panic gives a note: the review waits for this
+// result.
+func (d *dispatcher) findKnowledge(ctx context.Context, plat Platform, mr forge.Change, q *knowledgeQuestion) (result knowledgeResult) {
+	record := func() *store.LookupRecord { return &store.LookupRecord{Key: q.key, At: d.e.now()} }
 	defer func() {
 		if recover() != nil {
 			d.knowledgePanicked()
-			result = knowledgeResult{note: knowledgeNoteInternal}
+			result = knowledgeResult{note: knowledge.NoteInternal, lookup: record()}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
+	if note := d.knowledgeRefused(ctx, plat, mr); note != "" {
+		return knowledgeResult{note: note}
+	}
+	out := d.lookUp(ctx, q)
+	if out.Asked {
+		d.storeLookupTokens(ctx, out.Usage)
+	}
+	lookup := record()
+	lookup.Ended, lookup.AdminNote = out.Ended, out.Admin
+	return knowledgeResult{file: knowledge.File(out.Docs), rows: out.Rows, note: out.Note, lookup: lookup}
+}
 
+// lookUp makes the lookup. It always asks the model of the entry that the run
+// was about to start on, with the same address and key as the Job.
+//
+// d can be read in this goroutine: all writes to it come before the goroutine
+// starts, and the dispatch returns once it has started it.
+func (d *dispatcher) lookUp(ctx context.Context, q *knowledgeQuestion) knowledge.Outcome {
+	entry := d.entry.Entry
+	model := toolcall.Target{Provider: entry.LLM.Provider, Model: entry.LLM.Model, BaseURL: entry.LLM.BaseURL,
+		Key: entry.Key, MaxOutput: int(entry.LLM.MaxOutput)}
+	// The secrets of the run go before an answer reaches the model.
+	return d.e.Knowledge(d.hideSecrets).Ask(ctx, q.text, q.offered, model, d.entry.Ref.Source == store.SourceTeam)
+}
+
+// storeLookupTokens stores what a lookup used, on the entry it used: the review
+// can end up on another one. ctx can have ended, by a newer push or a stop, and
+// the tokens count all the same. A pod that lost the lease can't store them: the
+// store refuses that at once.
+func (d *dispatcher) storeLookupTokens(ctx context.Context, used toolcall.Usage) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), knowledgeTokensLimit)
+	defer cancel()
+	entry := d.entry.Entry
+	if err := d.e.Store.AddLookupUsage(ctx, store.LookupUsage{
+		RunID: d.run.ID, MR: d.run.MR, ProjectPath: d.run.ProjectPath,
+		Entry: d.entry.Ref, Provider: entry.LLM.Provider, Model: entry.LLM.Model, EntryTeam: entry.TeamID,
+		At: d.e.now(), Usage: used,
+	}); err != nil {
+		d.warnKnowledge("the tokens of a lookup can't be stored, so no quota or limit counts them", err)
+	}
+}
+
+// knowledgeRefused says why the review may read no doc: the repository is
+// public, or the author of the change can't write to it. It is "" when it may.
+func (d *dispatcher) knowledgeRefused(ctx context.Context, plat Platform, mr forge.Change) (note string) {
 	vis, err := plat.Forge.Visibility(ctx, d.run.ProjectPath)
 	if err != nil {
-		d.warnKnowledge("no linked doc is read: the repository's visibility can't be read", err)
-		return knowledgeResult{note: knowledgeNoteVisibility}
+		d.warnKnowledge("no doc is read: the repository's visibility can't be read", err)
+		return knowledgeNoteVisibility
 	}
 	switch vis {
 	case forge.VisPrivate, forge.VisInternal:
 	case forge.VisPublic:
-		return knowledgeResult{note: knowledge.NotePublic}
+		return knowledge.NotePublic
 	default:
-		return knowledgeResult{note: knowledgeNoteVisibility}
+		return knowledgeNoteVisibility
 	}
 	if mr.AuthorID == 0 {
 		// The account is gone (authorTrust).
-		return knowledgeResult{note: knowledgeNoteNoAccess}
+		return knowledgeNoteNoAccess
 	}
 	access, err := plat.Forge.AccessLevel(ctx, d.run.MR.ProjectID, mr.Author, mr.AuthorID)
 	if err != nil {
-		d.warnKnowledge("no linked doc is read: the author's access can't be read", err)
-		return knowledgeResult{note: knowledgeNoteAccess}
+		d.warnKnowledge("no doc is read: the author's access can't be read", err)
+		return knowledgeNoteAccess
 	}
 	if access < forge.AccessWrite {
-		return knowledgeResult{note: knowledgeNoteNoAccess}
+		return knowledgeNoteNoAccess
 	}
-	docs := slices.Clone(d.e.Knowledge.Read(ctx, plan)) // its rows are changed below
-	// The file goes to the Job and the model, and a heading of it is a name
-	// that was cut, so the rows are cleaned before it is built. d.secrets can
-	// be read in this goroutine: all writes to it come before the goroutine
-	// starts, and the dispatch returns once it has started it.
-	rows := make([]knowledge.Row, len(docs))
-	for i, doc := range docs {
-		rows[i] = doc.Row
-	}
-	for i, row := range d.redactRows(rows) {
-		docs[i].Row = row
-	}
-	return knowledgeResult{file: knowledge.File(docs), rows: plan.Rows()}
+	return ""
 }
 
-// redactRows is a copy of rows without the secrets of the run and the LLM keys
-// (knowledge.Redact).
-func (d *dispatcher) redactRows(rows []knowledge.Row) []knowledge.Row {
-	return knowledge.Redact(rows, func(s string) string { return d.redact(d.e.redact(s)) })
-}
+// hideSecrets removes the secrets of the run and the LLM keys from text.
+func (d *dispatcher) hideSecrets(text string) string { return d.redact(d.e.redact(text)) }
 
 // recordKnowledge stores what the run read, before its Job starts. When that
 // fails the Job must not have the docs: the review would not say that it read
-// them.
+// them. The attempts of a review that share a lookup each store it.
 func (d *dispatcher) recordKnowledge(ctx context.Context, result knowledgeResult) bool {
-	// A copy without keys: the store and the review's page get no key that a
-	// link holds. The tools got the link as it is.
-	rows := d.redactRows(result.rows)
-	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, rows, result.note, nil); err != nil {
-		d.warnKnowledge("reviewing without the linked docs: what was read can't be stored", err)
+	// The lookup removed the secrets that its run knew. This one can know more.
+	rows, lookup := knowledge.Redact(result.rows, d.hideSecrets), result.lookup
+	if lookup != nil {
+		clean := *lookup
+		clean.AdminNote = d.hideSecrets(clean.AdminNote)
+		lookup = &clean
+	}
+	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, rows, result.note, lookup); err != nil {
+		d.warnKnowledge("reviewing without docs: what was read can't be stored", err)
 		return false
 	}
 	return true
@@ -513,13 +572,14 @@ func (d *dispatcher) recordKnowledge(ctx context.Context, result knowledgeResult
 // read them. It can't clear the rows of a Job that runs with its docs: a run
 // whose Job was recorded is not queued again for a review, and only a queued run
 // is claimed. The claim says if there is something to clear, so a review with
-// nothing to read costs no query. A reviewer never writes to its run.
+// nothing to look up writes nothing. Not for a reviewer: it never writes to its
+// run.
 func (d *dispatcher) clearKnowledge(ctx context.Context) {
-	if d.isMember() || !d.run.KnowledgeRecorded {
+	if !d.run.KnowledgeRecorded {
 		return
 	}
 	if err := d.e.Store.SetRunKnowledge(ctx, d.run.ID, nil, "", nil); err != nil {
-		d.warnKnowledge("reviewing without the linked docs: what an earlier dispatch recorded of them can't be cleared", err)
+		d.warnKnowledge("reviewing without docs: what an earlier dispatch recorded of them can't be cleared", err)
 	}
 }
 
@@ -534,16 +594,16 @@ func (d *dispatcher) dropKnowledge(ctx context.Context) {
 	}
 	d.e.knowledgeReads.dropped(d.reviewID())
 	if err := d.e.Store.DropRunKnowledge(ctx, d.run.ID); err != nil {
-		d.warnKnowledge("couldn't record that the linked docs were left out", err)
+		d.warnKnowledge("couldn't record that the docs were left out", err)
 	}
 }
 
 func (d *dispatcher) warnKnowledge(msg string, err error) {
-	d.log.Warn(msg, "error", d.redact(d.e.redact(err.Error())))
+	d.log.Warn(msg, "error", d.hideSecrets(err.Error()))
 }
 
 // knowledgePanicked logs a panic without its value, which can hold text of a doc
 // or of a server. Call it in the deferred function, for the stack.
 func (d *dispatcher) knowledgePanicked() {
-	d.log.Error("reading the linked docs panicked", "stack", d.redact(d.e.redact(string(debug.Stack()))))
+	d.log.Error("looking up the docs panicked", "stack", d.hideSecrets(string(debug.Stack())))
 }

@@ -655,12 +655,37 @@ func TestKnowledgeHealth(t *testing.T) {
 	}
 }
 
+// A run that waits for docs, or for its reviewers, still needs them.
+func TestEndedRuns(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	const gone = "11111111-1111-1111-1111-111111111111"
+	ids, want := []string{gone}, []string{gone}
+	for i, c := range []struct {
+		state RunState
+		ended bool
+	}{{Queued, false}, {Running, false}, {Waiting, false}, {Superseded, true}, {Skipped, true}, {Published, true}} {
+		id := enqueue(t, s, MRKey{Instance: mr1.Instance, ProjectID: 7, IID: int64(i + 1)}, "h1")
+		setRun(t, s, id, `state = $2`, string(c.state))
+		ids = append(ids, id)
+		if c.ended {
+			want = append(want, id)
+		}
+	}
+	got, err := s.EndedRuns(ctx, ids)
+	slices.Sort(got)
+	slices.Sort(want)
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("EndedRuns = %q, %v; want %q", got, err, want)
+	}
+}
+
 func TestReleaseKnowledgeWait(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	mr := func(iid int64) MRKey { return MRKey{Instance: mr1.Instance, ProjectID: 7, IID: iid} }
 	now := t0.Add(time.Minute)
-	later := now.Add(65 * time.Second)
+	later := now.Add(125 * time.Second)
 	// The multi reviews first: multiRun claims every queued run.
 	root := multiRun(t, s, mr(10), "m1", multiSplit(3, nil))
 	otherRoot := multiRun(t, s, mr(11), "m2", multiSplit(2, nil))

@@ -498,6 +498,13 @@ func (s *Store) KnowledgeHealth(ctx context.Context, ids []string, since time.Ti
 	return out, rows.Err()
 }
 
+// EndedRuns returns those of runIDs that need no docs any more: a newer push or
+// the close of the change ended the run, or it is gone.
+func (s *Store) EndedRuns(ctx context.Context, runIDs []string) ([]string, error) {
+	return s.queryIDs(ctx, `SELECT u.id::text FROM unnest($1::uuid[]) AS u(id)
+		WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = u.id AND r.state IN ('queued', 'running', 'waiting'))`, runIDs)
+}
+
 // ReleaseKnowledgeWait makes these runs and their reviewers due at now, when
 // they are queued for a later time: they waited for their docs.
 func (s *Store) ReleaseKnowledgeWait(ctx context.Context, runIDs []string, now time.Time) error {
