@@ -8,11 +8,11 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 
 import { api, paths, type RepoKnowledgeInput, type RepoKnowledgeSourceView, type RepoKnowledgeView } from "./api";
+import { reconnectText } from "./KnowledgeForm";
+import { knowledgeLine } from "./KnowledgeSources";
 import { KnowledgeTest } from "./KnowledgeTest";
 import { useWrite } from "./layout/write";
 import { ErrorBox, Loading, focusLost } from "./ui";
-
-const line = "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.";
 
 const muted = "text-muted-foreground";
 
@@ -94,7 +94,7 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
 
   return (
     <div ref={box} tabIndex={-1} className="grid grid-cols-1 gap-3 px-4 py-3 text-sm wrap-anywhere">
-      <p className={muted}>{line}</p>
+      <p className={muted}>{knowledgeLine}</p>
       {knowledge.isPending && <Loading />}
       {knowledge.isError && <ErrorBox error={knowledge.error} onRetry={() => void knowledge.refetch()} />}
       {v && (
@@ -103,7 +103,7 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
             <div>
               {v.sources.length > 0
                 ? `These sources come from the owner team, ${v.team.name}.`
-                : `The owner team, ${v.team.name}, has no source, so a review reads no linked doc.`}
+                : `The owner team, ${v.team.name}, has no source, so a review reads no doc.`}
             </div>
           )}
           {!v.canEdit && v.team && v.sources.length > 0 && (
@@ -149,6 +149,7 @@ function Source({
         </div>
         <div className="col-start-2 grid grid-cols-1 gap-1">
           {source.description !== "" && <div className={muted}>{source.description}</div>}
+          {source.reconnect && <div className="text-warn">{reconnectText}</div>}
           {under(own)}
         </div>
       </div>

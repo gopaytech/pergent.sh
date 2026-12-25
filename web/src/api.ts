@@ -941,10 +941,13 @@ export type UsageClientView = {
 };
 
 // UsageOverviewView is GET /api/admin/usage?days=N (admins), read by the
-// Usage page. tokens and reviews cover the repositories and the clients.
+// Usage page. tokens covers the repositories, the clients and tests. tests is
+// what the Tests of knowledge sources used: they belong to no repository, and
+// are no reviews.
 export type UsageOverviewView = {
   days: number;
   tokens: UsageTokensView;
+  tests: UsageTokensView;
   reviews: number;
   daily: UsageDayView[];
   repositories: UsageRepositoryRowView[];
@@ -1791,12 +1794,15 @@ export type RepoKnowledgeView = {
   sources: RepoKnowledgeSourceView[];
 };
 
+// RepoKnowledgeSourceView is one source of a repository. global: an admin's.
+// reconnect is as in KnowledgeSourceView.
 export type RepoKnowledgeSourceView = {
   id: string;
   name: string;
   description: string;
   global: boolean;
   on: boolean;
+  reconnect: boolean;
   tools: RepoKnowledgeToolView[];
 };
 
@@ -1928,10 +1934,12 @@ export type TeamUsageRepoView = { instance: string; project: string; tokens: Usa
 
 // TeamUsageView is GET /api/teams/{id}/usage (maintainers and admins).
 // partialRange: the range starts before the oldest usage row with any owner
-// team, so the numbers start there.
+// team, so the numbers start there. tests is what the Tests of the team's
+// knowledge sources used, a part of tokens that belongs to no repository.
 export type TeamUsageView = {
   days: number;
   tokens: UsageTokensView;
+  tests: UsageTokensView;
   reviews: number;
   daily: UsageDayView[];
   repositories: TeamUsageRepoView[];

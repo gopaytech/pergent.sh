@@ -5,7 +5,7 @@ import { api, paths, type TeamUsageRepoView, type TeamUsageView, type UsageNamed
 import { ErrorBox, Loading, Tabs } from "../ui";
 import { type UsageState, useUsageState } from "../usageState";
 import { periodText, UsagePeriodSelect } from "./UsagePeriodSelect";
-import { dash } from "./usageParts";
+import { dash, TestsLine } from "./usageParts";
 import { type UsageColumn, UsageTable, usageSortKeys, usageTextKeys } from "./UsageTable";
 import { UsageTop } from "./UsageTop";
 
@@ -87,7 +87,9 @@ function Body({ view, state }: { view: TeamUsageView; state: UsageState<View> })
   return (
     <div className="flex flex-col gap-4">
       {view.partialRange && <p className="text-muted-foreground text-sm">Counts reviews since v0.19.0</p>}
-      <UsageTop tokens={view.tokens} reviews={view.reviews} daily={view.daily} kinds={kinds} onToggle={state.toggleKind} onAll={state.allKinds} />
+      <UsageTop tokens={view.tokens} reviews={view.reviews} daily={view.daily} kinds={kinds} onToggle={state.toggleKind} onAll={state.allKinds}>
+        <TestsLine tests={view.tests} kinds={kinds} />
+      </UsageTop>
       <div>
         <Tabs<View> tabs={TABS} value={state.view} onChange={state.setView} />
         <div role="tabpanel">

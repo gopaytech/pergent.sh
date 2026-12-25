@@ -47,8 +47,8 @@ export function lookupTokens(tokens: UsageTokensView | null, missing: boolean): 
 
 // In a narrow box the table is a list: each cell is a line of its row. The box
 // counts and not the screen, because a Test sits deep in a form.
-const head = "h-auto py-2 whitespace-normal";
-const cell = "align-top wrap-anywhere @max-xl:block @max-xl:py-0.5";
+const head = "h-auto py-2 whitespace-normal first:pl-4 last:pr-4";
+const cell = "align-top wrap-anywhere first:pl-4 last:pr-4 @max-xl:block @max-xl:px-4 @max-xl:py-0.5";
 const muted = "text-muted-foreground";
 
 // KnowledgeCalls is the table of the calls, in the order in which they were made.
@@ -75,8 +75,10 @@ export function KnowledgeCalls({ calls }: { calls: RunKnowledgeCallView[] }) {
 }
 
 function CallRow({ call }: { call: RunKnowledgeCallView }) {
-  // Of a call that failed, the reason is the error. Of a doc, it is the model's.
-  const reason = call.reason !== "" && call.result !== "failed" ? `Why: ${call.reason}` : call.reason;
+  // Of a doc that was handed over, the reason is the model's. Else it is what
+  // went wrong.
+  const chosen = call.result === "read" || call.result === "dropped";
+  const reason = call.reason !== "" && chosen ? `Why: ${call.reason}` : call.reason;
   return (
     <TableRow className="@max-xl:block @max-xl:py-2">
       <TableCell className={cell}>

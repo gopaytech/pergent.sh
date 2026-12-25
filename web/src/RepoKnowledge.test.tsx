@@ -10,7 +10,9 @@ import { renderPart } from "./test/renderPart";
 afterEach(() => vi.unstubAllGlobals());
 
 const path = "/api/repositories/main/acme/payments/knowledge";
-const line = "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.";
+const line =
+  "Before a review, a model reads the MR description and finds the docs it refers to in these sources. Doc text is not stored.";
+const reconnect = "Connect and save again to use this source";
 const render_ = () => renderPart(<RepoKnowledge instance="main" project="acme/payments" />, maintainer);
 const toggle = (name: string) => screen.getByRole("switch", { name });
 const find = (name: string) => screen.findByRole("switch", { name });
@@ -75,6 +77,7 @@ describe("RepoKnowledge", () => {
     expect(screen.getByRole("group", { name: "Issue tracker" })).not.toHaveTextContent("Global");
     expect(testBox()).toBeInTheDocument();
     expect(screen.queryByText(/can change these switches/)).not.toBeInTheDocument();
+    expect(screen.queryByText(reconnect)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(container.querySelector("[style]")).toBeNull();
   });
@@ -270,8 +273,9 @@ describe("RepoKnowledge", () => {
       ["This repository has no owner team, so it uses no source."],
       false,
     ],
-    ["a team with no source", { sources: [] }, ["The owner team, Payments, has no source, so a review reads no linked doc."], false],
+    ["a team with no source", { sources: [] }, ["The owner team, Payments, has no source, so a review reads no doc."], false],
     ["a repository where nothing is read", { note: "could not check the repository's visibility" }, ["could not check the repository's visibility"], false],
+    ["too many tools", { note: "Too many tools are on: switch some off" }, ["Too many tools are on: switch some off"], false],
     ["an old Job image", { imageNote: "Knowledge base needs pergent v0.17.0 or newer" }, ["Knowledge base needs pergent v0.17.0 or newer"], true],
     [
       "both notes",
@@ -284,6 +288,17 @@ describe("RepoKnowledge", () => {
     render_();
     for (const text of texts) expect(await screen.findByText(text)).toBeInTheDocument();
     expect(testBox() !== null).toBe(box);
+  });
+
+  it.each([true, false])("says which source must be connected again, also when canEdit is %s", async (canEdit) => {
+    const view = { ...structuredClone(repoKnowledge), canEdit };
+    view.sources[0].reconnect = true;
+    fakeApi({ [`GET ${path}`]: { body: view } });
+    render_();
+    await find("Issue tracker");
+    expect(within(screen.getByRole("group", { name: "Issue tracker" })).getByText(reconnect)).toBeInTheDocument();
+    expect(screen.getAllByText(reconnect)).toHaveLength(1);
+    expect(toggle("Issue tracker")).toHaveProperty("disabled", !canEdit);
   });
 
   it("says why nothing is read above the switches, which stay usable", async () => {

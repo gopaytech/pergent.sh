@@ -876,6 +876,7 @@ export const usageOverview: UsageOverviewView = {
   days: 30,
   // The repositories (1,200k in, 300k out) plus the clients (55k in, 11k out); the reviews are 40 + 8.
   tokens: tok(1_255_000, 311_000, { cacheRead: 500_000, cacheWrite: 20_000, reasoning: 0, unknown: 0 }),
+  tests: tok(0, 0),
   reviews: 48,
   daily: [
     { day: "2026-11-05", tokens: tok(200_000, 50_000) },
@@ -1636,6 +1637,7 @@ export const repoKnowledge: RepoKnowledgeView = {
       description: "",
       global: false,
       on: true,
+      reconnect: false,
       tools: [{ name: "get_issue", description: "Get one issue.", on: true }],
     },
     {
@@ -1644,12 +1646,21 @@ export const repoKnowledge: RepoKnowledgeView = {
       description: "Product docs of the platform team",
       global: true,
       on: false,
+      reconnect: false,
       tools: [
         { name: "get_page", description: "Get one page as markdown.", on: true },
         { name: "get_comment", description: "", on: false },
       ],
     },
   ],
+};
+
+// A run whose lookup made the calls of knowledgeFound.
+export const runLookup: RunKnowledgeView = {
+  note: "",
+  calls: knowledgeFound.calls,
+  tokens: knowledgeFound.tokens,
+  tokensMissing: false,
 };
 
 // A run of v0.38.0: one row for each link of the description.

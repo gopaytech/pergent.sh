@@ -76,13 +76,22 @@ describe("KnowledgeCalls", () => {
 
   it("shows the link of a run of v0.38.0 in place of the arguments, and links only a whole http address", () => {
     const [read, , ignored] = runKnowledge.calls;
-    const texts = ["javascript:alert(1)", "//docs.example.com/pages/1", `https://docs.example.com/${"a".repeat(40)}…`];
-    render(<KnowledgeCalls calls={[read, ignored, ...texts.map((link) => ({ ...ignored, link }))]} />);
+    const reason = "the link is longer than 2,000 characters";
+    const texts = [
+      "javascript:alert(1)",
+      "data:text/html,x",
+      "//docs.example.com/pages/1",
+      "PROJ-123",
+      `https://docs.example.com/${"a".repeat(40)}…`,
+    ];
+    render(<KnowledgeCalls calls={[read, { ...ignored, reason }, ...texts.map((link) => ({ ...ignored, link }))]} />);
     const link = within(rows()[1]).getByRole("link", { name: read.link });
     expect(link).toHaveAttribute("href", read.link);
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
     expect(cells(rows()[1])[2]).toHaveTextContent(/^Read<b>Checkout<\/b> PRD$/);
     expect(cells(rows()[2])[0]).toHaveTextContent("no source");
+    // No model gave this reason: it is not why a doc was chosen.
+    expect(cells(rows()[2])[2].textContent).toBe(`ignored${reason}`);
     texts.forEach((text, i) => {
       expect(cells(rows()[i + 3])[1]).toHaveTextContent(text);
       expect(within(rows()[i + 3]).queryByRole("link")).not.toBeInTheDocument();

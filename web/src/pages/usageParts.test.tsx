@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { tok } from "../test/fixtures";
-import { cachedPercent, dash, output, partsText, prompt, reviewsText, skillRunsText, total } from "./usageParts";
+import { KINDS } from "../usageKinds";
+import { cachedPercent, dash, output, partsText, prompt, reviewsText, skillRunsText, testsText, total } from "./usageParts";
 
 const five = tok(42, 2_500, { cacheRead: 525_000, cacheWrite: 75_000, reasoning: 2_000, unknown: 0 });
 
@@ -31,5 +32,17 @@ describe("usage parts", () => {
     expect(partsText(tok(100, 5, { cacheRead: 0, cacheWrite: 0, reasoning: 0, unknown: 1 }))).toBe(
       "input 100 · cache read 0 · cache write 0 · output 5 · reasoning 0 · unknown for 1 skill run",
     );
+  });
+
+  const all = KINDS.map((k) => k.key);
+  const unknown = (n: number) => ({ cacheRead: 0, cacheWrite: 0, reasoning: 0, unknown: n });
+  it.each([
+    ["is empty with no Test", tok(0, 0), all, ""],
+    ["says that the tokens are a part of the total", tok(12_000, 345), all, "Knowledge base tests: 12.3k of these tokens"],
+    ["counts the kinds that are on, as the total does", tok(12_000, 345), ["out" as const], "Knowledge base tests: 345 of these tokens"],
+    ["names the Tests whose usage is unknown", tok(12_000, 345, unknown(2)), all, "Knowledge base tests: 12.3k of these tokens · unknown for 2 tests"],
+    ["shows no 0 when nothing is known", tok(0, 0, unknown(1)), all, "Knowledge base tests: unknown for 1 test"],
+  ])("testsText %s", (_, tests, kinds, want) => {
+    expect(testsText(tests, kinds)).toBe(want);
   });
 });

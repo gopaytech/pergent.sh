@@ -12,7 +12,8 @@ import { KnowledgeForm, reconnectText } from "./KnowledgeForm";
 import { useWrite } from "./layout/write";
 import { ErrorBox, Loading, focusLost } from "./ui";
 
-const line =
+// knowledgeLine stands under each heading of the knowledge base.
+export const knowledgeLine =
   "Before a review, a model reads the MR description and finds the docs it refers to in these sources. Doc text is not stored.";
 const teamNote =
   "pergent.sh only sends MCP requests to a source and only shows MCP answers, never a raw response. An MCP server you run yourself must require a token, so another team cannot use it just by typing its address.";
@@ -35,7 +36,7 @@ export function KnowledgeSources({ scope }: { scope: KnowledgeScope }) {
   });
   return (
     <div className="grid grid-cols-1 gap-3 text-sm wrap-anywhere">
-      <p className={muted}>{line}</p>
+      <p className={muted}>{knowledgeLine}</p>
       {sources.isPending && <Loading />}
       {sources.isError && <ErrorBox error={sources.error} onRetry={() => void sources.refetch()} />}
       {sources.data && <Lists scope={scope} v={sources.data} />}

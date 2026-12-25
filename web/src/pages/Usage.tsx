@@ -16,7 +16,7 @@ import { ErrorBox, Loading, PageHeader, Pill, Tabs } from "../ui";
 import { type Kind, sumKinds } from "../usageKinds";
 import { type UsageState, useUsageState } from "../usageState";
 import { periodText, UsagePeriodSelect } from "./UsagePeriodSelect";
-import { dash, DownloadLink, EmptyRow, num, UsageCard, usageTable } from "./usageParts";
+import { dash, DownloadLink, EmptyRow, num, TestsLine, UsageCard, usageTable } from "./usageParts";
 import { KindCells, KindHeads, type UsageColumn, UsageTable, usageSortKeys, usageTextKeys } from "./UsageTable";
 import { UsageTop } from "./UsageTop";
 
@@ -87,7 +87,9 @@ function Body({ view, state }: { view: UsageOverviewView; state: UsageState<View
   const columns: UsageColumn<UsageRepositoryRowView>[] = [{ ...repoColumns[0], cell: (r) => <RepoName row={r} state={state} /> }, repoColumns[1]];
   return (
     <div className="flex flex-col gap-4">
-      <UsageTop tokens={view.tokens} reviews={view.reviews} daily={view.daily} kinds={kinds} onToggle={state.toggleKind} onAll={state.allKinds} />
+      <UsageTop tokens={view.tokens} reviews={view.reviews} daily={view.daily} kinds={kinds} onToggle={state.toggleKind} onAll={state.allKinds}>
+        <TestsLine tests={view.tests} kinds={kinds} />
+      </UsageTop>
       <div>
         <Tabs<View> tabs={TABS} value={state.view} onChange={state.setView} />
         <div role="tabpanel">
