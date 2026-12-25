@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,18 +42,20 @@ type provider struct {
 
 func newProvider(t *testing.T, answers ...string) *provider {
 	p := &provider{answers: answers}
-	p.url = serve(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		p.bodies, p.headers = append(p.bodies, body), append(p.headers, r.Header)
-		if len(p.bodies) > len(p.answers) {
-			http.Error(w, "no answer left", http.StatusTeapot)
-			return
-		}
-		_, _ = io.WriteString(w, p.answers[len(p.bodies)-1])
-	})
+	p.url = serve(t, p.ServeHTTP)
 	return p
+}
+
+func (p *provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.bodies, p.headers = append(p.bodies, body), append(p.headers, r.Header)
+	if len(p.bodies) > len(p.answers) {
+		http.Error(w, "no answer left", http.StatusTeapot)
+		return
+	}
+	_, _ = io.WriteString(w, p.answers[len(p.bodies)-1])
 }
 
 func serve(t *testing.T, h http.HandlerFunc) string {
@@ -207,6 +211,74 @@ func TestConversationSendsBackWhatItGot(t *testing.T) {
 	}
 }
 
+// TestResultsWithoutText: each call gets a result with a text, unless it worked
+// and gave none.
+func TestResultsWithoutText(t *testing.T) {
+	t.Parallel()
+	results := []Result{{ID: "failed", Failed: true}, {ID: "worked"}, {ID: "unknown", Text: "dropped"}}
+	for _, c := range []struct {
+		name      string
+		anthropic bool
+		answer    string
+		want      []string
+	}{
+		{"OpenAI", false, openAIAnswer(`{"tool_calls":[{"id":"failed","function":{"name":"t1"}},{"id":"worked","function":{"name":"t1"}},{"id":"none","function":{"name":"t1"}}]}`),
+			[]string{
+				`{"role":"tool","tool_call_id":"failed","content":"no result"}`,
+				`{"role":"tool","tool_call_id":"worked","content":""}`,
+				`{"role":"tool","tool_call_id":"none","content":"no result"}`,
+			}},
+		{"Anthropic", true, anthropicAnswer(`[{"type":"tool_use","id":"failed","name":"t1"},{"type":"tool_use","id":"worked","name":"t1"},{"type":"tool_use","id":"none","name":"t1"}]`),
+			[]string{`{"role":"user","content":[{"type":"tool_result","tool_use_id":"failed","content":"no result","is_error":true},` +
+				`{"type":"tool_result","tool_use_id":"worked","content":""},` +
+				`{"type":"tool_result","tool_use_id":"none","content":"no result","is_error":true}]}`}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := newProvider(t, c.answer, `{"choices":[{"message":{"content":"done"}}],"content":[]}`)
+			v := start(t, c.anthropic, p.url, Target{}, tools)
+			next(t, v)
+			next(t, v, results...)
+			sent := p.messages(t, 1)
+			if got := sent[len(p.messages(t, 0))+1:]; !slices.Equal(got, c.want) {
+				t.Errorf("results\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+			}
+		})
+	}
+}
+
+func TestConversationOverHTTPS(t *testing.T) {
+	t.Parallel()
+	p := &provider{answers: []string{
+		openAIAnswer(`{"tool_calls":[{"id":"c1","function":{"name":"t1","arguments":"{}"}}]}`), openAIAnswer(`{"content":"done"}`),
+	}}
+	srv := httptest.NewTLSServer(p)
+	t.Cleanup(srv.Close)
+	v := start(t, false, srv.URL, Target{Key: key}, tools)
+	if v.tr.TLSClientConfig == nil {
+		v.tr.TLSClientConfig = &tls.Config{}
+	}
+	v.tr.TLSClientConfig.RootCAs = x509.NewCertPool()
+	v.tr.TLSClientConfig.RootCAs.AddCert(srv.Certificate())
+
+	if calls := next(t, v); !slices.Equal(calls, []Call{{"c1", "t1", "{}"}}) {
+		t.Fatalf("calls = %q", calls)
+	}
+	if calls := next(t, v, Result{ID: "c1", Text: "a page"}); len(calls) != 0 {
+		t.Errorf("calls at the end = %q", calls)
+	}
+	sent := p.messages(t, 1)
+	if want := `{"role":"tool","tool_call_id":"c1","content":"a page"}`; sent[len(sent)-1] != want {
+		t.Errorf("the last message = %s, want %s", sent[len(sent)-1], want)
+	}
+	if got := p.headers[1].Get("Authorization"); got != "Bearer "+key {
+		t.Errorf("Authorization = %q", got)
+	}
+	if got := v.Usage(); got != (Usage{In: 2, Out: 2}) {
+		t.Errorf("usage = %s", show(got))
+	}
+}
+
 func TestCallIDs(t *testing.T) {
 	t.Parallel()
 	call := func(id string) string {
@@ -314,6 +386,12 @@ func TestUsage(t *testing.T) {
 			Usage{In: 40, Out: 30, CacheRead: n(60), Reasoning: n(20)}},
 		{"OpenAI, reasoning on top", false, `{"prompt_tokens":100,"completion_tokens":50,"completion_tokens_details":{"reasoning_tokens":20},"total_tokens":170}`,
 			Usage{In: 100, Out: 50, Reasoning: n(20)}},
+		{"OpenAI, reasoning only in the total", false, `{"prompt_tokens":100,"completion_tokens":50,"total_tokens":170}`,
+			Usage{In: 100, Out: 50, Reasoning: n(20)}},
+		{"OpenAI, a huge total", false, `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":9223372036854775807}`,
+			Usage{Reasoning: n(maxTokens)}},
+		{"OpenAI, a total below the sum", false, `{"prompt_tokens":100,"completion_tokens":50,"total_tokens":120}`,
+			Usage{In: 100, Out: 50}},
 		{"OpenAI, no total", false, `{"prompt_tokens":100,"completion_tokens":50,"completion_tokens_details":{"reasoning_tokens":20}}`,
 			Usage{In: 100, Out: 30, Reasoning: n(20)}},
 		{"OpenAI, null details", false, `{"prompt_tokens":100,"prompt_tokens_details":null,"completion_tokens":50,"completion_tokens_details":{"reasoning_tokens":null}}`,

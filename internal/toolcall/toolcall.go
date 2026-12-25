@@ -144,6 +144,9 @@ func (c *Client) Start(t Target, system, text string, tools []Tool) (*Conversati
 // the calls that the model wants now. No calls means that the model stopped.
 // After that, or after an error, the conversation is over.
 //
+// A result whose ID matches no call is dropped. A call with no result gets the
+// failed text "no result", and so does a failed result with an empty text.
+//
 // The error is always an *Error, also when ctx ended.
 func (v *Conversation) Next(ctx context.Context, results []Result) ([]Call, error) {
 	if len(v.open) > 0 {
@@ -172,7 +175,10 @@ func (v *Conversation) send(ctx context.Context) (data []byte, public bool, prob
 	if v.tr == nil {
 		return nil, false, noAnswer
 	}
-	var sent atomic.Bool // the goroutine that writes the request sets it
+	// The goroutine that writes the request sets sent. For a small request, Go
+	// reports "written" before the first byte leaves, so a connection that is
+	// reset right away counts as missing too.
+	var sent atomic.Bool
 	req := v.req.Clone(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
 			remote, err := netip.ParseAddrPort(info.Conn.RemoteAddr().String())
@@ -217,7 +223,7 @@ func (v *Conversation) body() []byte {
 }
 
 // inOrder is one result for each call, in the order of the calls: a provider
-// refuses a request that leaves one out.
+// refuses a request that leaves one out. A failed one always has a text.
 func inOrder(calls []Call, results []Result) []Result {
 	byID := map[string]Result{}
 	for _, r := range results {
@@ -227,7 +233,10 @@ func inOrder(calls []Call, results []Result) []Result {
 	for _, c := range calls {
 		r, ok := byID[c.ID]
 		if !ok {
-			r = Result{ID: c.ID, Text: "no result", Failed: true}
+			r = Result{ID: c.ID, Failed: true}
+		}
+		if r.Failed && r.Text == "" {
+			r.Text = "no result"
 		}
 		out = append(out, r)
 	}

@@ -57,7 +57,8 @@ func part(n *int64) *int64 {
 
 // openAIUsage reads the usage of an OpenAI answer. prompt_tokens includes the
 // cached ones. completion_tokens includes the reasoning, but some servers count
-// that on top, and then only the total shows it.
+// that on top, and then only the total shows it. Some of those give no count of
+// the reasoning at all: it is then what the total has more.
 func openAIUsage(data json.RawMessage) Usage {
 	var r struct {
 		Prompt     *int64 `json:"prompt_tokens"`
@@ -73,7 +74,11 @@ func openAIUsage(data json.RawMessage) Usage {
 	if json.Unmarshal(data, &r) != nil || (r.Prompt == nil && r.Completion == nil) {
 		return Usage{Missing: true}
 	}
-	prompt, completion, reasoning := count(r.Prompt), count(r.Completion), count(r.CompletionOf.Reasoning)
+	prompt, completion := count(r.Prompt), count(r.Completion)
+	if rest := count(r.Total) - prompt - completion; r.CompletionOf.Reasoning == nil && rest > 0 {
+		r.CompletionOf.Reasoning = &rest
+	}
+	reasoning := count(r.CompletionOf.Reasoning)
 	u := Usage{In: max(prompt-count(r.PromptOf.Cached), 0), Out: completion,
 		CacheRead: part(r.PromptOf.Cached), Reasoning: part(r.CompletionOf.Reasoning)}
 	if count(r.Total) < prompt+completion+reasoning {
