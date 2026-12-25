@@ -17,13 +17,41 @@ const (
 	limitAttempts = 20
 	// LoginWindow is how long a password attempt counts.
 	LoginWindow = 5 * time.Minute
+
+	// limitSlots attempts are counted at once on a pod. Anyone can send
+	// attempts, and the engine and the webhooks use the same database pool.
+	limitSlots = 2
+	// limitTimeout is the longest one count may take.
+	limitTimeout = 5 * time.Second
 )
 
 // allowAttempt records a password attempt of the request's client and reports
-// whether it is within the limit. A refused attempt is not counted. The caller
-// must refuse the request on an error too.
-func (a *Auth) allowAttempt(ctx context.Context, r *http.Request) (bool, error) {
-	return a.attempt(ctx, limitKey(clientIP(r)), limitAttempts, LoginWindow)
+// whether the request may go on. If not, it has answered: 429 over the limit
+// (the attempt is not counted), 503 with no slot free in time, and 500 with
+// failure as the text when the attempt can't be counted. what names the request
+// in the log.
+func (a *Auth) allowAttempt(w http.ResponseWriter, r *http.Request, what, failure string) bool {
+	release, ok := a.takeSlot(r.Context(), a.attemptSlots)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, tooManyAttempts)
+		return false
+	}
+	// Not the request's context: a query that is cancelled closes its
+	// connection, and a client that goes away must not cause that.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), limitTimeout)
+	defer cancel()
+	allowed, err := a.attempt(ctx, limitKey(clientIP(r)), limitAttempts, LoginWindow)
+	release()
+	if err != nil {
+		a.log.Error(what+": counting the attempt failed", "error", err.Error())
+		writeError(w, http.StatusInternalServerError, failure)
+		return false
+	}
+	if !allowed {
+		writeError(w, http.StatusTooManyRequests, tooManyAttempts)
+		return false
+	}
+	return true
 }
 
 // limitKey is the text the attempts of ip are stored under: the address in its

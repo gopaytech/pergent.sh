@@ -121,16 +121,21 @@ func ResetPassword(ctx context.Context, st *store.Store, username string, now ti
 	return pw, nil
 }
 
-// hashSlot takes one of the hashSlots argon2id slots, waiting until one is
-// free, ctx ends or slotWait passes; ok is false when none came, and
-// release gives the slot back otherwise. It bounds the memory the
-// unauthenticated sign-in can make the process use.
+// hashSlot takes one of the hashSlots argon2id slots (takeSlot). It bounds the
+// memory the unauthenticated sign-in can make the process use.
 func (a *Auth) hashSlot(ctx context.Context) (release func(), ok bool) {
+	return a.takeSlot(ctx, a.slots)
+}
+
+// takeSlot takes one of slots, waiting until one is free, ctx ends or slotWait
+// passes; ok is false when none came, and release gives the slot back
+// otherwise.
+func (a *Auth) takeSlot(ctx context.Context, slots chan struct{}) (release func(), ok bool) {
 	timer := time.NewTimer(a.slotWait)
 	defer timer.Stop()
 	select {
-	case a.slots <- struct{}{}:
-		return func() { <-a.slots }, true
+	case slots <- struct{}{}:
+		return func() { <-slots }, true
 	case <-timer.C:
 	case <-ctx.Done():
 	}
@@ -164,7 +169,8 @@ func loginCSRFOK(r *http.Request) bool {
 // 5 wrong passwords in a row lock the
 // account for 15 minutes, and each client IP has 20 attempts per 5 minutes,
 // on all pods together.
-// With no argon2id slot free within 5 s the answer is 503.
+// With no slot free within 5 s, to count the attempt or for argon2id, the
+// answer is 503.
 func (a *Auth) passwordSignIn(w http.ResponseWriter, r *http.Request) {
 	if !loginCSRFOK(r) {
 		writeCSRFError(w)
@@ -179,17 +185,10 @@ func (a *Auth) passwordSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now()
+	if !a.allowAttempt(w, r, "dashboard password sign-in", "sign-in failed, please try again") {
+		return
+	}
 	ctx := context.WithoutCancel(r.Context())
-	allowed, err := a.allowAttempt(ctx, r)
-	if err != nil {
-		a.log.Error("dashboard password sign-in: counting the attempt failed", "error", err.Error())
-		writeError(w, http.StatusInternalServerError, "sign-in failed, please try again")
-		return
-	}
-	if !allowed {
-		writeError(w, http.StatusTooManyRequests, tooManyAttempts)
-		return
-	}
 	acc, found, err := a.store.PasswordAccount(ctx, in.Username)
 	if err != nil {
 		a.log.Error("dashboard password sign-in: loading the account failed", "error", err.Error())
@@ -329,21 +328,14 @@ func (a *Auth) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now()
-	ctx := context.WithoutCancel(r.Context())
-	allowed, err := a.allowAttempt(ctx, r)
-	if err != nil {
-		a.log.Error("dashboard password change: counting the attempt failed", "error", err.Error())
-		writeError(w, http.StatusInternalServerError, "could not change the password")
-		return
-	}
-	if !allowed {
-		writeError(w, http.StatusTooManyRequests, tooManyAttempts)
+	if !a.allowAttempt(w, r, "dashboard password change", "could not change the password") {
 		return
 	}
 	if utf8.RuneCountInString(in.New) < password.MinLength {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("the new password must have at least %d characters", password.MinLength))
 		return
 	}
+	ctx := context.WithoutCancel(r.Context())
 	acc, found, err := a.store.Account(ctx, se.AccountID)
 	if err != nil || !found {
 		writeError(w, http.StatusInternalServerError, "could not change the password")

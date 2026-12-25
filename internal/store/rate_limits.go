@@ -14,10 +14,25 @@ import (
 // transaction, and one that waited for a lock would work with a time from
 // before the requests it waited for.
 
+// loginRoomSQL is true while client $1 made fewer than $3 attempts in the
+// window $2.
+const loginRoomSQL = `(SELECT count(*) FROM login_attempts
+	WHERE client = $1::text AND at > clock_timestamp() - $2::interval) < $3::bigint`
+
 // LoginAttempt records a password attempt of client now, and reports whether it
 // is within limit attempts in any window. A refused attempt is not recorded.
 // client must be short, and must not be a secret: it is stored as it is.
 func (s *Store) LoginAttempt(ctx context.Context, client string, limit int, window time.Duration) (ok bool, err error) {
+	// First without the lock: a client over the limit is refused at once, and
+	// a flood of attempts does not wait with a connection each. A client with
+	// room is counted again under the lock, and that decides.
+	var room bool
+	if err := s.pool.QueryRow(ctx, `SELECT `+loginRoomSQL, client, window, limit).Scan(&room); err != nil {
+		return false, fmt.Errorf("store: count the login attempts: %w", err)
+	}
+	if !room {
+		return false, nil
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("store: count a login attempt: %w", err)
@@ -34,7 +49,7 @@ func (s *Store) LoginAttempt(ctx context.Context, client string, limit int, wind
 	// A statement of its own: it must see what was committed before the lock
 	// was free.
 	tag, err := tx.Exec(ctx, `INSERT INTO login_attempts (client, at) SELECT $1::text, clock_timestamp()
-		WHERE (SELECT count(*) FROM login_attempts WHERE client = $1::text AND at > clock_timestamp() - $2::interval) < $3::bigint`,
+		WHERE `+loginRoomSQL,
 		client, window, limit)
 	if err != nil {
 		return false, fmt.Errorf("store: count a login attempt: %w", err)

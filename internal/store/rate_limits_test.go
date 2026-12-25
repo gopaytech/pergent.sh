@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -88,6 +89,55 @@ func TestLoginAttemptAcrossPods(t *testing.T) {
 	}
 }
 
+// An attempt over the limit does not wait for the lock of its client, so a flood
+// does not hold the connections of the pool. One under the limit does wait.
+func TestLoginAttemptOverTheLimitDoesNotWait(t *testing.T) {
+	t.Parallel()
+	a, b := twoStores(t)
+	const full, free = "203.0.113.7", "203.0.113.8"
+	if ok, err := a.LoginAttempt(ctx, full, 1, 5*time.Minute); !ok || err != nil {
+		t.Fatalf("the first attempt = %v, %v; want true, nil", ok, err)
+	}
+	tx, err := b.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	for _, client := range []string{full, free} {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('login/' || $1::text, 0))`, client); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The lock is held until the commit below: one that waits gets the deadline.
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if ok, err := a.LoginAttempt(short, full, 1, 5*time.Minute); ok || err != nil {
+		t.Errorf("over the limit, with the lock held = %v, %v; want false, nil at once", ok, err)
+	}
+
+	type result struct {
+		ok  bool
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ok, err := a.LoginAttempt(ctx, free, 1, 5*time.Minute)
+		done <- result{ok, err}
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("under the limit, with the lock held = %v, %v; want it to wait", r.ok, r.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; !r.ok || r.err != nil {
+		t.Errorf("under the limit, after the lock = %v, %v; want true, nil", r.ok, r.err)
+	}
+}
+
 func TestPruneLoginAttempts(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
@@ -168,8 +218,8 @@ func TestTakeAPIRequest(t *testing.T) {
 
 	// A limit an admin lowers takes effect on the next request.
 	lowered := key("00000004")
-	allowed("at 600 an hour", a, lowered, 600)
-	refused("lowered to 1 an hour", b, lowered, 1, 6*time.Second)
+	allowed("at 60 an hour", a, lowered, 60)
+	refused("lowered to 1 an hour", b, lowered, 1, time.Minute)
 
 	// 40 at once, with 3 minutes for each request to come back.
 	busy := key("00000005")

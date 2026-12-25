@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -450,6 +451,18 @@ func attemptRequests(client string) map[string]struct {
 	}
 }
 
+// authWithoutStore is an Auth as New makes it, with no store: what goes on after
+// the limit panics. Checking a password fails the test.
+func authWithoutStore(t *testing.T, logs *lockedBuffer) *Auth {
+	t.Helper()
+	a, err := newAuth(Options{SecretKey: testKey(t), Now: time.Now, Log: slog.New(slog.NewTextHandler(logs, nil))}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.verify = func(string, string) bool { t.Error("the password was checked"); return true }
+	return a
+}
+
 // A limit that can't be read, or that is reached, ends the request before
 // anything else is done: this Auth has no store, so any later step panics.
 func TestSignInRefusesWhenTheLimitCantBeRead(t *testing.T) {
@@ -462,17 +475,13 @@ func TestSignInRefusesWhenTheLimitCantBeRead(t *testing.T) {
 			t.Run(name+", the limit "+limit.name, func(t *testing.T) {
 				logs := &lockedBuffer{}
 				asked := 0
-				a := &Auth{
-					now: time.Now, log: slog.New(slog.NewTextHandler(logs, nil)),
-					slots: make(chan struct{}, 1), slotWait: time.Second,
-					attempt: func(_ context.Context, key string, n int, window time.Duration) (bool, error) {
-						asked++
-						if key != limitKey(client) || n != 20 || window != 5*time.Minute {
-							t.Errorf("attempt(%.80q, %d, %v), want the key of the client, 20 and 5m", key, n, window)
-						}
-						return false, limit.err
-					},
-					verify: func(string, string) bool { t.Error("the password was checked"); return true },
+				a := authWithoutStore(t, logs)
+				a.attempt = func(_ context.Context, key string, n int, window time.Duration) (bool, error) {
+					asked++
+					if key != limitKey(client) || n != 20 || window != 5*time.Minute {
+						t.Errorf("attempt(%.80q, %d, %v), want the key of the client, 20 and 5m", key, n, window)
+					}
+					return false, limit.err
 				}
 				rec := httptest.NewRecorder()
 				tc.serve(a)(rec, tc.req)
@@ -497,7 +506,101 @@ func TestSignInRefusesWhenTheLimitCantBeRead(t *testing.T) {
 	}
 }
 
-// The same with the real store, where only the attempts can't be read.
+// However many sign-ins and changes come at once, 2 of them at most use the
+// database to count, so they never take the whole pool. The others get a 503.
+func TestAttemptSlots(t *testing.T) {
+	logs := &lockedBuffer{}
+	a := authWithoutStore(t, logs)
+	a.slotWait = 50 * time.Millisecond
+	var inside, most atomic.Int32
+	entered, release := make(chan struct{}, 20), make(chan struct{})
+	a.attempt = func(context.Context, string, int, time.Duration) (bool, error) {
+		n := inside.Add(1)
+		defer inside.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		entered <- struct{}{}
+		<-release
+		return false, nil
+	}
+	answers := make(chan *httptest.ResponseRecorder, 20)
+	for range 10 {
+		for _, tc := range attemptRequests("203.0.113.7") {
+			go func() {
+				rec := httptest.NewRecorder()
+				tc.serve(a)(rec, tc.req)
+				answers <- rec
+			}()
+		}
+	}
+	answer := func(code int) {
+		t.Helper()
+		select {
+		case rec := <-answers:
+			if rec.Code != code || body(rec) != tooManyAttemptsBody {
+				t.Errorf("answer = %d %s, want %d %s", rec.Code, rec.Body, code, tooManyAttemptsBody)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no answer; want %d", code)
+		}
+	}
+	for range 18 {
+		answer(http.StatusServiceUnavailable)
+	}
+	close(release)
+	for range 2 {
+		answer(http.StatusTooManyRequests)
+	}
+	if len(entered) != 2 || most.Load() != 2 {
+		t.Errorf("%d attempts were counted, %d at once; want 2 and 2", len(entered), most.Load())
+	}
+	if logs.String() != "" {
+		t.Errorf("the refusals were logged: %s", logs)
+	}
+
+	// The slots are free again, also right after an attempt that is allowed:
+	// the password check must not hold one.
+	a.attempt = func(context.Context, string, int, time.Duration) (bool, error) { return true, nil }
+	for name, tc := range attemptRequests("203.0.113.7") {
+		rec := httptest.NewRecorder()
+		if !a.allowAttempt(rec, tc.req, name, "failed") || rec.Body.Len() != 0 {
+			t.Errorf("%s after the release = %d %s, want it allowed", name, rec.Code, rec.Body)
+		}
+		if n := len(a.attemptSlots); n != 0 {
+			t.Errorf("%s holds %d slots after the count", name, n)
+		}
+	}
+}
+
+// A client that goes away does not cancel the count: pgx would close the
+// connection. So the count has a time limit of its own.
+func TestAttemptContext(t *testing.T) {
+	for name, tc := range attemptRequests("203.0.113.7") {
+		t.Run(name, func(t *testing.T) {
+			a := authWithoutStore(t, &lockedBuffer{})
+			reqCtx, cancel := context.WithCancel(tc.req.Context())
+			defer cancel()
+			asked := false
+			a.attempt = func(ctx context.Context, _ string, _ int, _ time.Duration) (bool, error) {
+				asked = true
+				cancel()
+				if err := ctx.Err(); err != nil {
+					t.Errorf("the count ended with the request: %v", err)
+				}
+				if until, ok := ctx.Deadline(); !ok || time.Until(until) > 5*time.Second {
+					t.Errorf("the deadline = %v, %v; want one within 5 s", until, ok)
+				}
+				return false, nil
+			}
+			tc.serve(a)(httptest.NewRecorder(), tc.req.WithContext(reqCtx))
+			if !asked {
+				t.Error("the attempt was not counted")
+			}
+		})
+	}
+}
+
+// With the real store: a sign-in and a change while only the attempts can't be read.
 func TestSignInRefusesWithoutTheAttempts(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
