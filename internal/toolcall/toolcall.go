@@ -34,6 +34,9 @@ const (
 	// other blocks. A list of tiny calls takes far more memory than its bytes, and
 	// each call also gets a result. No model asks for so many.
 	maxCalls = 128
+	// maxID is the most bytes of the ID of a call. The conversation holds each ID,
+	// and sends it with the call and with its result.
+	maxID = 256
 )
 
 // Target is the model to talk to. MaxOutput is the most tokens that it can
@@ -223,12 +226,15 @@ func (v *Conversation) send(ctx context.Context) (data []byte, public bool, prob
 	return data, public, ""
 }
 
-// body is the next request: the head, and the messages as its last field.
+// body is the next request: the head, and the messages as its last field. The
+// messages can be some MiB, so nothing copies them but the body itself.
 func (v *Conversation) body() []byte {
+	const messages = `,"messages":`
 	var b bytes.Buffer
+	b.Grow(len(v.head) + len(messages) + listSize(v.messages) + 1)
 	b.Write(bytes.TrimSuffix(v.head, []byte("}")))
-	b.WriteString(`,"messages":`)
-	b.Write(array(v.messages))
+	b.WriteString(messages)
+	writeList(&b, v.messages)
 	b.WriteByte('}')
 	return b.Bytes()
 }
@@ -263,7 +269,12 @@ type field struct {
 // object writes a JSON object. Unlike json.Marshal it leaves each value as it
 // is, byte for byte: what a provider signed must go back unchanged.
 func object(fields ...field) json.RawMessage {
+	size := 2
+	for _, f := range fields {
+		size += len(f.name) + len(f.value) + len(`"":,`)
+	}
 	var b bytes.Buffer
+	b.Grow(size) // a buffer that grows by itself can keep twice the bytes
 	b.WriteByte('{')
 	for i, f := range fields {
 		if i > 0 {
@@ -280,6 +291,21 @@ func object(fields ...field) json.RawMessage {
 // array writes a JSON array, with each value as it is.
 func array(values []json.RawMessage) json.RawMessage {
 	var b bytes.Buffer
+	b.Grow(listSize(values))
+	writeList(&b, values)
+	return b.Bytes()
+}
+
+// listSize is how many bytes writeList writes, or one more.
+func listSize(values []json.RawMessage) int {
+	size := 2
+	for _, v := range values {
+		size += len(v) + 1
+	}
+	return size
+}
+
+func writeList(b *bytes.Buffer, values []json.RawMessage) {
 	b.WriteByte('[')
 	for i, v := range values {
 		if i > 0 {
@@ -288,13 +314,17 @@ func array(values []json.RawMessage) json.RawMessage {
 		b.Write(v)
 	}
 	b.WriteByte(']')
-	return b.Bytes()
 }
 
-// encode writes a value of our own: a text, a number or a truth value.
+// encode writes a value of our own: a text, a number or a truth value. It leaves
+// <, > and & as they are: json.Marshal writes 6 bytes for each, and a text can
+// come from the provider.
 func encode(v any) json.RawMessage {
-	data, _ := json.Marshal(v) // such a value always encodes
-	return data
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	_ = e.Encode(v) // such a value always encodes
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
 // isNull reports whether a field was left out, or is null.

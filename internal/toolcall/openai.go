@@ -1,6 +1,7 @@
 package toolcall
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -124,8 +125,9 @@ func (o *openAI) read(data []byte) (answer, string) {
 }
 
 // calls reads the calls of an answer, and returns them as they go back too.
-// That is as received, unless an ID is empty or was there before: then all
-// calls of the answer get new ones, because a result names its call by the ID.
+// That is as received, unless an ID is empty, too long or was there before: then
+// all calls of the answer get new ones, because a result names its call by the
+// ID.
 // ok is false for a list that can't be read or has more than maxCalls items.
 func (o *openAI) calls(data json.RawMessage) (back json.RawMessage, calls []Call, ok bool) {
 	if isNull(data) {
@@ -149,28 +151,56 @@ func (o *openAI) calls(data json.RawMessage) (back json.RawMessage, calls []Call
 	}
 	seen, unique := map[string]bool{}, true
 	for _, c := range list {
-		unique = unique && c.ID != "" && !seen[c.ID] && !o.used[c.ID]
+		unique = unique && c.ID != "" && len(c.ID) <= maxID && !seen[c.ID] && !o.used[c.ID]
 		seen[c.ID] = true
 		calls = append(calls, Call{ID: c.ID, Name: c.Function.Name, Arguments: c.Function.Arguments})
 	}
 	if !unique {
-		var objects []map[string]json.RawMessage
-		if json.Unmarshal(data, &objects) != nil {
+		var renamed []json.RawMessage
+		err := jsonlist.Each(data, func(call json.RawMessage) bool {
+			if ok = string(call) != "null"; !ok {
+				return false
+			}
+			id := o.newID()
+			calls[len(renamed)].ID = id
+			renamed = append(renamed, withID(call, id))
+			return true
+		})
+		if err != nil || !ok {
 			return nil, nil, false
 		}
-		for i := range calls {
-			if objects[i] == nil { // the call is null
-				return nil, nil, false
-			}
-			calls[i].ID = o.newID()
-			objects[i]["id"] = encode(calls[i].ID)
-		}
-		data, _ = json.Marshal(objects)
+		data = array(renamed)
 	}
 	for _, c := range calls {
 		o.used[c.ID] = true
 	}
 	return data, calls, true
+}
+
+// withID is call, a JSON object, with this ID. All else stays byte for byte: a
+// call that is decoded and encoded again can be 6 times as long.
+func withID(call json.RawMessage, id string) json.RawMessage {
+	var b bytes.Buffer
+	b.Grow(len(call) + len(id) + len(`"id":"",`))
+	b.WriteString(`{"id":`)
+	b.Write(encode(id))
+	// No error can come: the call was decoded before.
+	d := json.NewDecoder(bytes.NewReader(call))
+	_, _ = d.Token()
+	var value json.RawMessage
+	for d.More() {
+		start := d.InputOffset()
+		name, err := d.Token()
+		if err != nil || d.Decode(&value) != nil {
+			break
+		}
+		if name != "id" {
+			b.WriteByte(',')
+			b.Write(bytes.TrimLeft(call[start:d.InputOffset()], ", \t\r\n"))
+		}
+	}
+	b.WriteByte('}')
+	return b.Bytes()
 }
 
 // newID is an ID that no call of the conversation has.

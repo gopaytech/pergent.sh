@@ -285,6 +285,7 @@ func TestCallIDs(t *testing.T) {
 	call := func(id string) string {
 		return `{` + id + `"type":"function","function":{"name":"t1","arguments":"{}"},"extra_content":"<s>"}`
 	}
+	longest := strings.Repeat("a", 256)
 	turns := []struct {
 		calls string
 		want  []string
@@ -295,6 +296,8 @@ func TestCallIDs(t *testing.T) {
 		{call(`"id":"b",`), []string{"call_6"}},      // an ID of an earlier answer
 		{call(`"id":"call_7",`), []string{"call_7"}}, // the server's own
 		{call(""), []string{"call_8"}},
+		{call(`"id":"` + longest + `",`), []string{longest}},
+		{call(`"id":"` + longest + `x",`), []string{"call_9"}},
 	}
 	var answers []string
 	for _, turn := range turns {
@@ -345,6 +348,19 @@ func TestCallIDs(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("IDs sent back = %q, want %q", got, want)
+	}
+}
+
+func TestWithID(t *testing.T) {
+	t.Parallel()
+	for call, want := range map[string]string{
+		`{}`:                 `{"id":"new"}`,
+		` { "id" : "old" } `: `{"id":"new"}`,
+		`{"a":"<\u003c", "id":null , "n": 1.0 ,"b":{"id":"in"}, "c":[1, {}],"\u0069d":"old"}`: `{"id":"new","a":"<\u003c","n": 1.0,"b":{"id":"in"},"c":[1, {}]}`,
+	} {
+		if got := string(withID(json.RawMessage(call), "new")); got != want {
+			t.Errorf("withID(%s) = %s, want %s", call, got, want)
+		}
 	}
 }
 
@@ -517,6 +533,7 @@ func TestNextErrors(t *testing.T) {
 		{"Anthropic, content is a text", true, says(anthropicAnswer(`"` + secret + `"`)), unread, Usage{In: 1, Out: 1}},
 		{"Anthropic, a call with no ID", true, says(anthropicAnswer(`[{"type":"tool_use","name":"t1","input":{}}]`)), unread, Usage{In: 1, Out: 1}},
 		{"Anthropic, an ID twice", true, says(anthropicAnswer(`[{"type":"tool_use","id":"a","name":"t1"},{"type":"tool_use","id":"a","name":"t1"}]`)), unread, Usage{In: 1, Out: 1}},
+		{"Anthropic, an ID of 257 bytes", true, says(anthropicAnswer(`[{"type":"tool_use","id":"` + strings.Repeat("a", 257) + `","name":"t1"}]`)), unread, Usage{In: 1, Out: 1}},
 		{"1 MiB", false, sized(1 << 20), "", Usage{In: 1, Out: 1}},
 		{"over 1 MiB", false, sized(1<<20 + 1), "the model's answer was too large", Usage{Missing: true}},
 		{"cut off", false, says(strings.Replace(openAIAnswer(`{"content":"x"}`), `"stop"`, `"length"`, 1)), cutOff, Usage{In: 1, Out: 1}},
@@ -621,6 +638,79 @@ func TestAnswerMemory(t *testing.T) {
 		if mib := (after.TotalAlloc - before.TotalAlloc) >> 20; mib > 16 {
 			t.Errorf("%s: an answer of %d bytes took %d MiB", c.name, len(data), mib)
 		}
+	}
+}
+
+// What goes back to the provider is about as large as what came from it, also
+// when the provider picks the texts that grow: < and bytes that are not UTF-8
+// are 6 and 3 times as long in most JSON encoders.
+func TestConversationSize(t *testing.T) {
+	t.Parallel()
+	const unread = "the model's answer could not be read"
+	const openAICall = `{"id":"%ID","function":{"name":"t1","arguments":"%FILL"}}`
+	long := func(c string) string { return strings.Repeat(c, maxAnswer/128-200) }
+	for _, c := range []struct {
+		name      string
+		anthropic bool
+		// call is one of 128. %ID is unique, and %FILL is as many < as fit.
+		call, want string
+	}{
+		{"arguments of <, no ID", false, `{"function":{"name":"t1","arguments":"%FILL"}}`, ""},
+		{"another field of <, no ID", false, `{"x":["%FILL"],"function":{"name":"t1"}}`, ""},
+		{"a name that is not UTF-8, no ID", false, `{"` + long("\xff") + `":0,"function":{"name":"t1"}}`, ""},
+		{"long IDs of <", false, strings.Replace(openAICall, "%ID", "%ID"+long("<"), 1), ""},
+		{"long IDs that are not UTF-8", false, strings.Replace(openAICall, "%ID", "%ID"+long("\xff"), 1), ""},
+		{"the longest IDs", false, strings.Replace(openAICall, "%ID", "%ID"+strings.Repeat("<", 248), 1), ""},
+		{"Anthropic, long IDs of <", true, `{"type":"tool_use","id":"%ID` + long("<") + `","name":"t1"}`, unread},
+		{"Anthropic, the longest IDs", true, `{"type":"tool_use","id":"%ID` + strings.Repeat("<", 248) + `","name":"t1","input":{"key":"%FILL"}}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			answer := func(n int) string {
+				wrap := openAIAnswer(`{"tool_calls":[%s]}`)
+				if c.anthropic {
+					wrap = anthropicAnswer(`[%s]`)
+				}
+				var calls []string
+				for i := range 128 {
+					call := strings.Replace(c.call, "%ID", fmt.Sprintf("%d-%06d", n, i), 1)
+					room := (maxAnswer-len(wrap))/128 - len(call) + len("%FILL") - 1
+					calls = append(calls, strings.Replace(call, "%FILL", strings.Repeat("<", max(room, 0)), 1))
+				}
+				return strings.Replace(wrap, "%s", strings.Join(calls, ","), 1)
+			}
+			var last []byte // the body of the last request
+			var requests int
+			v := start(t, c.anthropic, serve(t, func(w http.ResponseWriter, r *http.Request) {
+				last, _ = io.ReadAll(r.Body)
+				_, _ = io.WriteString(w, answer(requests))
+				requests++
+			}), Target{}, tools)
+			for range 6 {
+				calls, err := v.Next(t.Context(), nil)
+				if c.want != "" {
+					if err == nil || err.Error() != c.want {
+						t.Errorf("%d calls, %v; want %q", len(calls), err, c.want)
+					}
+					return
+				}
+				if err != nil || len(calls) != 128 {
+					t.Fatalf("%d calls, %v", len(calls), err)
+				}
+			}
+			// 5 answers and the results of their calls, whose IDs are there again.
+			const room = maxAnswer / 2
+			if len(last) > 5*maxAnswer+room || !json.Valid(last) {
+				t.Errorf("the last request has %d KiB, valid %v", len(last)>>10, json.Valid(last))
+			}
+			held := 0
+			for _, m := range v.messages {
+				held += cap(m)
+			}
+			if held > 6*maxAnswer+room {
+				t.Errorf("the conversation holds %d KiB", held>>10)
+			}
+		})
 	}
 }
 

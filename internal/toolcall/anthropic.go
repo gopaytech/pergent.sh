@@ -64,7 +64,7 @@ func (anthropic) read(data []byte) (answer, string) {
 			continue
 		}
 		// The content goes back unchanged, so a bad ID can't be replaced.
-		if b.ID == "" || seen[b.ID] {
+		if b.ID == "" || len(b.ID) > maxID || seen[b.ID] {
 			return a, unread
 		}
 		seen[b.ID] = true
