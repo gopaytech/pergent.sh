@@ -283,7 +283,7 @@ The other reasons explain themselves: `no answer in 30 seconds`, `the answer is 
 
 ## Public repositories
 
-The knowledge base is off when the repository is public on GitHub or GitLab, because anyone can read its review comments. Private and internal repositories can use it. The visibility is checked before each lookup, and when pergent.sh can't tell, it reads nothing. A comment that was posted stays if the repository becomes public later. The repository's **Knowledge base** card shows `Knowledge base is off for public repositories`, or `could not check the repository's visibility`, and then has no Test.
+The knowledge base is off when the repository is public on GitHub or GitLab, because anyone can read its review comments. Private and internal repositories can use it. The visibility is checked before each lookup, and when pergent.sh can't tell, it reads nothing. A comment that was posted stays if the repository becomes public later. The repository's **Knowledge base** card shows `Knowledge base is off for public repositories`, or `could not check the repository's visibility`, and its **Test** button is then disabled. A Test that already runs goes on.
 
 ## Addresses
 

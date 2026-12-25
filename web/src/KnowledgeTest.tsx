@@ -23,15 +23,18 @@ export const askKey = ["knowledge-ask"];
 // else to send, or a text to show in place of sending anything; it is called
 // while rendering too, so it must change nothing. stamp is what the answer
 // depends on beside what is sent. An answer shows only while what would be sent
-// and the stamp are still as they were.
+// and the stamp are still as they were. off disables the button: no new Test can
+// be made now, and one that runs goes on.
 export function KnowledgeTest({
   path,
   body,
   stamp = "",
+  off = false,
 }: {
   path: string;
   body?: () => Record<string, unknown> | string;
   stamp?: string;
+  off?: boolean;
 }) {
   const write = useWrite();
   const id = useId();
@@ -80,7 +83,7 @@ export function KnowledgeTest({
         Sends this text to the model and uses tokens. It can take 2 minutes.
       </div>
       <div>
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={run}>
+        <Button type="button" variant="outline" size="sm" disabled={busy || off} onClick={run}>
           {test.isPending && <LoaderCircle className="animate-spin" aria-hidden="true" />}
           {test.isPending ? "Testing…" : "Test"}
         </Button>

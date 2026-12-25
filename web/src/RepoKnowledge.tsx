@@ -2,7 +2,7 @@
 // its owner team with a switch for each source and tool, and a Test. A
 // switch saves at once. The texts of a source are shown as text only.
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -62,6 +62,18 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
   }, [save.isPending, save.submittedAt, saving]);
 
   const v = knowledge.data;
+
+  // A Test can be made while there is a source, no note and the right to it.
+  // The list is read again in the background, and what comes back must not take
+  // away the box with the typed text and a running Test: once it was there, it
+  // stays for this repository, with its button disabled. stamp is the sources
+  // that a Test last read.
+  const testPath = paths.apiRepoKnowledgeTest(instance, project);
+  const [tested, setTested] = useState({ path: "", stamp: "" });
+  const testable = !!v && v.canEdit && v.sources.length > 0;
+  const stamp = testable ? JSON.stringify(v.sources) : tested.path === testPath ? tested.stamp : "";
+  if (stamp !== "" && (tested.path !== testPath || tested.stamp !== stamp)) setTested({ path: testPath, stamp });
+
   const press = (which: Which, on: boolean, el: HTMLInputElement) => {
     // 2 clicks can come before the switches are disabled.
     if (client.isMutating({ mutationKey }) > 0) return;
@@ -115,9 +127,10 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
           {v.sources.map((s) => (
             <Source key={s.id} source={s} oneSwitch={oneSwitch} under={under} />
           ))}
-          {v.note === "" && v.canEdit && v.sources.length > 0 && (
-            // A switch changes what a Test reads: an old result goes.
-            <KnowledgeTest path={paths.apiRepoKnowledgeTest(instance, project)} stamp={JSON.stringify(v.sources)} />
+          {stamp !== "" && (
+            // A switch changes what a Test reads: an old result goes. The text
+            // above says why no Test can be made.
+            <KnowledgeTest key={testPath} path={testPath} stamp={stamp} off={!testable || v.note !== ""} />
           )}
         </>
       )}

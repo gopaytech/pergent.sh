@@ -18,6 +18,8 @@ const toggle = (name: string) => screen.getByRole("switch", { name });
 const find = (name: string) => screen.findByRole("switch", { name });
 const testLabel = "Type what an MR description would say";
 const testBox = () => screen.queryByLabelText(testLabel);
+const unsure = "could not check the repository's visibility";
+const noOwner = "This repository has no owner team, so it uses no source.";
 const gone = "reload the page: this source or tool is gone";
 
 // held is a route that answers when the test says so.
@@ -269,25 +271,76 @@ describe("RepoKnowledge", () => {
   it.each([
     [
       "no owner team",
-      { team: null, note: "This repository has no owner team, so it uses no source.", sources: [] },
-      ["This repository has no owner team, so it uses no source."],
-      false,
+      { team: null, note: noOwner, sources: [] },
+      [noOwner],
+      "none",
     ],
-    ["a team with no source", { sources: [] }, ["The owner team, Payments, has no source, so a review reads no doc."], false],
-    ["a repository where nothing is read", { note: "could not check the repository's visibility" }, ["could not check the repository's visibility"], false],
-    ["too many tools", { note: "Too many tools are on: switch some off" }, ["Too many tools are on: switch some off"], false],
-    ["an old Job image", { imageNote: "Knowledge base needs pergent v0.17.0 or newer" }, ["Knowledge base needs pergent v0.17.0 or newer"], true],
+    ["a team with no source", { sources: [] }, ["The owner team, Payments, has no source, so a review reads no doc."], "none"],
+    ["a repository where nothing is read", { note: unsure }, [unsure], "disabled"],
+    ["too many tools", { note: "Too many tools are on: switch some off" }, ["Too many tools are on: switch some off"], "disabled"],
+    ["an old Job image", { imageNote: "Knowledge base needs pergent v0.17.0 or newer" }, ["Knowledge base needs pergent v0.17.0 or newer"], "enabled"],
     [
       "both notes",
       { imageNote: "Knowledge base needs pergent v0.17.0 or newer", note: "Knowledge base is off for public repositories" },
       ["Knowledge base needs pergent v0.17.0 or newer", "Knowledge base is off for public repositories"],
-      false,
+      "disabled",
     ],
-  ])("shows the text for %s", async (_, change, texts, box) => {
+  ])("shows the text for %s, and the Test button if one can be made", async (_, change, texts, button) => {
     fakeApi({ [`GET ${path}`]: { body: { ...repoKnowledge, ...change } } });
     render_();
     for (const text of texts) expect(await screen.findByText(text)).toBeInTheDocument();
-    expect(testBox() !== null).toBe(box);
+    const test = screen.queryByRole<HTMLButtonElement>("button", { name: "Test" });
+    expect(test === null ? "none" : test.disabled ? "disabled" : "enabled").toBe(button);
+    expect(testBox() !== null).toBe(button !== "none");
+  });
+
+  // The page reads the list again by itself, and a slow platform or a colleague
+  // can change it at any time.
+  it.each([
+    ["a note", { note: unsure }, unsure],
+    ["a note and no source", { note: noOwner, team: null, canEdit: false, sources: [] }, noOwner],
+    ["no source", { sources: [] }, "The owner team, Payments, has no source, so a review reads no doc."],
+  ])("keeps the typed text and a running Test when the list comes back with %s", async (_, change, shown) => {
+    let view: RepoKnowledgeView = repoKnowledge;
+    const post = held();
+    fakeApi({ [`GET ${path}`]: () => ({ body: view }), [`POST ${path}/test`]: post.route });
+    const { client } = render_();
+    const text = "Implements the checkout PRD";
+    const box = await screen.findByLabelText(testLabel);
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    expect(await screen.findByRole("button", { name: "Testing…" })).toBeDisabled();
+    const sent = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "POST")?.[1];
+
+    view = { ...repoKnowledge, ...change };
+    void client.invalidateQueries({ queryKey: ["repo-knowledge"] });
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(testBox()).toBe(box);
+    expect(box).toHaveValue(text);
+    expect(sent?.signal?.aborted).toBe(false);
+
+    await post.answer(1, { body: knowledgeFound });
+    expect(await screen.findByRole("table", { name: "Calls" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
+
+    // All is well again.
+    view = repoKnowledge;
+    void client.invalidateQueries({ queryKey: ["repo-knowledge"] });
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Test" })).toBeEnabled());
+    expect(box).toHaveValue(text);
+  });
+
+  it("starts with an empty Test box on another repository", async () => {
+    fakeApi({ [`GET ${path}`]: { body: repoKnowledge } });
+    const { client, rerender } = render_();
+    fireEvent.change(await screen.findByLabelText(testLabel), { target: { value: "Implements PROJ-9" } });
+    // Both are in the cache, so nothing takes the section away in between.
+    client.setQueryData(["repo-knowledge", "main", "acme/billing"], repoKnowledge);
+    rerender(<RepoKnowledge instance="main" project="acme/billing" />);
+    expect(testBox()).toHaveValue("");
+    client.setQueryData(["repo-knowledge", "main", "acme/orders"], { ...repoKnowledge, sources: [] });
+    rerender(<RepoKnowledge instance="main" project="acme/orders" />);
+    expect(testBox()).not.toBeInTheDocument();
   });
 
   it.each([true, false])("says which source must be connected again, also when canEdit is %s", async (canEdit) => {
