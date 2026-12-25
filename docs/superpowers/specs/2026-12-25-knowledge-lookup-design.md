@@ -1,6 +1,6 @@
 # Knowledge base lookup: let a model choose what to read
 
-Status: design, waiting for the owner's approval. It changes the design of 2026-12-22 (`2026-12-22-knowledge-base-design.md`), which shipped in v0.38.0. What this document does not mention stays as that one says.
+Status: design, approved by the owner on 2026-12-25. It changes the design of 2026-12-22 (`2026-12-22-knowledge-base-design.md`), which shipped in v0.38.0. What this document does not mention stays as that one says.
 
 ## Why
 
