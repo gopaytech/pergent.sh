@@ -1,6 +1,6 @@
 // The knowledge base of one repository, on its settings page: the sources of
-// its owner team with a switch for each source and tool, and a Test with a
-// link. A switch saves at once. The texts of a source are shown as text only.
+// its owner team with a switch for each source and tool, and a Test. A
+// switch saves at once. The texts of a source are shown as text only.
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, type ReactNode } from "react";
 
@@ -161,21 +161,13 @@ function Source({
             return (
               <li
                 key={t.name}
-                className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-1 border-t p-3 md:grid-cols-[auto_minmax(0,2fr)_minmax(0,3fr)]"
+                className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-1 border-t p-3"
               >
                 <div className="flex h-5 items-center">{oneSwitch(which, `${t.name} of ${named}`, t.on, !source.on)}</div>
                 <div className="grid grid-cols-1 content-start gap-1">
                   <b className="font-mono text-xs leading-5 font-semibold break-all">{t.name}</b>
                   {t.description !== "" && <div className={`${muted} text-xs`}>{t.description}</div>}
                   {under(which)}
-                </div>
-                <div className={`${muted} col-start-2 text-xs md:col-start-3`}>
-                  <div>Reads links like</div>
-                  {t.patterns.map((p, i) => (
-                    <div key={i} className="font-mono break-all">
-                      {p}
-                    </div>
-                  ))}
                 </div>
               </li>
             );

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RepoKnowledgeView } from "./api";
 import { RepoKnowledge } from "./RepoKnowledge";
 import { fakeApi, type Reply } from "./test/fakeApi";
-import { knowledgeRead, maintainer, repoKnowledge } from "./test/fixtures";
+import { knowledgeFound, maintainer, repoKnowledge } from "./test/fixtures";
 import { renderPart } from "./test/renderPart";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -14,7 +14,8 @@ const line = "The review reads the docs linked in the MR description from these 
 const render_ = () => renderPart(<RepoKnowledge instance="main" project="acme/payments" />, maintainer);
 const toggle = (name: string) => screen.getByRole("switch", { name });
 const find = (name: string) => screen.findByRole("switch", { name });
-const testBox = () => screen.queryByLabelText("Test with a link");
+const testLabel = "Type what an MR description would say";
+const testBox = () => screen.queryByLabelText(testLabel);
 const gone = "reload the page: this source or tool is gone";
 
 // held is a route that answers when the test says so.
@@ -68,8 +69,6 @@ describe("RepoKnowledge", () => {
       "Global",
       "Product docs of the platform team",
       "Get one page as markdown.",
-      "https://docs.example.com/pages/{id}",
-      "https://docs.example.com/p/{id}/**",
     ]) {
       expect(within(wiki).getByText(text)).toBeInTheDocument();
     }
@@ -220,10 +219,10 @@ describe("RepoKnowledge", () => {
     pressed.focus();
     fireEvent.click(pressed);
     await screen.findByRole("status");
-    screen.getByLabelText("Test with a link").focus();
+    screen.getByLabelText(testLabel).focus();
     await put.answer(1, { body: changed() });
     await vi.waitFor(() => expect(pressed).toBeEnabled());
-    expect(screen.getByLabelText("Test with a link")).toHaveFocus();
+    expect(screen.getByLabelText(testLabel)).toHaveFocus();
   });
 
   it("puts a refused switch back, shows why near it and reads the list again", async () => {
@@ -298,20 +297,20 @@ describe("RepoKnowledge", () => {
     expect(first).toBeEnabled();
   });
 
-  it("tests a link, and drops the result when a switch changes", async () => {
+  it("tests a text, and drops the answer when a switch changes", async () => {
     const fake = fakeApi({
       [`GET ${path}`]: { body: repoKnowledge },
       [`PUT ${path}`]: { body: changed() },
-      [`POST ${path}/test`]: { body: knowledgeRead },
+      [`POST ${path}/test`]: { body: knowledgeFound },
     });
     render_();
-    const link = "https://docs.example.com/pages/884";
-    fireEvent.change(await screen.findByLabelText("Test with a link"), { target: { value: link } });
+    const text = "Implements the checkout PRD";
+    fireEvent.change(await screen.findByLabelText(testLabel), { target: { value: text } });
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    expect(await screen.findByText("Team wiki · get_page · 884 · 6,120 characters · 0.8 s")).toBeInTheDocument();
-    expect(fake.find("POST", `${path}/test`)[0].body).toEqual({ link });
+    expect(await screen.findByRole("table", { name: "Calls" })).toBeInTheDocument();
+    expect(fake.find("POST", `${path}/test`)[0].body).toEqual({ text });
     fireEvent.click(toggle("get_issue of Issue tracker"));
-    await vi.waitFor(() => expect(screen.queryByText(/6,120 characters/)).not.toBeInTheDocument());
-    expect(screen.getByLabelText("Test with a link")).toHaveValue(link);
+    await vi.waitFor(() => expect(screen.queryByRole("table", { name: "Calls" })).not.toBeInTheDocument());
+    expect(screen.getByLabelText(testLabel)).toHaveValue(text);
   });
 });

@@ -32,8 +32,8 @@ export function useCSRFRetry() {
 export function useWrite() {
   const retry = useCSRFRetry();
   return useCallback(
-    <T>(method: WriteMethod, path: string, body?: unknown): Promise<T> =>
-      retry((csrf) => api.write<T>(method, path, body, csrf)),
+    <T>(method: WriteMethod, path: string, body?: unknown, signal?: AbortSignal): Promise<T> =>
+      retry((csrf) => api.write<T>(method, path, body, csrf, signal)),
     [retry],
   );
 }

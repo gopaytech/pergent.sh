@@ -82,7 +82,7 @@ describe("Team page", () => {
     expect(screen.getByTestId("location")).toHaveTextContent("/teams/2?tab=knowledge");
     expect(await screen.findByRole("group", { name: "Issue tracker" })).toBeInTheDocument();
     expect(
-      screen.getByText("The review reads the docs linked in the MR description from these sources. Nothing is searched or stored."),
+      screen.getByText("Before a review, a model reads the MR description and finds the docs it refers to in these sources. Doc text is not stored."),
     ).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "From global settings" })).toBeInTheDocument();
   });

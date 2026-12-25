@@ -4,8 +4,8 @@
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-import { safeHref, type RunKnowledgeLinkView, type RunKnowledgeView } from "./api";
-import { ResultBadge } from "./KnowledgeTest";
+import { safeHref, type RunKnowledgeCallView, type RunKnowledgeView } from "./api";
+import { ResultBadge } from "./KnowledgeCalls";
 import { ExternalLink } from "./ui";
 
 // On a phone the table is a list: each cell is a line of its row.
@@ -20,7 +20,7 @@ export function RunKnowledge({ knowledge }: { knowledge: RunKnowledgeView }) {
         <CardTitle>Knowledge base</CardTitle>
       </CardHeader>
       {knowledge.note !== "" && <div className="border-t px-4 py-3 text-sm wrap-anywhere">{knowledge.note}</div>}
-      {knowledge.links.length > 0 && (
+      {knowledge.calls.length > 0 && (
         <div className="border-t">
           <Table className="max-sm:block sm:table-fixed">
             <TableHeader className="max-sm:sr-only">
@@ -32,7 +32,7 @@ export function RunKnowledge({ knowledge }: { knowledge: RunKnowledgeView }) {
               </TableRow>
             </TableHeader>
             <TableBody className="max-sm:block">
-              {knowledge.links.map((r, i) => (
+              {knowledge.calls.map((r, i) => (
                 <LinkRow key={i} row={r} />
               ))}
             </TableBody>
@@ -43,7 +43,7 @@ export function RunKnowledge({ knowledge }: { knowledge: RunKnowledgeView }) {
   );
 }
 
-function LinkRow({ row }: { row: RunKnowledgeLinkView }) {
+function LinkRow({ row }: { row: RunKnowledgeCallView }) {
   // A long link is cut by the server and ends with "…": that is no address.
   const isLink = !row.link.endsWith("…") && safeHref(row.link) !== undefined;
   return (
