@@ -2817,8 +2817,8 @@ type RepoKnowledgeTestInput struct {
 
 // RunKnowledgeView is what the lookup in the knowledge base did for a run. Note
 // says why it read nothing, or that it repeated an earlier lookup, or "". An
-// admin of the repository reads the exact error in it where everyone else reads a
-// general one. Tokens is what the lookup of this run used, null when it
+// admin reads the exact error in it where everyone else reads a general one.
+// Tokens is what the lookup of this run used, null when it
 // asked no model or this reader may not see it (lookupTokens). TokensMissing
 // says that a provider reported no usage for a request, so the real number is
 // higher.

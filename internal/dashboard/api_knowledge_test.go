@@ -1279,7 +1279,7 @@ func TestKnowledgeReasonByRole(t *testing.T) {
 }
 
 // A Save stores the server's schema of each tool, and no pattern or input. The
-// next Save reads the tools again.
+// next Save reads the tools again, also when it leaves them out.
 func TestSaveStoresSchema(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
@@ -1299,7 +1299,8 @@ func TestSaveStoresSchema(t *testing.T) {
 			t.Fatalf("%s: stored %+v", what, tools)
 		}
 		for i, tool := range tools {
-			if !sameJSON(tool.Schema, json.RawMessage(s.Tools[i].Schema)) || tool.Patterns != nil || tool.Inputs != nil {
+			if tool.Name != s.Tools[i].Name || tool.Checked != (tool.Name == "getSpace") ||
+				!sameJSON(tool.Schema, json.RawMessage(s.Tools[i].Schema)) || tool.Patterns != nil || tool.Inputs != nil {
 				t.Errorf("%s: stored %+v with the schema %s\nwant the server's %s", what, tool, tool.Schema, s.Tools[i].Schema)
 			}
 		}
@@ -1318,7 +1319,18 @@ func TestSaveStoresSchema(t *testing.T) {
 	again("no change")
 	te.exec(`UPDATE knowledge_sources SET tools = jsonb_set(tools, '{0,schema}', '{"type": "object"}') WHERE id = $1`, source.ID)
 	again("a schema that the server changed")
-	want := []string{"Payments: Docs (" + hostOf(t, address) + ") (tools)"} // of the second one only
+
+	// A new header value alone: the server is asked, and no tool gets lost.
+	before := asked(s)
+	decode[KnowledgeSourceView](t, te.sendJSON(te.maintainer, "PUT", target, sourceBody(address, func(m map[string]any) { delete(m, "tools") })),
+		"a header value with no tools", http.StatusOK)
+	wantStored("a header value with no tools")
+	if asked(s) == before {
+		t.Error("a new header value did not ask the server")
+	}
+
+	label := "Payments: Docs (" + hostOf(t, address) + ")"
+	want := []string{label + " (tools)", label + " (header_value)"} // none for the Save that changed nothing
 	if got := auditDetails(te.env, "knowledge_source_changed"); !slices.Equal(got, want) {
 		t.Errorf("knowledge_source_changed = %q, want %q", got, want)
 	}

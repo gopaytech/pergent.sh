@@ -4643,9 +4643,10 @@ paths:
         again`. With `tools` left out the stored ones stay; an empty list removes
         them. At a new `url` a stored `checked` does not count: list the tools. A
         change of only the name, the description or the teams does not ask the
-        server, and the stored tools stay as they are. A source with
-        `reconnect` is the exception: a Save that lists its `tools` asks the server
-        and ends the reconnect, and one that leaves them out does not. Audited as
+        server, and the stored tools stay as they are. The exception is such a
+        change of a source with `reconnect`: it asks the server when it lists the
+        `tools`, and does not when it leaves them out. Any Save that asks the
+        server, with `tools` or without, ends the reconnect. Audited as
         `knowledge_source_changed`, with the fields that changed. A source of
         another team, or a global one, is 404.
       x-pergent-access: session
@@ -9623,7 +9624,7 @@ components:
           description: The stored header value can't be opened. Nothing is read until it is typed again.
         reconnect:
           type: boolean
-          description: A tool has no stored input schema, because v0.38.0 saved it. No model gets that tool until a Save that lists the tools.
+          description: A tool has no stored input schema, because v0.38.0 saved it. No model gets that tool until a Save that asks the server.
         serverName: {type: string, maxLength: 200, description: What the server said at the last save.}
         serverVersion: {type: string, maxLength: 200, description: What the server said at the last save.}
         tools:
@@ -9732,7 +9733,7 @@ components:
         on: {type: boolean}
         reconnect:
           type: boolean
-          description: A tool has no stored input schema. No model gets that tool until who manages the source saves it again.
+          description: A tool has no stored input schema. No model gets that tool until a Save of the source that asks the server.
         tools:
           type: array
           items: {$ref: '#/components/schemas/RepoKnowledgeToolView'}
