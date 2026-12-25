@@ -38,9 +38,9 @@ func (s *Store) RunLookup(ctx context.Context, runID string) (rec LookupRecord, 
 	return rec, true, nil
 }
 
-// LastLookup returns the newest lookup of the reviews of runID's merge request
-// before its own, with the calls in their order. A run with no lookup is passed
-// over, and so are the other attempts of runID's review.
+// LastLookup returns the lookup of the newest run before runID on its merge
+// request that has one, with the calls in their order. That run can be an earlier
+// attempt of the same review. The lookup can have failed: see Ended.
 func (s *Store) LastLookup(ctx context.Context, runID string) (rec LookupRecord, rows []knowledge.Row, found bool, err error) {
 	if !validUUID(runID) {
 		return LookupRecord{}, nil, false, nil
@@ -58,7 +58,6 @@ func (s *Store) LastLookup(ctx context.Context, runID string) (rec LookupRecord,
 			JOIN runs r ON r.instance = a.instance AND r.project_id = a.project_id AND r.mr_iid = a.mr_iid
 			JOIN knowledge_lookups l ON l.run_id = r.id
 		WHERE a.id = $1::uuid AND (r.created_at, r.id) < (a.created_at, a.id)
-		  AND COALESCE(r.attempt_of, r.id) <> COALESCE(a.attempt_of, a.id)
 		ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, runID).
 		Scan(&from, &rec.Key, &rec.Ended, &rec.AdminNote, &rec.At)
 	if errors.Is(err, pgx.ErrNoRows) {

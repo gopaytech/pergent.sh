@@ -9,7 +9,10 @@
 --
 -- The previous release can write while this runs. Its transactions touch runs
 -- first and then run_knowledge, so this waits for them on runs, before it holds
--- anything that they need.
+-- anything that they need. A weaker lock is not enough: InheritMultiReviewSplit
+-- first only reads runs, then reads run_knowledge, then updates runs. A lock that
+-- lets the first read pass would stop the update, while this waits for
+-- run_knowledge: a deadlock.
 LOCK TABLE runs IN ACCESS EXCLUSIVE MODE;
 
 ALTER TABLE run_knowledge

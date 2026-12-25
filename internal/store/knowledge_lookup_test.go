@@ -2,6 +2,7 @@ package store
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,7 +101,8 @@ func TestRunKnowledgeCalls(t *testing.T) {
 	}
 }
 
-// A push repeats the newest lookup of an earlier review of its merge request.
+// A run finds the newest lookup before it on its merge request, also the one of
+// an earlier attempt of its own review.
 func TestLastLookup(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
@@ -138,9 +140,19 @@ func TestLastLookup(t *testing.T) {
 	run(MRKey{Instance: "https://git.example.com", ProjectID: mr1.ProjectID, IID: mr1.IID}, "d1", 4, "other instance", true, calls)
 	old := run(mr1, "a3", 5, "", false, link) // of v0.38.0
 	root := run(mr1, "a4", 6, "review", true, calls[:2])
-	attempt := attemptOf(run(mr1, "a5", 7, "review", true, calls[:2]), root)
+	attempt := attemptOf(run(mr1, "a5", 7, "attempt", false, nil), root)
 	sibling := attemptOf(run(mr1, "a6", 8, "", false, nil), root)
 	next := run(mr1, "a7", 9, "next", true, calls)
+	// 2 runs made at one time: their IDs, which are random, give the order. The
+	// key of each is its own ID.
+	twins := []string{run(mr3, "e1", 1, "", false, nil), run(mr3, "e2", 1, "", false, nil)}
+	slices.Sort(twins)
+	for _, id := range twins {
+		if err := s.SetRunKnowledge(ctx, id, nil, "a note", &LookupRecord{Key: id, Ended: true, At: at(1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	afterTwins := run(mr3, "e3", 2, "", false, nil)
 
 	for _, c := range []struct {
 		what, id string
@@ -152,9 +164,12 @@ func TestLastLookup(t *testing.T) {
 		{"the second run", failed, "first", true, calls},
 		{"after a lookup that failed", old, "failed", false, nil},
 		{"after a run with no lookup", root, "failed", false, nil},
-		{"an attempt of a review with a lookup", attempt, "failed", false, nil},
-		{"another attempt of it", sibling, "failed", false, nil},
-		{"after that review", next, "review", true, calls[:2]},
+		{"an attempt of a review with a lookup", attempt, "review", true, calls[:2]},
+		{"an attempt after one whose lookup failed", sibling, "attempt", false, nil},
+		{"after that review", next, "attempt", false, nil},
+		{"the first of 2 runs made at one time", twins[0], "", false, nil},
+		{"the second of them", twins[1], twins[0], true, nil},
+		{"after both", afterTwins, twins[1], true, nil},
 		{"another merge request", other, "", false, nil},
 		{"an unknown run", "00000000-0000-0000-0000-000000000000", "", false, nil},
 		{"no run ID", "not-a-run", "", false, nil},
@@ -352,20 +367,23 @@ func TestKnowledgeHealthCalls(t *testing.T) {
 	}
 	for i, mr := range []MRKey{mr1, mr2, mr3} {
 		id := enqueue(t, s, mr, "a1")
-		if err := s.SetRunKnowledge(ctx, id, rows, "", &LookupRecord{Key: "key", Ended: true, At: t0}); err != nil {
+		stored := slices.Clone(rows)
+		if i == 1 { // a doc that only the run that drops its docs read
+			stored = append(stored, call("get_issue", `{"query":"b"}`, knowledge.ResultRead, ""))
+		}
+		if err := s.SetRunKnowledge(ctx, id, stored, "", &LookupRecord{Key: "key", Ended: true, At: t0}); err != nil {
 			t.Fatal(err)
 		}
-		if i == 1 { // the doc that one of them dropped was read
+		if i == 1 {
 			if err := s.DropRunKnowledge(ctx, id); err != nil {
 				t.Fatal(err)
 			}
-			dropped := append([]knowledge.Row(nil), rows...)
-			dropped[2].Result = knowledge.ResultDropped
-			wantRunKnowledge(t, s, id, dropped, "")
+			stored[2].Result, stored[5].Result = knowledge.ResultDropped, knowledge.ResultDropped
+			wantRunKnowledge(t, s, id, stored, "")
 		}
 	}
 	got, err := s.KnowledgeHealth(ctx, []string{source}, t0)
-	want := map[string]KnowledgeHealth{source: {Read: 3, Failed: 2, LastError: "no such page"}}
+	want := map[string]KnowledgeHealth{source: {Read: 4, Failed: 2, LastError: "no such page"}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("KnowledgeHealth = %+v, %v; want %+v", got, err, want)
 	}
