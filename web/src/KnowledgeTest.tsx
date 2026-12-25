@@ -88,10 +88,10 @@ export function KnowledgeTest({
       {refused && typeof next === "string" && <ErrorBox error={new ApiError(0, next)} />}
       {current && test.isError && <ErrorBox error={test.error} />}
       {current && test.isSuccess && <TestResult r={test.data} />}
-      {/* Else a change during a long Test would hide its answer with no word. */}
-      {!current && test.isSuccess && (
+      {/* Else a change during a long Test would hide how it ended with no word. */}
+      {!current && (test.isSuccess || test.isError) && (
         <div className="text-muted-foreground text-sm" role="status">
-          Something changed since this Test, so its answer is not shown.
+          Something changed since this Test, so its {test.isError ? "error" : "answer"} is not shown.
         </div>
       )}
     </div>
@@ -123,7 +123,12 @@ function TestResult({ r }: { r: KnowledgeTestView }) {
                   {d.source} · {d.tool}
                 </span>
               </div>
-              <pre aria-label={`Text of ${d.name}`} className="bg-card max-h-60 overflow-auto rounded-md border px-2 py-1.5">
+              <pre
+                role="group"
+                aria-label={`Text of ${d.name}`}
+                tabIndex={0}
+                className="bg-card focus-visible:ring-ring/50 max-h-60 overflow-auto rounded-md border px-2 py-1.5 outline-none focus-visible:ring-[3px]"
+              >
                 {d.text}
               </pre>
             </div>

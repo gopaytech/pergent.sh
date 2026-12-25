@@ -12,7 +12,7 @@ import { KnowledgeForm, reconnectText } from "./KnowledgeForm";
 import { useWrite } from "./layout/write";
 import { ErrorBox, Loading, focusLost } from "./ui";
 
-const line = 
+const line =
   "Before a review, a model reads the MR description and finds the docs it refers to in these sources. Doc text is not stored.";
 const teamNote =
   "pergent.sh only sends MCP requests to a source and only shows MCP answers, never a raw response. An MCP server you run yourself must require a token, so another team cannot use it just by typing its address.";

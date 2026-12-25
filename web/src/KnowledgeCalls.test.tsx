@@ -66,6 +66,10 @@ describe("KnowledgeCalls", () => {
         "6,120 characters",
       ],
     ]);
+    // Long arguments scroll in their box, so the keyboard must reach it.
+    const asked = within(rows()[1]).getByRole("group", { name: "Arguments of Team wiki · search" });
+    expect(asked).toHaveTextContent('{"query":"<b>checkout</b> refunds"}');
+    expect(asked).toHaveAttribute("tabindex", "0");
     expect(container.querySelector("b, i, a")).toBeNull();
     expect(container.querySelector("[style]")).toBeNull();
   });

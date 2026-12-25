@@ -16,6 +16,7 @@ const box = () => screen.getByLabelText("Type what an MR description would say")
 const typeText = (value: string) => fireEvent.change(box(), { target: { value } });
 const press = () => fireEvent.click(screen.getByRole("button", { name: "Test" }));
 const changedText = "Something changed since this Test, so its answer is not shown.";
+const changedErrorText = "Something changed since this Test, so its error is not shown.";
 
 describe("KnowledgeTest", () => {
   it("has a text area in which Enter adds a line and sends nothing", async () => {
@@ -51,7 +52,10 @@ describe("KnowledgeTest", () => {
     expect(within(screen.getByRole("table", { name: "Calls" })).getAllByRole("row")).toHaveLength(4);
     const docs = screen.getByRole("region", { name: "What a review would get" });
     expect(docs).toHaveTextContent("<b>Checkout</b> PRD · Team wiki · get_page");
-    expect(docs.querySelector("pre")!.textContent).toBe(knowledgeFound.docs[0].text);
+    // The text scrolls in its box, so the keyboard must reach it.
+    const doc = within(docs).getByRole("group", { name: "Text of <b>Checkout</b> PRD" });
+    expect(doc.textContent).toBe(knowledgeFound.docs[0].text);
+    expect(doc).toHaveAttribute("tabindex", "0");
     expect(container.querySelector("pre b, i, [style]")).toBeNull();
 
     // The answer was for that text and that form.
@@ -109,6 +113,27 @@ describe("KnowledgeTest", () => {
       expect(await screen.findByText(error)).toBeInTheDocument();
       expect(screen.getAllByRole("alert")).toHaveLength(1);
     }
+  });
+
+  it("says so when a Test fails after something changed, and shows no error then", async () => {
+    const error = "the test needs the model, and a limit is reached: team limit used up";
+    let answer: (r: Reply) => void = () => undefined;
+    const fake = fakeApi({ [`POST ${path}`]: () => new Promise<Reply>((r) => (answer = r)) });
+    renderPart(<KnowledgeTest path={path} />);
+    typeText(text);
+    press();
+    await vi.waitFor(() => expect(fake.calls).toHaveLength(1));
+    typeText("Another text");
+    expect(screen.queryByText(changedErrorText)).not.toBeInTheDocument();
+    answer({ status: 409, body: { error } });
+    expect(await screen.findByText(changedErrorText)).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(changedText)).not.toBeInTheDocument();
+
+    // It is about that text, so with the text it is back.
+    typeText(text);
+    expect(screen.getByRole("alert")).toHaveTextContent(error);
+    expect(screen.queryByText(changedErrorText)).not.toBeInTheDocument();
   });
 
   it("stops the request when the page is left, and not before", async () => {

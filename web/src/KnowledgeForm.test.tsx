@@ -422,7 +422,8 @@ describe("KnowledgeForm, what a Save sends of the tools", () => {
   // open shows the form of source, and gives a function that saves and returns
   // the body that was sent.
   function open(source: KnowledgeSourceView) {
-    const fake = fakeApi({ [`POST ${teamPath}/connect`]: { body: listed }, [`PUT ${teamPath}/src-tracker`]: { body: source } });
+    let connected: Reply = { body: listed };
+    const fake = fakeApi({ [`POST ${teamPath}/connect`]: () => connected, [`PUT ${teamPath}/src-tracker`]: { body: source } });
     const done = vi.fn();
     const { rerender } = edit(source, done);
     let saves = 0;
@@ -433,7 +434,8 @@ describe("KnowledgeForm, what a Save sends of the tools", () => {
       return fake.find("PUT", `${teamPath}/src-tracker`)[saves - 1].body as { name: string; tools?: unknown };
     };
     const readAgain = (now: KnowledgeSourceView) => rerender(<KnowledgeForm scope={{ team: 2 }} source={now} onClose={done} />);
-    return { save, readAgain };
+    const connectFails = (error: string) => (connected = { status: 400, body: { error } });
+    return { save, readAgain, connectFails };
   }
   const connect = async () => {
     click("Connect and list tools");
@@ -455,6 +457,24 @@ describe("KnowledgeForm, what a Save sends of the tools", () => {
     // Another person removed b_tool: a new name does not put it back.
     readAgain({ ...twoTools, tools: [twoTools.tools[1]] });
     expect(offer("b_tool")).toBeChecked();
+    expect(await save()).not.toHaveProperty("tools");
+  });
+
+  it("leaves the tools of a source of v0.38.0 out without a Connect, so it still needs one", async () => {
+    const { save } = open({ ...twoTools, reconnect: true });
+    type("Name", "Renamed");
+    const body = await save();
+    expect(body.name).toBe("Renamed");
+    expect(body).not.toHaveProperty("tools");
+  });
+
+  it("leaves the tools out when the last Connect failed and no tick changed", async () => {
+    const { save, connectFails } = open(twoTools);
+    await connect();
+    expect((await save()).tools).toEqual(bothTools);
+    connectFails("no MCP server answered at this address");
+    click("Connect and list tools");
+    await screen.findByText("no MCP server answered at this address");
     expect(await save()).not.toHaveProperty("tools");
   });
 

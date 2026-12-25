@@ -86,7 +86,15 @@ function CallRow({ call }: { call: RunKnowledgeCallView }) {
         {call.arguments === "" ? (
           <AskedLink link={call.link} />
         ) : (
-          <div className="max-h-40 overflow-auto font-mono text-xs whitespace-pre-wrap">{call.arguments}</div>
+          // Long ones scroll in their box, so it can be reached with Tab.
+          <div
+            role="group"
+            aria-label={`Arguments of ${call.source} · ${call.tool}`}
+            tabIndex={0}
+            className="focus-visible:ring-ring/50 max-h-40 overflow-auto rounded-sm font-mono text-xs whitespace-pre-wrap outline-none focus-visible:ring-[3px]"
+          >
+            {call.arguments}
+          </div>
         )}
       </TableCell>
       <TableCell className={cell}>

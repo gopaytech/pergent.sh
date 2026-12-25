@@ -248,8 +248,8 @@ export type RunDetailView = {
   // multiReview is the multi review of a run that was split, or of a later
   // attempt of its judge; the key is absent for any other run.
   multiReview?: RunMultiReviewView;
-  // knowledge is what the lookup of docs did for the run; null for a run that had
-  // no link to list and no note.
+  // knowledge is what the lookup of docs did for the run; null for a run with
+  // no call, no note and no tokens.
   knowledge: RunKnowledgeView | null;
 };
 
