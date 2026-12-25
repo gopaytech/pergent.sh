@@ -8,21 +8,23 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 import { api, paths, type KnowledgeHealthView, type KnowledgeScope, type KnowledgeSourcesView, type KnowledgeSourceView } from "./api";
-import { KnowledgeForm } from "./KnowledgeForm";
+import { KnowledgeForm, reconnectText } from "./KnowledgeForm";
 import { useWrite } from "./layout/write";
 import { ErrorBox, Loading, focusLost } from "./ui";
 
-const line = "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.";
+// knowledgeLine stands under each heading of the knowledge base.
+export const knowledgeLine =
+  "Before a review, a model reads the MR description and finds the docs it refers to in these sources. Doc text is not stored.";
 const teamNote =
   "pergent.sh only sends MCP requests to a source and only shows MCP answers, never a raw response. An MCP server you run yourself must require a token, so another team cannot use it just by typing its address.";
 
 const muted = "text-muted-foreground";
 
-// healthText is how the reads of a source went in the last 7 days.
+// healthText is how the calls to a source went in the last 7 days.
 function healthText(h: KnowledgeHealthView): string {
-  if (h.read === 0 && h.failed === 0) return "Last 7 days: no docs read";
+  if (h.read === 0 && h.failed === 0) return "Last 7 days: no calls";
   const last = h.lastError === "" ? "" : ` · last error: ${h.lastError}`;
-  return `Last 7 days: ${h.read} read, ${h.failed} failed${last}`;
+  return `Last 7 days: ${h.read} calls worked, ${h.failed} failed${last}`;
 }
 
 // KnowledgeSources lists the global sources, or a team's own and the global
@@ -34,7 +36,7 @@ export function KnowledgeSources({ scope }: { scope: KnowledgeScope }) {
   });
   return (
     <div className="grid grid-cols-1 gap-3 text-sm wrap-anywhere">
-      <p className={muted}>{line}</p>
+      <p className={muted}>{knowledgeLine}</p>
       {sources.isPending && <Loading />}
       {sources.isError && <ErrorBox error={sources.error} onRetry={() => void sources.refetch()} />}
       {sources.data && <Lists scope={scope} v={sources.data} />}
@@ -154,18 +156,14 @@ function SourceCard({
       {source.headerBroken && (
         <div className="text-warn">The stored header value can't be opened. Nothing is read until it is typed again.</div>
       )}
+      {source.reconnect && <div className="text-warn">{reconnectText}</div>}
       {source.tools.length === 0 ? (
         <div className={muted}>No tool is offered.</div>
       ) : (
-        <ul className="my-1 grid grid-cols-1 gap-2" aria-label={`Tools of ${source.name}`}>
+        <ul className="my-1 grid grid-cols-1 gap-1" aria-label={`Tools of ${source.name}`}>
           {source.tools.map((t) => (
-            <li key={t.name}>
-              <div className="font-mono text-xs font-semibold break-all">{t.name}</div>
-              {t.patterns.map((p, i) => (
-                <div key={i} className={`${muted} font-mono text-xs break-all`}>
-                  {p}
-                </div>
-              ))}
+            <li key={t.name} className="font-mono text-xs font-semibold break-all">
+              {t.name}
             </li>
           ))}
         </ul>

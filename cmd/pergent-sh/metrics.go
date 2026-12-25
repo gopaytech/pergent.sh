@@ -136,12 +136,16 @@ type kindCount struct {
 
 // tokenKinds are the token counts of rows run and skill rows, by kind. Cache
 // and reasoning counts are unknown, not zero, for results from an older
-// pergent: when no row reported them the series are left out. When some did,
-// their sum stands.
+// pergent and for a lookup whose provider reported no usage: when no row
+// reported them the series are left out. When some did, their sum stands. A
+// row is unknown when it lacks one of the three, so a sum above 0 stands also
+// when every row is.
 func tokenKinds(t store.TokenSum, rows int64) []kindCount {
 	kinds := []kindCount{{"input", t.In}, {"output", t.Out}}
-	if t.Unknown < rows {
-		kinds = append(kinds, kindCount{"reasoning", t.Reasoning}, kindCount{"cache_read", t.CacheRead}, kindCount{"cache_write", t.CacheWrite})
+	for _, k := range []kindCount{{"reasoning", t.Reasoning}, {"cache_read", t.CacheRead}, {"cache_write", t.CacheWrite}} {
+		if t.Unknown < rows || k.n > 0 {
+			kinds = append(kinds, k)
+		}
 	}
 	return kinds
 }
@@ -149,15 +153,16 @@ func tokenKinds(t store.TokenSum, rows int64) []kindCount {
 // snapshotOf turns the totals into the metrics. A repository is named only if
 // it is in on (matched ignoring case, as the platforms do, and spelled as on
 // has it), and a skill only if the library or a switched-on repository's own
-// lists name it, or it is the fixed impact check; everything else gets
-// labelSwitchedOff or labelOtherSkill and is added to the others with the same
-// labels. A verdict is one of the three pergent writes, or labelOtherVerdict.
-// A step is one of the five a failed review records, or labelOtherStep.
+// lists name it, or it is the impact check, a security scan or a knowledge base
+// lookup; everything else gets labelSwitchedOff or labelOtherSkill and is added
+// to the others with the same labels. A verdict is one of the three pergent
+// writes, or labelOtherVerdict. A step is one of the five a failed review
+// records, or labelOtherStep.
 // No merge request number, title or other text a person wrote is a label.
 func snapshotOf(t store.MetricsTotals, on []settings.Effective, library []store.LibrarySkill) metrics.Snapshot {
 	type repoKey struct{ instance, project string }
 	repos := make(map[repoKey]string, len(on))
-	skills := map[string]bool{result.ImpactSkill: true, security.UsageSkill: true}
+	skills := map[string]bool{result.ImpactSkill: true, security.UsageSkill: true, store.KnowledgeLookupSkill: true}
 	for _, s := range library {
 		skills[s.Name] = true
 	}

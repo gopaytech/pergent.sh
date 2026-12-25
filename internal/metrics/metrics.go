@@ -48,7 +48,7 @@ var names = []string{TokensTotal, ReviewsTotal, ReviewsNoResultTotal, ReviewsSup
 	ModelFallbackTotal, ModelEntryExhausted, SecurityScansTotal, SecurityFindingsOpen, MissedPushesTotal}
 
 var help = map[string]string{
-	TokensTotal:            "Tokens used by reviews, by kind: input, output, reasoning, cache_read or cache_write. The reasoning, cache_read and cache_write series are absent for a repository, skill and model when no review reported them, and count only the reviews that did when some did not.",
+	TokensTotal:            "Tokens used by reviews, security scans and knowledge base lookups, by kind: input, output, reasoning, cache_read or cache_write. A Test of the knowledge base in a repository is counted with the lookups; a Test of a source belongs to no repository and is not counted. The reasoning, cache_read and cache_write series are absent for a repository, skill and model when nothing reported them, and count only what was reported when some did not.",
 	ReviewsTotal:           "Reviews that left a result, by what started them and whether they covered only the files changed since the last review.",
 	ReviewsNoResultTotal:   "Reviews that failed before leaving a result, by the step they failed at: starting, clone, review, delivery, unknown, or other for a failure before a Job existed.",
 	ReviewsSupersededTotal: "Reviews stopped by a newer push before they left a result.",

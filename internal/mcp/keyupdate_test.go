@@ -156,20 +156,20 @@ func keyUpdates(t *testing.T, head string) (client *Client, url string, stalled 
 
 // watched is a connection of the client, as net/http holds it.
 type watched struct {
-	*conn
+	net.Conn
 	running atomic.Int32 // reads and writes that have not returned
 }
 
 func (w *watched) Read(b []byte) (int, error) {
 	w.running.Add(1)
 	defer w.running.Add(-1)
-	return w.conn.Read(b)
+	return w.Conn.Read(b)
 }
 
 func (w *watched) Write(b []byte) (int, error) {
 	w.running.Add(1)
 	defer w.running.Add(-1)
-	return w.conn.Write(b)
+	return w.Conn.Write(b)
 }
 
 // watch hands out each HTTPS connection that client dials.
@@ -181,7 +181,7 @@ func watch(client *Client) <-chan *watched {
 		if err != nil {
 			return nil, err
 		}
-		w := &watched{conn: c.(*conn)}
+		w := &watched{Conn: c}
 		dialed <- w
 		return w, nil
 	}
@@ -194,8 +194,8 @@ func checkClosed(t *testing.T, w *watched) {
 	t.Helper()
 	limit := time.After(5 * time.Second)
 	for {
-		// A closed net.Conn takes no deadline.
-		open := !errors.Is(w.raw.SetDeadline(time.Time{}), net.ErrClosed)
+		// A closed net.Conn takes no deadline, and TLS passes a deadline on.
+		open := !errors.Is(w.SetDeadline(time.Time{}), net.ErrClosed)
 		running := w.running.Load()
 		if !open && running == 0 {
 			return

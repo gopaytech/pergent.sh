@@ -14,10 +14,10 @@ All 3 pages (all repositories, one repository, and a team's **Usage** tab) start
 **All repositories** (`/admin/usage`) has 3 tabs:
 
 - **Repositories**, busiest first, with a search. A removed repository has no page, so its row has a **Download result** link. The split by whose key paid is on the repository's own page.
-- **Models**: each model with its provider and runs, over all repositories and API clients, so it adds up to the total at the top.
+- **Models**: each model with its provider and runs, over all repositories, API clients and Tests of knowledge base sources, so it adds up to the total at the top.
 - **API clients**, busiest first, with a line for each of its tenants (the first 100, then `and N more tenants`). A tenant is whatever the caller sent, shown as text. Reviews with none are `(no tenant)`. The client's name opens its page. This tab has no search and no sort buttons. With a kind filter on, the tenants shown under a client are still the busiest by all kinds, so a hidden tenant can have more of the shown kinds.
 
-The total at the top is the repositories plus the clients, which is what the chart adds up to. The CSV is repositories only.
+The total at the top is the repositories, the clients and the [Tests of knowledge base sources](#knowledge-base-lookups), which is what the chart adds up to. The CSV is repositories only.
 
 **One repository** (`/admin/usage/<instance>/<project>`) has a header with links to the repository's page and to GitLab or GitHub. The **Usage** breadcrumb keeps the period and the token kinds. One line under the total gives the split: `Tokens on global keys: 800k · on team keys: 300k (all token kinds)`. It has 4 tabs:
 
@@ -55,7 +55,7 @@ The period, the kinds, the tab, the search, the sort and the page are in the add
 Totals count all tokens: input, cache read, cache write, output and reasoning. Every total, ranking and median adds all 5 parts, with no weights.
 
 - **Prompt** is input, cache read and cache write. **Output** is output and reasoning. **Total** is both.
-- When skill runs did not report cache or reasoning, a line says `cache and reasoning unknown for N skill runs`. The **Cache read** share shows a dash when there is no prompt, or when no run in the period reported cache.
+- When skill runs did not report cache or reasoning, a line says `cache and reasoning unknown for N skill runs`. A [knowledge base](#knowledge-base-lookups) lookup counts as one skill run there, when its provider did not report all of its usage. The **Cache read** share shows a dash when there is no prompt, or when no run in the period reported cache.
 - A review's run card shows 3 lines: Tokens, Prompt and Output.
 - A review by a pergent that doesn't report cache and reasoning counts them as 0 in the total.
 - Token counts of 1,000 million and more show as `2.5B`.
@@ -64,6 +64,7 @@ Totals count all tokens: input, cache read, cache write, output and reasoning. E
 
 A team's page has a **Usage** tab. Only the team's maintainers and admins see it. A viewer of the team gets a 403 from `GET /api/teams/{id}/usage?days=N`, and anyone else a 404. `days` is 1 to 90 and the default is 30. The route takes `from` and `to` too.
 
+- Its total also has the [Tests](#knowledge-base-lookups) of the team's own knowledge base sources.
 - It has the same top, then 2 tabs: **Repositories** and **Models**. A repository links to its repository page, because a maintainer cannot open the admin usage page. The tab is `view` in the address, because the team page already uses `tab`.
 - A review counts on the owner team the repository had **when the review was written**. If a repository moves to another team, its old rows stay on the old team.
 - `Counts reviews since v0.19.0` shows when the period starts before the oldest review that has any owner team. Older reviews have no team, so they are not counted. It is checked over all teams, so a new team does not get the note just because it is new.
@@ -98,15 +99,23 @@ A [multi review](multi-review.md) has one Job for each reviewer and one judge Jo
 
 A [security scan](security-scan.md)'s tokens count in every total on these pages, per model, under the skill `security-scan`, with the repository's own name. A scan is **not a review**: it is left out of the review and merge request counts, the wasted tokens and the cost per review. In the CSV a scan's row has the trigger `security_scan`, the verdict `security` and merge request `0`.
 
+## Knowledge base lookups
+
+Before a review, a model can look up docs in the [knowledge base](knowledge-base.md#tokens-quotas-and-limits). These tokens count in every total on these pages, under the skill `knowledge-lookup` and on the model that was used. A lookup is **not a review**: it is left out of the review counts, the wasted tokens and the cost per review.
+
+- **A Test on a repository** counts in that repository, under the same skill.
+- **A Test of a source** has no repository. A line under the total shows how much of it these Tests used: `Knowledge base tests: 12.3k of these tokens`. When a provider did not report all of its usage, it says `at least 12.3k of these tokens · some usage unknown for 2 tests`. The Test of a team's source also counts in that team's **Usage** tab.
+- **In the CSV** a lookup has the trigger `knowledge_lookup`, an empty verdict and no findings. A Test on a repository has the merge request `0`. A Test of a source is not in the file.
+
 ## CSV export
 
 The all repositories page and a repository's page have a **Download result** button: `GET /api/admin/usage.csv?days=N` (or `from` and `to`), with `instance` and `project` for one repository. The file follows the period, not the search or the token kinds, and always has all 5 kinds. With chosen dates its name is like `pergent-usage-2026-12-01-to-2026-12-15.csv`.
 
-There's one row per skill per review, oldest first:
+There's one row per skill per review, and one for each lookup, oldest first:
 
 `reported_at`, `instance`, `repository`, `merge_request`, `trigger`, `incremental`, `model`, `skill`, `verdict`, `tokens_in`, `tokens_out`, `cache_read`, `cache_write`, `reasoning`, `findings`, `blocking`, `provider`, `source`, `tokens`
 
-- Cache and reasoning cells are empty when the Job didn't report them.
+- Cache and reasoning cells are empty when the Job, or the provider of a lookup, didn't report them.
 - `tokens` is the total of all 5 parts of that row. It is the last column, and `provider` and `source` were added before it, so the older columns keep their places. `provider` is empty for a review from before providers were recorded. `source` is `global` or `team`: whose key paid. See [Models](models.md).
 - There are no titles, no other text a person wrote, and no dismissals. Dismissals are on [Skill results](skill-results.md).
 - A cell a spreadsheet would read as a formula starts with `'`.

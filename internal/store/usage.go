@@ -28,11 +28,19 @@ type ScanModelUsage struct {
 	Usage           SkillUsage
 }
 
-// notScanSQL leaves a security scan's usage rows out of a count of reviews or
-// merge requests. A scan's tokens are real, so every count of tokens keeps
-// them; a scan is no review, no merge request and no cost-per-review sample.
-// A query with a table alias writes it in front: u.` + "`" + `+notScanSQL.
-const notScanSQL = "trigger <> 'security_scan'"
+// KnowledgeLookupSkill is the skill that the tokens of a knowledge base lookup,
+// and of a Test of one, are counted under.
+const KnowledgeLookupSkill = "knowledge-lookup"
+
+// lookupTrigger is the trigger of the lookup_usage rows in splitUsageSQL and
+// usageRowsSQL.
+const lookupTrigger = "knowledge_lookup"
+
+// isReviewSQL keeps the usage rows of reviews, for a count of reviews, skills
+// or findings: a security scan and a lookup are none of them. Their tokens are
+// real, so a count of tokens keeps their rows. The name of the column comes
+// first, so a query with a table alias writes "u." in front.
+const isReviewSQL = "trigger NOT IN ('security_scan', '" + lookupTrigger + "')"
 
 // insertScanUsage stores, in tx, what each model of security scan scanID
 // used: one run_usage row per model on the scan's carrier run, with the
@@ -129,6 +137,10 @@ var usageInsertSQL = `INSERT INTO run_usage (run_id, skill, instance, project_id
 // source, by model and by owner team read. A run_usage_by_model row has no
 // owner team of its own: it takes the one of the run_usage row it was added
 // to (the same run and skill, at most one: the key), as entryTokensSQL does.
+//
+// The third part is the lookups, each on its own source, provider and model. A
+// Test has no run_id, and a Test of a source has no repository either: its
+// instance is empty, its project_id 0 and its project_path empty.
 const splitUsageSQL = `(SELECT u.run_id, u.instance, u.project_id, u.project_path, u.skill, u.provider, u.model,
 		u.source, u.reported_at, u.tokens_in, u.tokens_out, u.cache_read, u.cache_write, u.reasoning, u.owner_team_id, u.trigger
 	FROM run_usage u WHERE NOT EXISTS (SELECT 1 FROM run_usage_by_model b WHERE b.run_id = u.run_id)
@@ -136,7 +148,23 @@ const splitUsageSQL = `(SELECT u.run_id, u.instance, u.project_id, u.project_pat
 	SELECT b.run_id, r.instance, r.project_id, r.project_path, b.skill, b.provider, b.model,
 		b.source, b.reported_at, b.tokens_in, b.tokens_out, b.cache_read, b.cache_write, b.reasoning, o.owner_team_id, r.trigger
 	FROM run_usage_by_model b JOIN runs r ON r.id = b.run_id
-		LEFT JOIN run_usage o ON o.run_id = b.run_id AND o.skill = b.skill) split_usage`
+		LEFT JOIN run_usage o ON o.run_id = b.run_id AND o.skill = b.skill
+	UNION ALL
+	SELECT l.run_id, l.instance, l.project_id, l.project_path, '` + KnowledgeLookupSkill + `'::text, l.provider, l.model,
+		l.source, l.reported_at, l.tokens_in, l.tokens_out, l.cache_read, l.cache_write, l.reasoning, l.owner_team_id, '` + lookupTrigger + `'::text
+	FROM lookup_usage l) split_usage`
+
+// usageRowsSQL is run_usage and the lookups (lookup_usage), for the counts of
+// tokens that don't split by source, model or team: a multi review is the total
+// on its run. The query gives it a name. A lookup has no verdict and no
+// findings. A Test has no run_id and the merge request 0, as a scan has.
+const usageRowsSQL = `(SELECT run_id, skill, instance, project_id, project_path, mr_iid, trigger, incremental, provider, model, verdict,
+		reported_at, tokens_in, tokens_out, cache_read, cache_write, reasoning, findings, blocking, source
+	FROM run_usage
+	UNION ALL
+	SELECT run_id, '` + KnowledgeLookupSkill + `'::text, instance, project_id, project_path, mr_iid, '` + lookupTrigger + `'::text, false, provider, model, ''::text,
+		reported_at, tokens_in, tokens_out, cache_read, cache_write, reasoning, 0, 0, source
+	FROM lookup_usage)`
 
 // RecordJudgeUsage is RecordUsage of a multi review's judge run id
 // (recordJudgedUsage): each skill's tokens are added to the run's run_usage
@@ -445,11 +473,13 @@ func allTokensOf(alias string) string {
 }
 
 // TokenSum is the tokens of some rows: input, output, the counts reported
-// apart, and how many rows did not report them. Total adds all five parts.
+// apart, and how many rows did not report them all: a review's from an older
+// pergent, or a lookup's whose provider reported no usage for a request
+// (AddLookupUsage). Total adds all five parts.
 type TokenSum struct {
 	In, Out                          int64
 	CacheRead, CacheWrite, Reasoning int64
-	Unknown                          int64 // rows without cache and reasoning counts
+	Unknown                          int64 // rows without a cache or reasoning count
 }
 
 // Prompt is the tokens sent: input, cache read and cache write.
@@ -560,7 +590,7 @@ const tokenSumColumnsNamed = `COALESCE(sum(tokens_in), 0) AS t_in, COALESCE(sum(
 	count(*) FILTER (WHERE cache_read IS NULL OR cache_write IS NULL OR reasoning IS NULL) AS unknown`
 
 // tokenSumColumnsOfUsage is tokenSumColumns for a query that joins runs, so
-// the columns say they are run_usage's.
+// the columns say they are those of the usage rows, u.
 var tokenSumColumnsOfUsage = strings.NewReplacer(
 	"tokens_in", "u.tokens_in", "tokens_out", "u.tokens_out", "cache_read", "u.cache_read",
 	"cache_write", "u.cache_write", "reasoning", "u.reasoning").Replace(tokenSumColumns)
@@ -605,16 +635,16 @@ func (s *Store) UsageBySource(ctx context.Context, instance string, projectID in
 
 // UsageByRepository returns what each repository used since the given time,
 // busiest first, with the path it was last reported under. Reviews counts a
-// run once, however many skills it ran. An API review has no repository (its
-// instance is empty) and is left out.
+// run once, however many skills it ran. An API review and a Test of a knowledge
+// source have no repository (their instance is empty) and are left out.
 func (s *Store) UsageByRepository(ctx context.Context, period Period) ([]RepoUsage, error) {
 	// The split by source reads splitUsageSQL, so a multi review counts each
-	// Job on its own source; the totals stay run_usage's.
+	// Job on its own source; the totals stay usageRowsSQL's.
 	rows, err := s.pool.Query(ctx, `SELECT a.instance, a.project_id, a.path, a.t_in, a.t_out, a.cr, a.cw, a.rs, a.unknown,
 			a.reviews, COALESCE(src.global, 0), COALESCE(src.team, 0)
 		FROM (SELECT instance, project_id, (array_agg(project_path ORDER BY reported_at DESC))[1] AS path,
-				`+tokenSumColumnsNamed+`, count(DISTINCT run_id) FILTER (WHERE `+notScanSQL+`) AS reviews
-			FROM run_usage WHERE reported_at >= $1::timestamptz AND ($2::timestamptz IS NULL OR reported_at < $2::timestamptz) AND instance <> ''
+				`+tokenSumColumnsNamed+`, count(DISTINCT run_id) FILTER (WHERE `+isReviewSQL+`) AS reviews
+			FROM `+usageRowsSQL+` u WHERE reported_at >= $1::timestamptz AND ($2::timestamptz IS NULL OR reported_at < $2::timestamptz) AND instance <> ''
 			GROUP BY instance, project_id) a
 		LEFT JOIN (SELECT instance, project_id, `+sourceTokensColumnsNamed+`
 			FROM `+splitUsageSQL+` WHERE reported_at >= $1::timestamptz AND ($2::timestamptz IS NULL OR reported_at < $2::timestamptz) AND instance <> ''
@@ -698,11 +728,12 @@ func (s *Store) UsageByAPIClient(ctx context.Context, period Period) ([]ClientUs
 }
 
 // UsageDaily returns what was used on each day since the given time, oldest
-// first, for one repository or, with an empty instance, for every one. A day
-// without usage has no entry.
+// first, for one repository or, with an empty instance, for all of it: every
+// repository, the API clients and the Tests of knowledge sources. A day without
+// usage has no entry.
 func (s *Store) UsageDaily(ctx context.Context, period Period, instance string, projectID int64) ([]DayUsage, error) {
 	rows, err := s.pool.Query(ctx, `SELECT ((reported_at AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC' AS day, `+tokenSumColumns+`
-		FROM run_usage
+		FROM `+usageRowsSQL+` u
 		WHERE reported_at >= $1::timestamptz AND ($2::text = '' OR (instance = $2::text AND project_id = $3::bigint))
 			AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz)
 		GROUP BY day ORDER BY day`, period.Since, instance, projectID, period.until())
@@ -718,10 +749,11 @@ func (s *Store) UsageDaily(ctx context.Context, period Period, instance string, 
 }
 
 // UsageBySkill returns what each skill used in a repository since the given
-// time, busiest first, with the runs in which it failed.
+// time, busiest first, with the runs in which it failed. The lookups are one row,
+// KnowledgeLookupSkill. Runs counts a run once, and a Test is no run.
 func (s *Store) UsageBySkill(ctx context.Context, instance string, projectID int64, period Period) ([]NamedUsage, error) {
-	return s.namedUsage(ctx, `SELECT ''::text, skill, `+tokenSumColumns+`, count(*), count(*) FILTER (WHERE verdict = 'failed')
-		FROM run_usage WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz)
+	return s.namedUsage(ctx, `SELECT ''::text, skill, `+tokenSumColumns+`, count(DISTINCT run_id), count(*) FILTER (WHERE verdict = 'failed')
+		FROM `+usageRowsSQL+` u WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz)
 		GROUP BY skill ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, skill`,
 		instance, projectID, period.Since, period.until())
 }
@@ -739,7 +771,8 @@ func (s *Store) UsageByModel(ctx context.Context, instance string, projectID int
 
 // UsageByModelAll is UsageByModel for every repository and every API client:
 // what each model used in the period. It has no repository filter, so an API
-// client's reviews, which have no instance, are in it.
+// client's reviews and the Tests of knowledge sources, which have no instance,
+// are in it.
 func (s *Store) UsageByModelAll(ctx context.Context, period Period) ([]NamedUsage, error) {
 	return s.namedUsage(ctx, `SELECT provider, model, `+tokenSumColumns+`, count(DISTINCT run_id), 0::bigint
 		FROM `+splitUsageSQL+` WHERE reported_at >= $1::timestamptz AND ($2::timestamptz IS NULL OR reported_at < $2::timestamptz)
@@ -748,11 +781,12 @@ func (s *Store) UsageByModelAll(ctx context.Context, period Period) ([]NamedUsag
 }
 
 // UsageReviews counts the runs of a repository that left usage in the period,
-// once each however many skills they ran. A security scan is no review.
+// once each however many skills they ran. A security scan is no review. A lookup
+// is none either, and not in run_usage.
 func (s *Store) UsageReviews(ctx context.Context, instance string, projectID int64, period Period) (int64, error) {
 	var n int64
 	err := s.pool.QueryRow(ctx, `SELECT count(DISTINCT run_id) FROM run_usage
-		WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND `+notScanSQL,
+		WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND `+isReviewSQL,
 		instance, projectID, period.Since, period.until()).Scan(&n)
 	return n, err
 }
@@ -775,9 +809,12 @@ func scanNamedUsage(row pgx.CollectableRow) (NamedUsage, error) {
 
 // TeamUsage is what the repositories a team owned used: the total, each UTC
 // day oldest first, the repositories and the models busiest first. Reviews
-// counts a run once. A repository's GlobalTokens and TeamTokens are 0.
+// counts a run once. A repository's GlobalTokens and TeamTokens are 0. Tests are
+// the Tests of the team's knowledge sources, which belong to no repository:
+// Tokens is Repos plus Tests.
 type TeamUsage struct {
 	Tokens  TokenSum
+	Tests   TokenSum
 	Reviews int64
 	Daily   []DayUsage
 	Repos   []RepoUsage
@@ -789,6 +826,19 @@ type TeamUsage struct {
 // every part of TeamUsage reads them, so the parts add up.
 const teamUsageRows = splitUsageSQL + ` WHERE owner_team_id = $1::bigint AND reported_at >= $2::timestamptz
 	AND ($3::timestamptz IS NULL OR reported_at < $3::timestamptz)`
+
+// sourceTestRows are the rows of the Tests of knowledge sources from $1 on,
+// before $2 (no end when it is NULL). A Test of a repository has its instance.
+const sourceTestRows = `lookup_usage WHERE instance = '' AND reported_at >= $1::timestamptz
+	AND ($2::timestamptz IS NULL OR reported_at < $2::timestamptz)`
+
+// UsageOfSourceTests returns what the Tests of knowledge sources used, global
+// and of every team. No repository and no API client has them.
+func (s *Store) UsageOfSourceTests(ctx context.Context, period Period) (TokenSum, error) {
+	var t TokenSum
+	err := s.pool.QueryRow(ctx, `SELECT `+tokenSumColumns+` FROM `+sourceTestRows, period.Since, period.until()).Scan(t.dests()...)
+	return t, err
+}
 
 // TeamUsage returns what team used from since on, by reported time: the
 // splitUsageSQL rows whose owner team is the team (the owner of the
@@ -805,8 +855,12 @@ func (s *Store) TeamUsage(ctx context.Context, team int64, period Period) (TeamU
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // read-only
 	var out TeamUsage
-	if err := tx.QueryRow(ctx, `SELECT `+tokenSumColumns+`, count(DISTINCT run_id) FILTER (WHERE `+notScanSQL+`) FROM `+teamUsageRows, team, period.Since, period.until()).
+	if err := tx.QueryRow(ctx, `SELECT `+tokenSumColumns+`, count(DISTINCT run_id) FILTER (WHERE `+isReviewSQL+`) FROM `+teamUsageRows, team, period.Since, period.until()).
 		Scan(append(out.Tokens.dests(), &out.Reviews)...); err != nil {
+		return TeamUsage{}, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT `+tokenSumColumns+` FROM `+sourceTestRows+` AND owner_team_id = $3::bigint`, period.Since, period.until(), team).
+		Scan(out.Tests.dests()...); err != nil {
 		return TeamUsage{}, err
 	}
 	rows, err := tx.Query(ctx, `SELECT ((reported_at AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC' AS day, `+tokenSumColumns+`
@@ -823,8 +877,8 @@ func (s *Store) TeamUsage(ctx context.Context, team int64, period Period) (TeamU
 		return TeamUsage{}, err
 	}
 	rows, err = tx.Query(ctx, `SELECT instance, project_id, (array_agg(project_path ORDER BY reported_at DESC))[1], `+tokenSumColumns+`,
-			count(DISTINCT run_id) FILTER (WHERE `+notScanSQL+`)
-		FROM `+teamUsageRows+` GROUP BY instance, project_id
+			count(DISTINCT run_id) FILTER (WHERE `+isReviewSQL+`)
+		FROM `+teamUsageRows+` AND instance <> '' GROUP BY instance, project_id
 		ORDER BY COALESCE(sum(`+allTokensSQL+`), 0) DESC, instance, project_id`, team, period.Since, period.until())
 	if err != nil {
 		return TeamUsage{}, err
@@ -865,12 +919,14 @@ func (s *Store) OwnerTeamUsageStart(ctx context.Context) (start time.Time, found
 
 // UsageByMR returns what the busiest limit merge requests of a repository
 // used since the given time, busiest first, with the title and address of the
-// latest run and the models its reviews ran on.
+// latest run and the models its reviews ran on. One that a newer push replaced
+// after its lookup can have tokens and no review.
 func (s *Store) UsageByMR(ctx context.Context, instance string, projectID int64, period Period, limit int) ([]MRUsage, error) {
+	// A scan and a Test have the merge request 0.
 	rows, err := s.pool.Query(ctx, `SELECT u.mr_iid, (array_agg(r.title ORDER BY r.created_at DESC))[1],
-			(array_agg(r.web_url ORDER BY r.created_at DESC))[1], `+tokenSumColumnsOfUsage+`, count(DISTINCT u.run_id)
-		FROM run_usage u JOIN runs r ON r.id = u.run_id
-		WHERE u.instance = $1::text AND u.project_id = $2::bigint AND u.reported_at >= $3::timestamptz AND ($5::timestamptz IS NULL OR u.reported_at < $5::timestamptz) AND u.`+notScanSQL+`
+			(array_agg(r.web_url ORDER BY r.created_at DESC))[1], `+tokenSumColumnsOfUsage+`, count(DISTINCT u.run_id) FILTER (WHERE u.`+isReviewSQL+`)
+		FROM `+usageRowsSQL+` u JOIN runs r ON r.id = u.run_id
+		WHERE u.instance = $1::text AND u.project_id = $2::bigint AND u.reported_at >= $3::timestamptz AND ($5::timestamptz IS NULL OR u.reported_at < $5::timestamptz) AND u.mr_iid <> 0
 		GROUP BY u.mr_iid
 		ORDER BY COALESCE(sum(`+allTokensOf("u")+`), 0) DESC, u.mr_iid
 		LIMIT $4::integer`, instance, projectID, period.Since, limit, period.until())
@@ -887,7 +943,8 @@ func (s *Store) UsageByMR(ctx context.Context, instance string, projectID int64,
 	}
 
 	// The models come from a second query over the same window, so each is
-	// listed once however many skills and reviews used it.
+	// listed once however many skills and reviews used it. The model of a lookup
+	// is not one that reviewed.
 	iids := make([]int64, len(mrs))
 	at := make(map[int64]int, len(mrs))
 	for i, m := range mrs {
@@ -895,7 +952,7 @@ func (s *Store) UsageByMR(ctx context.Context, instance string, projectID int64,
 	}
 	rows, err = s.pool.Query(ctx, `SELECT mr_iid, provider, model FROM run_usage
 		WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($5::timestamptz IS NULL OR reported_at < $5::timestamptz)
-			AND mr_iid = ANY($4::bigint[]) AND model <> '' AND `+notScanSQL+`
+			AND mr_iid = ANY($4::bigint[]) AND model <> '' AND `+isReviewSQL+`
 		GROUP BY mr_iid, provider, model ORDER BY mr_iid, provider, model`, instance, projectID, period.Since, iids, period.until())
 	if err != nil {
 		return nil, err
@@ -935,7 +992,7 @@ func (s *Store) UsageWasted(ctx context.Context, instance string, projectID int6
 			COALESCE(sum(reasoning)  FILTER (WHERE trigger IN ('rerun', 'rerun_failed')), 0),
 			count(*) FILTER (WHERE trigger IN ('rerun', 'rerun_failed') AND (cache_read IS NULL OR cache_write IS NULL OR reasoning IS NULL)),
 			count(DISTINCT run_id) FILTER (WHERE trigger IN ('rerun', 'rerun_failed'))
-		FROM run_usage WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND `+notScanSQL,
+		FROM run_usage WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND `+isReviewSQL,
 		instance, projectID, period.Since, period.until()).Scan(append(append(w.Failed.dests(), w.Reruns.dests()...), &w.RerunCount)...)
 	if err != nil {
 		return WastedUsage{}, err
@@ -968,7 +1025,7 @@ func (s *Store) UsageCostPerReview(ctx context.Context, instance string, project
 			SELECT run_id, bool_or(incremental) AS incremental, max(mr_iid) AS iid, max(reported_at) AS at,
 				sum(`+allTokensSQL+`)::bigint AS total
 			FROM run_usage
-			WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND trigger <> 'rerun_failed' AND `+notScanSQL+`
+			WHERE instance = $1::text AND project_id = $2::bigint AND reported_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR reported_at < $4::timestamptz) AND trigger <> 'rerun_failed' AND `+isReviewSQL+`
 			GROUP BY run_id
 		), medians AS (
 			SELECT incremental, percentile_cont(0.5) WITHIN GROUP (ORDER BY total) AS median FROM per_run GROUP BY incremental
@@ -1003,10 +1060,10 @@ func (s *Store) UsageCostPerReview(ctx context.Context, instance string, project
 	return c, nil
 }
 
-// UsageRow is one run and skill, as the CSV export lists it. It holds no
-// title and no text a person wrote. CacheRead, CacheWrite and Reasoning are
-// nil when the Job didn't report them. Source is whose key paid: SourceGlobal
-// or SourceTeam.
+// UsageRow is one run and skill, or one lookup, as the CSV export lists it. It
+// holds no title and no text a person wrote. CacheRead, CacheWrite and Reasoning
+// are nil when they were not reported. Source is whose key paid: SourceGlobal or
+// SourceTeam.
 type UsageRow struct {
 	ReportedAt                       time.Time
 	Instance, Project                string
@@ -1027,7 +1084,7 @@ type UsageRow struct {
 // switched off, its usage stays.
 func (s *Store) UsageProjectID(ctx context.Context, instance, project string) (int64, bool, error) {
 	var id int64
-	err := s.pool.QueryRow(ctx, `SELECT project_id FROM run_usage
+	err := s.pool.QueryRow(ctx, `SELECT project_id FROM `+usageRowsSQL+` u
 		WHERE instance = $1::text AND lower(project_path) = lower($2::text)
 		ORDER BY reported_at DESC LIMIT 1`, instance, project).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1043,12 +1100,12 @@ func (s *Store) UsageProjectID(ctx context.Context, instance, project string) (i
 // first, at most limit of them, for one repository or, with an empty
 // instance, for every one. It hands them over as the database sends them
 // instead of collecting them, so an export of 90 days is never in memory at
-// once. An error from each stops it and is returned. An API review has no
-// repository and is left out.
+// once. An error from each stops it and is returned. An API review and a Test of
+// a knowledge source have no repository and are left out.
 func (s *Store) UsageRows(ctx context.Context, period Period, instance string, projectID int64, limit int, each func(UsageRow) error) error {
 	rows, err := s.pool.Query(ctx, `SELECT reported_at, instance, project_path, mr_iid, trigger, incremental, model, skill, verdict,
 			tokens_in, tokens_out, cache_read, cache_write, reasoning, findings, blocking, provider, source
-		FROM run_usage
+		FROM `+usageRowsSQL+` u
 		WHERE reported_at >= $1::timestamptz AND ($5::timestamptz IS NULL OR reported_at < $5::timestamptz) AND instance <> '' AND ($2::text = '' OR (instance = $2::text AND project_id = $3::bigint))
 		ORDER BY reported_at, run_id, skill
 		LIMIT $4::integer`, period.Since, instance, projectID, limit, period.until())
@@ -1095,7 +1152,7 @@ func (s *Store) UsageOnDecidedChanges(ctx context.Context, instance string, proj
 		)
 		SELECT u.skill, `+tokenSumColumnsOfUsage+`
 		FROM run_usage u JOIN decided d ON d.mr_iid = u.mr_iid
-		WHERE u.instance = $1::text AND u.project_id = $2::bigint AND u.`+notScanSQL+`
+		WHERE u.instance = $1::text AND u.project_id = $2::bigint AND u.`+isReviewSQL+`
 		GROUP BY u.skill ORDER BY u.skill`, instance, projectID, since)
 	if err != nil {
 		return nil, err
@@ -1261,13 +1318,15 @@ type APICallbackTotal struct {
 
 // MetricsTotals returns the counts for the metrics, one grouped query per
 // kind. An API review has no repository and is left out of all but the last
-// three, which are the API clients'. A review with no result and one stopped
+// three, which are the API clients'. A Test of a knowledge source has none
+// either and is left out of all. A review with no result and one stopped
 // by a newer push are told apart as UsageWasted does, so the page and the
 // metrics agree. Dismissals come from the dismissals table, which loses a
 // repository's rows when the repository is switched off.
 func (s *Store) MetricsTotals(ctx context.Context) (MetricsTotals, error) {
 	var t MetricsTotals
-	// A multi review counts each Job on its own model (splitUsageSQL).
+	// A multi review counts each Job on its own model, and a lookup is a skill of
+	// its own (splitUsageSQL).
 	rows, err := s.pool.Query(ctx, `SELECT instance, project_path, skill, model, `+tokenSumColumns+`, count(*)
 		FROM `+splitUsageSQL+` WHERE instance <> '' GROUP BY instance, project_path, skill, model`)
 	if err != nil {
@@ -1284,7 +1343,7 @@ func (s *Store) MetricsTotals(ctx context.Context) (MetricsTotals, error) {
 	// A dropped attempt (fell_back) is not a review: the next attempt is. Its
 	// tokens were spent, so Tokens keeps them.
 	if rows, err = s.pool.Query(ctx, `SELECT instance, project_path, trigger, incremental, count(DISTINCT run_id)
-		FROM run_usage WHERE instance <> '' AND `+notScanSQL+` AND `+notFellBack+` AND NOT `+multiReviewNoResult+`
+		FROM run_usage WHERE instance <> '' AND `+isReviewSQL+` AND `+notFellBack+` AND NOT `+multiReviewNoResult+`
 		GROUP BY instance, project_path, trigger, incremental`); err != nil {
 		return MetricsTotals{}, err
 	}
@@ -1327,7 +1386,7 @@ func (s *Store) MetricsTotals(ctx context.Context) (MetricsTotals, error) {
 	}
 
 	if rows, err = s.pool.Query(ctx, `SELECT instance, project_path, skill, verdict, count(*)
-		FROM run_usage WHERE instance <> '' AND `+notScanSQL+` AND `+notFellBack+` AND NOT `+multiReviewNoResult+`
+		FROM run_usage WHERE instance <> '' AND `+isReviewSQL+` AND `+notFellBack+` AND NOT `+multiReviewNoResult+`
 		GROUP BY instance, project_path, skill, verdict`); err != nil {
 		return MetricsTotals{}, err
 	}
@@ -1342,7 +1401,7 @@ func (s *Store) MetricsTotals(ctx context.Context) (MetricsTotals, error) {
 	// findings counts every finding of the skill, blocking ones included.
 	if rows, err = s.pool.Query(ctx, `SELECT instance, project_path, skill,
 			COALESCE(sum(blocking), 0), COALESCE(sum(findings - blocking), 0)
-		FROM run_usage WHERE instance <> '' AND `+notScanSQL+` GROUP BY instance, project_path, skill`); err != nil {
+		FROM run_usage WHERE instance <> '' AND `+isReviewSQL+` GROUP BY instance, project_path, skill`); err != nil {
 		return MetricsTotals{}, err
 	}
 	if t.Findings, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (FindingTotal, error) {

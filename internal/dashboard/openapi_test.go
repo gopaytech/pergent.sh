@@ -1107,6 +1107,7 @@ var openAPISchemas = map[string]schemaType{
 	"KnowledgeConnectToolView": outputSchema(KnowledgeConnectToolView{}),
 	"KnowledgeInputView":       outputSchema(KnowledgeInputView{}),
 	"KnowledgeTestView":        outputSchema(KnowledgeTestView{}),
+	"KnowledgeTestDocView":     outputSchema(KnowledgeTestDocView{}),
 	"KnowledgeConnectInput":    inputSchema(KnowledgeConnectInput{}),
 	"KnowledgeSourceInput":     inputSchema(KnowledgeSourceInput{}),
 	"KnowledgeToolInput":       inputSchema(KnowledgeToolInput{}),
@@ -1117,7 +1118,7 @@ var openAPISchemas = map[string]schemaType{
 	"RepoKnowledgeInput":       inputSchema(RepoKnowledgeInput{}),
 	"RepoKnowledgeTestInput":   inputSchema(RepoKnowledgeTestInput{}),
 	"RunKnowledgeView":         outputSchema(RunKnowledgeView{}),
-	"RunKnowledgeLinkView":     outputSchema(RunKnowledgeLinkView{}),
+	"RunKnowledgeCallView":     outputSchema(RunKnowledgeCallView{}),
 }
 
 // Schemas with no Go type to compare with: the error body, and the request
@@ -1564,9 +1565,7 @@ func TestOpenAPIEnumsMatchCode(t *testing.T) {
 		{"MyTeamView", "role", roles},
 		{"TeamPageView", "role", roles},
 		{"TeamModelsView", "role", roles},
-		{"KnowledgeTestView", "result", []string{string(knowledge.ResultRead), string(knowledge.ResultFailed), string(knowledge.ResultOff),
-			string(knowledge.ResultIgnored)}},
-		{"RunKnowledgeLinkView", "result", []string{string(knowledge.ResultRead), string(knowledge.ResultFailed), string(knowledge.ResultOff),
+		{"RunKnowledgeCallView", "result", []string{string(knowledge.ResultRead), string(knowledge.Searched), string(knowledge.ResultFailed), string(knowledge.ResultOff),
 			string(knowledge.ResultOverLimit), string(knowledge.ResultIgnored), string(knowledge.ResultDropped)}},
 		{"MarkView", "class", []string{store.ClassQuota, store.ClassBilling, store.ClassAuth}},
 		{"AttemptView", "reason", []string{"", store.ClassQuota, store.ClassBilling, store.ClassAuth, store.OutcomeJudgeFailed}},

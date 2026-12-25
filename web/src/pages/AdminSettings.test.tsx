@@ -93,7 +93,7 @@ describe("AdminSettings knowledge base", () => {
     renderApp("/admin/settings", { unfolded: true });
     const card = await screen.findByRole("region", { name: "Knowledge base" });
     expect(await within(card).findByRole("group", { name: "Team wiki" })).toBeInTheDocument();
-    expect(card).toHaveTextContent("The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.");
+    expect(card).toHaveTextContent("Before a review, a model reads the MR description and finds the docs it refers to in these sources. Doc text is not stored.");
     const review = await screen.findByRole("region", { name: "Review models" });
     expect(review.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

@@ -10,7 +10,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 
 import {
   ApiError,
@@ -32,11 +31,12 @@ import { ErrorBox, Loading, SearchField, focusLost, noFill, secretFill } from ".
 const newURLText = "Type the header value again to use a new URL.";
 const brokenText = "Type the header value again.";
 const teamsWarning =
-  "Every team you pick can read every doc this source's account can read. Use one source per team to keep teams apart.";
-
-const patternHelp =
-  "One pattern per line. In a pattern, {name} takes one part of the path, * skips one, and ** at the end skips the rest.";
-const inputHelp = "The text of an input is {url} (the whole link), {name} (a part of the pattern), or a fixed value.";
+  "Every team you pick can find anything this account can read. Add a separate source with a narrower account when teams must not see each other's docs.";
+const descriptionHelp =
+  'Say what is in here, for example "Jira tickets of the platform team. Keys look like PLAT-123. Our site is example.atlassian.net."';
+const toolsHelp = "Offer only the tools a review needs. Every tool is sent to the model on each review.";
+// reconnectText is shown at a source of v0.38.0, also in the list.
+export const reconnectText = "Connect and save again to use this source";
 const movedText = "The address changed. Connect again to see the tools of this server.";
 
 // hint is the look of a line of help.
@@ -44,17 +44,13 @@ const hint = "text-muted-foreground text-sm";
 const field = "grid grid-cols-1 gap-2";
 const tick = "accent-primary size-4 shrink-0";
 
-// Pick is what the form holds of one tool: patterns is the text box, and
-// tickedAt the addresses at which a person ticked that the tool only reads. A
-// tick made for one server says nothing about another one. asked is whether
-// the tool was ticked at all: its tick box then stays before a Connect.
-type Pick = { on: boolean; patterns: string; inputs: Record<string, string>; tickedAt: string[]; asked: boolean };
+// Pick is what the form holds of one tool: whether it is offered, and tickedAt,
+// the addresses at which a person ticked that the tool only reads. A tick made
+// for one server says nothing about another one. asked is whether the tool was
+// ticked at all: its tick box then stays before a Connect.
+type Pick = { on: boolean; tickedAt: string[]; asked: boolean };
 
-const noPick: Pick = { on: false, patterns: "", inputs: {}, tickedAt: [], asked: false };
-
-// textOf is the typed text of an input. The names come from a server, so
-// "constructor" must not find what every object has.
-const textOf = (inputs: Record<string, string>, name: string) => (Object.hasOwn(inputs, name) ? inputs[name] : "");
+const noPick: Pick = { on: false, tickedAt: [], asked: false };
 
 // Row is one tool in the list: of the server after a Connect, before it one
 // that the form holds. gone is a tool that the server no longer has.
@@ -85,20 +81,9 @@ function toolRows(
   ];
 }
 
-// toolInputs are the ticked tools as they are sent to address. A Map keeps the
-// order in which its keys came, so the saved tools come first and in their
-// order: with nothing else changed, a Save then needs no server.
-function toolInputs(server: KnowledgeConnectView | null, picks: Map<string, Pick>, address: string): KnowledgeToolInput[] {
-  return [...picks].flatMap(([name, pick]) => {
-    if (!pick.on) return [];
-    const tool = server?.tools.find((t) => t.name === name);
-    // An input that the server no longer has is not on the page, so it can't be
-    // emptied there: it is left out.
-    const inputs = Object.entries(pick.inputs).filter(([input, text]) => text !== "" && (!tool || tool.inputs.some((i) => i.name === input)));
-    const patterns = pick.patterns.split("\n").map((p) => p.trim()).filter((p) => p !== "");
-    return [{ name, patterns, inputs: Object.fromEntries(inputs), checked: pick.tickedAt.includes(address) }];
-  });
-}
+// toolInputs are the offered tools as they are sent to address.
+const toolInputs = (picks: Map<string, Pick>, address: string): KnowledgeToolInput[] =>
+  [...picks].filter(([, pick]) => pick.on).map(([name, pick]) => ({ name, checked: pick.tickedAt.includes(address) }));
 
 // KnowledgeForm adds a source to a scope, or changes source. onClose is called
 // after a Save and on Cancel; focus says whether the focus goes away with the
@@ -128,7 +113,7 @@ export function KnowledgeForm({
       new Map<string, Pick>(
         (source?.tools ?? []).map((t) => [
           t.name,
-          { on: true, patterns: t.patterns.join("\n"), inputs: t.inputs, tickedAt: source && t.checked ? [source.url] : [], asked: t.checked },
+          { on: true, tickedAt: source && t.checked ? [source.url] : [], asked: t.checked },
         ]),
       ),
   );
@@ -162,9 +147,15 @@ export function KnowledgeForm({
     ...connectBody(),
     name: name.trim(),
     description: description.trim(),
-    tools: toolInputs(server, picks, address),
     teams: scope === "global" ? teams : [],
   });
+  // A Save leaves the tools out when it has nothing to say about them. The
+  // stored ones then stay, and a new name needs no server. After a Connect it
+  // always lists them: that is how a source of v0.38.0 is connected again.
+  const tools = toolInputs(picks, address);
+  const [openedTools] = useState(tools);
+  const keepsTools =
+    source !== undefined && server === null && address === source.url && JSON.stringify(tools) === JSON.stringify(openedTools);
 
   const connect = useMutation({
     mutationKey: askKey,
@@ -203,7 +194,7 @@ export function KnowledgeForm({
     if (busy) return;
     setRefused((r) => ({ ...r, save: needsValue }));
     if (needsValue) save.reset();
-    else save.mutate(sourceBody());
+    else save.mutate(keepsTools ? sourceBody() : { ...sourceBody(), tools });
   };
 
   const patch = (tool: string, change: Partial<Pick>) =>
@@ -308,14 +299,14 @@ export function KnowledgeForm({
             {server.version !== "" && <span className="text-muted-foreground"> · version {server.version}</span>}
           </div>
           {server.description !== "" && <div className="whitespace-pre-wrap">{server.description}</div>}
-          <div className="text-muted-foreground text-xs">The server wrote this text. The review model never sees it.</div>
+          <div className="text-muted-foreground text-xs">The server wrote this text. No model sees it.</div>
         </section>
       )}
 
       {opened && (
         <>
           <div className={field}>
-            <Label htmlFor={`${id}-description`}>Your description (shown to repositories)</Label>
+            <Label htmlFor={`${id}-description`} className="leading-snug">Your description (shown to repositories and the model)</Label>
             <Input
               id={`${id}-description`}
               type="text"
@@ -324,15 +315,18 @@ export function KnowledgeForm({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
+            <div className={hint}>{descriptionHelp}</div>
           </div>
           <div className={field}>
             <h4 className="m-0 text-sm font-semibold">Tools on this server</h4>
-            <div className={hint}>
-              Offer a tool by saying which links it reads and which input takes the link. Only read-only tools that read one item by
-              its link can be offered.
-            </div>
+            <div className={hint}>{toolsHelp}</div>
             {moved && <div className="text-warn">{movedText}</div>}
-            {answer === null && <div className={hint}>Connect to see every tool and input of the server.</div>}
+            {answer === null &&
+              (source?.reconnect ? (
+                <div className="text-warn">{reconnectText}</div>
+              ) : (
+                <div className={hint}>Connect to see every tool of the server.</div>
+              ))}
             {rows.length > 0 && (
               <div
                 className="flex"
@@ -360,7 +354,7 @@ export function KnowledgeForm({
             ))}
           </div>
           {scope === "global" && <TeamPicker selected={teams} onChange={setTeams} />}
-          <KnowledgeTest path={paths.apiKnowledgeTest(scope)} body={() => (needsValue ? newURLText : sourceBody())} />
+          <KnowledgeTest path={paths.apiKnowledgeTest(scope)} body={() => (needsValue ? newURLText : { ...sourceBody(), tools })} />
         </>
       )}
 
@@ -381,7 +375,7 @@ export function KnowledgeForm({
 }
 
 // ToolRow is one tool: the tick that offers it, what the server says about it
-// and, when ticked, which links it reads and what its inputs get.
+// and, when it is offered, the tick that it only reads.
 function ToolRow({
   row,
   pick,
@@ -395,16 +389,9 @@ function ToolRow({
   asksTick: boolean;
   onChange: (change: Partial<Pick>) => void;
 }) {
-  const id = useId();
   const { tool } = row;
   const problem = tool?.problem ?? "";
   const blocked = row.gone || problem !== "";
-  // Before a Connect, the inputs are the ones that have a text.
-  const inputs = tool?.inputs ?? Object.keys(pick.inputs).map((name) => ({ name, type: "", description: "", required: false }));
-  const label = (i: { name: string; type: string; required: boolean }) => {
-    const about = [i.type, i.required ? "required" : ""].filter((x) => x !== "").join(", ");
-    return about === "" ? i.name : `${i.name} (${about})`;
-  };
   return (
     <div className="grid grid-cols-1 gap-2 rounded-md border p-3" role="group" aria-label={row.name}>
       <div className="flex items-start gap-2">
@@ -423,62 +410,30 @@ function ToolRow({
             {tool?.readOnly && <Badge variant="ok">read-only</Badge>}
           </div>
           {row.description !== "" && <div className="text-muted-foreground text-xs">{row.description}</div>}
-          {tool && !pick.on && inputs.length > 0 && (
-            <div className="text-muted-foreground font-mono text-xs break-all">inputs: {inputs.map(label).join(", ")}</div>
+          {problem !== "" && (
+            <div className="text-warn text-xs">
+              Can't be offered: {problem}
+              {pick.on && ". Untick it to save."}
+            </div>
           )}
-          {problem !== "" && <div className="text-warn text-xs">Can't be offered: {problem}</div>}
-          {row.gone && <div className="text-warn text-xs">The server no longer has this tool. Untick it to save.</div>}
+          {row.gone && <div className="text-warn text-xs">The server no longer has this tool.{pick.on && " Untick it to save."}</div>}
         </div>
       </div>
-      {pick.on && !blocked && (
-        <div className="grid grid-cols-1 gap-3 sm:pl-6">
-          <div className={field}>
-            <Label htmlFor={`${id}-patterns`}>Reads links like</Label>
-            <Textarea
-              id={`${id}-patterns`}
-              className="font-mono text-xs break-all"
-              {...noFill}
-              spellCheck={false}
-              placeholder="https://docs.example.com/pages/{id}"
-              value={pick.patterns}
-              onChange={(e) => onChange({ patterns: e.target.value })}
-            />
-            <div className="text-muted-foreground text-xs">{patternHelp}</div>
-          </div>
-          {inputs.length > 0 && <div className="text-muted-foreground text-xs">{inputHelp}</div>}
-          {inputs.map((input, i) => (
-            <div className={field} key={input.name}>
-              <Label htmlFor={`${id}-input-${i}`} className="leading-snug break-all">
-                {label(input)}
-              </Label>
-              <Input
-                id={`${id}-input-${i}`}
-                type="text"
-                {...noFill}
-                spellCheck={false}
-                value={textOf(pick.inputs, input.name)}
-                onChange={(e) => onChange({ inputs: { ...pick.inputs, [input.name]: e.target.value } })}
-              />
-              {input.description !== "" && <div className="text-muted-foreground text-xs">{input.description}</div>}
-            </div>
-          ))}
-          {asksTick && (
-            <Label className="font-normal">
-              <input
-                type="checkbox"
-                className={tick}
-                checked={pick.tickedAt.includes(address)}
-                onChange={(e) =>
-                  onChange({
-                    asked: true,
-                    tickedAt: e.target.checked ? [...pick.tickedAt, address] : pick.tickedAt.filter((a) => a !== address),
-                  })
-                }
-              />
-              <span>I checked that this tool only reads</span>
-            </Label>
-          )}
-        </div>
+      {pick.on && !blocked && asksTick && (
+        <Label className="font-normal sm:pl-6">
+          <input
+            type="checkbox"
+            className={tick}
+            checked={pick.tickedAt.includes(address)}
+            onChange={(e) =>
+              onChange({
+                asked: true,
+                tickedAt: e.target.checked ? [...pick.tickedAt, address] : pick.tickedAt.filter((a) => a !== address),
+              })
+            }
+          />
+          <span>I checked that this tool only reads</span>
+        </Label>
       )}
     </div>
   );

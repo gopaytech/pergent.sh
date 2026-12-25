@@ -87,7 +87,7 @@ var settleTimeout = 10 * time.Second
 // failure reason; a GitLab or Kubernetes error requeues it with backoff until
 // the fifth attempt, which reports it. Waiting for GitLab to compute the diff,
 // and a pass cut short by a cancelled ctx, postpone the run without counting
-// an attempt. A run or reviewer that waits for its linked docs keeps its place
+// an attempt. A run or reviewer that waits for its docs keeps its place
 // in the limit (knowledge). An API review shares the queue and the limit, and is
 // started by dispatchAPI. One run's trouble never stops the others. The returned
 // error joins store failures only.
@@ -358,6 +358,13 @@ func (d *dispatcher) waitForMembers(ctx context.Context) error {
 // recorded, which every reviewer reviewed).
 func (d *dispatcher) keepsRun() bool { return d.stage != stageReview }
 
+// askedFor says that a person asked for the review: a re-run, a start, or a
+// command that landed on the queued run of a push. The full review that
+// pergent.sh queues itself (mergeIncremental) is a re-run nobody asked for.
+func (d *dispatcher) askedFor() bool {
+	return d.run.QuotaChecked || d.run.Trigger == store.TriggerStart
+}
+
 func (d *dispatcher) dispatch(ctx context.Context) error {
 	e, run := d.e, d.run
 
@@ -484,7 +491,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	// under a used-up instance quota: that is why it was let start (owner
 	// ruling 2026-11-20). The resolver also stops entries at their model or
 	// team limit, and holds when only quotas and limits are left.
-	askedFor := run.QuotaChecked || run.Trigger == store.TriggerStart
+	askedFor := d.askedFor()
 	repoUsedUp, instanceUsedUp, err := quota.Check(ctx, e.Store, e.now(), run.MR.Instance, run.MR.ProjectID, repo)
 	if err != nil {
 		return d.retry(ctx, fmt.Errorf("read the token quota: %w", err))
@@ -689,7 +696,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	withImpact := d.mayLink(plat, repo)
 	in.Dismissals, dismissalCounts = d.pastDismissals(ctx, repo, in, mr.AuthorID, withImpact)
 	in.AddDescription(mr.Title, mr.Description)
-	// The linked docs are added before Fit, which drops them first.
+	// The docs are added before Fit, which drops them first.
 	if len(docs) > 0 {
 		in.KnowledgeBase = []byte(d.redact(e.redact(string(docs))))
 	}
@@ -706,7 +713,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 		}
 	}
 	// The open security findings are added before Fit too, which drops them
-	// after the linked docs and before the CI results. Any problem leaves them
+	// after the docs and before the CI results. Any problem leaves them
 	// out.
 	d.addSecurityFindings(ctx, plat, repo, mr, in)
 	hadDocs := len(in.KnowledgeBase) > 0
@@ -782,7 +789,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	}
 	if len(links.Entries) > 0 {
 		if in.Size() > limit && in.KnowledgeBase != nil {
-			// The linked docs go first, as in Fit.
+			// The docs go first, as in Fit.
 			in.KnowledgeBase = nil
 			d.dropKnowledge(ctx)
 		}

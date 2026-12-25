@@ -164,7 +164,7 @@ type Outcome struct {
 	// review because its multi review did not start, "" otherwise. It
 	// follows the fallback line.
 	MultiReviewOffNote string
-	// KnowledgeNote says which linked docs the review read
+	// KnowledgeNote says which docs the review read
 	// (knowledge.CommentLine), "" for no line. It is render's SummaryNote, so
 	// only the comment of a completed review has it.
 	KnowledgeNote string

@@ -30,7 +30,7 @@ func fullReviewParams() JobParams {
 	p.Image = agentImage
 	p.LLM.ContextWindow, p.LLM.MaxOutput = 200000, 64000
 	p.Inputs.SecurityFindings = []byte("# Open findings\n")
-	p.Inputs.KnowledgeBase = []byte("# Documents linked from this change's description\n")
+	p.Inputs.KnowledgeBase = []byte("# Documents this change refers to\n")
 	p.Inputs.Rules = []byte(`[{"source":"acme","path":"*.go","rule":"check errors"}]`)
 	p.BuiltInRules = []string{"go", "sql"}
 	return p

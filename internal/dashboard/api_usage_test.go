@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/toolcall"
 )
 
 // usageRun stores a run of f's project and records skills as what it used. The
@@ -871,4 +872,68 @@ func TestTeamUsageDatesEnd(t *testing.T) {
 		t.Errorf("%d days, %+v, %d reviews, models %+v, repositories %+v; want the run before the end only", v.Days, v.Tokens, v.Reviews, v.Models, v.Repositories)
 	}
 	wantDays(t, "team dates", v.Daily, 6, 1)
+}
+
+// lookupUsage stores what a lookup of run used, or a Test when run is "", on
+// the global entry m1. number is 0 for a Test, and project "" for one of a
+// source of team.
+func (e *env) lookupUsage(run, project string, number, team int64, u toolcall.Usage) {
+	e.t.Helper()
+	l := store.LookupUsage{RunID: run, ProjectPath: project, Entry: store.EntryRef{Source: store.SourceGlobal, ID: "m1"},
+		Provider: "anthropic", Model: "lookup-m", Team: team, At: e.clock.now().Add(-time.Hour), Usage: u}
+	if project != "" {
+		l.MR = store.MRKey{Instance: "main", ProjectID: testID(project), IID: number}
+	}
+	if err := e.st.AddLookupUsage(ctx, l); err != nil {
+		e.t.Fatalf("AddLookupUsage: %v", err)
+	}
+}
+
+// The total is the repositories, the API clients and the Tests of sources, and
+// so are the days and the models. Such a Test is no repository, for the admins
+// and for its team.
+func TestUsageOverviewAddsUp(t *testing.T) {
+	t.Parallel()
+	te := newTeamsEnv(t)
+	te.addAPIClient(te.admin, goodClient(nil))
+	te.usageAPIReview("fastgateway", "acme", "s1", usageSkill("gateway", "no_blocking_issues", 400, 50))
+	run := te.usageRun(runFix{project: "acme/payments", number: 1, head: head('1'), at: te.clock.now().Add(-2 * time.Hour), model: "m1"},
+		usageSkill("security", "no_blocking_issues", 900, 100))
+	te.lookupUsage(run, "acme/payments", 1, 0, toolcall.Usage{In: 70, Out: 30})
+	te.lookupUsage("", "acme/payments", 0, 0, toolcall.Usage{In: 10})
+	te.lookupUsage("", "", 0, te.payments, toolcall.Usage{In: 2, Out: 1})
+	te.lookupUsage("", "", 0, 0, toolcall.Usage{In: 4}) // a global source's
+
+	sum := func(repos, tests int64, days []UsageDayView, models []UsageNamedView, total UsageTokensView, what string) {
+		t.Helper()
+		var daily int64
+		for _, d := range days {
+			daily += d.Tokens.Total
+		}
+		if repos+tests != total.Total || daily != total.Total {
+			t.Errorf("%s: the parts add up to %d and the days to %d; the total is %d", what, repos+tests, daily, total.Total)
+		}
+		wantModelsAddUp(t, what, models, total)
+	}
+
+	got := getJSON[UsageOverviewView](te.env, te.admin, "/api/admin/usage")
+	if len(got.Repositories) != 1 || got.Repositories[0].Project != "acme/payments" || got.Repositories[0].Tokens.Total != 1110 || got.Repositories[0].Reviews != 1 {
+		t.Fatalf("repositories = %+v; want acme/payments alone, with 1110 tokens and 1 review", got.Repositories)
+	}
+	if len(got.Clients) != 1 || got.Clients[0].Tokens.Total != 450 {
+		t.Fatalf("clients = %+v; want fastgateway with 450 tokens", got.Clients)
+	}
+	if got.Tests.Total != 7 || got.Tokens.Total != 1567 || got.Reviews != 2 {
+		t.Errorf("tests = %d, tokens = %d, reviews = %d; want 7, 1567 and 2", got.Tests.Total, got.Tokens.Total, got.Reviews)
+	}
+	sum(got.Repositories[0].Tokens.Total+got.Clients[0].Tokens.Total, got.Tests.Total, got.Daily, got.Models, got.Tokens, "overview")
+
+	v := decode[TeamUsageView](t, te.get(te.maintainer, teamURL(te.payments, "/usage")), "the team", http.StatusOK)
+	if len(v.Repositories) != 1 || v.Repositories[0].Project != "acme/payments" || v.Repositories[0].Tokens.Total != 1110 {
+		t.Fatalf("the team's repositories = %+v; want acme/payments alone, with 1110 tokens", v.Repositories)
+	}
+	if v.Tests.Total != 3 || v.Tokens.Total != 1113 || v.Reviews != 1 {
+		t.Errorf("the team's tests = %d, tokens = %d, reviews = %d; want 3, 1113 and 1", v.Tests.Total, v.Tokens.Total, v.Reviews)
+	}
+	sum(v.Repositories[0].Tokens.Total, v.Tests.Total, v.Daily, v.Models, v.Tokens, "the team")
 }

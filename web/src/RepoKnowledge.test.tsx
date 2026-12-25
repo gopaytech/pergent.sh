@@ -4,17 +4,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RepoKnowledgeView } from "./api";
 import { RepoKnowledge } from "./RepoKnowledge";
 import { fakeApi, type Reply } from "./test/fakeApi";
-import { knowledgeRead, maintainer, repoKnowledge } from "./test/fixtures";
+import { knowledgeFound, maintainer, repoKnowledge } from "./test/fixtures";
 import { renderPart } from "./test/renderPart";
 
 afterEach(() => vi.unstubAllGlobals());
 
 const path = "/api/repositories/main/acme/payments/knowledge";
-const line = "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.";
+const line =
+  "Before a review, a model reads the MR description and finds the docs it refers to in these sources. Doc text is not stored.";
+const reconnect = "Connect and save again to use this source";
 const render_ = () => renderPart(<RepoKnowledge instance="main" project="acme/payments" />, maintainer);
 const toggle = (name: string) => screen.getByRole("switch", { name });
 const find = (name: string) => screen.findByRole("switch", { name });
-const testBox = () => screen.queryByLabelText("Test with a link");
+const testLabel = "Type what an MR description would say";
+const testBox = () => screen.queryByLabelText(testLabel);
+const unsure = "could not check the repository's visibility";
+const noOwner = "This repository has no owner team, so it uses no source.";
 const gone = "reload the page: this source or tool is gone";
 
 // held is a route that answers when the test says so.
@@ -68,14 +73,13 @@ describe("RepoKnowledge", () => {
       "Global",
       "Product docs of the platform team",
       "Get one page as markdown.",
-      "https://docs.example.com/pages/{id}",
-      "https://docs.example.com/p/{id}/**",
     ]) {
       expect(within(wiki).getByText(text)).toBeInTheDocument();
     }
     expect(screen.getByRole("group", { name: "Issue tracker" })).not.toHaveTextContent("Global");
     expect(testBox()).toBeInTheDocument();
     expect(screen.queryByText(/can change these switches/)).not.toBeInTheDocument();
+    expect(screen.queryByText(reconnect)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(container.querySelector("[style]")).toBeNull();
   });
@@ -220,10 +224,10 @@ describe("RepoKnowledge", () => {
     pressed.focus();
     fireEvent.click(pressed);
     await screen.findByRole("status");
-    screen.getByLabelText("Test with a link").focus();
+    screen.getByLabelText(testLabel).focus();
     await put.answer(1, { body: changed() });
     await vi.waitFor(() => expect(pressed).toBeEnabled());
-    expect(screen.getByLabelText("Test with a link")).toHaveFocus();
+    expect(screen.getByLabelText(testLabel)).toHaveFocus();
   });
 
   it("puts a refused switch back, shows why near it and reads the list again", async () => {
@@ -267,24 +271,87 @@ describe("RepoKnowledge", () => {
   it.each([
     [
       "no owner team",
-      { team: null, note: "This repository has no owner team, so it uses no source.", sources: [] },
-      ["This repository has no owner team, so it uses no source."],
-      false,
+      { team: null, note: noOwner, sources: [] },
+      [noOwner],
+      "none",
     ],
-    ["a team with no source", { sources: [] }, ["The owner team, Payments, has no source, so a review reads no linked doc."], false],
-    ["a repository where nothing is read", { note: "could not check the repository's visibility" }, ["could not check the repository's visibility"], false],
-    ["an old Job image", { imageNote: "Knowledge base needs pergent v0.17.0 or newer" }, ["Knowledge base needs pergent v0.17.0 or newer"], true],
+    ["a team with no source", { sources: [] }, ["The owner team, Payments, has no source, so a review reads no doc."], "none"],
+    ["a repository where nothing is read", { note: unsure }, [unsure], "disabled"],
+    ["too many tools", { note: "Too many tools are on: switch some off" }, ["Too many tools are on: switch some off"], "disabled"],
+    ["an old Job image", { imageNote: "Knowledge base needs pergent v0.17.0 or newer" }, ["Knowledge base needs pergent v0.17.0 or newer"], "enabled"],
     [
       "both notes",
       { imageNote: "Knowledge base needs pergent v0.17.0 or newer", note: "Knowledge base is off for public repositories" },
       ["Knowledge base needs pergent v0.17.0 or newer", "Knowledge base is off for public repositories"],
-      false,
+      "disabled",
     ],
-  ])("shows the text for %s", async (_, change, texts, box) => {
+  ])("shows the text for %s, and the Test button if one can be made", async (_, change, texts, button) => {
     fakeApi({ [`GET ${path}`]: { body: { ...repoKnowledge, ...change } } });
     render_();
     for (const text of texts) expect(await screen.findByText(text)).toBeInTheDocument();
-    expect(testBox() !== null).toBe(box);
+    const test = screen.queryByRole<HTMLButtonElement>("button", { name: "Test" });
+    expect(test === null ? "none" : test.disabled ? "disabled" : "enabled").toBe(button);
+    expect(testBox() !== null).toBe(button !== "none");
+  });
+
+  // The page reads the list again by itself, and a slow platform or a colleague
+  // can change it at any time.
+  it.each([
+    ["a note", { note: unsure }, unsure],
+    ["a note and no source", { note: noOwner, team: null, canEdit: false, sources: [] }, noOwner],
+    ["no source", { sources: [] }, "The owner team, Payments, has no source, so a review reads no doc."],
+  ])("keeps the typed text and a running Test when the list comes back with %s", async (_, change, shown) => {
+    let view: RepoKnowledgeView = repoKnowledge;
+    const post = held();
+    fakeApi({ [`GET ${path}`]: () => ({ body: view }), [`POST ${path}/test`]: post.route });
+    const { client } = render_();
+    const text = "Implements the checkout PRD";
+    const box = await screen.findByLabelText(testLabel);
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    expect(await screen.findByRole("button", { name: "Testing…" })).toBeDisabled();
+    const sent = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "POST")?.[1];
+
+    view = { ...repoKnowledge, ...change };
+    void client.invalidateQueries({ queryKey: ["repo-knowledge"] });
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(testBox()).toBe(box);
+    expect(box).toHaveValue(text);
+    expect(sent?.signal?.aborted).toBe(false);
+
+    await post.answer(1, { body: knowledgeFound });
+    expect(await screen.findByRole("table", { name: "Calls" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
+
+    // All is well again.
+    view = repoKnowledge;
+    void client.invalidateQueries({ queryKey: ["repo-knowledge"] });
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Test" })).toBeEnabled());
+    expect(box).toHaveValue(text);
+  });
+
+  it("starts with an empty Test box on another repository", async () => {
+    fakeApi({ [`GET ${path}`]: { body: repoKnowledge } });
+    const { client, rerender } = render_();
+    fireEvent.change(await screen.findByLabelText(testLabel), { target: { value: "Implements PROJ-9" } });
+    // Both are in the cache, so nothing takes the section away in between.
+    client.setQueryData(["repo-knowledge", "main", "acme/billing"], repoKnowledge);
+    rerender(<RepoKnowledge instance="main" project="acme/billing" />);
+    expect(testBox()).toHaveValue("");
+    client.setQueryData(["repo-knowledge", "main", "acme/orders"], { ...repoKnowledge, sources: [] });
+    rerender(<RepoKnowledge instance="main" project="acme/orders" />);
+    expect(testBox()).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])("says which source must be connected again, also when canEdit is %s", async (canEdit) => {
+    const view = { ...structuredClone(repoKnowledge), canEdit };
+    view.sources[0].reconnect = true;
+    fakeApi({ [`GET ${path}`]: { body: view } });
+    render_();
+    await find("Issue tracker");
+    expect(within(screen.getByRole("group", { name: "Issue tracker" })).getByText(reconnect)).toBeInTheDocument();
+    expect(screen.getAllByText(reconnect)).toHaveLength(1);
+    expect(toggle("Issue tracker")).toHaveProperty("disabled", !canEdit);
   });
 
   it("says why nothing is read above the switches, which stay usable", async () => {
@@ -298,20 +365,20 @@ describe("RepoKnowledge", () => {
     expect(first).toBeEnabled();
   });
 
-  it("tests a link, and drops the result when a switch changes", async () => {
+  it("tests a text, and drops the answer when a switch changes", async () => {
     const fake = fakeApi({
       [`GET ${path}`]: { body: repoKnowledge },
       [`PUT ${path}`]: { body: changed() },
-      [`POST ${path}/test`]: { body: knowledgeRead },
+      [`POST ${path}/test`]: { body: knowledgeFound },
     });
     render_();
-    const link = "https://docs.example.com/pages/884";
-    fireEvent.change(await screen.findByLabelText("Test with a link"), { target: { value: link } });
+    const text = "Implements the checkout PRD";
+    fireEvent.change(await screen.findByLabelText(testLabel), { target: { value: text } });
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
-    expect(await screen.findByText("Team wiki · get_page · 884 · 6,120 characters · 0.8 s")).toBeInTheDocument();
-    expect(fake.find("POST", `${path}/test`)[0].body).toEqual({ link });
+    expect(await screen.findByRole("table", { name: "Calls" })).toBeInTheDocument();
+    expect(fake.find("POST", `${path}/test`)[0].body).toEqual({ text });
     fireEvent.click(toggle("get_issue of Issue tracker"));
-    await vi.waitFor(() => expect(screen.queryByText(/6,120 characters/)).not.toBeInTheDocument());
-    expect(screen.getByLabelText("Test with a link")).toHaveValue(link);
+    await vi.waitFor(() => expect(screen.queryByRole("table", { name: "Calls" })).not.toBeInTheDocument());
+    expect(screen.getByLabelText(testLabel)).toHaveValue(text);
   });
 });
