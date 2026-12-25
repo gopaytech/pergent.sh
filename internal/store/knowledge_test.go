@@ -685,7 +685,7 @@ func TestReleaseKnowledgeWait(t *testing.T) {
 	s := newStore(t)
 	mr := func(iid int64) MRKey { return MRKey{Instance: mr1.Instance, ProjectID: 7, IID: iid} }
 	now := t0.Add(time.Minute)
-	later := now.Add(125 * time.Second)
+	later := now.Add(128 * time.Second)
 	// The multi reviews first: multiRun claims every queued run.
 	root := multiRun(t, s, mr(10), "m1", multiSplit(3, nil))
 	otherRoot := multiRun(t, s, mr(11), "m2", multiSplit(2, nil))

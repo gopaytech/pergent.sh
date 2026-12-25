@@ -35,9 +35,10 @@ type KnowledgeLookup interface {
 const (
 	// knowledgeReadLimit is the time for the checks and the lookup together.
 	knowledgeReadLimit = 120 * time.Second
-	// knowledgeGrace is how much longer a review waits: a lookup closes its
-	// sessions in the 2 seconds after its limit, and stores its tokens.
-	knowledgeGrace = 5 * time.Second
+	// knowledgeGrace is how much longer a review waits: after its limit a lookup
+	// closes its sessions, in 2 seconds at most, and then stores its tokens, in
+	// knowledgeTokensLimit at most.
+	knowledgeGrace = 8 * time.Second
 	// knowledgeTokensLimit is the time to store the tokens of a lookup.
 	knowledgeTokensLimit = 5 * time.Second
 	// knowledgeKeep is how long what a lookup left stays in memory, for the later
@@ -84,6 +85,8 @@ type knowledgeRead struct {
 	// key is the knowledge.Offered.Key of the lookup, and cancel ends it.
 	key    string
 	cancel context.CancelFunc
+	// teamEntry says that it asks the model of a team's entry.
+	teamEntry bool
 	// deadline is when the review goes on without the docs.
 	deadline time.Time
 	// waiting holds who went back to the queue for this read: the ID of a run or
@@ -100,8 +103,8 @@ type knowledgeRead struct {
 }
 
 // take returns the lookup of review for id, which no longer waits for it. It is
-// nil without one. One that is not done at its deadline ends here with the
-// note about the limit, for every attempt and reviewer alike: what its goroutine
+// nil without one. One that is not done at its deadline ends here with a
+// note, for every attempt and reviewer alike: what its goroutine
 // leaves later is not used. Until then wait is the time to wait to, and
 // otherwise zero.
 func (k *knowledgeReads) take(review, id string, now time.Time) (r *knowledgeRead, wait time.Time) {
@@ -115,15 +118,21 @@ func (k *knowledgeReads) take(review, id string, now time.Time) (r *knowledgeRea
 	if !r.done && now.Before(r.deadline) {
 		return r, r.deadline
 	}
-	r.end(knowledgeResult{note: knowledge.NoteLimit, lookup: &store.LookupRecord{Key: r.key, At: now}}, now)
+	late := knowledgeResult{note: knowledge.NoteLimit, lookup: &store.LookupRecord{Key: r.key, At: now}}
+	if r.teamEntry {
+		// Nobody knows yet if a model answered, so only admins read more, and see
+		// the tokens that come later (knowledge.Outcome.Admin).
+		late.note, late.lookup.AdminNote = knowledge.NoteNoAnswer, knowledge.NoteLimit
+	}
+	r.end(late, now)
 	return r, time.Time{}
 }
 
 // add notes the lookup of review with this key. cancel ends it.
-func (k *knowledgeReads) add(review, key string, deadline time.Time, cancel context.CancelFunc) *knowledgeRead {
+func (k *knowledgeReads) add(review, key string, teamEntry bool, deadline time.Time, cancel context.CancelFunc) *knowledgeRead {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	r := &knowledgeRead{key: key, cancel: cancel, deadline: deadline, waiting: map[string]string{}}
+	r := &knowledgeRead{key: key, cancel: cancel, teamEntry: teamEntry, deadline: deadline, waiting: map[string]string{}}
 	if k.byReview == nil {
 		k.byReview = map[string]*knowledgeRead{}
 	}
@@ -383,7 +392,7 @@ func (d *dispatcher) knowledge(ctx context.Context, plat Platform, repo settings
 		return nil, false, err
 	}
 	lctx, cancel := context.WithTimeout(ctx, limit)
-	read = reads.add(review, q.key, deadline, cancel)
+	read = reads.add(review, q.key, d.teamEntry(), deadline, cancel)
 	reads.wait(read, id, release)
 	d.startKnowledge(lctx, read, plat, mr, q)
 	return nil, true, nil
@@ -486,6 +495,9 @@ func (d *dispatcher) findKnowledge(ctx context.Context, plat Platform, mr forge.
 	return knowledgeResult{file: knowledge.File(out.Docs), rows: out.Rows, note: out.Note, lookup: lookup}
 }
 
+// teamEntry says that the run was about to start on the entry of a team.
+func (d *dispatcher) teamEntry() bool { return d.entry.Ref.Source == store.SourceTeam }
+
 // lookUp makes the lookup. It always asks the model of the entry that the run
 // was about to start on, with the same address and key as the Job.
 //
@@ -496,7 +508,7 @@ func (d *dispatcher) lookUp(ctx context.Context, q *knowledgeQuestion) knowledge
 	model := toolcall.Target{Provider: entry.LLM.Provider, Model: entry.LLM.Model, BaseURL: entry.LLM.BaseURL,
 		Key: entry.Key, MaxOutput: int(entry.LLM.MaxOutput)}
 	// The secrets of the run go before an answer reaches the model.
-	return d.e.Knowledge(d.hideSecrets).Ask(ctx, q.text, q.offered, model, d.entry.Ref.Source == store.SourceTeam)
+	return d.e.Knowledge(d.hideSecrets).Ask(ctx, q.text, q.offered, model, d.teamEntry())
 }
 
 // storeLookupTokens stores what a lookup used, on the entry it used: the review

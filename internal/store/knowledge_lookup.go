@@ -14,7 +14,7 @@ import (
 
 // LookupRecord is the lookup of a run, made or repeated. A later push with the
 // same Key repeats it when it Ended. AdminNote is the exact text when the run's
-// note hides it: only admins may read it.
+// note can hide it: only admins may read it, and the tokens then.
 type LookupRecord struct {
 	Key       string
 	Ended     bool

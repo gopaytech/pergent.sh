@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/toolcall"
 )
 
 func TestLookupReads(t *testing.T) {
@@ -327,14 +329,33 @@ func TestLookupTimeLimit(t *testing.T) {
 	})
 }
 
+// Who can add an entry of a team can type any address there. For one that is not
+// public, only an admin can tell why the model gave no answer.
 func TestLookupModelError(t *testing.T) {
 	t.Parallel()
 	const (
 		refused  = "No doc was read: the model refused the key (HTTP 401)"
 		noAnswer = "No doc was read: the model did not answer"
+		limit    = "No doc was read: the 120-second limit was reached"
 	)
+	nobody := func(e *lookupEnv, _ func()) { e.target.BaseURL = "http://127.0.0.1:1" }
+	closes := func(e *lookupEnv, _ func()) {
+		e.model.before = func(int, *http.Request) { panic(http.ErrAbortHandler) }
+	}
+	// hangs answers n requests. The time is over while the next one waits.
+	hangs := func(n int) func(*lookupEnv, func()) {
+		return func(e *lookupEnv, timeOver func()) {
+			e.model.before = func(request int, r *http.Request) {
+				if request == n {
+					timeOver()
+					hold(r)
+				}
+			}
+		}
+	}
+	query := func(e *lookupEnv, _ func()) { e.target.BaseURL += "?a=b" }
 	for name, c := range map[string]struct {
-		change      func(*lookupEnv)
+		change      func(e *lookupEnv, timeOver func())
 		teamEntry   bool
 		note, admin string
 		rows        int
@@ -342,19 +363,28 @@ func TestLookupModelError(t *testing.T) {
 	}{
 		"the instance's entry":                            {note: refused, rows: 1},
 		"a team's entry on an address that is not public": {teamEntry: true, note: noAnswer, admin: refused, rows: 1},
-		"nobody listens": {change: func(e *lookupEnv) { e.target.BaseURL = "http://127.0.0.1:1" },
-			teamEntry: true, note: noAnswer, notAsked: true},
-		"no address": {change: func(e *lookupEnv) { e.target.Provider, e.target.BaseURL = "made-up", "" }, teamEntry: true,
+		"nobody listens":                                  {change: nobody, note: noAnswer, notAsked: true},
+		"nobody listens, a team's entry":                  {change: nobody, teamEntry: true, note: noAnswer, admin: noAnswer, notAsked: true},
+		"accepts and closes":                              {change: closes, note: noAnswer},
+		"accepts and closes, a team's entry":              {change: closes, teamEntry: true, note: noAnswer, admin: noAnswer},
+		"accepts and hangs":                               {change: hangs(0), note: limit},
+		"accepts and hangs, a team's entry":               {change: hangs(0), teamEntry: true, note: noAnswer, admin: limit},
+		// It answered as a model before, so there is nothing to hide.
+		"hangs after an answer, a team's entry": {change: hangs(1), teamEntry: true, note: limit, rows: 1},
+		"no address": {change: func(e *lookupEnv, _ func()) { e.target.Provider, e.target.BaseURL = "made-up", "" }, teamEntry: true,
 			note: "No doc was read: pergent.sh can't call this model's provider without a base URL", notAsked: true},
-		"a base URL with a query": {change: func(e *lookupEnv) { e.target.BaseURL += "?a=b" }, note: noAnswer, notAsked: true},
+		"a base URL with a query":                 {change: query, note: noAnswer, notAsked: true},
+		"a base URL with a query, a team's entry": {change: query, teamEntry: true, note: noAnswer, admin: noAnswer, notAsked: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newLookup(t, wants(issue("A-1")), reply{status: http.StatusUnauthorized})
+			ctx, timeOver := context.WithCancel(t.Context())
+			defer timeOver()
 			if c.change != nil {
-				c.change(e)
+				c.change(e, timeOver)
 			}
-			got := e.lookup.Ask(t.Context(), Text{}, offer(t, e.source), e.target, c.teamEntry)
+			got := e.lookup.Ask(ctx, Text{}, offer(t, e.source), e.target, c.teamEntry)
 			if got.Note != c.note || got.Admin != c.admin || got.Ended || len(got.Docs) != 0 || got.Asked == c.notAsked {
 				t.Errorf("outcome = %+v\nwant the notes %q and %q", got, c.note, c.admin)
 			}
@@ -362,6 +392,18 @@ func TestLookupModelError(t *testing.T) {
 				t.Errorf("rows = %+v", got.Rows)
 			}
 		})
+	}
+}
+
+// A public address has nothing to hide, also for a team's entry.
+func TestLookupModelErrorPublic(t *testing.T) {
+	t.Parallel()
+	err := &toolcall.Error{Text: "the model did not answer", Public: true}
+	if got := modelFailed(err, true); got.Note != NoteNoAnswer || got.Admin != "" {
+		t.Errorf("a failure = %+v, want no admin note", got)
+	}
+	if got := outOfTime(err, true, false); got.Note != NoteLimit || got.Admin != "" {
+		t.Errorf("out of time = %+v, want the exact note alone", got)
 	}
 }
 

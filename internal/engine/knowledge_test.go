@@ -228,7 +228,7 @@ func docQuestion(t *testing.T, url string) *knowledgeQuestion {
 func TestKnowledgeReads(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
-	deadline := now.Add(125 * time.Second)
+	deadline := now.Add(128 * time.Second)
 	var k knowledgeReads
 	held := func(at time.Time, want int) {
 		t.Helper()
@@ -242,7 +242,7 @@ func TestKnowledgeReads(t *testing.T) {
 
 	var ended []string // the lookups that were cancelled
 	add := func(review string, deadline time.Time) *knowledgeRead {
-		return k.add(review, "key of "+review, deadline, func() { ended = append(ended, review) })
+		return k.add(review, "key of "+review, review == "run-5", deadline, func() { ended = append(ended, review) })
 	}
 	slow, multi := add("run-1", deadline), add("run-2", deadline)
 	k.wait(slow, "run-1", "run-1")
@@ -318,6 +318,15 @@ func TestKnowledgeReads(t *testing.T) {
 	if got := k.resultOf(slow); got.file != nil || got.note != "No doc was read: the 120-second limit was reached" ||
 		got.lookup == nil || *got.lookup != (store.LookupRecord{Key: "key of run-1", At: deadline}) {
 		t.Errorf("after the deadline: %+v, %+v", got, got.lookup)
+	}
+
+	// Nobody knows how that lookup will end, so for a team's entry only an admin
+	// reads that the time was over.
+	team := add("run-5", deadline)
+	k.take("run-5", "run-5", deadline)
+	if got := k.resultOf(team); got.note != "No doc was read: the model did not answer" ||
+		got.lookup == nil || *got.lookup != (store.LookupRecord{Key: "key of run-5", AdminNote: knowledge.NoteLimit, At: deadline}) {
+		t.Errorf("a team's entry after the deadline: %+v, %+v", got, got.lookup)
 	}
 
 	// Each is forgotten an hour after its end, also one that nobody took.
@@ -408,7 +417,7 @@ func TestKnowledgeGoroutine(t *testing.T) {
 			f := &docsForge{visibility: c.visibility, access: c.access, accessErr: c.accessErr}
 			q := docQuestion(t, "https://docs.example.com/mcp")
 			canceled := false
-			read := d.e.knowledgeReads.add("run-1", q.key, d.e.now().Add(time.Minute), func() { canceled = true })
+			read := d.e.knowledgeReads.add("run-1", q.key, false, d.e.now().Add(time.Minute), func() { canceled = true })
 
 			d.startKnowledge(t.Context(), read, Platform{Forge: f}, forge.Change{Author: "dev", AuthorID: c.author}, q)
 			d.e.knowledgeReads.running.Wait()
@@ -517,7 +526,7 @@ func TestKnowledgeGoroutineEnds(t *testing.T) {
 	}})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	read := d.e.knowledgeReads.add("run-1", "key-1", d.e.now().Add(time.Minute), cancel)
+	read := d.e.knowledgeReads.add("run-1", "key-1", false, d.e.now().Add(time.Minute), cancel)
 	f := &docsForge{visibility: isVisible(forge.VisPrivate), access: forge.AccessWrite}
 
 	d.startKnowledge(ctx, read, Platform{Forge: f}, forge.Change{Author: "dev", AuthorID: 9}, docQuestion(t, "https://docs.example.com/mcp"))
@@ -1084,33 +1093,43 @@ func TestLookupStuck(t *testing.T) {
 		wantTokensOf(t, env, id, usedByConfig(1, 400, 100))
 	})
 
-	t.Run("a lookup that never ends", func(t *testing.T) {
-		env.Engine.knowledgeLimit = 0
-		started, release := lookup.hold(t)
-		id := queueDocs(t, env, 2, sha('c'))
-		dispatch(t, env)
-		<-started
-		wantDocsWait(t, env, id)
+	// never is a lookup that ends long after the deadline of its review.
+	never := func(iid int64, head, note, adminNote, tokens string) func(*testing.T) {
+		return func(t *testing.T) {
+			env.Engine.knowledgeLimit = 0
+			started, release := lookup.hold(t)
+			id := queueDocs(t, env, iid, head)
+			dispatch(t, env)
+			<-started
+			wantDocsWait(t, env, id)
 
-		env.SetNow(env.Now().Add(125 * time.Second))
-		dispatch(t, env)
+			env.SetNow(env.Now().Add(128 * time.Second))
+			dispatch(t, env)
 
-		stuck := func() {
-			t.Helper()
-			if file := jobDocs(t, env, id); file != "" {
-				t.Errorf("the Job got a file:\n%s", file)
+			stuck := func() {
+				t.Helper()
+				if file := jobDocs(t, env, id); file != "" {
+					t.Errorf("the Job got a file:\n%s", file)
+				}
+				wantKnowledge(t, env, id, note)
+				wantRecord(t, env, id, false, adminNote)
 			}
-			wantKnowledge(t, env, id, "No doc was read: the 120-second limit was reached")
-			wantRecord(t, env, id, false, "")
+			stuck()
+			wantTokensOf(t, env, id)
+			// Its tokens count, also when it ends too late for the review.
+			release()
+			env.Engine.knowledgeReads.running.Wait()
+			stuck()
+			wantTokensOf(t, env, id, tokens)
 		}
-		stuck()
-		wantTokensOf(t, env, id)
-		// Its tokens count, also when it ends too late for the review.
-		release()
-		env.Engine.knowledgeReads.running.Wait()
-		stuck()
-		wantTokensOf(t, env, id, usedByConfig(2, 400, 100))
-	})
+	}
+	t.Run("a lookup that never ends", never(2, sha('c'), knowledge.NoteLimit, "", usedByConfig(2, 400, 100)))
+
+	team := ownerTeam(t, env)
+	ref := addTeamModel(t, env, team, "team-a", "gpt-team-a", "key-team-a")
+	saveChain(t, env, store.Chain{Scope: store.ScopeTeam, TeamID: team, Entries: []store.EntryRef{ref}})
+	t.Run("a lookup that never ends, on a team's entry", never(3, sha('d'), knowledge.NoteNoAnswer, knowledge.NoteLimit,
+		fmt.Sprintf("main 7 acme/widgets 3 team %s %d openai gpt-team-a 400 100", ref.ID, team)))
 }
 
 // A younger review does not take the place of one that waits for its docs, for
@@ -1120,7 +1139,7 @@ func TestLookupHoldsTheSlot(t *testing.T) {
 	env, lookup := docsEnv(t)
 	env.Engine.Config.Jobs.MaxRunning = 1
 	started, release := lookup.hold(t)
-	deadline := env.Now().Add(125 * time.Second)
+	deadline := env.Now().Add(128 * time.Second)
 	older := queueDocs(t, env, 1, sha('a'))
 	younger := queueDocs(t, env, 2, sha('c'))
 	dispatch(t, env)
@@ -1166,28 +1185,37 @@ func TestCancelledLookupStoresItsTokens(t *testing.T) {
 		return knowledge.Outcome{Note: knowledge.NoteLimit, Asked: true, Usage: usedTokens}
 	}
 
-	t.Run("a newer push", func(t *testing.T) {
-		lookup.ask = untilCancelled
-		id := queueDocs(t, env, 1, sha('a'))
-		dispatch(t, env)
-		<-started
-		releaseDocs(t, env)
-		wantDocsWait(t, env, id) // nothing happened yet
+	// The review is over, so nobody needs the docs.
+	over := func(iid int64, head string, end func()) func(*testing.T) {
+		return func(t *testing.T) {
+			lookup.ask = untilCancelled
+			id := queueDocs(t, env, iid, head)
+			dispatch(t, env)
+			<-started
+			releaseDocs(t, env)
+			wantDocsWait(t, env, id) // nothing happened yet
 
-		env.Enqueue(1, sha('c'))
-		releaseDocs(t, env)
-		env.Engine.knowledgeReads.running.Wait()
+			end()
+			releaseDocs(t, env)
+			env.Engine.knowledgeReads.running.Wait()
 
-		if r := env.Run(id); r.State != store.Superseded {
-			t.Errorf("run = %s, want superseded", r.State)
+			if r := env.Run(id); r.State != store.Superseded {
+				t.Errorf("run = %s, want superseded", r.State)
+			}
+			wantTokensOf(t, env, id, usedByConfig(int(iid), 400, 100))
+			releaseDocs(t, env)
+			if n := env.Engine.knowledgeReads.held(env.Now()); n != 0 {
+				t.Errorf("%d slots are held, want none", n)
+			}
+			execSQL(t, env, "UPDATE runs SET state = 'superseded'") // a new run is not needed
 		}
-		wantTokensOf(t, env, id, usedByConfig(1, 400, 100))
-		releaseDocs(t, env)
-		if n := env.Engine.knowledgeReads.held(env.Now()); n != 0 {
-			t.Errorf("%d slots are held, want none", n)
+	}
+	t.Run("a newer push", over(1, sha('a'), func() { env.Enqueue(1, sha('c')) }))
+	t.Run("the change is closed", over(6, sha('2'), func() {
+		if _, err := env.Store.SupersedeMR(env.ctx, env.MRKey(6)); err != nil {
+			t.Error(err)
 		}
-		execSQL(t, env, "UPDATE runs SET state = 'superseded'") // the new run is not needed
-	})
+	}))
 
 	t.Run("a stop of the engine", func(t *testing.T) {
 		lookup.ask = untilCancelled
@@ -1372,7 +1400,7 @@ func TestKnowledgeRestart(t *testing.T) {
 	afterRead(t, env)
 	wantDocsWait(t, env, id) // to the deadline of the lost lookup
 
-	env.SetNow(env.Now().Add(125 * time.Second))
+	env.SetNow(env.Now().Add(128 * time.Second))
 	dispatch(t, env)
 	wantDocsWait(t, env, id)
 	afterRead(t, env)

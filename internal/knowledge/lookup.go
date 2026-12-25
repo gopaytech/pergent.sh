@@ -19,7 +19,9 @@ const (
 )
 
 // The notes of a lookup that gave the review no doc, and of a repeated one. The
-// other notes are noDoc and one of the errors of package toolcall.
+// other notes are noDoc and one of the errors of package toolcall. For the entry of
+// a team, NoteNoAnswer is also the note when the exact one would tell what runs
+// inside the network.
 const (
 	NoteNothing   = "The lookup found nothing to read in the description"
 	NoteNoDoc     = "The lookup found no doc to give to the review"
@@ -28,11 +30,9 @@ const (
 	NoteRequests  = noDoc + "the model did not finish in 6 requests"
 	NoteNoAddress = noDoc + "pergent.sh can't call this model's provider without a base URL"
 	NoteInternal  = noDoc + reasonInternal
+	NoteNoAnswer  = noDoc + "the model did not answer"
 
 	noDoc = "No doc was read: "
-	// noteNoAnswer is also what people read when the exact error would tell what
-	// runs inside the network.
-	noteNoAnswer = noDoc + "the model did not answer"
 )
 
 // Lookup finds the docs that a change refers to. A model picks the calls, and
@@ -56,7 +56,8 @@ type Outcome struct {
 	Rows []Row // every MCP call, in order
 	Docs []Doc // for the review, in the order of the model
 	Note string
-	// Admin is the exact text when Note hides it, for admins only.
+	// Admin is for admins only: the exact text when Note can hide it. Then nobody
+	// else may see the tokens either, because they tell that something answered.
 	Admin string
 	// Ended says that the model ended the lookup, or that every repeated call
 	// worked: a later push can repeat the calls of these docs.
@@ -92,7 +93,9 @@ func (l *Lookup) Ask(ctx context.Context, t Text, o Offered, m toolcall.Target, 
 		wanted, err := talk.Next(ctx, results)
 		switch {
 		case err != nil && ctx.Err() != nil:
-			return Outcome{Rows: c.rows, Note: NoteLimit}
+			out := outOfTime(err, teamEntry, request > 1)
+			out.Rows = c.rows
+			return out
 		case err != nil:
 			out := modelFailed(err, teamEntry)
 			out.Rows = c.rows
@@ -137,20 +140,34 @@ func (c *calls) ended(docs []Doc) Outcome {
 	return out
 }
 
-// modelFailed is the outcome after an error of package toolcall. A team can type
-// any address for its entry: unless the address is public, only an admin reads
-// what answered there.
+// modelFailed is the outcome after an error of package toolcall.
 func modelFailed(err error, teamEntry bool) Outcome {
 	if errors.Is(err, modelcheck.ErrNoAddress) {
 		return Outcome{Note: NoteNoAddress}
 	}
+	exact := NoteNoAnswer // for a base URL with a query or a fragment
 	var e *toolcall.Error
-	if !errors.As(err, &e) { // a base URL with a query or a fragment
-		return Outcome{Note: noteNoAnswer}
+	if errors.As(err, &e) {
+		exact = noDoc + e.Text
 	}
-	exact := noDoc + e.Text
-	if teamEntry && !e.Public && exact != noteNoAnswer {
-		return Outcome{Note: noteNoAnswer, Admin: exact}
+	return hidden(exact, err, teamEntry)
+}
+
+// outOfTime is the outcome when the time was over before the model answered.
+// answered says that it did answer an earlier request: people then know that a
+// model is there.
+func outOfTime(err error, teamEntry, answered bool) Outcome {
+	return hidden(NoteLimit, err, teamEntry && !answered)
+}
+
+// hidden is the outcome with the note exact. A team can type any address for its
+// entry: unless err comes from a public one, only an admin reads exact, and
+// everybody else the same note for whatever is there. Admin is set also when
+// exact is that same note, or it would tell that nobody listens.
+func hidden(exact string, err error, teamEntry bool) Outcome {
+	var e *toolcall.Error
+	if teamEntry && !(errors.As(err, &e) && e.Public) {
+		return Outcome{Note: NoteNoAnswer, Admin: exact}
 	}
 	return Outcome{Note: exact}
 }
