@@ -386,6 +386,12 @@ const projectLookup = "/projects/acme%2Fwidgets"
 // runTerm leads for one term, as production does, until ok.
 func runTerm(t *testing.T, env *testEnv, what string, ok func() bool) {
 	t.Helper()
+	runTermWithin(t, env, 30*time.Second, what, ok)
+}
+
+// runTermWithin is runTerm for an ok that can take up to limit.
+func runTermWithin(t *testing.T, env *testEnv, limit time.Duration, what string, ok func() bool) {
+	t.Helper()
 	tctx, term := env.lead(t)
 	ctx, cancel := context.WithCancel(tctx)
 	env.Engine.StartTerm(ctx)
@@ -403,7 +409,7 @@ func runTerm(t *testing.T, env *testEnv, what string, ok func() bool) {
 			t.Errorf("ReleaseLease: %v", err)
 		}
 	}()
-	for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(limit); !ok(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s:\n%s", what, env.Logs())
 		}
@@ -492,10 +498,12 @@ func TestATermReconcilesAtTheRestOfTheHour(t *testing.T) {
 	reconcile(t, env)
 	head := sha('a')
 	queueReview(env, 1, head)
-	// The term must start within these 5 seconds.
-	reconciledBefore(t, env, reconcileInterval-5*time.Second)
+	// The term must start within this time, also on a machine that runs many
+	// database tests at once.
+	const rest = 20 * time.Second
+	reconciledBefore(t, env, reconcileInterval-rest)
 
-	runTerm(t, env, "no reconcile at the end of the hour", func() bool {
+	runTermWithin(t, env, rest+30*time.Second, "no reconcile at the end of the hour", func() bool {
 		return len(env.GitLab.Requests(http.MethodGet, projectLookup)) > 1
 	})
 
