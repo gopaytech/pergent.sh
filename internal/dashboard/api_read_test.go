@@ -2639,8 +2639,7 @@ func TestMultiReviewCountsLookupOnce(t *testing.T) {
 	if err := e.st.RecordUsage(ctx, retry, []store.SkillUsage{usageSkill("code-review", "no_blocking_issues", 20, 2)}); err != nil {
 		t.Fatal(err)
 	}
-	zero := int64(0)
-	e.lookupUsage(split, "acme/widgets", 3, 0, toolcall.Usage{In: 1000, CacheRead: &zero, CacheWrite: &zero, Reasoning: &zero})
+	e.lookupUsage(split, "acme/widgets", 3, 0, toolcall.Usage{In: 1000})
 
 	viewer, admin := e.userOnMain(false, "acme/widgets"), e.operator()
 	check := func(what string, cookie *http.Cookie, seen bool) {

@@ -1917,8 +1917,10 @@ type RepoRefView struct {
 
 // UsageTokensView is tokens used. Total (prompt plus output) is what every
 // total, ranking, quota and limit adds up; the 5 parts are In, CacheRead,
-// CacheWrite, Out and Reasoning. Unknown counts the
-// review-and-skill rows whose pergent didn't report the apart counts.
+// CacheWrite, Out and Reasoning. Unknown counts the rows that lack one of
+// CacheRead, CacheWrite and Reasoning: a review and skill whose pergent didn't
+// report it, or a knowledge base lookup or Test whose provider reported no
+// usage for a request.
 type UsageTokensView struct {
 	In         int64 `json:"in"`
 	Out        int64 `json:"out"`

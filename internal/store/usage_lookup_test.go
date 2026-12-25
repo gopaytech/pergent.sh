@@ -164,7 +164,7 @@ func TestLookupTokensCount(t *testing.T) {
 			Model: "lookup-m", Skill: "knowledge-lookup", In: 60, Out: 20, CacheRead: ptrTo(int64(10)), CacheWrite: ptrTo(int64(6)),
 			Reasoning: ptrTo(int64(4)), Source: SourceGlobal}
 		test := row
-		test.ReportedAt, test.MR, test.In, test.Out, test.CacheRead, test.CacheWrite, test.Reasoning = usageAt(6, 9, 0), 0, 10, 0, nil, nil, nil
+		test.ReportedAt, test.MR, test.In, test.Out, test.CacheRead, test.CacheWrite, test.Reasoning = usageAt(6, 9, 0), 0, 10, 0, ptrTo(int64(0)), ptrTo(int64(0)), ptrTo(int64(0))
 		if want := []UsageRow{row, test}; !reflect.DeepEqual(got, want) {
 			t.Errorf("rows = %+v; want %+v", got, want)
 		}
@@ -192,7 +192,7 @@ func TestLookupTokensCount(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantTokens(t, "every team's", got, TokenSum{In: 1, Unknown: 1})
+		wantTokens(t, "every team's", got, TokenSum{In: 1})
 		if got, err := s.UsageOfSourceTests(ctx, Period{Since: usageSince, Until: usageAt(7, 9, 0)}); err != nil || got != (TokenSum{}) {
 			t.Errorf("before the Test = %+v, %v; want none", got, err)
 		}
@@ -214,6 +214,52 @@ func TestLookupTokensCount(t *testing.T) {
 			t.Errorf("the tester's days = %v; want 1", days)
 		}
 	})
+}
+
+// A multi review has its total in run_usage and each Job in run_usage_by_model.
+// Its lookup, on the entry and the model of reviewer 1, counts once beside them.
+func TestLookupOfMultiReviewCountsOnce(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	id, ms := multiReviewWithEntries(t, s, mr1, "a1", 2)
+	setRun(t, s, id, `model_source = 'global', model_entry_id = 'e1', provider = 'p1', model = 'm1'`)
+	for i, in := range []int64{100, 50} {
+		doneReviewer(t, s, ms[i].ID, `{"status":"completed"}`)
+		if err := s.RecordReviewMemberUsage(ctx, ms[i].ID, []SkillUsage{{Skill: "security", In: in}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	judgeRun(t, s, id, JudgeRow{Reviewers: []int{1, 2}, Provider: "anthropic", Model: "judge-m", Entry: judgeEntry})
+	if err := s.RecordJudgeUsage(ctx, id, []SkillUsage{{Skill: "security", In: 20}}); err != nil {
+		t.Fatal(err)
+	}
+	addLookup(t, s, LookupUsage{RunID: id, MR: mr1, ProjectPath: "acme/widgets", Entry: EntryRef{SourceGlobal, "e1"}, Provider: "p1", Model: "m1",
+		At: t0, Usage: toolcall.Usage{In: 1000}})
+
+	since := t0.Add(-time.Hour)
+	if n, err := s.InstanceGlobalTokensSince(ctx, mr1.Instance, since); err != nil || n != 1100 {
+		t.Errorf("InstanceGlobalTokensSince = %d, %v; want 1100: reviewer 1 and the lookup", n, err)
+	}
+	if n, err := s.TokensSince(ctx, mr1.Instance, mr1.ProjectID, since); err != nil || n != 1170 {
+		t.Errorf("TokensSince = %d, %v; want 1170", n, err)
+	}
+	entries, err := s.EntryTokensSince(ctx, since)
+	want := []EntryTokens{{Ref: EntryRef{SourceGlobal, "e1"}, Tokens: 1100}, {Ref: EntryRef{SourceTeam, "e2"}, Tokens: 50},
+		{Ref: EntryRef{SourceTeam, "j1"}, Tokens: 20}}
+	if err != nil || !slices.Equal(entries, want) {
+		t.Errorf("EntryTokensSince = %+v, %v; want %+v", entries, err, want)
+	}
+	models, err := s.UsageByModel(ctx, mr1.Instance, mr1.ProjectID, Period{Since: since})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[ModelUsed]int64{}
+	for _, m := range models {
+		got[ModelUsed{m.Provider, m.Name}] = m.Tokens.Total()
+	}
+	if want := map[ModelUsed]int64{{"p1", "m1"}: 1100, {"p2", "m2"}: 50, {"anthropic", "judge-m"}: 20}; !reflect.DeepEqual(got, want) {
+		t.Errorf("UsageByModel = %v; want %v", got, want)
+	}
 }
 
 // A push replaced a review after its lookup, so the lookup is all it used. Its

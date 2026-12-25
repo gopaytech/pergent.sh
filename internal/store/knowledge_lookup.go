@@ -92,6 +92,12 @@ type LookupUsage struct {
 // AddLookupUsage stores the tokens of a lookup or a Test. With a run that is
 // gone it stores nothing, and that is no error: a run can be removed while its
 // lookup runs.
+//
+// A provider names only some of cache_read, cache_write and reasoning: the
+// OpenAI format has no cache write. When it reported its usage, a kind that it
+// did not name is stored as 0. It is NULL, so not known, only when Missing says
+// that the usage of a request did not come. So a lookup is in TokenSum.Unknown
+// only for that.
 func (s *Store) AddLookupUsage(ctx context.Context, u LookupUsage) error {
 	var runID *string // NULL for a Test
 	if u.RunID != "" {
@@ -99,6 +105,12 @@ func (s *Store) AddLookupUsage(ctx context.Context, u LookupUsage) error {
 			return fmt.Errorf("store: run %q not found", u.RunID)
 		}
 		runID = &u.RunID
+	}
+	part := func(n *int64) *int64 {
+		if n == nil && !u.Usage.Missing {
+			return new(int64)
+		}
+		return n
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO lookup_usage (run_id, instance, project_id, project_path, mr_iid,
 			provider, model, source, team_id, entry_id, owner_team_id,
@@ -110,7 +122,7 @@ func (s *Store) AddLookupUsage(ctx context.Context, u LookupUsage) error {
 			$12::timestamptz, $13::bigint, $14::bigint, $15::bigint, $16::bigint, $17::bigint, $18::boolean)`,
 		runID, u.MR.Instance, u.MR.ProjectID, u.ProjectPath, u.MR.IID,
 		u.Provider, u.Model, u.Entry.Source, u.EntryTeam, u.Entry.ID, u.Team,
-		u.At, u.Usage.In, u.Usage.Out, u.Usage.CacheRead, u.Usage.CacheWrite, u.Usage.Reasoning, u.Usage.Missing)
+		u.At, u.Usage.In, u.Usage.Out, part(u.Usage.CacheRead), part(u.Usage.CacheWrite), part(u.Usage.Reasoning), u.Usage.Missing)
 	if isForeignKeyViolation(err) { // the only foreign key is the run
 		return nil
 	}

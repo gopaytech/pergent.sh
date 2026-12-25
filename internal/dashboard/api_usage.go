@@ -335,8 +335,8 @@ var usageCSVHeader = []string{"reported_at", "instance", "repository", "merge_re
 	"skill", "verdict", "tokens_in", "tokens_out", "cache_read", "cache_write", "reasoning", "findings", "blocking", "provider",
 	"source", "tokens"}
 
-// rowTokens is all the tokens of a usage row: a count pergent did not report
-// is 0.
+// rowTokens is all the tokens of a usage row: a count that was not reported is
+// 0.
 func rowTokens(u store.UsageRow) int64 {
 	n := u.In + u.Out
 	for _, c := range []*int64{u.CacheRead, u.CacheWrite, u.Reasoning} {

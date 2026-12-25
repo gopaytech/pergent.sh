@@ -33,7 +33,9 @@ CREATE TABLE knowledge_lookups (
 );
 
 -- One row for each lookup or Test that asked a model. The columns that
--- run_usage has too mean the same.
+-- run_usage has too mean the same, but cache_read, cache_write and reasoning
+-- are NULL only when missing is true: a count that the provider did not name
+-- in the usage it reported is 0.
 CREATE TABLE lookup_usage (
     id            bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     run_id        uuid        REFERENCES runs (id) ON DELETE CASCADE, -- NULL for a Test

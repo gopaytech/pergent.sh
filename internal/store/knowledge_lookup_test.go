@@ -293,7 +293,7 @@ func TestAddLookupUsage(t *testing.T) {
 	}
 	ownRepo(t, s, other, mr1.Instance, "acme/widgets")
 	again := ofRun
-	again.Usage = toolcall.Usage{In: 7, Out: 1, Missing: true}
+	again.Usage = toolcall.Usage{In: 7, Out: 1, CacheRead: n(4), Missing: true}
 	add(again)
 	add(LookupUsage{MR: MRKey{Instance: mr1.Instance, ProjectID: mr1.ProjectID}, ProjectPath: "acme/widgets", Entry: EntryRef{SourceGlobal, "m2"},
 		Provider: "anthropic", Model: "claude", At: t0, Usage: toolcall.Usage{In: 10}})
@@ -301,14 +301,16 @@ func TestAddLookupUsage(t *testing.T) {
 		Usage: toolcall.Usage{In: 1, Out: 2}})
 	add(LookupUsage{Entry: EntryRef{SourceGlobal, "m2"}, Provider: "anthropic", Model: "claude", At: t0, Usage: toolcall.Usage{Missing: true}})
 
+	// A count that the provider did not name is 0, and NULL only when it reported
+	// no usage for a request.
 	tests := []storedLookupUsage{
-		{nil, mr1.Instance, 7, "acme/widgets", 0, "anthropic", "claude", "global", nil, "m2", &other, 10, 0, nil, nil, nil, false},
-		{nil, "", 0, "", 0, "openai", "gpt", "team", &team, "m3", &team, 1, 2, nil, nil, nil, false},
+		{nil, mr1.Instance, 7, "acme/widgets", 0, "anthropic", "claude", "global", nil, "m2", &other, 10, 0, n(0), n(0), n(0), false},
+		{nil, "", 0, "", 0, "openai", "gpt", "team", &team, "m3", &team, 1, 2, n(0), n(0), n(0), false},
 		{nil, "", 0, "", 0, "anthropic", "claude", "global", nil, "m2", nil, 0, 0, nil, nil, nil, true},
 	}
 	want := append([]storedLookupUsage{
 		{&run, mr1.Instance, 7, "Acme/Widgets", 3, "openai", "gpt", "team", &other, "m1", &team, 100, 20, n(3), n(0), n(5), false},
-		{&run, mr1.Instance, 7, "Acme/Widgets", 3, "openai", "gpt", "team", &other, "m1", &other, 7, 1, nil, nil, nil, true},
+		{&run, mr1.Instance, 7, "Acme/Widgets", 3, "openai", "gpt", "team", &other, "m1", &other, 7, 1, n(4), nil, nil, true},
 	}, tests...)
 	if got := stored(); !reflect.DeepEqual(got, want) {
 		t.Errorf("lookup_usage = %+v, want %+v", got, want)
@@ -319,7 +321,7 @@ func TestAddLookupUsage(t *testing.T) {
 	}
 
 	sum, missing, found, err := s.RunLookupUsage(ctx, run)
-	if want := (TokenSum{In: 107, Out: 21, CacheRead: 3, Reasoning: 5, Unknown: 1}); err != nil || !found || !missing || sum != want {
+	if want := (TokenSum{In: 107, Out: 21, CacheRead: 7, Reasoning: 5, Unknown: 1}); err != nil || !found || !missing || sum != want {
 		t.Errorf("RunLookupUsage = %+v, missing %v, found %v, %v; want %+v, missing and found", sum, missing, found, err, want)
 	}
 	for _, id := range []string{unused, "not-a-run"} {

@@ -2130,10 +2130,11 @@ paths:
         skill and each model busiest first, and the 1,000 busiest merge requests
         with the title and address of their latest review (`moreMergeRequests`
         is true when more used tokens). The tokens of knowledge base lookups are
-        the skill `knowledge-lookup`, and no count of reviews has them. `platform`, `webURL` ("" when the
-        instance's address is unknown) and `reviews` (runs that left usage, a
-        security scan left out) come with it. `skills[].failed`
-        counts the runs in which the skill failed; it is 0 for a model.
+        the skill `knowledge-lookup`, and no count of reviews has them.
+        `platform`, `webURL` ("" when the instance's address is unknown) and
+        `reviews` (runs that left usage, a security scan left out) come with it.
+        `skills[].failed` counts the runs in which the skill failed; it is 0 for
+        a model.
         `wasted.failed` is the tokens of skills that failed. `wasted.reruns`
         is the tokens of re-runs someone asked for (a rerun or a rerun of the
         failed skills), apart and not waste; a skill that failed in a re-run is
@@ -5420,14 +5421,15 @@ paths:
         belong to no repository. `tokens` is the repositories, the clients and
         `tests`, as `daily` and `models` are; `reviews` covers the first two. A
         knowledge base lookup counts its tokens and is not a review. Every
-        total and ranking adds all tokens: input, cache read, cache write, output and reasoning;
-        `cacheRead`, `cacheWrite` and `reasoning` are also given on their own. `unknown` counts the review-and-skill rows whose pergent
-        did not report those three counts, so a result from an older pergent
-        is unknown and never zero. `reviews` counts a review once, however
-        many skills it ran. A repository switched off since, or on an
-        instance that was removed, is listed with `switchedOn` false: its
-        usage is kept. A repository is told by its instance and its path
-        ignoring case.
+        total and ranking adds all tokens: input, cache read, cache write,
+        output and reasoning; `cacheRead`, `cacheWrite` and `reasoning` are also
+        given on their own. `unknown` counts the rows that lack one of those
+        three counts, which is then unknown and never zero: a review and skill
+        from an older pergent, or a lookup or Test whose provider reported no
+        usage for a request. `reviews` counts a review once, however many skills
+        it ran. A repository switched off since, or on an instance that was
+        removed, is listed with `switchedOn` false: its usage is kept. A
+        repository is told by its instance and its path ignoring case.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -5451,26 +5453,28 @@ paths:
       tags: [Usage]
       summary: Export usage as CSV
       description: |
-        Admins only. One row a run and skill, and one a knowledge base lookup, oldest
-        first, in the period (`days`, or `from` and `to`), for every repository or, with `instance` and `project`, for one
-        (a repository that is not stored is the header alone). `instance` and
+        Admins only. One row a run and skill, and one a knowledge base lookup,
+        oldest first, in the period (`days`, or `from` and `to`), for every
+        repository or, with `instance` and `project`, for one (a repository that
+        is not stored is the header alone). `instance` and
         `project` go together: one without the other is 400. Columns:
         `reported_at` (RFC 3339, UTC), `instance`, `repository` (the path the
         run was reported under), `merge_request` (its number), `trigger`,
         `incremental`, `model`, `skill`, `verdict`, `tokens_in`, `tokens_out`,
-        `cache_read`, `cache_write`, `reasoning` (empty when pergent did not
-        report them), `findings`, `blocking`, `provider` (empty for a review
-        from before providers were recorded), `source` (`global` or `team`:
-        whose key paid) and `tokens` (all 5 token counts added up; a count
-        pergent did not report is 0). A lookup has the skill
-        `knowledge-lookup`, the trigger `knowledge_lookup`, an empty `verdict` and
-        no findings. A Test in a repository is such a row with the merge request
-        0, and a Test of a source has no repository and no row. There are no
-        titles and no text a person wrote, and no dismissals. A text cell that starts with
-        `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front, so
-        that a spreadsheet does not read it as a formula. The rows are streamed
-        and stop at 200,000, with no mark. If the stream fails after it began,
-        the response ends without its last chunk, so the download fails.
+        `cache_read`, `cache_write`, `reasoning` (empty when pergent, or the
+        provider of a lookup, did not report them), `findings`, `blocking`,
+        `provider` (empty for a review from before providers were recorded),
+        `source` (`global` or `team`: whose key paid) and `tokens` (all 5 token
+        counts added up; a count that was not reported is 0). A lookup has the
+        skill `knowledge-lookup`, the trigger `knowledge_lookup`, an empty
+        `verdict` and no findings. A Test in a repository is such a row with the
+        merge request 0, and a Test of a source has no repository and no row.
+        There are no titles and no text a person wrote, and no dismissals. A
+        text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage
+        return gets a `'` in front, so that a spreadsheet does not read it as a
+        formula. The rows are streamed and stop at 200,000, with no mark. If the
+        stream fails after it began, the response ends without its last chunk,
+        so the download fails.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -12262,7 +12266,10 @@ components:
         unknown:
           type: integer
           format: int64
-          description: The review-and-skill rows whose pergent did not report the cache and reasoning counts.
+          description: >-
+            The rows that lack a cache or reasoning count: a review and skill
+            whose pergent did not report it, or a knowledge base lookup or Test
+            whose provider reported no usage for a request.
     UsageDayView:
       description: One UTC day's usage.
       type: object

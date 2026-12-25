@@ -140,7 +140,7 @@ var usageInsertSQL = `INSERT INTO run_usage (run_id, skill, instance, project_id
 //
 // The third part is the lookups, each on its own source, provider and model. A
 // Test has no run_id, and a Test of a source has no repository either: its
-// instance is ”, its project_id 0 and its project_path ”.
+// instance is empty, its project_id 0 and its project_path empty.
 const splitUsageSQL = `(SELECT u.run_id, u.instance, u.project_id, u.project_path, u.skill, u.provider, u.model,
 		u.source, u.reported_at, u.tokens_in, u.tokens_out, u.cache_read, u.cache_write, u.reasoning, u.owner_team_id, u.trigger
 	FROM run_usage u WHERE NOT EXISTS (SELECT 1 FROM run_usage_by_model b WHERE b.run_id = u.run_id)
@@ -473,11 +473,13 @@ func allTokensOf(alias string) string {
 }
 
 // TokenSum is the tokens of some rows: input, output, the counts reported
-// apart, and how many rows did not report them. Total adds all five parts.
+// apart, and how many rows did not report them all: a review's from an older
+// pergent, or a lookup's whose provider reported no usage for a request
+// (AddLookupUsage). Total adds all five parts.
 type TokenSum struct {
 	In, Out                          int64
 	CacheRead, CacheWrite, Reasoning int64
-	Unknown                          int64 // rows without cache and reasoning counts
+	Unknown                          int64 // rows without a cache or reasoning count
 }
 
 // Prompt is the tokens sent: input, cache read and cache write.
