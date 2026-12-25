@@ -117,16 +117,10 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bo
 	if err := e.dropTakenOver(ctx, resolver); err != nil {
 		fail(err)
 	}
-	repos, err := resolver.List(ctx)
+	repos, paused, err := e.readRepos(ctx, resolver)
 	if err != nil {
-		// Without the dashboard's repositories every one of them would
-		// look switched off: remove nothing until they can be read.
-		return false, errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
-	}
-	paused, err := e.pausedRepos(ctx, resolver)
-	if err != nil {
-		// Without them a paused repository would look removed, and lose its
-		// row: remove nothing until they can be read.
+		// Without the dashboard's repositories every one of them would look
+		// removed, and lose its row: remove nothing until they can be read.
 		return false, errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
 	}
 
@@ -239,6 +233,41 @@ func keep(p store.Project, wanted map[repoKey]bool, resolved map[repoKey]int64) 
 	}
 	id, ok := resolved[key]
 	return !ok || id == p.ProjectID
+}
+
+// readRepos returns the repositories that are switched on, and those that are
+// paused. None is in both. A repository that is paused or resumed at this moment is
+// always in one of them, or it would look removed, and reconcile would delete its
+// row. So one statement reads both kinds (ListAll). It leaves out the repositories of
+// an instance that is not registered; pausedRepos has their paused ones, which
+// keep their rows. One that changes after its read is handled by its state before
+// the change, and the dashboard asks for its reconcile after each change.
+func (e *Engine) readRepos(ctx context.Context, resolver *settings.Resolver) (on []settings.Effective, paused map[repoKey]bool, err error) {
+	all, err := resolver.ListAll(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	paused, err = e.pausedRepos(ctx, resolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	return switchedOn(all, paused), paused, nil
+}
+
+// switchedOn returns the repositories of all that are switched on, and makes
+// paused agree with all: it adds those that all shows as paused, and drops those
+// that all shows as switched on.
+func switchedOn(all []settings.Effective, paused map[repoKey]bool) []settings.Effective {
+	on := make([]settings.Effective, 0, len(all))
+	for _, repo := range all {
+		if repo.Paused {
+			paused[keyOf(repo.Instance, repo.Project)] = true
+			continue
+		}
+		on = append(on, repo)
+		delete(paused, keyOf(repo.Instance, repo.Project))
+	}
+	return on
 }
 
 // pausedRepos returns the dashboard repositories that are paused, which the

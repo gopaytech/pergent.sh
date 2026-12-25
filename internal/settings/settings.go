@@ -203,8 +203,9 @@ func (r *Resolver) List(ctx context.Context) ([]Effective, error) {
 }
 
 // ListAll is List with the paused dashboard repositories too, in the same
-// order, each with Paused set. Only the dashboard reads it: nothing that
-// reviews may.
+// order, each with Paused set. The dashboard reads it, and the engine's
+// reconcile, which must not take a paused one for one that was removed. Nothing
+// that reviews may.
 func (r *Resolver) ListAll(ctx context.Context) ([]Effective, error) {
 	return r.list(ctx, true)
 }

@@ -74,11 +74,7 @@ func (e *Engine) findUnsettled(ctx context.Context) ([]RepoKey, error) {
 		return nil, err
 	}
 	resolver := e.settings()
-	on, err := resolver.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	paused, err := e.pausedRepos(ctx, resolver)
+	on, paused, err := e.readRepos(ctx, resolver)
 	if err != nil {
 		return nil, err
 	}
