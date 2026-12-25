@@ -36,7 +36,7 @@ pergent.sh runs [pergent](https://github.com/gopaytech/pergent) code reviews on 
 **Reviews**
 
 - 🧩 **[Skills](docs/concepts/skills.md):** markdown skills that tell the model what to look for, kept in a shared library.
-- 📚 **[Knowledge base](docs/concepts/knowledge-base.md):** a review reads the tickets and design docs that the MR description links to, through MCP servers you add.
+- 📚 **[Knowledge base](docs/concepts/knowledge-base.md):** a model finds the tickets and design docs that the MR description refers to, through MCP servers you add, and the review reads them.
 - 💬 **[Inline findings](docs/concepts/inline-findings.md):** one comment, updated on every push, plus each finding as a thread on its lines.
 - ✅ **[Approval](docs/concepts/approval.md):** a clean review approves the change, and pergent.sh takes the approval back when that stops being true.
 - ⚡ **[Incremental reviews](docs/concepts/incremental-reviews.md):** a push re-reviews only what it changed.
