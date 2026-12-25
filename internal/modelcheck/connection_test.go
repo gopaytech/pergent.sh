@@ -135,8 +135,8 @@ func expandLabel(secret []byte, label string, n int) []byte {
 }
 
 // floodKeyUpdates asks the client for a new key again and again, and reads none
-// of its answers, until the client can't write any more. crypto/tls can't send
-// a key update, so the records are made here.
+// of its answers, until the client takes no more: it is stuck in a write.
+// crypto/tls can't send a key update, so the records are made here.
 func floodKeyUpdates(raw net.Conn, keyLog string) error {
 	var secret []byte
 	for _, line := range strings.Split(keyLog, "\n") {
@@ -158,7 +158,7 @@ func floodKeyUpdates(raw net.Conn, keyLog string) error {
 		}
 		inner := []byte{24, 0, 0, 1, 1, 22} // key_update, update_requested; a handshake record
 		header := []byte{23, 3, 3, 0, byte(len(inner) + gcm.Overhead())}
-		raw.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
+		raw.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
 		if _, err := raw.Write(gcm.Seal(header, expandLabel(secret, "iv", 12), inner, header)); err != nil {
 			return err
 		}
@@ -212,27 +212,34 @@ func TestRunEndsOnTime(t *testing.T) {
 	})
 
 	// The client's answer to a key update blocks under a lock that the close of
-	// a TLS connection waits for.
+	// a TLS connection waits for. A net.Pipe has no buffer, so the first answer
+	// blocks. With TCP, the buffers of the system must be full first, and that can
+	// take longer than a test may.
 	t.Run("key updates", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		trusted := httptest.NewTLSServer(nil) // for its certificate only
+		defer trusted.Close()
 		var keyLog bytes.Buffer
-		config := &tls.Config{MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true, KeyLogWriter: &keyLog}
+		config := &tls.Config{MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true, KeyLogWriter: &keyLog,
+			Certificates: trusted.TLS.Certificates}
+		ours, theirs := net.Pipe()
+		defer theirs.Close()
+		theirs.SetDeadline(time.Now().Add(5 * time.Second)) // a failing test ends too
 		flood := make(chan error, 1)
-		url, base, _ := hostile(t, "https", config, func(c net.Conn) {
-			tc := c.(*tls.Conn)
+		go func() {
+			defer cancel()
+			tc := tls.Server(theirs, config)
 			readRequest(tc)
 			if id := tc.ConnectionState().CipherSuite; id != tls.TLS_AES_128_GCM_SHA256 {
 				flood <- errors.New("not the cipher suite of this test: " + tls.CipherSuiteName(id))
 				return
 			}
-			raw := tc.NetConn()
-			raw.(*net.TCPConn).SetReadBuffer(4096)
-			flood <- floodKeyUpdates(raw, keyLog.String())
-			cancel()
-			<-t.Context().Done()
-		})
-		run(t, ctx, Client(base), url, ctx.Done())
+			flood <- floodKeyUpdates(theirs, keyLog.String())
+		}()
+		base := trusted.Client()
+		base.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) { return ours, nil }
+		run(t, ctx, Client(base), "https://example.com", ctx.Done())
 		if err := <-flood; !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("the client was never stuck: %v", err)
 		}
