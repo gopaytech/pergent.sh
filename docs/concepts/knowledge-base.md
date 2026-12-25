@@ -148,6 +148,7 @@ A push does not ask the model again when nothing has changed. pergent.sh reads t
 - A PRD that someone adds to the ticket later is found only when the model is asked again. Comment `@<bot> review` to ask.
 - A newer push, or closing the MR, stops a lookup that is running.
 - In one rare case a person's request does not ask: when a push is still reading its docs again, `@<bot> review failed` and **Start review** use the docs of that push. `@<bot> review` does ask.
+- A title or a description that someone edits while the lookup runs, so for up to 2 minutes, is not looked up for that review. The review gets the new text with the docs of the old one, and the next push asks.
 
 ## Limits
 
