@@ -1193,6 +1193,10 @@ func TestEnqueueJudgeRetry(t *testing.T) {
 	if out, err := s.StoreResult(ctx, id, "tok-p", []byte(`{}`), t0); err != nil || out != ResultStored {
 		t.Fatal(out, err)
 	}
+	read := []CIJobResult{{Name: "test", Result: "failed", Read: "log", Size: 30, Blocks: true}}
+	if err := s.SetRunCI(ctx, id, read); err != nil {
+		t.Fatal(err)
+	}
 	next, created, err := s.EnqueueJudgeRetry(ctx, getRun(t, s, id))
 	if err != nil || !created || next == "" || next == id {
 		t.Fatalf("EnqueueJudgeRetry = %q, %v, %v", next, created, err)
@@ -1203,6 +1207,10 @@ func TestEnqueueJudgeRetry(t *testing.T) {
 	n := getRun(t, s, next)
 	if n.State != Queued || n.AttemptOf == nil || *n.AttemptOf != id || n.HeadSHA != "a1" || n.TargetBranch != "main" {
 		t.Errorf("next attempt = %+v; want queued, of the review, the same head", n)
+	}
+	// A judge's dispatch reads no CI, and with no CI jobs the gate is off.
+	if !slices.Equal(n.CIJobs, read) {
+		t.Errorf("next attempt's CI jobs = %+v; want %+v", n.CIJobs, read)
 	}
 	if marks, _ := s.Marks(ctx); len(marks) != 0 {
 		t.Errorf("marks = %+v; want none", marks)
