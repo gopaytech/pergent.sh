@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -67,10 +68,15 @@ func graphLockTimeout(ctx context.Context) time.Duration {
 }
 
 // Held returns an error when the lock is gone, or when the server does not say
-// in time that it is there. The lock ends with its connection.
+// in time that it is there. The lock ends with its transaction. A connection can
+// answer after that: when a statement failed, or when a pooler gave this client
+// another connection to the server.
 func (l *GraphLock) Held(ctx context.Context) error {
 	if err := ping(ctx, l.conn); err != nil {
 		return fmt.Errorf("store: the lock of a graph: %w", err)
+	}
+	if l.conn.PgConn().TxStatus() != 'T' {
+		return errors.New("store: the lock of a graph: its transaction has ended")
 	}
 	return nil
 }

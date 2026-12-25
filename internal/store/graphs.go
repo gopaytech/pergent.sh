@@ -256,8 +256,12 @@ func (s *Store) FailGraphBuild(ctx context.Context, id, reason string, now time.
 
 // ExpiredGraphBuilds returns the running builds whose deadline is before now.
 func (s *Store) ExpiredGraphBuilds(ctx context.Context, now time.Time) ([]RepoGraph, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+repoGraphColumns+` FROM repo_graphs
-		WHERE build_state = 'running' AND build_deadline < $1 ORDER BY build_deadline`, now)
+	return s.repoGraphs(ctx, `build_state = 'running' AND build_deadline < $1 ORDER BY build_deadline`, now)
+}
+
+// repoGraphs returns the rows that match where, which can end with an order.
+func (s *Store) repoGraphs(ctx context.Context, where string, args ...any) ([]RepoGraph, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+repoGraphColumns+` FROM repo_graphs WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +275,15 @@ func (s *Store) ExpiredGraphBuilds(ctx context.Context, now time.Time) ([]RepoGr
 		out = append(out, g)
 	}
 	return out, rows.Err()
+}
+
+// LeftoverGraphs returns the rows of the repositories that have no Code graph
+// switch that is on: it went off, or the repository is gone. A paused repository
+// keeps its graph.
+func (s *Store) LeftoverGraphs(ctx context.Context) ([]RepoGraph, error) {
+	return s.repoGraphs(ctx, `NOT EXISTS (SELECT 1 FROM dashboard_repos d
+		WHERE d.instance = repo_graphs.instance AND lower(d.project) = lower(repo_graphs.project) AND d.graph_context)
+		ORDER BY instance, lower(project)`)
 }
 
 // DeleteRepoGraph deletes the row of instance's repository project and

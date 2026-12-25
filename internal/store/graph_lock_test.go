@@ -196,6 +196,21 @@ func TestLockGraph(t *testing.T) {
 		eventually(t, "its connection is gone", func() bool { return graphLockSessions(t, a, first, false) == 0 })
 	})
 
+	// The lock goes with its transaction, and the connection still answers then.
+	t.Run("its transaction ends", func(t *testing.T) {
+		t.Parallel()
+		l := lockGraph(t, newStore(t), "main", "acme/widgets")
+		if _, err := l.tx.Exec(ctx, `SELECT 1/0`); err == nil {
+			t.Fatal("SELECT 1/0 = nil")
+		}
+		if err := l.conn.Ping(ctx); err != nil {
+			t.Fatalf("Ping = %v; want a connection that answers", err)
+		}
+		if err := l.Held(ctx); err == nil {
+			t.Error("Held = nil in a failed transaction")
+		}
+	})
+
 	t.Run("its connection dies", func(t *testing.T) {
 		t.Parallel()
 		a, b := twoStores(t)
@@ -239,6 +254,9 @@ type fakePostgres struct {
 	open atomic.Int32 // the connections that are open now
 	// refuse makes it answer the ask for a lock as when lock_timeout is over.
 	refuse atomic.Bool
+	// status is what it says about the transaction in each later answer, or 0
+	// for the truth.
+	status atomic.Uint32
 
 	mu      sync.Mutex
 	hangOn  string
@@ -310,6 +328,9 @@ func (f *fakePostgres) serve(conn net.Conn) {
 				server.Send(&pgproto3.ErrorResponse{Severity: "ERROR", Code: "55P03", Message: "canceling statement due to lock timeout"})
 			} else {
 				server.Send(&pgproto3.EmptyQueryResponse{})
+			}
+			if s := f.status.Load(); s != 0 {
+				status = byte(s)
 			}
 			server.Send(&pgproto3.ReadyForQuery{TxStatus: status})
 		}
@@ -410,6 +431,27 @@ func TestGraphLockUsesTheLowerCasePath(t *testing.T) {
 		t.Error("Unlock did not end the transaction")
 	}
 	eventually(t, "the connection is closed", func() bool { return f.open.Load() <= 1 })
+}
+
+// A ping also works in a failed transaction, and after a pooler gave this client
+// another connection to the server: the lock is gone in both.
+// [no database]
+func TestHeldChecksTheTransaction(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]byte{"failed": 'E', "none": 'I'} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, s := newFakePostgres(t)
+			l := lockGraph(t, s, "main", "acme/widgets")
+			if err := l.Held(ctx); err != nil {
+				t.Fatalf("Held = %v with the lock", err)
+			}
+			f.status.Store(uint32(status))
+			if err := l.Held(ctx); err == nil {
+				t.Error("Held = nil with no transaction")
+			}
+		})
+	}
 }
 
 // Held does not wait for ever, and Unlock works on a connection that is dead.

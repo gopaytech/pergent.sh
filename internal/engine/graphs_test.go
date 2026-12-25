@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/gopaytech/pergent/graph"
 
 	"github.com/gopaytech/pergent.sh/internal/codegraph"
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -759,7 +761,7 @@ func TestCompleteGraphWithoutTheLock(t *testing.T) {
 
 	gone := errors.New("the connection is dead")
 	if _, err := env.Engine.completeGraphLocked(env.ctx, id, hashToken(token), testGraphFile(t, sha('e')),
-		store.StoredGraph{}, func() error { return gone }); !errors.Is(err, gone) {
+		store.StoredGraph{}, func(context.Context) error { return gone }); !errors.Is(err, gone) {
 		t.Errorf("with a lost lock = %v, want its error", err)
 	}
 	unchanged("the lock is lost")
@@ -772,18 +774,253 @@ func TestCompleteGraphWithoutTheLock(t *testing.T) {
 	}
 }
 
-// Deleting the Job can take long. A pod that lost the lock meanwhile leaves the
-// file, which can be a newer one.
+// Without the lock the file can be a newer one, so it stays. The row stays too: it
+// is what the sweep finds the graph by.
 func TestDropGraphWithALostLock(t *testing.T) {
 	t.Parallel()
 	env := graphEnv(t, true)
 	storeTestGraph(t, env, "main", sha('d'))
-	env.Engine.dropGraphLocked(env.ctx, testInstance, testProjectPath, func() error { return errors.New("the connection is dead") })
+	env.Engine.dropGraphLocked(env.ctx, testInstance, testProjectPath, func(context.Context) error {
+		return errors.New("the connection is dead")
+	})
 	if graphFile(t, env) == "" {
 		t.Error("the file is gone")
 	}
-	if !strings.Contains(env.Logs(), "the graph file stays") {
-		t.Errorf("no log line about the file:\n%s", env.Logs())
+	if g, ok := repoGraph(t, env); !ok || g.Commit != sha('d') {
+		t.Errorf("row = %+v, %v; want it as it was", g, ok)
+	}
+}
+
+// What must stop a drop before it deletes anything, with an engine that has no
+// store: it would panic when it went on to the row.
+// [no database]
+func TestDropGraphStopsBeforeTheFile(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (*Engine, string) {
+		e := &Engine{GraphDir: t.TempDir(), Config: &config.Config{}, Log: slog.New(slog.DiscardHandler)}
+		path := e.graphPath(testInstance, testProjectPath)
+		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return e, path
+	}
+	wantFile := func(t *testing.T, path string) {
+		t.Helper()
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the file is gone: %v", err)
+		}
+	}
+	t.Run("the lock is lost", func(t *testing.T) {
+		t.Parallel()
+		e, path := setup(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // the client went away, which says nothing about the lock
+		e.dropGraphLocked(ctx, testInstance, testProjectPath, func(ctx context.Context) error {
+			if ctx.Err() != nil {
+				t.Error("the lock is checked with a context that has ended")
+			}
+			return errors.New("the connection is dead")
+		})
+		wantFile(t, path)
+	})
+	t.Run("the term is over", func(t *testing.T) {
+		t.Parallel()
+		e, path := setup(t)
+		ctx, term, _ := testTerm(t)
+		e.dropGraphLocked(ctx, testInstance, testProjectPath, func(context.Context) error {
+			term.End()
+			return nil
+		})
+		wantFile(t, path)
+	})
+	t.Run("the file can't be deleted", func(t *testing.T) {
+		t.Parallel()
+		e, path := setup(t)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		// A folder with a file in it.
+		if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		e.dropGraphLocked(context.Background(), testInstance, testProjectPath, func(context.Context) error { return nil })
+		wantFile(t, path)
+	})
+}
+
+// A dashboard client that goes away during the drop does not leave a half of the
+// graph behind.
+func TestDropGraphOutlivesItsRequest(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	storeTestGraph(t, env, "main", sha('d'))
+	id, _ := startedBuild(t, env, "main", sha('e'))
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: kube.GraphJobName(id), Namespace: testNamespace}}
+	if _, err := env.Kube.BatchV1().Jobs(testNamespace).Create(env.ctx, job, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := env.Store.LockGraph(env.ctx, testInstance, testProjectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	ctx, cancel := context.WithCancel(env.ctx)
+	defer cancel()
+	env.Engine.dropGraphLocked(ctx, testInstance, testProjectPath, func(ctx context.Context) error {
+		cancel()
+		return lock.Held(ctx)
+	})
+	if graphFile(t, env) != "" {
+		t.Error("the file is still there")
+	}
+	if g, ok := repoGraph(t, env); ok {
+		t.Errorf("the row is still there: %+v", g)
+	}
+	if _, err := env.Kube.BatchV1().Jobs(testNamespace).Get(env.ctx, job.Name, metav1.GetOptions{}); err == nil {
+		t.Error("the build Job is still there")
+	}
+}
+
+// An install that keeps no graphs has no file to lock.
+func TestDropGraphWithoutStorage(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	startedBuild(t, env, "main", sha('d'))
+	env.Engine.GraphDir = ""
+	lock, err := env.Store.LockGraph(env.ctx, testInstance, testProjectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	env.Engine.DropGraph(env.ctx, testInstance, testProjectPath)
+	if g, ok := repoGraph(t, env); ok {
+		t.Errorf("the row is still there: %+v; want a drop that asks for no lock", g)
+	}
+}
+
+// graphRow makes a graph row and a file for project on instance, and gives the
+// path of the file.
+func graphRow(t *testing.T, env *testEnv, instance, project string) string {
+	t.Helper()
+	if ok, err := env.Store.TakeGraphCheck(env.ctx, instance, project, env.Now(), time.Minute); err != nil || !ok {
+		t.Fatalf("TakeGraphCheck(%s, %s) = %v, %v", instance, project, ok, err)
+	}
+	path := env.Engine.graphPath(instance, project)
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// graphIsThere reports whether project on instance has its row and its file. One
+// without the other fails the test.
+func graphIsThere(t *testing.T, env *testEnv, instance, project string) bool {
+	t.Helper()
+	_, row, err := env.Store.RepoGraph(env.ctx, instance, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file := !env.Engine.graphFileMissing(instance, project); file != row {
+		t.Errorf("%s on %s: row %v, file %v; want both or none", project, instance, row, file)
+	}
+	return row
+}
+
+// A graph never outlives its switch: the sweep drops what an earlier drop left.
+// It never drops a graph because it could not read the switch.
+func TestSweepDropsGraphsWithNoSwitch(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	repos := []struct {
+		name, instance, project string
+		row, on, paused, stays  bool
+	}{
+		{"on", testInstance, "acme/on", true, true, false, true},
+		{"paused", testInstance, "acme/paused", true, true, true, true},
+		{"off", testInstance, "acme/off", true, false, false, false},
+		{"paused and off", testInstance, "acme/paused-off", true, false, true, false},
+		{"removed", testInstance, "acme/removed", false, false, false, false},
+		{"on, of an instance this pod does not know yet", "new", "acme/on", true, true, false, true},
+		{"of an instance that was removed", "gone", "acme/removed", false, false, false, false},
+	}
+	for _, r := range repos {
+		if r.row {
+			dashboardRepo(t, env, store.DashboardRepo{Instance: r.instance, Project: r.project, CreatedBy: "alice"})
+			if _, _, err := env.Store.SetDashboardRepoGraph(env.ctx, r.instance, r.project, r.on); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := env.Store.SetDashboardRepoEnabled(env.ctx, r.instance, r.project, !r.paused); err != nil {
+				t.Fatal(err)
+			}
+		}
+		graphRow(t, env, r.instance, r.project)
+	}
+
+	ended, cancel := context.WithCancel(env.ctx)
+	cancel()
+	env.Engine.sweepLeftoverGraphs(ended)
+	for _, r := range repos {
+		if !graphIsThere(t, env, r.instance, r.project) {
+			t.Errorf("%s: dropped by a sweep whose context has ended", r.name)
+		}
+	}
+
+	env.Engine.sweepGraphs(env.ctx)
+	for _, r := range repos {
+		if got := graphIsThere(t, env, r.instance, r.project); got != r.stays {
+			t.Errorf("%s: the graph is there = %v, want %v\n%s", r.name, got, r.stays, env.Logs())
+		}
+	}
+}
+
+// The switch is read again under the lock: one that went on after the sweep listed
+// the graph, and one that can't be read, keep it.
+func TestDropLeftoverGraphReadsTheSwitchAgain(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	graphRow(t, env, testInstance, testProjectPath)
+	dashboardRepo(t, env, store.DashboardRepo{Instance: "new", Project: testProjectPath, CreatedBy: "alice"})
+	if _, _, err := env.Store.SetDashboardRepoGraph(env.ctx, "new", testProjectPath, true); err != nil {
+		t.Fatal(err)
+	}
+	graphRow(t, env, "new", testProjectPath)
+	if on, _, err := env.Engine.graphOn(env.ctx, "new", testProjectPath); err == nil {
+		t.Errorf("graphOn of an instance this pod does not know = %v, nil; want an error", on)
+	}
+	for _, instance := range []string{testInstance, "new"} {
+		env.Engine.dropLeftoverGraph(env.ctx, instance, testProjectPath)
+		if !graphIsThere(t, env, instance, testProjectPath) {
+			t.Errorf("the graph on %s is gone", instance)
+		}
+	}
+}
+
+// A drop that does not get the lock in time is done by a later sweep.
+func TestSweepDropsAGraphThatMissedItsLock(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	storeTestGraph(t, env, "main", sha('d'))
+	if _, _, err := env.Store.SetDashboardRepoGraph(env.ctx, testInstance, testProjectPath, false); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := env.Store.LockGraph(env.ctx, testInstance, testProjectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	short, cancel := context.WithTimeout(env.ctx, time.Second)
+	defer cancel()
+	env.Engine.DropGraph(short, testInstance, testProjectPath)
+	if !graphIsThere(t, env, testInstance, testProjectPath) {
+		t.Fatal("the graph is gone while another pod holds its lock")
+	}
+	if logs := env.Logs(); !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "tries again") {
+		t.Errorf("no warning about the drop:\n%s", logs)
+	}
+	lock.Unlock()
+	env.Engine.sweepGraphs(env.ctx)
+	if graphIsThere(t, env, testInstance, testProjectPath) {
+		t.Errorf("the sweep left the graph\n%s", env.Logs())
 	}
 }
 

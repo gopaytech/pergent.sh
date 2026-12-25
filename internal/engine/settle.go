@@ -51,8 +51,8 @@ func (e *Engine) settleCh() chan struct{} {
 // Three other requests can get lost too, and settle does not look for them. A lost
 // recheck of the readiness waits for the next recheck, and a lost check of a code
 // graph for the next review. A repository that was switched off before it had a
-// project row can keep a queued scan or graph, because no stored project shows it
-// here (see wakeLeftReconcile). All three are about an extra, never about a review.
+// project row can keep a queued scan, because no stored project shows it here (see
+// wakeLeftReconcile); its graph goes with the next sweepGraphs. All three are about an extra, never about a review.
 func (e *Engine) settle(ctx context.Context) {
 	if termOver(ctx) {
 		return

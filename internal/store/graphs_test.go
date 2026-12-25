@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/sha256"
+	"slices"
 	"testing"
 	"time"
 )
@@ -215,5 +216,47 @@ func TestDeleteRepoGraphReturnsJob(t *testing.T) {
 	}
 	if ok, _ := s.StoreGraph(ctx, b.BuildID, hash[:], StoredGraph{}, now); ok {
 		t.Fatal("a build of a deleted row stored a graph")
+	}
+}
+
+// A graph is left over when no switch that is on belongs to it: the repository is
+// gone, or its switch is off. A paused repository keeps its graph.
+func TestLeftoverGraphs(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	for _, project := range []string{"acme/on", "acme/paused", "acme/off", "acme/gone"} {
+		if ok, err := s.TakeGraphCheck(ctx, "main", project, now, time.Minute); err != nil || !ok {
+			t.Fatalf("TakeGraphCheck(%s) = %v, %v", project, ok, err)
+		}
+	}
+	for project, on := range map[string]bool{"Acme/On": true, "acme/paused": true, "acme/off": false} {
+		if err := s.UpsertDashboardRepo(ctx, DashboardRepo{Instance: "main", Project: project, CreatedBy: "alice"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.SetDashboardRepoGraph(ctx, "main", project, on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := s.SetDashboardRepoEnabled(ctx, "main", "acme/paused", false); err != nil {
+		t.Fatal(err)
+	}
+	// The switch of another instance is not theirs.
+	if err := s.UpsertDashboardRepo(ctx, DashboardRepo{Instance: "other", Project: "acme/gone", CreatedBy: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SetDashboardRepoGraph(ctx, "other", "acme/gone", true); err != nil {
+		t.Fatal(err)
+	}
+	left, err := s.LeftoverGraphs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, g := range left {
+		got = append(got, g.Instance+" "+g.Project)
+	}
+	if want := []string{"main acme/gone", "main acme/off"}; !slices.Equal(got, want) {
+		t.Errorf("LeftoverGraphs = %q, want %q", got, want)
 	}
 }
