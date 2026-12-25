@@ -698,6 +698,40 @@ func TestE2EJudgeFallsBack(t *testing.T) {
 	wantPublished(t, env, next)
 }
 
+// The judge falls back, and a chosen CI job had failed when the reviewers
+// started. The next judge's clean result is not approved: the gate has the CI
+// jobs of the review.
+func TestE2EJudgeFallsBackKeepsCIGate(t *testing.T) {
+	e := newMultiReviewE2E(t, []string{"team-a"}, [][]string{{"team-b"}, {"team-c"}}, []string{"team-j", "team-j2"})
+	env := e.env
+	head := sha('a')
+	env.Engine.Config.Repositories[0].CIJobs = &store.CIJobs{WaitSeconds: 1800, Jobs: []store.CIJob{
+		{Name: "test", Read: "log", BlocksApproval: true},
+	}}
+	serveCI(env, head, "failed", "failed")
+	env.GitLab.Reply(http.MethodGet, mrPath(1)+"/pipelines", http.StatusOK, `[]`)
+	id, _ := releasedReview(t, e, head)
+	dispatch(t, env)
+	e.postJudge(t, id, withRoleError(t, clean(t, head), "quota", roleJudge))
+	publish(t, env)
+	wantFellBack(t, env, id, store.ClassQuota)
+
+	dispatch(t, env)
+	next := e.nextJudge(t, id)
+	if r := env.Run(next); len(r.CIJobs) != 1 || r.CIJobs[0].Result != "failed" {
+		t.Errorf("the next attempt's CI jobs = %+v; want the failed job", r.CIJobs)
+	}
+	e.postJudge(t, next, clean(t, head))
+	publish(t, env)
+	if r := env.Run(next); r.State != store.Published || r.Approved || r.Outcome != store.OutcomeCI {
+		t.Errorf("run = %s, outcome %q, approved %v; want published, %q, not approved\n%s",
+			r.State, r.Outcome, r.Approved, store.OutcomeCI, env.Logs())
+	}
+	if n := len(env.GitLab.Requests(http.MethodPost, approvePath(1))); n != 0 {
+		t.Errorf("%d approvals with a failed job; want none", n)
+	}
+}
+
 // A 2-entry judge copy: both judge Jobs are refused for quota. The third
 // judge Job runs --no-judge with no key, and its result is published.
 func TestE2EJudgeOutOfTokensNoBackup(t *testing.T) {

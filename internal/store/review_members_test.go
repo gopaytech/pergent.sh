@@ -1193,6 +1193,10 @@ func TestEnqueueJudgeRetry(t *testing.T) {
 	if out, err := s.StoreResult(ctx, id, "tok-p", []byte(`{}`), t0); err != nil || out != ResultStored {
 		t.Fatal(out, err)
 	}
+	read := []CIJobResult{{Name: "test", Result: "failed", Read: "log", Size: 30, Blocks: true}}
+	if err := s.SetRunCI(ctx, id, read); err != nil {
+		t.Fatal(err)
+	}
 	next, created, err := s.EnqueueJudgeRetry(ctx, getRun(t, s, id))
 	if err != nil || !created || next == "" || next == id {
 		t.Fatalf("EnqueueJudgeRetry = %q, %v, %v", next, created, err)
@@ -1203,6 +1207,10 @@ func TestEnqueueJudgeRetry(t *testing.T) {
 	n := getRun(t, s, next)
 	if n.State != Queued || n.AttemptOf == nil || *n.AttemptOf != id || n.HeadSHA != "a1" || n.TargetBranch != "main" {
 		t.Errorf("next attempt = %+v; want queued, of the review, the same head", n)
+	}
+	// A judge's dispatch reads no CI, and with no CI jobs the gate is off.
+	if !slices.Equal(n.CIJobs, read) {
+		t.Errorf("next attempt's CI jobs = %+v; want %+v", n.CIJobs, read)
 	}
 	if marks, _ := s.Marks(ctx); len(marks) != 0 {
 		t.Errorf("marks = %+v; want none", marks)
@@ -1619,8 +1627,21 @@ func TestInheritMultiReviewSplit(t *testing.T) {
 	if _, err := s.ClaimQueued(ctx, 10, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.InheritMultiReviewSplit(ctx, next); err != nil {
-		t.Fatal(err)
+	// An attempt that an older release queued has no CI jobs: it takes those of
+	// the run it fell back from. One that has them keeps them.
+	failed := []CIJobResult{{Name: "test", Result: "failed", Read: "status", Blocks: true}}
+	passed := []CIJobResult{{Name: "test", Result: "passed", Read: "status", Blocks: true}}
+	setRun(t, s, root, `ci_jobs = '[{"name":"test","result":"failed","read":"status","size":0,"cut":false,"blocks":true}]'::jsonb`)
+	for _, tc := range []struct{ own, want []CIJobResult }{{nil, failed}, {passed, passed}} {
+		if err := s.SetRunCI(ctx, next, tc.own); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.InheritMultiReviewSplit(ctx, next); err != nil {
+			t.Fatal(err)
+		}
+		if got := getRun(t, s, next).CIJobs; !slices.Equal(got, tc.want) {
+			t.Errorf("CI jobs of an attempt that had %+v = %+v; want %+v", tc.own, got, tc.want)
+		}
 	}
 	a := getRun(t, s, next)
 	if a.BaseSHA != "base-sha" || a.StartSHA != "start-sha" || !a.Quiet || a.ModelEntryID != "e1" || a.RulesHash == nil || *a.RulesHash != "rh" || a.BuiltInRulesNote != "left out" ||

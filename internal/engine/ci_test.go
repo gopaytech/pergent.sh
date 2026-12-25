@@ -823,6 +823,63 @@ func TestCheckCIRedecidesReported(t *testing.T) {
 	}
 }
 
+// A review that is not done yet takes a job's new result into its snapshot, which
+// its publish decides with. It is not put back to be published: it has no result.
+func TestCheckCIUpdatesAReviewUnderWay(t *testing.T) {
+	stored := store.CIJobResult{Name: "test", Result: "passed", Read: "log", Size: 30, Cut: true, Blocks: true}
+	failed := stored
+	failed.Result = "failed"
+	states := map[string]func(*store.Run){
+		"running":                   func(r *store.Run) { r.State = store.Running },
+		"queued again":              func(r *store.Run) { r.State = store.Queued },
+		"waiting for its reviewers": func(r *store.Run) { r.State, r.SkipReason = store.Waiting, store.WaitReviewers },
+	}
+	for state, set := range states {
+		run := ciRun()
+		run.CIJobs = []store.CIJobResult{stored}
+		set(&run)
+		for _, tc := range []struct {
+			name   string
+			read   ci.Result
+			setErr error
+			calls  []string
+			fails  bool
+		}{
+			{name: "a job failed", read: ci.Failed, calls: []string{"set"}},
+			{name: "nothing changed", read: ci.Passed},
+			{name: "superseded meanwhile", read: ci.Failed, setErr: store.ErrRunGone, calls: []string{"set"}},
+			{name: "the store fails", read: ci.Failed, setErr: errors.New("boom"), calls: []string{"set"}, fails: true},
+		} {
+			t.Run(state+", "+tc.name, func(t *testing.T) {
+				e, _ := ciEngine()
+				st := &memCI{republish: true, setErr: tc.setErr}
+				f := &ciForge{snap: snapshot(true, ci.Job{Result: tc.read, Ended: true}, ci.Job{Result: ci.Passed, Ended: true})}
+				if err := e.checkCI(context.Background(), st, f, Platform{}, run, ciJobsSet.Jobs); (err != nil) != tc.fails {
+					t.Fatalf("checkCI = %v, want an error: %v", err, tc.fails)
+				}
+				if got := st.Calls(); !reflect.DeepEqual(got, tc.calls) {
+					t.Fatalf("store calls = %v, want %v", got, tc.calls)
+				}
+				if tc.calls != nil && !reflect.DeepEqual(st.stored, []store.CIJobResult{failed}) {
+					t.Errorf("stored %+v, want %+v", st.stored, failed)
+				}
+				if !reflect.DeepEqual(f.reads, []bool{false}) {
+					t.Errorf("reads (withText) = %v, want one status-only read", f.reads)
+				}
+			})
+		}
+	}
+
+	// A read that fails is an error, so the event is checked again.
+	run := ciRun()
+	run.CIJobs = []store.CIJobResult{stored}
+	e, _ := ciEngine()
+	st := &memCI{}
+	if err := e.checkCI(context.Background(), st, &ciForge{err: errors.New("down")}, Platform{}, run, ciJobsSet.Jobs); err == nil || len(st.Calls()) != 0 {
+		t.Errorf("a failed read: %v, store calls %v; want an error and no call", err, st.Calls())
+	}
+}
+
 // A run in any other state is left alone.
 func TestCheckCILeavesOtherRuns(t *testing.T) {
 	for _, r := range []store.Run{
