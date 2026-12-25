@@ -268,7 +268,7 @@ pergent.sh writes `ci-results.md`, one section per job: its name, its result, an
 
 - **No pipeline at all** for the head, for example when CI rules skip it: no pipeline or suite is running, so nothing holds the wait. The jobs are `missing` at once, and a blocking one blocks. A pipeline created later re-decides the gate.
 - **A name that only runs on `main`,** or a typo: it is `missing` as soon as the head's CI ends, so it doesn't add the full limit to every push.
-- **A job that ends while the review runs:** the review uses what was read when the run was queued. The next CI event re-decides the gate after publish.
+- **A job that ends while the review runs:** the model uses what was read at dispatch. The CI event updates the stored results, and the gate decides with them at publish.
 - **A manual GitLab job** that nobody ran is `skipped` and counts as ended, so it doesn't hold the wait. A blocking manual job blocks until someone runs it and it passes, and that event re-decides the gate.
 - **Incremental re-reviews:** each push waits for its own head's jobs. Carried files don't change what is read.
 - **An untrusted author:** the run waits as today. Once a person starts it, it checks CI once, and waits only until its deadline.

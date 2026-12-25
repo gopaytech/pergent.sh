@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -334,6 +335,47 @@ func TestCIRunsOfAReportedReview(t *testing.T) {
 	} {
 		if got, err := tc.get(); err != nil || !reflect.DeepEqual(ids(got), tc.want) {
 			t.Errorf("%s: runs = %v, %v; want %v", tc.name, ids(got), err, tc.want)
+		}
+	}
+}
+
+// A review under way whose CI was read is given too, whatever it does now: its
+// publish decides with the stored jobs. One whose CI was not read yet is not.
+func TestCIRunsOfAReviewUnderWay(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	read := []CIJobResult{{Name: "test", Result: "passed", Read: "status", Blocks: true}}
+	mr := func(iid int64) MRKey { return MRKey{Instance: mr1.Instance, ProjectID: mr1.ProjectID, IID: iid} }
+	head := sha('a')
+
+	// The multi review first: each helper claims every queued run.
+	members := multiRun(t, s, mr(80), head, multiSplit(2, nil))
+	running := dispatched(t, s, mr(81), head, "tok")
+	unread := dispatched(t, s, mr(82), head, "tok-unread")
+	older := published(t, s, mr(83), head, "main")
+	queued := enqueue(t, s, mr(84), head)
+	superseded := enqueue(t, s, mr(85), head)
+	for _, id := range []string{members, running, queued, superseded} {
+		if err := s.SetRunCI(ctx, id, read); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue(t, s, mr(85), sha('b'))
+
+	got, err := s.CIRunsForHead(ctx, mr1.Instance, "acme/widgets", head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{members, running, older, queued}
+	have := ids(got)
+	slices.Sort(want)
+	slices.Sort(have)
+	if !slices.Equal(have, want) {
+		t.Errorf("CIRunsForHead = %v, want %v (not %s, whose CI was not read, or %s, superseded)", have, want, unread, superseded)
+	}
+	for iid, want := range map[int64][]string{80: {members}, 81: {running}, 82: nil, 84: {queued}, 85: nil} {
+		if got, err := s.CIRunsForMR(ctx, mr1.Instance, "acme/widgets", iid); err != nil || !slices.Equal(ids(got), want) {
+			t.Errorf("CIRunsForMR(%d) = %v, %v; want %v", iid, ids(got), err, want)
 		}
 	}
 }

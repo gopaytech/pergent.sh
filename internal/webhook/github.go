@@ -431,7 +431,7 @@ func (h *GitHubHandler) pullRequest(w http.ResponseWriter, r *http.Request, log 
 }
 
 // checkRun handles a check_run event: a repository that chooses CI jobs has
-// its waiting and published runs of the head checked again. The Apps' own
+// the reviews of the head checked again. The Apps' own
 // checks are ignored: pergent.sh's check changing must not start a loop.
 // Nothing here calls GitHub.
 func (h *GitHubHandler) checkRun(w http.ResponseWriter, r *http.Request, log *slog.Logger, instance string, body []byte) {

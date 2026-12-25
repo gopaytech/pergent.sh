@@ -52,8 +52,10 @@ func (s *Store) EnqueueAttempt(ctx context.Context, from Run, m Mark) (id string
 // request's lock, in one transaction, while from is reported, it stores the
 // mark m (none when m is nil), closes from as superseded with
 // OutcomeFellBack and reason, and queues the review's next attempt with
-// what from was asked for. Both callers copy the same columns because they
-// share this one INSERT.
+// what from was asked for. The attempt of a multi review has the CI jobs of from
+// too: it is a judge's, whose dispatch reads none, and the gate is off for a run
+// with none. Any other attempt reads them at its dispatch. Both callers copy the
+// same columns because they share this one INSERT.
 func (s *Store) enqueueNextAttempt(ctx context.Context, from Run, reason string, m *Mark) (id string, created bool, err error) {
 	if !validUUID(from.ID) {
 		return "", false, fmt.Errorf("store: run %q not found", from.ID)
@@ -89,9 +91,11 @@ func (s *Store) enqueueNextAttempt(ctx context.Context, from Run, reason string,
 		return "", false, err
 	}
 	if err := tx.QueryRow(ctx, `INSERT INTO runs (instance, project_id, mr_iid, project_path, head_sha, target_branch,
-			kind, api_client_id, trigger, skill_subset, base_run_id, quota_checked, ci_checked, status_ref, attempt_of)
+			kind, api_client_id, trigger, skill_subset, base_run_id, quota_checked, ci_checked, status_ref, attempt_of, ci_jobs)
 		SELECT instance, project_id, mr_iid, project_path, head_sha, target_branch,
-			kind, api_client_id, trigger, skill_subset, base_run_id, quota_checked, ci_checked, status_ref, COALESCE(attempt_of, id)
+			kind, api_client_id, trigger, skill_subset, base_run_id, quota_checked, ci_checked, status_ref, COALESCE(attempt_of, id),
+			CASE WHEN EXISTS (SELECT 1 FROM review_members m
+				WHERE m.run_id = COALESCE(runs.attempt_of, runs.id) AND m.state <> 'off') THEN ci_jobs END
 		FROM runs WHERE id = $1::uuid
 		RETURNING id::text`, from.ID).Scan(&id); err != nil {
 		return "", false, err

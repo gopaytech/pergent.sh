@@ -142,15 +142,21 @@ func (s *Store) CIPendingRuns(ctx context.Context) ([]Run, error) {
 		WHERE state = 'waiting' AND skip_reason = $1 ORDER BY ci_deadline, id`, WaitCIPending)
 }
 
+// ciUnderWaySQL is the condition of a review with no result yet whose CI jobs
+// were read: a queued or running run, or a multi review whose reviewers run.
+const ciUnderWaySQL = `(ci_jobs IS NOT NULL AND (state IN ('queued', 'running') OR ` + multiReviewWaitingSQL + `))`
+
 // CIRunsForHead returns the runs a CI event on head of project (its path,
-// matched ignoring case) concerns: the runs waiting for CI, and the newest
-// published or reported run of each merge request when it is of that head. A
-// reported one waits to be published, and the publish decides with the CI jobs
-// that are stored: without it, a change that comes before the publish is lost.
+// matched ignoring case) concerns: the runs waiting for CI, the reviews under
+// way whose CI was read (ciUnderWaySQL), and the newest published or reported
+// run of each merge request when it is of that head. The publish of a review
+// under way, or of a reported one, decides with the CI jobs that are stored:
+// without them here, a change that comes before the publish is lost.
 func (s *Store) CIRunsForHead(ctx context.Context, instance, project, head string) ([]Run, error) {
 	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs
 		WHERE instance = $1 AND lower(project_path) = lower($2) AND head_sha = $3 AND kind = 'mr'
 		  AND ((state = 'waiting' AND skip_reason = $4)
+		    OR `+ciUnderWaySQL+`
 		    OR (state IN ('published', 'reported') AND id = (SELECT n.id FROM runs n
 				WHERE n.instance = runs.instance AND n.project_id = runs.project_id AND n.mr_iid = runs.mr_iid
 				  AND n.kind = 'mr' AND n.state IN ('published', 'reported')
@@ -160,11 +166,13 @@ func (s *Store) CIRunsForHead(ctx context.Context, instance, project, head strin
 
 // CIRunsForMR is CIRunsForHead for a CI event that names the merge request
 // (a merged-results pipeline, whose sha is the merge commit's): the runs of
-// merge request iid waiting for CI and its newest published or reported run.
+// merge request iid waiting for CI, its review under way and its newest
+// published or reported run.
 func (s *Store) CIRunsForMR(ctx context.Context, instance, project string, iid int64) ([]Run, error) {
 	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs
 		WHERE instance = $1 AND lower(project_path) = lower($2) AND mr_iid = $3 AND kind = 'mr'
 		  AND ((state = 'waiting' AND skip_reason = $4)
+		    OR `+ciUnderWaySQL+`
 		    OR (state IN ('published', 'reported') AND id = (SELECT n.id FROM runs n
 				WHERE n.instance = runs.instance AND n.project_id = runs.project_id AND n.mr_iid = runs.mr_iid
 				  AND n.kind = 'mr' AND n.state IN ('published', 'reported')

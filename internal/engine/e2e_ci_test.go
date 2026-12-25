@@ -766,6 +766,42 @@ func TestCIEventBeforeTheFirstPublish(t *testing.T) {
 	wantNotApproved(t, env, id, head)
 }
 
+// A job that had passed is run again and fails while the review Job runs. The
+// review ends clean and is not approved.
+func TestCIEventWhileTheReviewRuns(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	head := sha('a')
+	servePublish(env, 3, head)
+	id := env.Dispatched(3, head)
+	if err := env.Store.SetRunCI(env.ctx, id, []store.CIJobResult{{Name: "test", Result: "passed", Read: "log", Size: 30, Blocks: true}}); err != nil {
+		t.Fatal(err)
+	}
+	serveCI(env, head, "failed", "failed")
+	ciChanged(t, env.Engine, head)
+
+	ciTurn(t, env.ctx, env.Engine)
+
+	if r := env.Run(id); r.State != store.Running || len(r.CIJobs) != 1 || r.CIJobs[0].Result != "failed" {
+		t.Fatalf("run = %s with CI %+v, want running with the failed job\n%s", r.State, r.CIJobs, env.Logs())
+	}
+	result := resultFor(t, head, reviewed("no_blocking_issues", "a.go"))
+	if out, err := env.Store.StoreResult(env.ctx, id, "seed-token", result, env.Now()); err != nil || out != store.ResultStored {
+		t.Fatalf("StoreResult = %v, %v", out, err)
+	}
+	publish(t, env)
+	if r := env.Run(id); r.State != store.Published || r.Approved || r.Outcome != store.OutcomeCI {
+		t.Errorf("run = %s, outcome %q, approved %v; want published, %q, not approved\n%s",
+			r.State, r.Outcome, r.Approved, store.OutcomeCI, env.Logs())
+	}
+	if n := len(env.GitLab.Requests(http.MethodPost, approvePath(3))); n != 0 {
+		t.Errorf("approved %d times with a failed job", n)
+	}
+	if got := onlyStatus(t, env, head)["state"]; got != string(gitlab.StatusFailed) {
+		t.Errorf("status = %v, want failed", got)
+	}
+}
+
 // Two events are due. One call checks one of them and wakes the loop for the
 // next, so a burst can't keep the passes waiting.
 func TestOneCIEventPerTurn(t *testing.T) {
