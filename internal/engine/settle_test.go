@@ -13,6 +13,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/instances"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/syncmap"
 )
 
 // unsettled names what a reconcile would change, by the lists of the database
@@ -21,10 +22,22 @@ func TestUnsettled(t *testing.T) {
 	t.Parallel()
 	from := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
 	on := func(project string) settings.Effective {
-		return settings.Effective{Instance: testInstance, Project: project}
+		return settings.Effective{Platform: config.PlatformGitLab, Instance: testInstance, Project: project}
+	}
+	onGitHub := func(project string) settings.Effective {
+		return settings.Effective{Platform: config.PlatformGitHub, Instance: testInstance, Project: project}
 	}
 	row := func(id int64, project string, reviewFrom *time.Time) store.Project {
-		return store.Project{Instance: testInstance, ProjectID: id, Path: project, ReviewFrom: reviewFrom}
+		return store.Project{Instance: testInstance, ProjectID: id, Path: project, HookID: 11, DeployTokenID: 12, ReviewFrom: reviewFrom}
+	}
+	without := func(p store.Project, hook, token bool) store.Project {
+		if hook {
+			p.HookID = 0
+		}
+		if token {
+			p.DeployTokenID = 0
+		}
+		return p
 	}
 	paused := map[repoKey]bool{keyOf(testInstance, testProjectPath): true}
 	widgets := RepoKey{Instance: testInstance, Project: testProjectPath}
@@ -43,7 +56,13 @@ func TestUnsettled(t *testing.T) {
 			stored: []store.Project{row(7, testProjectPath, &from)},
 			want:   []RepoKey{{Instance: "other", Project: testProjectPath}},
 		},
-		"resumed":                              {on: []settings.Effective{on(testProjectPath)}, stored: []store.Project{row(7, testProjectPath, nil)}, want: []RepoKey{widgets}},
+		"resumed": {on: []settings.Effective{on(testProjectPath)}, stored: []store.Project{row(7, testProjectPath, nil)}, want: []RepoKey{widgets}},
+		"on, GitLab without a webhook": {on: []settings.Effective{on(testProjectPath)},
+			stored: []store.Project{without(row(7, testProjectPath, &from), true, false)}, want: []RepoKey{widgets}},
+		"on, GitLab without a deploy token": {on: []settings.Effective{on(testProjectPath)},
+			stored: []store.Project{without(row(7, testProjectPath, &from), false, true)}, want: []RepoKey{widgets}},
+		"on, GitHub, which has neither": {on: []settings.Effective{onGitHub(testProjectPath)},
+			stored: []store.Project{without(row(7, testProjectPath, &from), true, true)}},
 		"paused, still checked":                {paused: paused, stored: []store.Project{row(7, testProjectPath, &from)}, want: []RepoKey{widgets}},
 		"paused, still checked, in other case": {paused: paused, stored: []store.Project{row(7, "ACME/Widgets", &from)}, want: []RepoKey{{Instance: testInstance, Project: "ACME/Widgets"}}},
 		"paused, not checked":                  {paused: paused, stored: []store.Project{row(7, testProjectPath, nil)}},
@@ -96,6 +115,36 @@ func TestSettleAsksAgainAfterAnHour(t *testing.T) {
 		if step.keys == nil && len(e.settleTried) != 0 {
 			t.Errorf("after %v: still remembers %v", step.after, e.settleTried)
 		}
+	}
+}
+
+// A repository of an instance that this pod is not connected to yet can't be set
+// up, so it is not asked for and does not use up its try. An instance being
+// removed, and one that is gone, need no connection. [no database]
+func TestSettleWaitsForTheConnection(t *testing.T) {
+	t.Parallel()
+	e, _ := ciEngine()
+	e.Platforms = syncmap.New(map[string]Platform{testInstance: {Kind: config.PlatformGitLab}})
+	e.Instances = instances.New(e.Config, nil, nil)
+	for name, removing := range map[string]bool{"lab": false, "old": true} {
+		e.Instances.Put(instances.Instance{Name: name, Platform: config.PlatformGitLab, Source: instances.SourceDashboard, Removing: removing})
+	}
+	lab := RepoKey{"lab", "acme/gadgets"}
+	keys := []RepoKey{lab, {Instance: "old"}, {"gone", "acme/tools"}, {testInstance, testProjectPath}}
+
+	e.askUnsettled(keys)
+
+	wantAsked(t, e, "wake reconcile", "reconcile old ", "reconcile gone acme/tools", "reconcile "+testInstance+" "+testProjectPath)
+	if at, tried := e.settleTried[keyOf(lab.Instance, lab.Project)]; tried {
+		t.Errorf("the try of lab is used up at %v", at)
+	}
+	e.takeSoonKeys()
+
+	e.Platforms.Set("lab", Platform{Kind: config.PlatformGitLab})
+	e.askUnsettled(keys)
+
+	if got := e.takeSoonKeys(); !slices.Equal(got, []RepoKey{lab}) {
+		t.Errorf("asked for %v once lab is connected, want %v", got, lab)
 	}
 }
 

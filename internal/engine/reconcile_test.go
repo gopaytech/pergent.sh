@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"slices"
 	"strconv"
@@ -467,6 +468,74 @@ func TestReconcileRemovesNothingWhenTheInstancesHang(t *testing.T) {
 	}
 	if got := e.takeSoonKeys(); !slices.Equal(got, keys) {
 		t.Errorf("asked for now: %v, want %v", got, keys)
+	}
+}
+
+// bothReconciles are the two callers of reconcile, for the instance lab.
+var bothReconciles = map[string]func(*Engine, context.Context) error{
+	"Reconcile": (*Engine).Reconcile,
+	"ReconcileRepos": func(e *Engine, ctx context.Context) error {
+		return e.ReconcileRepos(ctx, []RepoKey{{Instance: "lab"}})
+	},
+}
+
+// A failed read of the instances leaves an old registry, and no removal is
+// finished by it. [no database]
+func TestNoRemovalFinishesWithoutTheInstances(t *testing.T) {
+	t.Parallel()
+	for name, reconcile := range bothReconciles {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, logs := ciEngine()
+			e.Store = closedStore(t)
+			e.Instances = instances.New(e.Config, e.Store, nil)
+			e.Instances.Put(instances.Instance{Name: "lab", Platform: config.PlatformGitLab, Source: instances.SourceDashboard, Removing: true})
+
+			if err := reconcile(e, context.Background()); err == nil || !strings.Contains(err.Error(), "list instances") {
+				t.Fatalf("%s = %v, want the failed read of the instances", name, err)
+			}
+
+			if strings.Contains(logs.String(), "to finish removing instances") {
+				t.Errorf("the engine went on with the removal of lab:\n%s", logs)
+			}
+		})
+	}
+}
+
+// This pod still remembers that lab is being removed. Another pod finished that,
+// and an operator added lab again. While the instances can't be read, the new lab
+// and its secrets stay.
+func TestAReplacedInstanceOutlivesAFailedLoad(t *testing.T) {
+	t.Parallel()
+	for name, reconcile := range bothReconciles {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t)
+			// An instance with the name of one in the config makes the load
+			// fail, and every other statement still works.
+			for _, instance := range []string{"lab", testInstance} {
+				if err := env.Store.CreateInstance(env.ctx, store.InstanceRow{Name: instance, Platform: config.PlatformGitLab, URL: "https://gitlab.lab.example.com"},
+					map[string][]byte{"review_token": env.Box.Seal([]byte("new-review-token"))}, env.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env.Engine.Instances.Put(instances.Instance{Name: "lab", Platform: config.PlatformGitLab, Source: instances.SourceDashboard, Removing: true})
+			var gone []string
+			env.Engine.OnInstanceRemoved = func(name string) { gone = append(gone, name) }
+
+			if err := reconcile(env.Engine, env.ctx); err == nil || !strings.Contains(err.Error(), "both the config file and the dashboard") {
+				t.Fatalf("%s = %v, want the failed load", name, err)
+			}
+
+			if _, found, err := env.Store.InstanceRow(env.ctx, "lab"); err != nil || !found {
+				t.Errorf("InstanceRow(lab) = %v, %v; want the new instance kept:\n%s", found, err, env.Logs())
+			}
+			if secrets, err := env.Store.InstanceSecrets(env.ctx, "lab"); err != nil || len(secrets) != 1 {
+				t.Errorf("lab has %d secrets, %v; want its one secret kept", len(secrets), err)
+			}
+			if len(gone) != 0 {
+				t.Errorf("taken out of use: %v, want nothing", gone)
+			}
+		})
 	}
 }
 

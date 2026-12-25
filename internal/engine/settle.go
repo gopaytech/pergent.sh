@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -47,9 +48,11 @@ func (e *Engine) settleCh() chan struct{} {
 // asks for a reconcile of each repository that differs. It reads only the
 // database, and never asks GitLab or GitHub anything.
 //
-// Two other requests can get lost too, and settle does not look for them: a lost
+// Three other requests can get lost too, and settle does not look for them. A lost
 // recheck of the readiness waits for the next recheck, and a lost check of a code
-// graph for the next review. Both only delay an extra.
+// graph for the next review. A repository that was switched off before it had a
+// project row can keep a queued scan or graph, because no stored project shows it
+// here (see wakeLeftReconcile). All three are about an extra, never about a review.
 func (e *Engine) settle(ctx context.Context) {
 	if termOver(ctx) {
 		return
@@ -93,7 +96,8 @@ func (e *Engine) findUnsettled(ctx context.Context) ([]RepoKey, error) {
 }
 
 // askUnsettled asks for a reconcile of each of keys that settle did not ask for
-// in the last settleAgain.
+// in the last settleAgain. One that this pod can't reach yet is left for a later
+// settle: its reconcile would fail, and use up the try of the next hour.
 func (e *Engine) askUnsettled(keys []RepoKey) {
 	now := e.now()
 	for k, at := range e.settleTried {
@@ -103,7 +107,7 @@ func (e *Engine) askUnsettled(keys []RepoKey) {
 	}
 	for _, key := range keys {
 		k := keyOf(key.Instance, key.Project)
-		if _, tried := e.settleTried[k]; tried {
+		if _, tried := e.settleTried[k]; tried || !e.canReconcile(key) {
 			continue
 		}
 		if e.settleTried == nil {
@@ -114,10 +118,27 @@ func (e *Engine) askUnsettled(keys []RepoKey) {
 	}
 }
 
+// canReconcile reports whether a reconcile of key can work on this pod now. The
+// instance must be connected, which can take a while after the registry knows it.
+// An instance being removed (a key without a project) and one that is gone need no
+// connection: the reconcile then only deletes the rows.
+func (e *Engine) canReconcile(key RepoKey) bool {
+	if key.Project == "" {
+		return true
+	}
+	if _, known := e.registry().Get(key.Instance); !known {
+		return true
+	}
+	_, connected := e.Platforms.Get(key.Instance)
+	return connected
+}
+
 // unsettled returns the repositories that a reconcile has something to do for,
 // each once, as far as the database shows it:
 //   - one that is switched on and has no stored project, or whose missed-push
 //     check is still paused (ReviewFrom nil), so its resume was lost;
+//   - one on GitLab that is switched on and has no webhook or no deploy token: a
+//     setup stores the project first, and a lost lease can cut it off there;
 //   - one that is paused and whose missed-push check still runs;
 //   - a stored project that is neither switched on nor paused.
 //
@@ -141,10 +162,10 @@ func unsettled(on []settings.Effective, paused map[repoKey]bool, stored []store.
 	for _, p := range stored {
 		hasRow[keyOf(p.Instance, p.Path)] = true
 	}
-	wanted := map[repoKey]bool{}
+	platforms := map[repoKey]string{} // of those switched on
 	for _, repo := range on {
 		k := keyOf(repo.Instance, repo.Project)
-		wanted[k] = true
+		platforms[k] = repo.Platform
 		if !leaving[repo.Instance] && !hasRow[k] {
 			add(repo.Instance, repo.Project)
 		}
@@ -154,10 +175,12 @@ func unsettled(on []settings.Effective, paused map[repoKey]bool, stored []store.
 			continue
 		}
 		k := keyOf(p.Instance, p.Path)
+		platform, wanted := platforms[k]
 		settled := false
 		switch {
-		case wanted[k]:
-			settled = p.ReviewFrom != nil
+		case wanted:
+			halfDone := platform == config.PlatformGitLab && (p.HookID == 0 || p.DeployTokenID == 0)
+			settled = p.ReviewFrom != nil && !halfDone
 		case paused[k]:
 			settled = p.ReviewFrom == nil
 		}

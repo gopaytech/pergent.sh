@@ -59,7 +59,6 @@ func HookURL(publicURL, instance string) string {
 // term often ends a moment later. The next term must do it again.
 func (e *Engine) Reconcile(ctx context.Context) error {
 	whole, err := e.reconcile(ctx, nil)
-	e.finishRemovals(ctx)
 	if whole && !termOver(ctx) {
 		if err := e.Store.SetReconciled(ctx, e.Setup); err != nil && ctx.Err() == nil {
 			// The next term then reconciles once more.
@@ -86,7 +85,6 @@ func (e *Engine) ReconcileRepos(ctx context.Context, keys []RepoKey) error {
 		only[keyOf(k.Instance, k.Project)] = true
 	}
 	whole, err := e.reconcile(ctx, only)
-	e.finishRemovals(ctx)
 	if !whole || termOver(ctx) {
 		e.keepSoonKeys(keys)
 	}
@@ -94,13 +92,17 @@ func (e *Engine) ReconcileRepos(ctx context.Context, keys []RepoKey) error {
 }
 
 // reconcile is Reconcile over every repository (only nil) or those in only.
-// whole is false when it stopped before it came to all of them.
+// whole is false when it stopped before it came to all of them. At the end it
+// finishes the removals of instances, unless the instances couldn't be read: an
+// old registry can name one that was removed and added again since, and the
+// removal deletes by name.
 func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bool, err error) {
 	if err := e.loadInstances(ctx); err != nil {
 		// Without a new instance its projects would look left over, and lose
 		// their rows: remove nothing until the instances can be read.
 		return false, fmt.Errorf("reconcile: %w", err)
 	}
+	defer e.finishRemovals(ctx)
 	now := e.now()
 	asked := func(instance, path string) bool {
 		return only == nil || only[keyOf(instance, path)] || only[keyOf(instance, "")]
