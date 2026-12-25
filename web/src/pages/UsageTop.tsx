@@ -8,13 +8,16 @@ import type { UsageDayView, UsageTokensView } from "../api";
 import { count } from "../ui";
 import { type Kind, KINDS, shareText, sumKinds } from "../usageKinds";
 import { UsageChart } from "./UsageChart";
-import { cachedPercent, reviewsText, skillRunsText } from "./usageParts";
+import { cachedPercent, reviewsText, skillRunsText, TestsLine } from "./usageParts";
 
 // UsageTop is the top of the 3 Usage pages: the Totals card (the total of the
-// kinds that are on, the reviews, children such as the split by key, a
-// button for each token kind and the unknown line), then the daily chart.
+// kinds that are on, the reviews, children such as the split by key, a line
+// for the Tests of knowledge sources, a button for each token kind and the
+// unknown line), then the daily chart. tests is a part of tokens, for a page
+// whose tokens can hold such Tests.
 export function UsageTop({
   tokens,
+  tests,
   reviews,
   daily,
   kinds,
@@ -23,6 +26,7 @@ export function UsageTop({
   children,
 }: {
   tokens: UsageTokensView;
+  tests?: UsageTokensView;
   reviews: number;
   daily: UsageDayView[];
   kinds: readonly Kind[];
@@ -34,6 +38,8 @@ export function UsageTop({
   const about = allOn
     ? `tokens · ${reviewsText(reviews)}`
     : `of ${count(tokens.total)} tokens · ${kinds.length} of ${KINDS.length} kinds · ${reviewsText(reviews)}`;
+  // The line of the Tests says how many of them are unknown.
+  const unknownRuns = tokens.unknown - (tests?.unknown ?? 0);
   return (
     <div className="flex flex-col gap-4">
       <Card role="region" aria-label="Totals" className="gap-3 px-4">
@@ -51,6 +57,7 @@ export function UsageTop({
           )}
         </div>
         {children}
+        {tests && <TestsLine tests={tests} kinds={kinds} />}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
           {KINDS.map((k) => (
             <KindButton
@@ -63,7 +70,7 @@ export function UsageTop({
             />
           ))}
         </div>
-        {tokens.unknown > 0 && <p className="text-muted-foreground text-sm">cache and reasoning unknown for {skillRunsText(tokens.unknown)}</p>}
+        {unknownRuns > 0 && <p className="text-muted-foreground text-sm">cache and reasoning unknown for {skillRunsText(unknownRuns)}</p>}
       </Card>
       <UsageChart daily={daily} kinds={kinds} />
     </div>

@@ -149,6 +149,12 @@ describe("Team Usage tab", () => {
     expect(screen.queryByText(/since v0\.19\.0/)).not.toBeInTheDocument();
   });
 
+  it("says that the total holds the Tests of its knowledge sources too", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2?tab=usage");
+    expect(await screen.findByText(/^Tokens of the reviews in the repositories this team owns, and of the Tests of its knowledge sources: /)).toBeInTheDocument();
+  });
+
   it("says how much of the total the Tests of its knowledge sources used, and nothing without one", async () => {
     fakeApi(routes({ ...usage, tests: tok(12_000, 345) }));
     const first = renderApp("/teams/2?tab=usage&kinds=out");

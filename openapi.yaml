@@ -9867,7 +9867,7 @@ components:
           enum: [read, searched, failed, 'off', over_limit, ignored, dropped]
           description: '`read`: the review got this doc. `searched`: the call worked, and the review did not get its answer. `dropped`: handed over, and then left out as the review inputs were too large. Only in a run of v0.38.0: `off`, the tool or the source was switched off for the repository; `over_limit`, a review read 5 docs; `ignored`, no tool matched the link.'
         chars: {type: integer, description: The characters of the answer.}
-        reason: {type: string, description: 'For a doc that was handed over, why the model chose it. For a failed call the error, which may be a text of the source''s server. Else empty.'}
+        reason: {type: string, description: 'For a doc that was handed over, why the model chose it. For a failed call the error, which may be a text of the source''s server. For an `ignored` link of v0.38.0 it can say why. Else empty.'}
     KnowledgeConnectInput:
       type: object
       additionalProperties: false

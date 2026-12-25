@@ -40,7 +40,8 @@ describe("usage parts", () => {
     ["is empty with no Test", tok(0, 0), all, ""],
     ["says that the tokens are a part of the total", tok(12_000, 345), all, "Knowledge base tests: 12.3k of these tokens"],
     ["counts the kinds that are on, as the total does", tok(12_000, 345), ["out" as const], "Knowledge base tests: 345 of these tokens"],
-    ["names the Tests whose usage is unknown", tok(12_000, 345, unknown(2)), all, "Knowledge base tests: 12.3k of these tokens · unknown for 2 tests"],
+    ["says that the number is too low, for 1 Test", tok(12_000, 345, unknown(1)), all, "Knowledge base tests: at least 12.3k of these tokens · some usage unknown for 1 test"],
+    ["says that the number is too low, for 2 Tests", tok(12_000, 345, unknown(2)), all, "Knowledge base tests: at least 12.3k of these tokens · some usage unknown for 2 tests"],
     ["shows no 0 when nothing is known", tok(0, 0, unknown(1)), all, "Knowledge base tests: unknown for 1 test"],
   ])("testsText %s", (_, tests, kinds, want) => {
     expect(testsText(tests, kinds)).toBe(want);

@@ -145,12 +145,13 @@ export const sourceText = (global: number, team: number) => `Tokens on global ke
 
 // testsText says how much of the total the Tests of knowledge sources used, in
 // the kinds that are on, or "" when none ran. unknown counts the Tests whose
-// provider did not report all of their usage.
+// provider did not report all of their usage: what they did report is in the
+// number, so the real one is higher.
 export function testsText(tests: UsageTokensView, kinds: readonly Kind[]): string {
-  const parts: string[] = [];
-  if (tests.total > 0) parts.push(`${count(sumKinds(tests, kinds))} of these tokens`);
-  if (tests.unknown > 0) parts.push(`unknown for ${tests.unknown.toLocaleString("en")} ${tests.unknown === 1 ? "test" : "tests"}`);
-  return parts.length === 0 ? "" : `Knowledge base tests: ${parts.join(" · ")}`;
+  const known = `${count(sumKinds(tests, kinds))} of these tokens`;
+  const unknown = `unknown for ${tests.unknown.toLocaleString("en")} ${tests.unknown === 1 ? "test" : "tests"}`;
+  if (tests.unknown > 0) return `Knowledge base tests: ${tests.total > 0 ? `at least ${known} · some usage ${unknown}` : unknown}`;
+  return tests.total > 0 ? `Knowledge base tests: ${known}` : "";
 }
 
 // TestsLine is testsText as a line of the Totals card.

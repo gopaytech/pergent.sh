@@ -1827,7 +1827,8 @@ export type RunKnowledgeView = {
 // RunKnowledgeCallView is one call of a tool. arguments is a JSON object as
 // text. A run of v0.38.0 has link in its place, and arguments is "". name is
 // that of a doc that was handed over. reason is why the model chose the doc, or
-// the error of a failed call, which may be a text of the source's server.
+// the error of a failed call, which may be a text of the source's server, or, in
+// a run of v0.38.0, why a link was ignored.
 export type RunKnowledgeCallView = {
   link: string;
   source: string;
