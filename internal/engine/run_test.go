@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/gopaytech/pergent.sh/internal/lease"
@@ -340,34 +341,31 @@ func TestReconcileSoonIsDebounced(t *testing.T) {
 // and when the next one comes. [no database]
 func TestUntilReconcile(t *testing.T) {
 	t.Parallel()
-	last := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
 	for name, tc := range map[string]struct {
-		last, now time.Time
-		want      time.Duration
+		ago  time.Duration
+		ok   bool
+		want time.Duration
 	}{
-		"none yet":                  {time.Time{}, last, 0},
-		"just now":                  {last, last, time.Hour},
-		"10 minutes ago":            {last, last.Add(10 * time.Minute), 50 * time.Minute},
-		"almost an hour ago":        {last, last.Add(time.Hour - time.Second), time.Second},
-		"an hour ago":               {last, last.Add(time.Hour), 0},
-		"days ago":                  {last, last.Add(72 * time.Hour), 0},
-		"the clock went back":       {last, last.Add(-time.Second), 0},
-		"the clock went back a lot": {last, last.Add(-72 * time.Hour), 0},
+		// Also when the clock of Postgres went back (TestReconciledAgo).
+		"none that counts":   {0, false, 0},
+		"just now":           {0, true, time.Hour},
+		"10 minutes ago":     {10 * time.Minute, true, 50 * time.Minute},
+		"almost an hour ago": {time.Hour - time.Second, true, time.Second},
+		"an hour ago":        {time.Hour, true, 0},
+		"days ago":           {72 * time.Hour, true, 0},
 	} {
-		if got := untilReconcile(tc.last, tc.now); got != tc.want {
+		if got := untilReconcile(tc.ago, tc.ok); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
 	}
 }
 
-// A full reconcile that did not come to every repository leaves the time of the
-// one before. [no database]
+// A full reconcile that did not come to every repository does not try to store
+// its time. [no database]
 func TestAReconcileThatWasCutOffDoesNotCount(t *testing.T) {
 	t.Parallel()
-	e, _ := ciEngine()
+	e, logs := ciEngine()
 	e.Store = &store.Store{} // answers only that the term ended
-	before := ciNow.Add(-2 * time.Hour)
-	e.reconciledAt = before
 	ctx, term, _ := testTerm(t)
 	term.End()
 
@@ -375,8 +373,9 @@ func TestAReconcileThatWasCutOffDoesNotCount(t *testing.T) {
 		t.Fatalf("Reconcile = %v, want ErrNotLeader", err)
 	}
 
-	if !e.reconciledAt.Equal(before) {
-		t.Errorf("the last full reconcile is now at %v, want %v", e.reconciledAt, before)
+	// The store refuses the write after the term, and that would be in the log.
+	if strings.Contains(logs.String(), "couldn't store the time of the full reconcile") {
+		t.Errorf("the engine tried to store the time:\n%s", logs)
 	}
 }
 
@@ -492,8 +491,9 @@ func TestATermReconcilesAtTheRestOfTheHour(t *testing.T) {
 	serveProject(env, testProjectID, testProjectPath)
 	reconcile(t, env)
 	head := sha('a')
-	queueReview(env, 1, head) // moves the clock by a minute
-	env.SetNow(env.Now().Add(reconcileInterval - time.Minute - 200*time.Millisecond))
+	queueReview(env, 1, head)
+	// The term must start within these 5 seconds.
+	reconciledBefore(t, env, reconcileInterval-5*time.Second)
 
 	runTerm(t, env, "no reconcile at the end of the hour", func() bool {
 		return len(env.GitLab.Requests(http.MethodGet, projectLookup)) > 1
@@ -508,6 +508,82 @@ func TestATermReconcilesAtTheRestOfTheHour(t *testing.T) {
 	}
 	if started < 0 || lookup < started {
 		t.Errorf("review started at request %d, reconcile at %d; want the review first", started, lookup)
+	}
+}
+
+// reconciledBefore moves the time of the last full reconcile to ago before now.
+func reconciledBefore(t *testing.T, env *testEnv, ago time.Duration) {
+	t.Helper()
+	fateDB(t, env, func(conn *pgx.Conn) {
+		tag, err := conn.Exec(env.ctx, `UPDATE last_reconcile
+			SET finished_at = clock_timestamp() - $1::float8 * interval '1 second'`, ago.Seconds())
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("move the last reconcile: %v, %d rows", err, tag.RowsAffected())
+		}
+	})
+}
+
+// databaseNow is the clock of the database, as main reads it for Started.
+func databaseNow(t *testing.T, env *testEnv) time.Time {
+	t.Helper()
+	now, err := env.Store.Now(env.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return now
+}
+
+// Pod a reconciled a moment ago and lost the lease. Pod b, which ran all the
+// time, leads for the first time and starts the reviews at once.
+func TestATermSkipsTheReconcileOfAnotherPod(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	serveProject(env, testProjectID, testProjectPath)
+	a, b := env.Engine, env.newEngine(env.Engine.Config, env.Engine.Launcher)
+	a.Setup, b.Setup = "setup", "setup"
+	a.Started = databaseNow(t, env)
+	b.Started = a.Started
+	reconcile(t, env)
+	if n := len(env.GitLab.Requests(http.MethodGet, projectLookup)); n != 1 {
+		t.Fatalf("%d lookups of the project by a, want 1", n)
+	}
+	id := queueReview(env, 1, sha('a'))
+
+	env.Engine = b
+	runTerm(t, env, "b started no review", func() bool { return env.Job(id) != nil })
+
+	if n := len(env.GitLab.Requests(http.MethodGet, projectLookup)); n != 1 {
+		t.Errorf("%d lookups of the project, want only the one of a", n)
+	}
+}
+
+// The reconcile of pod a does not count for a pod with another config file or
+// image, or for one that started after it: its environment can be new.
+func TestATermReconcilesAfterAnotherSetup(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(t *testing.T, env *testEnv, b *Engine){
+		"another setup": func(_ *testing.T, _ *testEnv, b *Engine) { b.Setup = "another setup" },
+		"a later start": func(t *testing.T, env *testEnv, b *Engine) { b.Started = databaseNow(t, env) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			serveProject(env, testProjectID, testProjectPath)
+			a, b := env.Engine, env.newEngine(env.Engine.Config, env.Engine.Launcher)
+			a.Setup, b.Setup = "setup", "setup"
+			a.Started = databaseNow(t, env)
+			b.Started = a.Started
+			reconcile(t, env)
+			if n := len(env.GitLab.Requests(http.MethodGet, projectLookup)); n != 1 {
+				t.Fatalf("%d lookups of the project by a, want 1", n)
+			}
+			change(t, env, b)
+
+			env.Engine = b
+			runTerm(t, env, "b did not reconcile", func() bool {
+				return len(env.GitLab.Requests(http.MethodGet, projectLookup)) > 1
+			})
+		})
 	}
 }
 
@@ -559,7 +635,6 @@ func TestReconcileSoonOutlivesAnOutage(t *testing.T) {
 	logs := &lockedWriter{}
 	e.Log = slog.New(slog.NewTextHandler(logs, nil))
 	e.Store = closedStore(t)
-	e.reconciledAt = ciNow // only the repositories asked for are reconciled
 	ctx, term, cancel := testTerm(t)
 	e.ReconcileSoon(testInstance, testProjectPath)
 
@@ -578,12 +653,13 @@ func TestReconcileSoonOutlivesAnOutage(t *testing.T) {
 	<-done
 	took := time.Since(began)
 
-	// Each try logs two lines: the failure, and the sum of the failures.
+	// Each try logs two lines: the failure, and the sum of the failures. The full
+	// reconcile at the start of the term logs one: its sum has another message.
 	n := tries()
 	if n < 5 {
 		t.Errorf("%d lines about a failed reconcile; want more tries\n%s", n, logs.String())
 	}
-	if most := 2 * (int(took/reconcileSoonGap) + 1); n > most {
+	if most := 2*(int(took/reconcileSoonGap)+1) + 1; n > most {
 		t.Errorf("%d lines about a failed reconcile in %v, want at most %d: the loop does not wait for the gap", n, took, most)
 	}
 	if e.soonKeys[keyOf(testInstance, testProjectPath)] == (RepoKey{}) {

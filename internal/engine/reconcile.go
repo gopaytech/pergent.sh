@@ -53,15 +53,18 @@ func HookURL(publicURL, instance string) string {
 // is deleted (finishRemovals). When the
 // dashboard's repositories can't be read, nothing is removed. Tokens and keys
 // are never logged.
-// One that came to every repository sets reconciledAt, also when some of them
-// failed: the next try is an hour later. One that stopped early does not: the
-// term ended on the way, or the database did not answer, and then the term often
-// ends a moment later. The next term must do it again.
+// One that came to every repository stores its time (SetReconciled), also when
+// some of them failed: the next try is an hour later. One that stopped early does
+// not: the term ended on the way, or the database did not answer, and then the
+// term often ends a moment later. The next term must do it again.
 func (e *Engine) Reconcile(ctx context.Context) error {
 	whole, err := e.reconcile(ctx, nil)
 	e.finishRemovals(ctx)
 	if whole && !termOver(ctx) {
-		e.reconciledAt = e.now()
+		if err := e.Store.SetReconciled(ctx, e.Setup); err != nil && ctx.Err() == nil {
+			// The next term then reconciles once more.
+			e.log().Warn("couldn't store the time of the full reconcile", "error", e.redact(err.Error()))
+		}
 	}
 	return err
 }

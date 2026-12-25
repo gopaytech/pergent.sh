@@ -421,6 +421,28 @@ func TestPickerBudgetBelowWriteTimeout(t *testing.T) {
 	}
 }
 
+// Another config file or another image is another setup.
+func TestSetupID(t *testing.T) {
+	t.Parallel()
+	base := setupID([]byte("ab"), "c")
+	if again := setupID([]byte("ab"), "c"); again != base {
+		t.Errorf("the same setup gives %s and %s", base, again)
+	}
+	if len(base) != 64 {
+		t.Errorf("setupID = %q, want 64 hex digits", base)
+	}
+	for name, other := range map[string]string{
+		"another config":                    setupID([]byte("ax"), "c"),
+		"another image":                     setupID([]byte("ab"), "x"),
+		"a byte moved from config to image": setupID([]byte("a"), "bc"),
+		"no image":                          setupID([]byte("abc"), ""),
+	} {
+		if other == base {
+			t.Errorf("%s gives the same ID", name)
+		}
+	}
+}
+
 // warnTimeouts logs each short timeout once, at warn, and nothing when all fit.
 func TestWarnTimeouts(t *testing.T) {
 	var logs strings.Builder

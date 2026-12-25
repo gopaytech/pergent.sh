@@ -35,6 +35,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -222,6 +224,17 @@ func warnTimeouts(cfg *config.Config, log *slog.Logger) {
 	}
 }
 
+// setupID names the config file and the image that a pod runs with. Pods that
+// agree on both have the same one (engine.Engine.Setup). The zero byte marks
+// where the config ends.
+func setupID(config []byte, image string) string {
+	h := sha256.New()
+	h.Write(config)
+	h.Write([]byte{0})
+	h.Write([]byte(image))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // serve starts pergent.sh and runs it until ctx is done. Anything wrong with
 // the config, the secrets, the database, or a GitLab token or GitHub App or
 // token of an instance in the config stops it before it serves; secrets are
@@ -233,6 +246,10 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		return err
 	}
 	warnTimeouts(cfg, log)
+	configFile, err := os.ReadFile(configPath)
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
 
 	dbURL, err := requireEnv("DATABASE_URL")
 	if err != nil {
@@ -324,8 +341,14 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	mcpClient := mcp.NewClient(version())
 	// The name tells the engine its own signals from those of the other pods.
 	pod := holderName()
+	started, err := st.Now(ctx)
+	if err != nil {
+		return fmt.Errorf("read the clock of the database: %w", err)
+	}
 	eng := &engine.Engine{
 		Pod:            pod,
+		Started:        started,
+		Setup:          setupID(configFile, os.Getenv("PERGENT_SH_IMAGE")),
 		Store:          st,
 		Config:         cfg,
 		Instances:      reg,

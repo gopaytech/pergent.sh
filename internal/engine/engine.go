@@ -65,6 +65,14 @@ type Engine struct {
 	// Pod is the name of this process, the same as the holder of its lease. A
 	// signal with this name is one the engine sent and did itself (tell).
 	Pod string
+	// Started is when this process started, by the clock of the database
+	// (store.Now). A term skips the full reconcile only when one finished after
+	// it: before that, a secret in the environment may have been another one.
+	// Zero, as in most tests, means that any time is after it.
+	Started time.Time
+	// Setup names the config file and the image of this pod. A full reconcile
+	// of a pod with another setup does not count for this one.
+	Setup string
 	// Store may be nil in a unit test: then no signal is sent.
 	Store  *store.Store
 	Config *config.Config
@@ -156,10 +164,6 @@ type Engine struct {
 	// (missedOrder). A list that works removes the entry. Only the engine
 	// loop touches it. A new term empties it (forgetLastTerm).
 	missedTried map[repoKey]time.Time
-
-	// reconciledAt is when the last full Reconcile finished in this process.
-	// Only the engine loop touches it. A new term keeps it (forgetLastTerm).
-	reconciledAt time.Time
 
 	reconcileOnce sync.Once
 	reconcileReq  chan struct{}
@@ -437,11 +441,12 @@ var (
 // after the upgrade are queued (upgradeScans, with scans on; RunScans runs
 // them), then Reconcile, SweepApprovals and the CI sweep run once, so a run
 // whose CI deadline passed while pergent.sh was down is released by the first
-// pass. A new term in a process that finished a full Reconcile less than an hour
-// ago goes to the first pass without Reconcile, the pruning and the sweep of the
-// fates: the reviews must not wait for them after each lost lease. It does
-// SweepApprovals right after that pass. The next Reconcile then comes when that
-// hour is over. Every term looks for missed pushes once after its first pass.
+// pass. When a full Reconcile finished less than an hour ago, on any pod with the
+// same Setup and after this process Started, a new term goes to the first pass
+// without Reconcile, the pruning and the sweep of the fates: the reviews must not
+// wait for them after each lost lease. It does SweepApprovals right after that
+// pass. The next Reconcile then comes when that hour is over. Every term looks
+// for missed pushes once after its first pass.
 // Run does not put back the runs that an earlier stop stranded between
 // claim and dispatch: call StartTerm before it.
 // Only the pod that holds the lease calls Run, once per term and next to the
@@ -453,7 +458,11 @@ func (e *Engine) Run(ctx context.Context) {
 	// does it, also one that skips the full reconcile: ReconcileSoon queues such
 	// scans too, and this asks only the database, with a few short queries.
 	e.upgradeScans(ctx)
-	nextReconcile := untilReconcile(e.reconciledAt, e.now())
+	ago, ok, err := e.Store.ReconciledAgo(ctx, e.Setup, e.Started)
+	if err != nil && ctx.Err() == nil {
+		log.Warn("couldn't read the time of the last full reconcile", "error", e.redact(err.Error()))
+	}
+	nextReconcile := untilReconcile(ago, ok)
 	full := nextReconcile == 0
 	if full {
 		nextReconcile = reconcileInterval
@@ -566,18 +575,13 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 }
 
-// untilReconcile is how long the next full reconcile can wait at now, when the
-// last one finished at last (zero: none did). 0 means that it is due.
-func untilReconcile(last, now time.Time) time.Duration {
-	// Round(0) leaves the wall clock only. The monotonic one can stand still
-	// while the machine sleeps, and webhooks are missed then.
-	age := now.Round(0).Sub(last.Round(0))
-	if last.IsZero() || age < 0 {
-		// A clock that went back does not tell the age, and it could take more
-		// than an hour to reach last again.
+// untilReconcile is how long the next full reconcile can wait, when the last one
+// that counts finished ago (ok false: none does). 0 means that it is due.
+func untilReconcile(ago time.Duration, ok bool) time.Duration {
+	if !ok {
 		return 0
 	}
-	return max(reconcileInterval-age, 0)
+	return max(reconcileInterval-ago, 0)
 }
 
 // sweepApprovals runs SweepApprovals, logging a failure.
