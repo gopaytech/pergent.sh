@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/dashboard"
@@ -21,13 +22,15 @@ import (
 )
 
 // attInstanceUnreachable is the kind of the instance-wide "Needs attention"
-// item recorded for an instance of the dashboard that couldn't be connected,
-// at startup or when it was saved; Connect clears it.
+// item recorded for an instance of the dashboard that couldn't be connected, by
+// Sync or when it was saved; a connection clears it.
 const attInstanceUnreachable = dashboard.AttInstanceUnreachable
 
 // connector puts instances in use and takes them out again, while pergent.sh
 // runs: it connects to the platform with the instance's credentials and sets
-// the result in the maps the engine, the webhooks and the dashboard read.
+// the result in the maps the engine, the webhooks and the dashboard read. The
+// dashboard calls it for a change made in this process, and Sync (sync.go)
+// follows what is stored, so the changes made in other pods.
 type connector struct {
 	reg   *instances.Registry
 	store *store.Store
@@ -43,6 +46,17 @@ type connector struct {
 	catalogs *syncmap.Map[dashboard.RepoCatalog]
 	// githubRepos resolves a GitHub instance's repository IDs.
 	githubRepos func(instance string) githubforge.Repos
+
+	// data replaces the database in a test; nil: store and reg.
+	data connectorData
+
+	// mu guards conns and lastAttempt, and is held by every change of the maps
+	// above, so that an old attempt never writes after a newer one. It is never
+	// held while a platform or the database is asked.
+	mu    sync.Mutex
+	conns map[string]*connection
+	// lastAttempt is the number of the last attempt to connect any instance.
+	lastAttempt int64
 }
 
 var _ dashboard.Connector = (*connector)(nil)
@@ -56,26 +70,24 @@ func (c *connector) Check(ctx context.Context, inst instances.Instance, s instan
 }
 
 // Connect checks inst, then puts it in use: its platform and its webhook
-// secret. Connecting again replaces what was connected. The webhook secret is taken first, whether the platform can be
-// reached or not: an instance registered in the dashboard accepts its
-// webhooks and queues the events, and its runs wait until it is connected. A
-// connection clears the instance's "unreachable" item.
+// secret. Connecting again replaces what was connected. The webhook secret is
+// taken first, whether the platform can be reached or not: an instance
+// registered in the dashboard accepts its webhooks and queues the events, and
+// its runs wait until it is connected. A connection clears the instance's
+// "unreachable" item. When a newer Connect, Sync or Disconnect of the instance
+// came meanwhile, that one counts: this one changes nothing more and returns
+// nil.
 func (c *connector) Connect(ctx context.Context, inst instances.Instance, s instances.Secrets) error {
-	c.setHook(inst, s)
-	plat, err := c.build(ctx, inst, s)
+	n := c.begin(inst.Name)
+	installed, err := c.attempt(ctx, n, inst, s, nil)
 	if err != nil {
+		if newest, _ := c.failed(inst.Name, n, failure{target: targetOf(inst)}); !newest {
+			return nil
+		}
 		return err
 	}
-	// A token approver tells the dashboard when its token is about to expire.
-	if a, ok := plat.Approver.(*githubforge.Approver); ok && tracksTokenExpiry(inst.GitHub) && c.store != nil {
-		a.OnTokenExpiry(engine.TokenExpiryRecorder(c.store, inst.Name, c.log.With("instance", inst.Name)))
-	}
-	c.platforms.Set(inst.Name, plat)
-	c.serveDashboard(inst.Name, plat)
-	if c.store != nil {
-		if err := c.store.ClearAttention(ctx, inst.Name, "", attInstanceUnreachable); err != nil {
-			c.log.Warn("couldn't clear the unreachable instance item", "instance", inst.Name, "error", err.Error())
-		}
+	if installed {
+		c.clearUnreachable(ctx, inst.Name)
 	}
 	return nil
 }
@@ -88,7 +100,7 @@ func tracksTokenExpiry(inst *config.GitHubInstance) bool {
 
 // setHook makes the webhook secret in s the one the instance's webhooks are
 // checked against. An empty secret (not set, or one that can't be opened)
-// leaves the instance's webhooks refused.
+// leaves the instance's webhooks refused. c.mu is held.
 func (c *connector) setHook(inst instances.Instance, s instances.Secrets) {
 	hooks := c.gitlabHooks
 	if inst.Platform == config.PlatformGitHub {
@@ -101,18 +113,14 @@ func (c *connector) setHook(inst instances.Instance, s instances.Secrets) {
 	hooks.Set(inst.Name, s.WebhookSecret)
 }
 
-// Disconnect takes the instance called name out of use. It is not an error
-// for it not to be connected.
+// Disconnect takes the instance called name out of use, and an attempt to
+// connect it that is under way changes nothing any more. It is not an error for
+// it not to be connected.
 func (c *connector) Disconnect(name string) {
-	c.platforms.Delete(name)
-	c.gitlabHooks.Delete(name)
-	c.githubHooks.Delete(name)
-	if c.sources != nil {
-		c.sources.Delete(name)
-	}
-	if c.catalogs != nil {
-		c.catalogs.Delete(name)
-	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.takeOut(name)
+	delete(c.conns, name)
 }
 
 // sourceReader is the reader of instance's repositories that skills are
@@ -319,11 +327,10 @@ func connectApp(ctx context.Context, apiURL string, appID int64, key string, hc 
 
 // connectAll connects every instance at startup. The config's come first
 // and one that can't be connected stops startup. Then the dashboard's are
-// loaded: a name that is also in the config stops startup. Those are
-// connected next, and one that can't be is logged at Error and recorded as an
-// instance-wide "Needs attention" item (instance_unreachable); it never
-// stops startup, so a platform that is down doesn't take the dashboard with
-// it, which is where the instance is fixed.
+// loaded: a name that is also in the config stops startup. Sync connects those,
+// all at the same time. One that can't be connected is logged and recorded and
+// never stops startup, so a platform that is down doesn't take the dashboard
+// with it, which is where the instance is fixed.
 func (c *connector) connectAll(ctx context.Context) error {
 	for _, inst := range c.reg.All() {
 		if inst.Source != instances.SourceConfig {
@@ -340,35 +347,7 @@ func (c *connector) connectAll(ctx context.Context) error {
 	if err := c.reg.Load(ctx); err != nil {
 		return err
 	}
-	for _, inst := range c.reg.All() {
-		// One being removed is not connected again: the engine finishes
-		// removing it.
-		if inst.Source == instances.SourceDashboard && !inst.Removing {
-			c.connectFromDashboard(ctx, inst)
-		}
-	}
-	return nil
-}
-
-// connectFromDashboard connects one instance of the dashboard at startup,
-// recording a failure instead of returning it.
-func (c *connector) connectFromDashboard(ctx context.Context, inst instances.Instance) {
-	s, unopened, err := c.reg.Secrets(ctx, inst.Name)
-	if err == nil {
-		if len(unopened) > 0 {
-			c.log.Warn("secrets of an instance couldn't be opened with PERGENT_SH_SECRET_KEY; they count as not set",
-				"instance", inst.Name, "fields", unopened)
-		}
-		err = c.Connect(ctx, inst, s) // also takes the webhook secret, connected or not
-	}
-	if err != nil {
-		msg := redactSecrets(err.Error(), s)
-		c.log.Error("couldn't connect an instance added in the dashboard; it stays unconnected until fixed there",
-			"instance", inst.Name, "error", msg)
-		if aerr := c.store.SetAttention(ctx, inst.Name, "", attInstanceUnreachable, msg); aerr != nil {
-			c.log.Warn("couldn't record that an instance is unreachable", "instance", inst.Name, "error", redactSecrets(aerr.Error(), s))
-		}
-	}
+	return c.Sync(ctx)
 }
 
 // redactSecrets replaces every secret of s found in text with [REDACTED].

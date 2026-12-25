@@ -28,10 +28,16 @@ const (
 	// of the chosen jobs still waits: GitLab creates a push's pipeline after
 	// the merge request's hook, so the first look often finds nothing.
 	ciNoPipelineGrace = 3 * time.Minute
-	// ciEventTries is how many checks of one CI event may fail. The sweep is
-	// two minutes apart, so a platform has about ten minutes to come back, and
-	// a project that can't be read is not asked about for ever.
+	// ciEventTries is how many checks of one CI event may fail. The sweep that
+	// finds the event again is two minutes apart, so a platform has about ten
+	// minutes to come back, and a project that can't be read is not asked about
+	// for ever.
 	ciEventTries = 6
+	// ciRetryAfter is how long a CI event waits at least after a failed check.
+	// It is just under the time between two sweeps (ciInterval), so the next
+	// sweep finds the event due. Other events wake the loop too, and with a
+	// shorter wait they would use up its tries before those ten minutes.
+	ciRetryAfter = 110 * time.Second
 )
 
 // ciSweepBudget bounds one CI sweep: it starts no check after it, and every
@@ -273,16 +279,13 @@ func unreadableCI(head string, jobs []store.CIJob) ci.Snapshot {
 // that didn't pass: a lost CI event only delays a run or its gate. The
 // waiting runs go first, and the sweep stops at ciSweepBudget; what is left
 // waits for the next one. One run's trouble is logged and left for the next
-// sweep. It also queues the CI events whose check failed (ciLater).
+// sweep. It also wakes the loop for the stored CI events: those whose check
+// failed, and those that a webhook gave another pod or an earlier term.
 func (e *Engine) sweepCI(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	for k, ev := range e.ciLater {
-		if e.queueCI(ev, ciEventQueue) {
-			delete(e.ciLater, k)
-		}
-	}
+	e.wakeCI()
 	recheck := e.ciSweepRechecks()
 	runs, err := e.Store.CIPendingRuns(ctx)
 	if err != nil && ctx.Err() == nil {
@@ -347,11 +350,12 @@ func (e *Engine) sweepCIRuns(ctx context.Context, runs []store.Run, check func(c
 // checkCIRun looks at run's CI jobs again, status only. A run waiting for CI
 // is queued (and the dispatcher woken) once every chosen job has ended, at
 // its deadline, or when its repository chooses no jobs any more or is gone.
-// A published review is decided again, with no new review, when a chosen
-// job's result changed. Any other run is left alone. Call it from the engine
-// loop only: a re-decide puts the review back to be published, then writes
-// the new snapshot, and that order is safe only because publish runs on the
-// same goroutine, so it can't read the run in between.
+// A published review, or one that waits to be published, is decided again, with
+// no new review, when a chosen job's result changed. Any other run is left
+// alone. Call it from the engine loop only: a re-decide puts the review back to
+// be published, then writes the new snapshot, and that order is safe only
+// because publish runs on the same goroutine, so it can't read the run in
+// between.
 func (e *Engine) checkCIRun(ctx context.Context, run store.Run) error {
 	repo, ok, err := e.settings().Get(ctx, run.MR.Instance, run.ProjectPath)
 	if err != nil {
@@ -376,7 +380,7 @@ func (e *Engine) checkCI(ctx context.Context, st ciStore, reader forge.CIReader,
 	switch {
 	case run.State == store.Waiting && run.SkipReason == store.WaitCIPending:
 		return e.releaseCI(ctx, st, reader, plat, run, jobs)
-	case run.State == store.Published && run.Kind == store.KindMR:
+	case (run.State == store.Published || run.State == store.Reported) && run.Kind == store.KindMR:
 		return e.redecideCI(ctx, st, reader, plat, run, jobs)
 	}
 	return nil
@@ -413,12 +417,16 @@ func (e *Engine) releaseCI(ctx context.Context, st ciStore, reader forge.CIReade
 	return nil
 }
 
-// redecideCI decides a published review again when a status-only read of the
-// jobs it was decided with gives another result for one of them, while the
-// repository still chooses CI jobs. The review is put back to be published first (Republish, of this
-// run's head and target only); only then is the new snapshot written, so a
-// failure leaves the old one, and the next sweep sees the change again. That
-// order relies on publish running on the engine loop (see checkCIRun).
+// redecideCI decides a published or reported review again when a status-only
+// read of the jobs it was decided with gives another result for one of them,
+// while the repository still chooses CI jobs. The review is put back to be
+// published first (Republish, of this run's head and target only); only then is
+// the new snapshot written, so a failure leaves the old one, and the next check
+// sees the change again. That order relies on publish running on the engine loop
+// (see checkCIRun).
+//
+// A reported review keeps its backoff, and is published once more than needed:
+// Republish can't know that no publish is under way.
 func (e *Engine) redecideCI(ctx context.Context, st ciStore, reader forge.CIReader, plat Platform, run store.Run, jobs []store.CIJob) error {
 	if len(jobs) == 0 || reader == nil || len(run.CIJobs) == 0 {
 		return nil
@@ -511,167 +519,135 @@ func mergeCI(stored, read []store.CIJobResult) ([]store.CIJobResult, bool) {
 	return out, changed
 }
 
-// ciEventQueue is how many CI events wait for the loop; a burst past it is
-// dropped, and the sweep finds what was lost.
-const ciEventQueue = 256
-
-// ciEvent is a CI change on a head of a project, as a webhook reported it; a
-// merged-results pipeline has no head of the run's, so it names the merge
-// request (iid) instead.
-type ciEvent struct {
-	instance, project, head string
-	iid                     int64
+// ciCh is the wake-up channel for the stored CI events, created on first use
+// with room for one.
+func (e *Engine) ciCh() chan struct{} {
+	e.ciOnce.Do(func() { e.ciWake = make(chan struct{}, 1) })
+	return e.ciWake
 }
 
-// ciKey is what two events must share to count as one.
-type ciKey struct {
-	instance, project, head string
-	iid                     int64
-}
-
-func (ev ciEvent) key() ciKey {
-	return ciKey{ev.instance, strings.ToLower(ev.project), ev.head, ev.iid}
-}
-
-// ciCh is the CI event channel, created on first use. The place over ciEventQueue
-// is for the event that the loop puts back (queueCIAgain).
-func (e *Engine) ciCh() chan ciEvent {
-	e.ciOnce.Do(func() { e.ciEvents = make(chan ciEvent, ciEventQueue+1) })
-	return e.ciEvents
+// wakeCI asks the loop to look at the stored CI events. It never blocks;
+// wake-ups that arrive while one is pending are merged into it.
+func (e *Engine) wakeCI() {
+	select {
+	case e.ciCh() <- struct{}{}:
+	default:
+	}
 }
 
 // CIChanged tells the engine that a CI job or pipeline of head changed on
-// project of instance. It never blocks: checking a run is the loop's work
-// (checkCIRun is safe on that goroutine only), so the event is queued, and
-// one that finds the queue full is dropped and logged. An event for a head
-// that is already queued is merged into it.
-func (e *Engine) CIChanged(instance, project, head string) {
-	e.ciReported(ciEvent{instance: instance, project: project, head: head})
+// project of instance. Checking a run is the loop's work (checkCIRun is safe on
+// that goroutine only), so the event is stored for it. An event of a head that
+// is stored already is merged into it, with all its tries again. With an error
+// the event is lost.
+func (e *Engine) CIChanged(ctx context.Context, instance, project, head string) error {
+	return e.ciReported(ctx, store.CIEvent{Instance: instance, Project: project, Head: head})
 }
 
 // CIChangedMR is CIChanged for a merged-results pipeline, which has the merge
 // commit's sha: it names merge request iid instead.
-func (e *Engine) CIChangedMR(instance, project string, iid int64) {
-	e.ciReported(ciEvent{instance: instance, project: project, iid: iid})
+func (e *Engine) CIChangedMR(ctx context.Context, instance, project string, iid int64) error {
+	return e.ciReported(ctx, store.CIEvent{Instance: instance, Project: project, IID: iid})
 }
 
-// ciReported queues ev, which a webhook has just reported. The count of failed
-// checks starts again, also when an older event of the same head has some. A check
-// of that head that runs now and fails still counts.
-func (e *Engine) ciReported(ev ciEvent) {
-	e.forgetCITries(ev)
-	if !e.queueCI(ev, ciEventQueue) {
-		e.log().Warn("CI event dropped: the queue is full; a waiting run is released by the sweep, a published review may stay as it is",
-			"instance", ev.instance, "project", ev.project, "head", ev.head, "mr", ev.iid)
+// ciReported stores ev, which a webhook has just reported, and wakes the loop.
+func (e *Engine) ciReported(ctx context.Context, ev store.CIEvent) error {
+	if err := e.Store.AddCIEvent(ctx, ev); err != nil {
+		return err
 	}
+	e.wakeCI()
+	return nil
 }
 
-// forgetCITries forgets the failed checks of ev.
-func (e *Engine) forgetCITries(ev ciEvent) {
-	e.ciMu.Lock()
-	defer e.ciMu.Unlock()
-	delete(e.ciTries, ev.key())
-}
-
-// countCITry counts one more failed check of ev, and returns how many failed
-// since a webhook last reported it.
-func (e *Engine) countCITry(ev ciEvent) int {
-	e.ciMu.Lock()
-	defer e.ciMu.Unlock()
-	if e.ciTries == nil {
-		e.ciTries = map[ciKey]int{}
-	}
-	e.ciTries[ev.key()]++
-	return e.ciTries[ev.key()]
-}
-
-// queueCIAgain puts ev, which the loop took, back for the next term. A full queue
-// has room for it: the loop has one event in hand at a time.
-func (e *Engine) queueCIAgain(ev ciEvent) { e.queueCI(ev, ciEventQueue+1) }
-
-// queueCI queues ev unless room events are queued already, and returns false
-// when it had no room. An event that is queued already is merged into that one.
-// Every event in the channel has its key in ciPending, so the send always finds a
-// free place and never blocks.
-func (e *Engine) queueCI(ev ciEvent, room int) bool {
-	k := ev.key()
-	e.ciMu.Lock()
-	if e.ciPending[k] {
-		e.ciMu.Unlock()
-		return true
-	}
-	if len(e.ciPending) >= room {
-		e.ciMu.Unlock()
-		return false
-	}
-	if e.ciPending == nil {
-		e.ciPending = map[ciKey]bool{}
-	}
-	e.ciPending[k] = true
-	e.ciMu.Unlock()
-	e.ciCh() <- ev
-	return true
-}
-
-// takeCIEvent forgets ev's key, before the check: an event that arrives while
-// the check runs queues again.
-func (e *Engine) takeCIEvent(ev ciEvent) {
-	e.ciMu.Lock()
-	delete(e.ciPending, ev.key())
-	e.ciMu.Unlock()
-}
-
-// checkCIEvent checks again the runs of ev's head (store.CIRunsForHead) or
-// merge request (CIRunsForMR), with the sweep's budget, so a burst of events
-// can't hold the loop. The sweep does not look at a review whose jobs had all
-// passed, so an event is not lost with its check. When the term ends before the
-// check does, the event is queued again for the next term. When the check failed
-// (the database or the platform did not answer, or the time was over), the next
-// sweep queues it: at once, it would keep the loop busy during an outage.
-func (e *Engine) checkCIEvent(ctx context.Context, ev ciEvent) {
-	e.takeCIEvent(ev)
-	checked := false
-	defer func() {
-		switch {
-		case termOver(ctx):
-			e.queueCIAgain(ev)
-		case !checked:
-			e.checkCIEventLater(ev)
-		default:
-			e.forgetCITries(ev)
-		}
-	}()
+// checkNextCIEvent checks the due CI event that waits the longest, and wakes the
+// loop for the next one. It takes one event a turn, so a burst can't hold up the
+// passes. No sweep looks at a review whose jobs had all passed, so the event
+// stays stored until its check worked or ciEventTries checks failed.
+//
+// An instance that is not connected can't be asked: its events wait, and no try
+// is counted. The sweep releases its waiting runs at their deadline.
+//
+// When the term ends before the check does, the event stays as it is for the
+// next leader. When the database does not answer, the loop is not woken: it would
+// be busy for the whole outage. The next sweep wakes it.
+func (e *Engine) checkNextCIEvent(ctx context.Context) {
 	if termOver(ctx) {
 		return
 	}
-	var runs []store.Run
-	var err error
-	if ev.iid != 0 {
-		runs, err = e.Store.CIRunsForMR(ctx, ev.instance, ev.project, ev.iid)
-	} else {
-		runs, err = e.Store.CIRunsForHead(ctx, ev.instance, ev.project, ev.head)
-	}
+	ev, found, err := e.Store.NextCIEvent(ctx)
 	if err != nil {
-		if ctx.Err() == nil {
-			e.log().Error("CI event: couldn't list the runs of the head; the next sweep tries again",
-				"instance", ev.instance, "project", ev.project, "error", e.redact(err.Error()))
+		if !termOver(ctx) {
+			e.log().Error("CI event: couldn't read the next one; the next sweep tries again", "error", e.redact(err.Error()))
 		}
 		return
 	}
-	checked = e.sweepCIRuns(ctx, runs, e.checkCIRun)
-}
-
-// checkCIEventLater keeps ev, whose check failed, for the next sweep, until
-// ciEventTries checks failed since a webhook last reported it.
-func (e *Engine) checkCIEventLater(ev ciEvent) {
-	if tries := e.countCITry(ev); tries >= ciEventTries {
-		e.forgetCITries(ev)
-		e.log().Warn("CI event given up: each check failed; a waiting run is released by the sweep, a published review may stay as it is",
-			"instance", ev.instance, "project", ev.project, "head", ev.head, "mr", ev.iid, "tries", tries)
+	if !found {
 		return
 	}
-	if e.ciLater == nil {
-		e.ciLater = map[ciKey]ciEvent{}
+	if plat, _ := e.Platforms.Get(ev.Instance); plat.Forge == nil {
+		e.postponeCIEvents(ctx, ev.Instance)
+		return
 	}
-	e.ciLater[ev.key()] = ev
+	checked := e.checkCIEvent(ctx, ev)
+	if termOver(ctx) {
+		return
+	}
+	log := e.log().With("instance", ev.Instance, "project", ev.Project, "head", ev.Head, "mr", ev.IID)
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	givenUp := false
+	if checked {
+		err = e.Store.FinishCIEvent(sctx, ev)
+	} else {
+		givenUp, err = e.Store.RetryCIEvent(sctx, ev, ciRetryAfter, ciEventTries)
+	}
+	if err != nil {
+		if !termOver(ctx) {
+			log.Error("CI event: couldn't record its check; the next sweep checks it again", "error", e.redact(err.Error()))
+		}
+		return
+	}
+	if givenUp {
+		log.Warn("CI event given up: each check failed; a waiting run is released by the sweep, a published review may stay as it is",
+			"tries", ciEventTries)
+	}
+	e.wakeCI()
+}
+
+// postponeCIEvents makes the due CI events of instance, which is not connected,
+// wait for a later sweep, and wakes the loop for those of the other instances.
+func (e *Engine) postponeCIEvents(ctx context.Context, instance string) {
+	log := e.log().With("instance", instance)
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	if err := e.Store.PostponeCIEvents(sctx, instance, ciRetryAfter); err != nil {
+		if !termOver(ctx) {
+			log.Error("CI event: couldn't make it wait for its instance; the next sweep tries again", "error", e.redact(err.Error()))
+		}
+		return
+	}
+	log.Debug("CI events wait: the instance is not connected")
+	e.wakeCI()
+}
+
+// checkCIEvent checks again the runs of ev's head (store.CIRunsForHead) or
+// merge request (CIRunsForMR), with the sweep's budget, so an event with many
+// runs can't hold the loop. It returns true when every run was checked with no
+// error.
+func (e *Engine) checkCIEvent(ctx context.Context, ev store.CIEvent) (checked bool) {
+	var runs []store.Run
+	var err error
+	if ev.IID != 0 {
+		runs, err = e.Store.CIRunsForMR(ctx, ev.Instance, ev.Project, ev.IID)
+	} else {
+		runs, err = e.Store.CIRunsForHead(ctx, ev.Instance, ev.Project, ev.Head)
+	}
+	if err != nil {
+		if !termOver(ctx) {
+			e.log().Error("CI event: couldn't list the runs of the head; it is checked again later",
+				"instance", ev.Instance, "project", ev.Project, "error", e.redact(err.Error()))
+		}
+		return false
+	}
+	return e.sweepCIRuns(ctx, runs, e.checkCIRun)
 }

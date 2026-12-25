@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -62,6 +63,81 @@ func TestCreateInstanceAndSecrets(t *testing.T) {
 	}
 	if none, err := s.InstanceSecrets(ctx, "gl"); err != nil || len(none) != 0 {
 		t.Fatalf("InstanceSecrets of an instance without any = %+v, %v", none, err)
+	}
+}
+
+// The version of an instance's secrets changes with every change of them,
+// whatever time it was stored with, and with nothing else. An instance with no
+// secrets has none.
+func TestInstanceSecretVersions(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	versions := func(want ...string) map[string]string {
+		t.Helper()
+		got, err := s.InstanceSecretVersions(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
+			t.Fatalf("instances with a version = %v; want %v", names, want)
+		}
+		return got
+	}
+	update := func(secrets map[string][]byte, at time.Time) {
+		t.Helper()
+		if found, err := s.UpdateInstance(ctx, "lab", nil, secrets, at); err != nil || !found {
+			t.Fatalf("UpdateInstance = %v, %v", found, err)
+		}
+	}
+
+	versions()
+	for name, secrets := range map[string]map[string][]byte{
+		"lab":  {"review_token": []byte("a"), "webhook_secret": {0, 1, 2, 255}},
+		"corp": {"review_token": []byte("a"), "webhook_secret": {0, 1, 2, 255}},
+		"bare": nil,
+	} {
+		if err := s.CreateInstance(ctx, InstanceRow{Name: name, Platform: "gitlab"}, secrets, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := versions("corp", "lab")
+	if first["lab"] == "" || first["lab"] != first["corp"] {
+		t.Fatalf("versions = %v; want one for the same secrets", first)
+	}
+	if again := versions("corp", "lab"); !maps.Equal(again, first) {
+		t.Fatalf("versions changed with no change: %v, then %v", first, again)
+	}
+
+	// The clock of the pod that saves may be behind.
+	update(map[string][]byte{"review_token": []byte("b")}, t0.Add(-time.Hour))
+	changed := versions("corp", "lab")
+	if changed["lab"] == first["lab"] || changed["corp"] != first["corp"] {
+		t.Fatalf("versions = %v after a change of lab, before it %v", changed, first)
+	}
+	// Only the values count, not the time.
+	update(map[string][]byte{"review_token": []byte("b")}, t0.Add(time.Hour))
+	if same := versions("corp", "lab"); !maps.Equal(same, changed) {
+		t.Fatalf("versions = %v after the same value was stored; want %v", same, changed)
+	}
+	// The two values swapped are other secrets.
+	update(map[string][]byte{"review_token": {0, 1, 2, 255}, "webhook_secret": []byte("b")}, t0)
+	swapped := versions("corp", "lab")
+	if swapped["lab"] == changed["lab"] {
+		t.Fatal("two swapped values have the same version")
+	}
+
+	// The store never deletes one secret alone, but the version would show it.
+	if _, err := s.pool.Exec(ctx, `DELETE FROM instance_secrets WHERE instance = 'lab' AND field = 'webhook_secret'`); err != nil {
+		t.Fatal(err)
+	}
+	if less := versions("corp", "lab"); less["lab"] == swapped["lab"] || less["corp"] != first["corp"] {
+		t.Fatalf("versions = %v after a secret of lab was deleted, before it %v", less, swapped)
+	}
+	if err := s.DeleteInstance(ctx, "lab"); err != nil {
+		t.Fatal(err)
+	}
+	if left := versions("corp"); left["corp"] != first["corp"] {
+		t.Fatalf("versions = %v after lab was deleted; want corp's %q", left, first["corp"])
 	}
 }
 

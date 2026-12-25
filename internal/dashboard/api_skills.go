@@ -297,8 +297,8 @@ func (d *Dashboard) recheckTeamRepos(r *http.Request, ls libScope) {
 		d.Log.Error("dashboard: listing the repositories that name a team's skills failed", "team", ls.team.ID, "error", err.Error())
 		return
 	}
-	for _, repo := range repos {
-		d.recheck(repo.Instance, repo.Project)
+	if d.readiness != nil {
+		d.readiness.RecheckRepos(repos)
 	}
 }
 

@@ -314,6 +314,30 @@ func TestCIRunsForMR(t *testing.T) {
 	}
 }
 
+// A review that waits to be published counts as the newest one of its merge
+// request, so an older published one is not given in its place.
+func TestCIRunsOfAReportedReview(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	published(t, s, mr1, sha('a'), "main")
+	newest := reported(t, s, mr1, sha('b'), `{"status":"completed"}`)
+	other := published(t, s, mr2, sha('a'), "main")
+
+	for _, tc := range []struct {
+		name string
+		get  func() ([]Run, error)
+		want []string
+	}{
+		{"its head", func() ([]Run, error) { return s.CIRunsForHead(ctx, mr1.Instance, "acme/widgets", sha('b')) }, []string{newest}},
+		{"the older head", func() ([]Run, error) { return s.CIRunsForHead(ctx, mr1.Instance, "acme/widgets", sha('a')) }, []string{other}},
+		{"the merge request", func() ([]Run, error) { return s.CIRunsForMR(ctx, mr1.Instance, "acme/widgets", mr1.IID) }, []string{newest}},
+	} {
+		if got, err := tc.get(); err != nil || !reflect.DeepEqual(ids(got), tc.want) {
+			t.Errorf("%s: runs = %v, %v; want %v", tc.name, ids(got), err, tc.want)
+		}
+	}
+}
+
 // CIRecheckRuns gives the newest published run of each merge request, since a
 // time, whose snapshot has a result other than passed.
 func TestCIRecheckRuns(t *testing.T) {

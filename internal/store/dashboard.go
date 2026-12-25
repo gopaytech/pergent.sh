@@ -876,6 +876,16 @@ func (s *Store) ClearAttention(ctx context.Context, instance, project, kind stri
 	return err
 }
 
+// ClearStaleAttention removes the instance-wide problem kind (project "") of each
+// of the instances when it was last recorded longer than age ago, by the
+// database's clock.
+func (s *Store) ClearStaleAttention(ctx context.Context, instances []string, kind string, age time.Duration) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM repo_attention
+		WHERE instance = ANY($1::text[]) AND project = '' AND kind = $2
+		  AND updated_at < now() - $3::float8 * interval '1 second'`, instances, kind, age.Seconds())
+	return err
+}
+
 // DeleteAttentionForProject removes every problem recorded for project on
 // instance, matched ignoring case: the repository is switched off. The
 // instance-wide items (project "") stay.

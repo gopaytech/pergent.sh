@@ -33,6 +33,7 @@ Tests that need a database skip without `PERGENT_SH_TEST_DATABASE_URL`, so a loc
 - The repository is public: no private hostnames, company names or internal systems, in code, tests, docs or commit messages.
 - A run's quiet value and comment layout (`comment_layout`, a list of `block:state` entries, NULL for the default) are read at dispatch and stored on the run. The prompt, threads and comment use the run's value, never the repository's. A layout changes the comment only: no decision, verdict, score or status may depend on it, and a list `render.ParseLayout` refuses gives the default comment.
 - A migration must leave the previous release working on the migrated database: add columns with a default or NULL, never rename or drop in the same release.
+- From 0.38.0 on, two releases can run at the same time during a rollout. A change must be safe while the old and the new release both read and write.
 - A new config key breaks rollback, because older releases refuse unknown keys: say so in `docs/upgrading.md`.
 - pergent is pinned by `go.mod` and `defaultImage` in `internal/config`. Move them together. Its version gates behaviour, so a pinned image must really report that version.
 - User-facing behaviour goes in `docs/` in the same change, with a line in `docs/README.md` for a new topic. Changing a reply or a note means changing what the docs quote.

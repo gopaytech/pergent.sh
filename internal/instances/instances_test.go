@@ -1215,7 +1215,7 @@ func TestOpenKeyNoKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := New(testConfig(), nil, box)
 			r.SetLog(slog.New(slog.NewTextHandler(&strings.Builder{}, nil)))
-			key, noKey := r.openKey(tc.sealed, tc.marked, tc.baseURL, "a model's", "m1")
+			key, noKey := r.openKey(tc.sealed, tc.marked, tc.baseURL, "a model's", "m1", nil, map[string]string{})
 			m := Model{Key: key, NoKey: noKey}
 			if key != tc.wantKey || noKey != tc.wantNoKey || m.Usable() != tc.wantUsable {
 				t.Errorf("openKey = %q, %v (usable %v); want %q, %v (usable %v)", key, noKey, m.Usable(), tc.wantKey, tc.wantNoKey, tc.wantUsable)
@@ -1269,5 +1269,147 @@ func TestNoKeyEntryLoads(t *testing.T) {
 	}
 	if keys := r.LLMKeys(); len(keys) != 0 {
 		t.Errorf("LLMKeys = %q; want none", keys)
+	}
+}
+
+// A Load that read its rows before a change ends after it. The change waits
+// for the load and is put on top, so the load can't undo it, and a reader
+// never waits. This needs no database.
+func TestLoadDoesNotUndoAPut(t *testing.T) {
+	t.Parallel()
+	row := store.InstanceRow{Name: "old", Platform: config.PlatformGitLab, URL: "https://old.example.com"}
+	for _, tc := range []struct {
+		name   string
+		change func(*Registry)
+		check  func(*testing.T, *Registry)
+	}{
+		{"Put", func(r *Registry) {
+			r.Put(Instance{Name: "new", Platform: config.PlatformGitLab, Source: SourceDashboard})
+		}, func(t *testing.T, r *Registry) {
+			if _, ok := r.Get("new"); !ok {
+				t.Error("the load undid the Put: new is gone")
+			}
+		}},
+		{"SetRemoving", func(r *Registry) { r.SetRemoving("old") }, func(t *testing.T, r *Registry) {
+			if inst, ok := r.Get("old"); !ok || !inst.Removing {
+				t.Errorf("Get(old) = %+v, %v; the load undid SetRemoving", inst, ok)
+			}
+		}},
+		{"Remove", func(r *Registry) { r.Remove("old") }, func(t *testing.T, r *Registry) {
+			if _, ok := r.Get("old"); ok {
+				t.Error("the load undid the Remove: old is back")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := New(testConfig(), nil, nil)
+			var stall bool
+			read, resume := make(chan struct{}), make(chan struct{})
+			r.list = func(context.Context) ([]store.InstanceRow, error) {
+				if stall {
+					close(read)
+					<-resume
+				}
+				return []store.InstanceRow{row}, nil
+			}
+			if err := r.Load(ctx); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+
+			stall = true
+			loaded := make(chan error, 1)
+			go func() { loaded <- r.Load(ctx) }()
+			<-read
+			if _, ok := r.Get("old"); !ok || len(r.All()) == 0 {
+				t.Error("a reader doesn't see the instances during a load")
+			}
+			changed := make(chan struct{})
+			go func() {
+				defer close(changed)
+				tc.change(r)
+			}()
+			// The change waits for the load, so there is nothing to wait
+			// for here. The pause only gives a change that doesn't wait
+			// the time to go first, where the load then undoes it.
+			select {
+			case <-changed:
+			case <-time.After(100 * time.Millisecond):
+			}
+			close(resume)
+			if err := <-loaded; err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			<-changed
+			tc.check(t, r)
+		})
+	}
+}
+
+// openKey warns about a stored key that can't be opened only when the last
+// load didn't see the same sealed value: a registry is loaded again and
+// again. This needs no database.
+func TestOpenKeyWarnsOnce(t *testing.T) {
+	r := New(testConfig(), nil, newBox(t, 1))
+	var logs strings.Builder
+	r.SetLog(slog.New(slog.NewTextHandler(&logs, nil)))
+	sealed := newBox(t, 2).Seal([]byte("key-unopened"))
+	changed := newBox(t, 2).Seal([]byte("key-unopened-2"))
+
+	var before map[string]string
+	for i, tc := range []struct {
+		sealed []byte
+		warns  int // all warnings so far
+	}{{sealed, 1}, {sealed, 1}, {changed, 2}, {changed, 2}} {
+		failed := map[string]string{}
+		r.openKey(tc.sealed, false, "", "a model's", "m1", before, failed)
+		before = failed
+		if got := strings.Count(logs.String(), "level=WARN"); got != tc.warns {
+			t.Fatalf("load %d: %d warnings, want %d", i+1, got, tc.warns)
+		}
+	}
+}
+
+// Loading again warns no more about a key that can't be opened, a global or
+// a team entry's, until its stored value changes.
+func TestLoadLLMWarnsOncePerStoredKey(t *testing.T) {
+	t.Parallel()
+	st := newStore(t)
+	other := newBox(t, 2)
+	global := addModel(t, st, "openai", "bad", "", other.Seal([]byte("key-global")), time.Now())
+	team, err := st.CreateTeam(ctx, "payments", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm, err := st.CreateTeamModel(ctx, store.TeamModel{TeamID: team.ID, Name: "theirs", Provider: "openai", Model: "bad",
+		APIKeySealed: other.Seal([]byte("key-team"))}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(testConfig(), st, newBox(t, 1))
+	var logs strings.Builder
+	r.SetLog(slog.New(slog.NewTextHandler(&logs, nil)))
+	load := func(warns int) {
+		t.Helper()
+		if err := r.LoadLLM(ctx); err != nil {
+			t.Fatalf("LoadLLM: %v", err)
+		}
+		if got := strings.Count(logs.String(), "level=WARN"); got != warns {
+			t.Fatalf("%d warnings, want %d:\n%s", got, warns, logs.String())
+		}
+	}
+	load(2)
+	load(2)
+	if _, err := st.UpdateLLMModel(ctx, global.ID, "", other.Seal([]byte("key-global-2")), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	load(3)
+	if _, err := st.UpdateTeamModel(ctx, team.ID, tm.ID, nil, nil, other.Seal([]byte("key-team-2")), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	load(4)
+	load(4)
+	if strings.Contains(logs.String(), "key-") {
+		t.Errorf("a key is in the log:\n%s", logs.String())
 	}
 }

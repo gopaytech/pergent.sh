@@ -1,7 +1,9 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
+	"github.com/gopaytech/pergent.sh/internal/instances"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
@@ -129,6 +132,30 @@ func TestModelsAdminLifecycle(t *testing.T) {
 	}
 	if got := auditDetails(e, "model_removed"); !slices.Equal(got, []string{"one (anthropic / claude-sonnet-4)"}) {
 		t.Errorf("model_removed details = %q", got)
+	}
+}
+
+// The load holds a lock that the reload of the pod waits for, so a database that
+// hangs must not keep it for as long as the request. When the time is over, the
+// request goes on, and the log says that the models were saved.
+func TestReloadModelsHasALimit(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	var left time.Duration
+	d := &Dashboard{Log: slog.New(slog.NewTextHandler(&logs, nil)), registry: instances.New(&config.Config{}, nil, nil),
+		loadLLM: func(ctx context.Context) error {
+			if end, ok := ctx.Deadline(); ok {
+				left = time.Until(end)
+			}
+			return context.DeadlineExceeded
+		}}
+	d.reloadModels(context.Background(), "")
+	if left <= 0 || left > 10*time.Second {
+		t.Errorf("the load has %v left, want a limit of at most 10 s", left)
+	}
+	if out := logs.String(); !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "the models were saved") ||
+		!strings.Contains(out, "deadline exceeded") {
+		t.Errorf("log = %q, want that the models were saved and why they were not read", out)
 	}
 }
 

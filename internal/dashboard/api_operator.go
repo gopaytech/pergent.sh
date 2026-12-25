@@ -428,8 +428,9 @@ const AttInstanceUnreachable = "instance_unreachable"
 
 // connect puts inst in use after it was stored. The credentials were just
 // checked, so a failure now is a platform that went away meanwhile: it is
-// logged and recorded as an "Needs attention" item (without the secrets),
-// the instance stays stored and saving it again connects it.
+// logged and recorded as a "Needs attention" item (without the secrets), and
+// the instance stays stored. Every pod tries again by itself about every minute,
+// and saving the instance again tries at once.
 func (d *Dashboard) connect(ctx context.Context, inst instances.Instance, s instances.Secrets) {
 	if d.connector == nil {
 		return
@@ -439,7 +440,7 @@ func (d *Dashboard) connect(ctx context.Context, inst instances.Instance, s inst
 		return
 	}
 	msg := redactSecrets(err.Error(), s)
-	d.Log.Error("dashboard: couldn't connect an instance that passed its check; saving it again tries again",
+	d.Log.Error("dashboard: couldn't connect an instance that passed its check; pergent.sh tries again about every minute",
 		"instance", inst.Name, "error", msg)
 	if err := d.Store.SetAttention(context.WithoutCancel(ctx), inst.Name, "", AttInstanceUnreachable, msg); err != nil {
 		d.Log.Warn("dashboard: couldn't record that an instance is unreachable", "instance", inst.Name,
@@ -703,7 +704,7 @@ func (d *Dashboard) removeInstance(w http.ResponseWriter, r *http.Request) {
 
 	// The projects the engine takes off the platform: the repositories
 	// switched on, which are about to be switched off, and those stored.
-	var keys []RepoKey
+	var repos []store.RepoRef
 	rows, err := d.Store.DashboardRepos(ctx)
 	if err != nil {
 		fail("listing repositories", err)
@@ -711,7 +712,7 @@ func (d *Dashboard) removeInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, row := range rows {
 		if row.Instance == name {
-			keys = append(keys, RepoKey{Instance: name, Path: row.Project})
+			repos = append(repos, store.RepoRef{Instance: name, Project: row.Project})
 		}
 	}
 	projects, err := d.Store.Projects(ctx)
@@ -720,8 +721,8 @@ func (d *Dashboard) removeInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, p := range projects {
-		if p.Instance == name && !slices.ContainsFunc(keys, func(k RepoKey) bool { return strings.EqualFold(k.Path, p.Path) }) {
-			keys = append(keys, RepoKey{Instance: name, Path: p.Path})
+		if p.Instance == name && !slices.ContainsFunc(repos, func(r store.RepoRef) bool { return strings.EqualFold(r.Project, p.Path) }) {
+			repos = append(repos, store.RepoRef{Instance: name, Project: p.Path})
 		}
 	}
 
@@ -745,12 +746,10 @@ func (d *Dashboard) removeInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	// The engine takes the webhooks off the platform and then deletes the
 	// instance. With no project to take off it still needs a pass.
-	if len(keys) == 0 {
-		keys = append(keys, RepoKey{Instance: name})
+	if len(repos) == 0 {
+		repos = append(repos, store.RepoRef{Instance: name})
 	}
-	for _, k := range keys {
-		d.reconcileSoon(k.Instance, k.Path)
-	}
+	d.reconcileReposSoon(repos)
 	d.Log.Info("dashboard: instance being removed", "instance", name, "by", se.Username)
 	d.audit(ctx, se, "instance_removed", name, "", "")
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "removing"})

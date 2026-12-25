@@ -833,6 +833,7 @@ func TestRemoveInstance(t *testing.T) {
 	team := e.team("lab devs", nil, store.TeamRepo{Instance: "lab"})
 	e.exec(`INSERT INTO team_members (team_id, account_id, role) VALUES ($1, $2, 'viewer')`, team, carol)
 	e.reconciled = nil
+	e.reconciles.Store(0)
 
 	rec := e.send(c, "DELETE", "/api/admin/instances/lab", "")
 	if rec.Code != http.StatusAccepted || strings.TrimSpace(rec.Body.String()) != `{"status":"removing"}` {
@@ -870,6 +871,10 @@ func TestRemoveInstance(t *testing.T) {
 	slices.Sort(reconciled)
 	if !slices.Equal(reconciled, []string{"lab/acme/gadgets", "lab/acme/tools"}) {
 		t.Errorf("reconcile asked for %v, want both repositories of lab", reconciled)
+	}
+	// Each request to the engine can wait for the database.
+	if n := e.reconciles.Load(); n != 1 {
+		t.Errorf("asked the engine %d times, want once for all repositories", n)
 	}
 
 	// Still there, removing, until the engine is done.

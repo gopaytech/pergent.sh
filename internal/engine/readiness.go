@@ -119,7 +119,7 @@ func (e *Engine) RequestScan(ctx context.Context, instance, project, actor strin
 		return sc, &readiness.ScanTooSoonError{Wait: max(scanGap-now.Sub(sc.QueuedAt), time.Second)}
 	}
 	e.log().Info("readiness scan: queued", "scan", sc.ID, "instance", instance, "project", project, "by", actor)
-	e.wakeScans()
+	e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopScans})
 	return sc, nil
 }
 
@@ -644,7 +644,7 @@ func (e *Engine) CompleteScan(ctx context.Context, id, token string, body []byte
 		}
 		return readiness.ScanUnauthorized, nil
 	}
-	e.wakeScans()
+	e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopScans})
 	e.log().Info("readiness scan: result taken", "scan", id, "instance", sc.Instance, "project", sc.Project,
 		"failed", errText != "")
 	if job != nil {
@@ -666,7 +666,7 @@ func (e *Engine) ScanTokenOK(ctx context.Context, id, token string) (bool, error
 func (e *Engine) ScanTooLarge(ctx context.Context, id, token string) error {
 	ok, err := e.Store.FinishReadinessScan(ctx, id, hashToken(token), nil, msgScanBodyLarge, e.now())
 	if ok {
-		e.wakeScans()
+		e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopScans})
 	}
 	return err
 }
@@ -910,11 +910,12 @@ func (e *Engine) toggleAttention(ctx context.Context, instance, project, kind st
 }
 
 // RecheckReadiness asks the scan loop to re-judge a repository's last scan
-// against its skills now, with no Job and no platform call: the dashboard
-// calls it when a repository's skills are saved. project "" rechecks every
-// repository that follows the default list (its skills are null), on
-// instance or, with instance "", on every instance: the default list was
-// saved. It never blocks; requests are merged until the loop takes them.
+// against its skills now, with no Job and no platform call, because the
+// repository's skills were saved. project "" rechecks every repository that
+// follows the default list (its skills are null), on instance or, with instance
+// "", on every instance: the default list was saved. It acts in this process
+// only: the dashboard goes through Front, which reaches the leader. It never
+// blocks; requests are merged until the loop takes them.
 func (e *Engine) RecheckReadiness(instance, project string) {
 	if !e.Scans {
 		return
@@ -938,11 +939,19 @@ func (e *Engine) RecheckReadiness(instance, project string) {
 	}
 }
 
+// RecheckRepos is RecheckReadiness for each of repos.
+func (e *Engine) RecheckRepos(repos []store.RepoRef) {
+	for _, r := range repos {
+		e.RecheckReadiness(r.Instance, r.Project)
+	}
+}
+
 // RecheckAllReadiness asks the scan loop to re-judge every repository's last
-// done scan against its skills now, with no Job and no platform call: the
-// dashboard calls it when a library skill's text changes (an edit, or an
-// update from its source), which changes its size for every repository that
-// uses it. It never blocks; requests are merged until the loop takes them.
+// done scan against its skills now, with no Job and no platform call, because a
+// library skill's text changed (an edit, or an update from its source), which
+// changes its size for every repository that uses it. It acts in this process
+// only: the dashboard goes through Front, which reaches the leader. It never
+// blocks; requests are merged until the loop takes them.
 func (e *Engine) RecheckAllReadiness() {
 	if !e.Scans {
 		return
@@ -984,8 +993,8 @@ func (e *Engine) recheckCh() chan struct{} {
 // RecheckAllReadiness asked for from
 // their newest done scan, which a failed scan after it keeps; a repository
 // with no done scan is left as it is. When the term ends on the way, all of it
-// is asked for again: nobody else knows what the dashboard asked this process,
-// and to judge a scan twice changes nothing.
+// is asked for again: the other pods remember a request for a minute only, and to
+// judge a scan twice changes nothing.
 func (e *Engine) runRechecks(ctx context.Context) {
 	e.recheckMu.Lock()
 	keys, defaults, all := e.rechecks, e.recheckDefaults, e.recheckAll

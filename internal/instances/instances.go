@@ -116,8 +116,9 @@ func (s Secrets) Fields() map[string]string {
 }
 
 // Registry holds the instances of the config and of the dashboard. The
-// config's never change; the dashboard's change with Put and Remove, which
-// the caller calls after writing the store. It is safe for concurrent use.
+// config's never change; the dashboard's change with Load, which reads them
+// from the store, and with Put, Remove and the Set methods, which the caller
+// calls after writing the store. It is safe for concurrent use.
 type Registry struct {
 	cfg *config.Config
 	st  *store.Store
@@ -125,6 +126,16 @@ type Registry struct {
 
 	mu   sync.RWMutex
 	dash map[string]Instance
+
+	// list reads the dashboard's instances; nil without a store. It is a
+	// field only so that a test can stop a load in the middle.
+	list func(context.Context) ([]store.InstanceRow, error)
+	// instLoadMu is held by Load from the read to the swap, and by every
+	// change of one instance. The caller of a change wrote the store first:
+	// either the load began after that write and has it, or the change comes
+	// after the load and is put on top. Readers take only mu, so they never
+	// wait for a load. It is taken before mu.
+	instLoadMu sync.Mutex
 
 	// llm is the list of models set in the dashboard (the store's entries,
 	// their keys opened); llmSeen is every key held since start, for
@@ -140,6 +151,11 @@ type Registry struct {
 	loadMu sync.Mutex
 	// teamLoadMu does the same for LoadTeamModels.
 	teamLoadMu sync.Mutex
+	// unopened and teamUnopened are the stored keys the last load couldn't
+	// open, by entry ID, each with its sealed value, so that a key is warned
+	// about once and not at every load. loadMu guards the first, teamLoadMu
+	// the second.
+	unopened, teamUnopened map[string]string
 
 	log *slog.Logger // nil: slog.Default()
 }
@@ -155,7 +171,11 @@ type llmEntry struct {
 // their secrets, st and box. A nil st leaves it with the config's instances
 // alone; box is only needed to open secrets.
 func New(cfg *config.Config, st *store.Store, box *secretbox.Box) *Registry {
-	return &Registry{cfg: cfg, st: st, box: box, dash: map[string]Instance{}}
+	r := &Registry{cfg: cfg, st: st, box: box, dash: map[string]Instance{}}
+	if st != nil {
+		r.list = st.Instances
+	}
+	return r
 }
 
 // SetLog sets where the registry logs what it can't act on, such as a stored
@@ -174,10 +194,12 @@ func (r *Registry) logger() *slog.Logger {
 // held. An instance of the same name in the config file is an error: config
 // wins, and the two can't both be there.
 func (r *Registry) Load(ctx context.Context) error {
-	if r.st == nil {
+	if r.list == nil {
 		return nil
 	}
-	rows, err := r.st.Instances(ctx)
+	r.instLoadMu.Lock()
+	defer r.instLoadMu.Unlock()
+	rows, err := r.list(ctx)
 	if err != nil {
 		return fmt.Errorf("list instances: %w", err)
 	}
@@ -235,6 +257,8 @@ func (r *Registry) All() []Instance {
 // Put adds or replaces an instance of the dashboard, after it was written to
 // the store.
 func (r *Registry) Put(inst Instance) {
+	r.instLoadMu.Lock()
+	defer r.instLoadMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.dash[inst.Name] = inst
@@ -274,6 +298,8 @@ func (r *Registry) SetOAuthClientID(name, clientID string) (Instance, bool) {
 }
 
 func (r *Registry) change(name string, f func(*Instance)) (Instance, bool) {
+	r.instLoadMu.Lock()
+	defer r.instLoadMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	inst, ok := r.dash[name]
@@ -288,6 +314,8 @@ func (r *Registry) change(name string, f func(*Instance)) (Instance, bool) {
 // Remove forgets an instance of the dashboard, after it was deleted from the
 // store.
 func (r *Registry) Remove(name string) {
+	r.instLoadMu.Lock()
+	defer r.instLoadMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.dash, name)
@@ -803,13 +831,15 @@ func (r *Registry) LoadTeamModels(ctx context.Context) error {
 		return fmt.Errorf("read the team models: %w", err)
 	}
 	next := make([]Model, 0, len(rows))
+	unopened := map[string]string{}
 	for _, row := range rows {
 		m := Model{ID: row.ID, Name: row.Name, LLM: config.LLM{Provider: row.Provider, Model: row.Model, BaseURL: row.BaseURL,
 			ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput)},
 			Source: SourceTeam, TeamID: row.TeamID}
-		m.Key, m.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a team model's", row.ID)
+		m.Key, m.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a team model's", row.ID, r.teamUnopened, unopened)
 		next = append(next, m)
 	}
+	r.teamUnopened = unopened
 	r.llmMu.Lock()
 	r.team = next
 	r.llmMu.Unlock()
@@ -817,9 +847,11 @@ func (r *Registry) LoadTeamModels(ctx context.Context) error {
 }
 
 // LoadLLM reads the list of models, and every team's entries
-// (LoadTeamModels), from the store again: at startup, and after the
-// dashboard changed it. A key that can't be opened, because
-// PERGENT_SH_SECRET_KEY changed, counts as not set.
+// (LoadTeamModels), from the store again: at startup, after the dashboard
+// changed it, and at each reload of the pod, for the changes made in other
+// pods. A key that can't be opened, because
+// PERGENT_SH_SECRET_KEY changed, counts as not set. It holds a lock during the
+// read, so ctx needs a time limit once the pod serves.
 func (r *Registry) LoadLLM(ctx context.Context) error {
 	if err := r.loadGlobal(ctx); err != nil {
 		return err
@@ -838,15 +870,17 @@ func (r *Registry) loadGlobal(ctx context.Context) error {
 		return fmt.Errorf("read the models: %w", err)
 	}
 	next := make([]llmEntry, 0, len(rows))
+	unopened := map[string]string{}
 	for _, row := range rows {
 		e := llmEntry{updatedAt: row.UpdatedAt, Model: Model{
 			ID: row.ID, Name: row.Name, LLM: config.LLM{Provider: row.Provider, Model: row.Model, BaseURL: row.BaseURL,
 				ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput)},
 			Default: row.Default, Source: SourceDashboard, TeamsMayUse: row.TeamsMayUse,
 		}}
-		e.Key, e.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a model's", row.ID)
+		e.Key, e.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a model's", row.ID, r.unopened, unopened)
 		next = append(next, e)
 	}
+	r.unopened = unopened
 	r.llmMu.Lock()
 	r.llm = next
 	r.llmMu.Unlock()
@@ -854,19 +888,23 @@ func (r *Registry) loadGlobal(ctx context.Context) error {
 }
 
 // openKey opens the sealed key of a stored entry and notes it for
-// redaction. key is "" when there is none or it can't be opened, which is
-// logged with what names the entry and the entry's ID, never the key. noKey
-// is the entry's no-key mark, kept only for an entry with nothing sealed and
-// a base URL: a key that is stored but can't be opened leaves the entry
-// unusable as before, and a hosted provider with no base URL always needs a
-// key. An empty key is never noted (noteKey).
-func (r *Registry) openKey(sealed []byte, markedNoKey bool, baseURL, what, id string) (key string, noKey bool) {
+// redaction. key is "" when there is none or it can't be opened. One that
+// can't be opened goes into unopened, and is logged with what names the entry
+// and the entry's ID, never the key, unless the last load (before) had the
+// same sealed value for the entry. noKey is the entry's no-key mark, kept only
+// for an entry with nothing sealed and a base URL: a key that is stored but
+// can't be opened leaves the entry unusable as before, and a hosted provider
+// with no base URL always needs a key. An empty key is never noted (noteKey).
+func (r *Registry) openKey(sealed []byte, markedNoKey bool, baseURL, what, id string, before, unopened map[string]string) (key string, noKey bool) {
 	if len(sealed) > 0 && r.box != nil {
 		if plain, err := r.box.Open(sealed); err == nil {
 			key = string(plain)
 		} else {
-			r.logger().Warn(what+" api_key couldn't be opened with PERGENT_SH_SECRET_KEY; it counts as not set",
-				"field", "api_key", "model_id", id)
+			unopened[id] = string(sealed)
+			if before[id] != string(sealed) {
+				r.logger().Warn(what+" api_key couldn't be opened with PERGENT_SH_SECRET_KEY; it counts as not set",
+					"field", "api_key", "model_id", id)
+			}
 		}
 	}
 	r.noteKey(key)

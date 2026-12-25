@@ -69,7 +69,7 @@ Rule sets are on the **Rules** page. Everyone signed in reads them; admins creat
 
 A skill with `rules: false` in its frontmatter gets no rules in any run ([Skills and instructions](skills.md)).
 
-A repository's **Skills & instructions** tab has a **Rules** card: the rule list a review of the default branch would get, as one list in match order. It starts with a count line, such as `1 repository · 0 rule sets · 2 built-in`. Then come the entries of `.pergent/rules.yaml`, the entries of each rule set, and each enabled built-in rule. Each row has its source (`repo`, `dashboard:<set>` or `built-in`) and opens to show its text. A built-in row also shows its globs. The tab keeps what it read from the repository for 5 minutes, but the built-in rules are read from the repository's settings each time, so a change on **Settings** shows at once.
+A repository's **Skills & instructions** tab has a **Rules** card: the rule list a review of the default branch would get, as one list in match order. It starts with a count line, such as `1 repository · 0 rule sets · 2 built-in`. Then come the entries of `.pergent/rules.yaml`, the entries of each rule set, and each enabled built-in rule. Each row has its source (`repo`, `dashboard:<set>` or `built-in`) and opens to show its text. A built-in row also shows its globs. The tab keeps what it read from the repository for about a minute, but the built-in rules are read from the repository's settings each time, so a change on **Settings** shows at once.
 
 ## When the rules can't be used
 

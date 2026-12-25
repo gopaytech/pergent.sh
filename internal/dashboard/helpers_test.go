@@ -130,8 +130,8 @@ type env struct {
 	cat map[string]*fakeCatalog // by instance
 	// readers are the instances' readers of skill sources.
 	readers map[string]*fakeReader
-	// reconciles counts the dashboard's ReconcileSoon calls; reconciled
-	// lists the instance/project each named.
+	// reconciles counts the dashboard's ReconcileSoon and ReconcileReposSoon
+	// calls; reconciled lists each instance/project they named.
 	reconciles atomic.Int32
 	// wakes counts the dashboard's Wake calls.
 	wakes      atomic.Int32
@@ -208,6 +208,14 @@ func newEnv(t *testing.T, mutate func(*config.Config)) *env {
 			e.mu.Lock()
 			e.reconciled = append(e.reconciled, instance+"/"+project)
 			e.mu.Unlock()
+		},
+		ReconcileReposSoon: func(repos []store.RepoRef) {
+			e.reconciles.Add(1)
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			for _, r := range repos {
+				e.reconciled = append(e.reconciled, r.Instance+"/"+r.Project)
+			}
 		},
 		SendCallback: func(ctx context.Context, url string, body []byte, delivery string, secrets ...string) store.CallbackAttempt {
 			return engine.SendCallback(ctx, nil, url, body, delivery, secrets...)

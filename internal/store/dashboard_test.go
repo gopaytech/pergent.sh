@@ -378,6 +378,62 @@ func TestCountFailedRuns(t *testing.T) {
 	}
 }
 
+func TestClearStaleAttention(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	const kind = "instance_unreachable"
+	for _, a := range []struct {
+		instance, project, kind string
+		minutes                 int // how old it is
+	}{
+		{"lab", "", kind, 4},
+		{"corp", "", kind, 4},
+		{"fresh", "", kind, 2},
+		{"other", "", kind, 4},
+		{"lab", "", "token_expiry", 4},
+		{"lab", "acme/widgets", kind, 4},
+	} {
+		if err := s.SetAttention(ctx, a.instance, a.project, a.kind, "x"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.pool.Exec(ctx, `UPDATE repo_attention SET updated_at = now() - make_interval(mins => $4)
+			WHERE instance = $1 AND project = $2 AND kind = $3`, a.instance, a.project, a.kind, a.minutes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func(want ...string) {
+		t.Helper()
+		items, err := s.Attention(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, a := range items {
+			got = append(got, a.Instance+"|"+a.Project+"|"+a.Kind)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("items = %v; want %v", got, want)
+		}
+	}
+	stay := []string{"fresh||" + kind, "other||" + kind, "lab||token_expiry", "lab|acme/widgets|" + kind}
+
+	if err := s.ClearStaleAttention(ctx, []string{"lab", "corp", "fresh", "none"}, kind, 3*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	left(slices.Clone(stay)...)
+
+	// Recording an old item again makes it fresh.
+	if err := s.SetAttention(ctx, "other", "", kind, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearStaleAttention(ctx, []string{"other"}, kind, 3*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	left(slices.Clone(stay)...)
+}
+
 func TestDeleteAttentionForProject(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)

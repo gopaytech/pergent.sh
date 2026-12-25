@@ -667,9 +667,9 @@ type SettingView struct {
 
 // InputsView is GET /api/repositories/{instance}/{project...}/inputs: the
 // skills and instructions a review would get, read from the default branch
-// with the review bot or App and kept 5 minutes (a change of a skill setting
-// or of the default list clears it). 503 while pergent.sh hasn't set the
-// repository up yet, 502 when they can't be read.
+// with the review bot or App and kept for a short time (inputsTTL; a change of
+// a skill setting or of the default list clears it). 503 while pergent.sh
+// hasn't set the repository up yet, 502 when they can't be read.
 type InputsView struct {
 	Branch string `json:"branch"`
 	// Skills are the skills a review would run, by name, and each skill a

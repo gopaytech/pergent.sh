@@ -16,8 +16,8 @@ import (
 )
 
 // fakeReadiness is the engine's side of the Setup tab: RequestScan queues
-// in the store as the engine does (5 minutes apart, one active), and both
-// calls are recorded.
+// in the store as the engine does (5 minutes apart, one active), and every
+// call is recorded.
 type fakeReadiness struct {
 	st  *store.Store
 	now func() time.Time
@@ -25,6 +25,7 @@ type fakeReadiness struct {
 	mu       sync.Mutex
 	asked    []string // "instance/project by actor"
 	rechecks []string // "instance/project"
+	batches  int      // the calls of RecheckRepos
 	// fail, when set, is RequestScan's error.
 	fail error
 }
@@ -54,6 +55,15 @@ func (f *fakeReadiness) RecheckReadiness(instance, project string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rechecks = append(f.rechecks, instance+"/"+project)
+}
+
+func (f *fakeReadiness) RecheckRepos(repos []store.RepoRef) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.batches++
+	for _, r := range repos {
+		f.rechecks = append(f.rechecks, r.Instance+"/"+r.Project)
+	}
 }
 
 func (f *fakeReadiness) RecheckAllReadiness() {
@@ -536,6 +546,37 @@ func TestRecheckOnSettingsSave(t *testing.T) {
 	e.skillAction(op, id, "install", map[string]any{"names": []string{"style"}, "addToDefaults": true})
 	if got := f.recheckedFor(); !slices.Equal(got, []string{"/"}) {
 		t.Errorf("rechecks after an install added to the defaults = %v; want [/]", got)
+	}
+}
+
+// Changing a team skill's text rechecks the repositories the team owns that name
+// one, on every instance and in one request: each request to the engine can wait
+// for the database.
+func TestRecheckOnTeamSkillChange(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	f := e.withReadiness()
+	team := e.team("Payments", nil, store.TeamRepo{Instance: "main", Project: "acme/gadgets", Owner: true},
+		store.TeamRepo{Instance: "main", Project: "acme/tools", Owner: true}, store.TeamRepo{Instance: "gh", Project: "acme/apps", Owner: true},
+		store.TeamRepo{Instance: "main", Project: "acme/plain", Owner: true})
+	if _, err := e.st.CreateLibrarySkill(ctx, store.TeamLibrary(team), store.NewSkill{Name: "sec", Content: "Sec text.",
+		Actor: "seed", At: e.clock.now()}); err != nil {
+		t.Fatal(err)
+	}
+	named := func(r *store.DashboardRepo) { r.Skills = []string{"team:sec"} }
+	e.dashboardRepo("main", "acme/gadgets", named)
+	e.dashboardRepo("main", "acme/tools", named)
+	e.dashboardRepo("gh", "acme/apps", named)
+	e.dashboardRepo("main", "acme/plain", nil)
+
+	wantCode(t, e.sendJSON(e.operator(), "PUT", teamURL(team, "/skills/sec"), map[string]any{"content": "New text.", "version": 1}),
+		"edit", http.StatusOK)
+
+	if got, want := f.recheckedFor(), []string{"gh/acme/apps", "main/acme/gadgets", "main/acme/tools"}; !slices.Equal(got, want) {
+		t.Errorf("rechecks = %v; want %v", got, want)
+	}
+	if f.batches != 1 {
+		t.Errorf("asked the engine %d times, want once for all repositories", f.batches)
 	}
 }
 

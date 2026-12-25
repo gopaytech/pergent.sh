@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/instances"
@@ -24,21 +26,34 @@ type ciCall struct {
 	iid                     int64
 }
 
+// fakeCI notes the calls. With err, each one fails with it. As in the store, a
+// call whose context has ended stores nothing.
 type fakeCI struct {
+	err   error
 	mu    sync.Mutex
 	calls []ciCall
+	left  time.Duration // until the deadline of the last call, 0 without one
 }
 
-func (f *fakeCI) CIChanged(instance, project, head string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, ciCall{instance: instance, project: project, head: head})
+func (f *fakeCI) CIChanged(ctx context.Context, instance, project, head string) error {
+	return f.add(ctx, ciCall{instance: instance, project: project, head: head})
 }
 
-func (f *fakeCI) CIChangedMR(instance, project string, iid int64) {
+func (f *fakeCI) CIChangedMR(ctx context.Context, instance, project string, iid int64) error {
+	return f.add(ctx, ciCall{instance: instance, project: project, iid: iid})
+}
+
+func (f *fakeCI) add(ctx context.Context, call ciCall) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, ciCall{instance: instance, project: project, iid: iid})
+	if deadline, ok := ctx.Deadline(); ok {
+		f.left = time.Until(deadline)
+	}
+	f.calls = append(f.calls, call)
+	return f.err
 }
 
 // ciRepos answers for one repository, with or without ci_jobs.
@@ -68,7 +83,11 @@ func gitlabCIRig(jobs []store.CIJob, ci CINotifier) http.Handler {
 }
 
 func postGitLab(h http.Handler, event, token, body string) int {
-	req := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab/main", strings.NewReader(body))
+	return postGitLabCtx(context.Background(), h, event, token, body)
+}
+
+func postGitLabCtx(ctx context.Context, h http.Handler, event, token, body string) int {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/webhooks/gitlab/main", strings.NewReader(body))
 	req.SetPathValue("instance", "main")
 	req.Header.Set("X-Gitlab-Event", event)
 	req.Header.Set("X-Gitlab-Token", token)
@@ -152,7 +171,11 @@ func githubCIRig(jobs []store.CIJob, ci CINotifier) http.Handler {
 }
 
 func postCheckRun(h http.Handler, body string) int {
-	req := httptest.NewRequest(http.MethodPost, "/webhooks/github/gh", strings.NewReader(body))
+	return postCheckRunCtx(context.Background(), h, body)
+}
+
+func postCheckRunCtx(ctx context.Context, h http.Handler, body string) int {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/webhooks/github/gh", strings.NewReader(body))
 	req.SetPathValue("instance", "gh")
 	req.Header.Set("X-GitHub-Event", "check_run")
 	req.Header.Set("X-Hub-Signature-256", sign(ghSecret, []byte(body)))
@@ -282,5 +305,91 @@ func TestCIEventsFilteredByJobName(t *testing.T) {
 		if len(ci.calls) != want {
 			t.Errorf("check_run %q: %d calls, want %d", name, len(ci.calls), want)
 		}
+	}
+}
+
+// A platform that hangs up must not take the event with it: nothing reports it
+// again. A database that doesn't answer must not hold the answer either.
+func TestCIEventOutlivesTheRequest(t *testing.T) {
+	pipe := func(ref string) string {
+		return fmt.Sprintf(`{"object_kind":"pipeline","project":{"id":42,"path_with_namespace":"Acme/Widgets"},"object_attributes":{"sha":%q,"ref":%q}}`, ciHead, ref)
+	}
+	check := fmt.Sprintf(`{"repository":{"full_name":"Acme/Widgets"},"check_run":{"name":"test","head_sha":%q,"app":{"id":5}}}`, ciHead)
+	for name, tc := range map[string]struct {
+		post func(ctx context.Context, ci CINotifier) int
+		want ciCall
+	}{
+		"GitLab head": {func(ctx context.Context, ci CINotifier) int {
+			return postGitLabCtx(ctx, gitlabCIRig(someJobs, ci), "Pipeline Hook", testSecret, pipe("feature"))
+		}, ciCall{instance: "main", project: "Acme/Widgets", head: ciHead}},
+		"GitLab merge request": {func(ctx context.Context, ci CINotifier) int {
+			return postGitLabCtx(ctx, gitlabCIRig(someJobs, ci), "Pipeline Hook", testSecret, pipe("refs/merge-requests/12/merge"))
+		}, ciCall{instance: "main", project: "Acme/Widgets", iid: 12}},
+		"GitHub": {func(ctx context.Context, ci CINotifier) int {
+			return postCheckRunCtx(ctx, githubCIRig(someJobs, ci), check)
+		}, ciCall{instance: "gh", project: "Acme/Widgets", head: ciHead}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			ci := &fakeCI{}
+			if code := tc.post(ctx, ci); code != http.StatusOK {
+				t.Errorf("status %d, want 200", code)
+			}
+			if len(ci.calls) != 1 || ci.calls[0] != tc.want {
+				t.Fatalf("stored %+v, want %+v", ci.calls, tc.want)
+			}
+			if ci.left <= 0 || ci.left > fatesRequestTimeout {
+				t.Errorf("time left to store it = %v, want within (0, %v]", ci.left, fatesRequestTimeout)
+			}
+		})
+	}
+}
+
+// A CI event that can't be stored is logged with its error and nothing of the
+// payload. The answer is still 200, so that the platform does not turn the
+// webhook off.
+func TestCIStoreErrorIsLogged(t *testing.T) {
+	const marker = "text-of-the-payload"
+	pipe := func(ref string) string {
+		return fmt.Sprintf(`{"object_kind":"pipeline","project":{"id":42,"path_with_namespace":"Acme/Widgets"},"object_attributes":{"sha":%q,"ref":%q,"name":%q}}`, ciHead, ref, marker)
+	}
+	check := fmt.Sprintf(`{"repository":{"full_name":"Acme/Widgets"},"check_run":{"name":"test","head_sha":%q,"output":{"title":%q},"app":{"id":5}}}`, ciHead, marker)
+	for name, post := range map[string]func(ci CINotifier, log *slog.Logger) int{
+		"GitLab head": func(ci CINotifier, log *slog.Logger) int {
+			h := gitlabCIRig(someJobs, ci).(*Handler)
+			h.Log = log
+			return postGitLab(h, "Pipeline Hook", testSecret, pipe("feature"))
+		},
+		"GitLab merge request": func(ci CINotifier, log *slog.Logger) int {
+			h := gitlabCIRig(someJobs, ci).(*Handler)
+			h.Log = log
+			return postGitLab(h, "Pipeline Hook", testSecret, pipe("refs/merge-requests/12/merge"))
+		},
+		"GitHub": func(ci CINotifier, log *slog.Logger) int {
+			h := githubCIRig(someJobs, ci).(*GitHubHandler)
+			h.Log = log
+			return postCheckRun(h, check)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf strings.Builder
+			ci := &fakeCI{err: errors.New("db down")}
+			code := post(ci, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			logs := buf.String()
+			if code != http.StatusOK || len(ci.calls) != 1 {
+				t.Errorf("status %d after %d calls, want 200 after 1", code, len(ci.calls))
+			}
+			for _, want := range []string{"level=ERROR", "outcome=ci_store_error", "db down"} {
+				if !strings.Contains(logs, want) {
+					t.Errorf("the log has no %q:\n%s", want, logs)
+				}
+			}
+			for _, bad := range []string{marker, "outcome=ci_changed"} {
+				if strings.Contains(logs, bad) {
+					t.Errorf("the log has %q:\n%s", bad, logs)
+				}
+			}
+		})
 	}
 }

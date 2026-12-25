@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/instances"
 	"github.com/gopaytech/pergent.sh/internal/quota"
@@ -36,6 +37,12 @@ const (
 	msgModelInChain = "a repository's model is its review models now: PUT .../chain, or POST .../chain/reset to clear them"
 	msgUnknownModel = "a model the repository names is not in the list"
 )
+
+// reloadModelsTimeout is the time the models get to be read back after a change.
+// The registry holds a lock during the read, and the reload of the pod
+// (cmd/pergent-sh) waits for that lock, so a database that hangs must not keep it
+// for as long as the request.
+const reloadModelsTimeout = 10 * time.Second
 
 // modelLabel is how a provider and model are shown and audited. It holds
 // neither a base URL nor a key.
@@ -214,15 +221,18 @@ func (d *Dashboard) storedModel(ctx context.Context, id string) (m store.LLMMode
 }
 
 // reloadModels reads the list into the registry again after a change was
-// saved. A failure doesn't undo the change: the engine uses the earlier list
-// until pergent.sh restarts or the list changes again. It is logged, with any
-// key in the message hidden.
+// saved. A failure, or a read that takes longer than reloadModelsTimeout,
+// doesn't undo the change: the engine uses the earlier list until the next
+// reload, within about a minute. It is logged, with any key in the message
+// hidden.
 func (d *Dashboard) reloadModels(ctx context.Context, hide string) {
+	ctx, cancel := context.WithTimeout(ctx, reloadModelsTimeout)
+	defer cancel()
 	err := d.loadLLM(ctx)
 	if err == nil {
 		return
 	}
-	d.Log.Error("dashboard: the models were saved but reading them back failed; changing the list again tries again",
+	d.Log.Error("dashboard: the models were saved but reading them back failed; pergent.sh tries again within about a minute",
 		"error", d.registry.Redact(redactKey(err.Error(), hide)))
 }
 

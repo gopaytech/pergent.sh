@@ -30,6 +30,8 @@ type termForgetter interface {
 // RunGraphs) start, and never while one of them runs. The HTTP handlers may run.
 //
 // The engine forgets what it remembered in an earlier term (forgetLastTerm).
+// From then on this pod does what the other pods ask for, first of all what they
+// asked for in the last minute (startLeading).
 // Then every run and every reviewer that was claimed and has no Job goes back to
 // the queue (requeueUnlaunched), with no attempt counted. This term claimed
 // nothing yet and the leader before it can't write any more, so each of them is
@@ -38,6 +40,7 @@ type termForgetter interface {
 // because WatchOnce puts them back too, 5 minutes after their claim.
 func (e *Engine) StartTerm(ctx context.Context) {
 	e.forgetLastTerm()
+	e.startLeading()
 	for _, k := range e.unlaunchedKinds() {
 		if _, err := e.requeueUnlaunched(ctx, k, time.Time{}, true); err != nil {
 			e.log().Error("couldn't requeue "+k.name+" stranded before their job started", "error", e.redact(err.Error()))
@@ -107,7 +110,10 @@ func (e *Engine) deleteLostJobs(ctx context.Context, ids []string) (failed []str
 // after its launch returned, and it must not go on next to another leader. The
 // goroutines that read linked docs end with the context of the term, and EndTerm
 // waits for them: closing their sessions can take 2 seconds.
+//
+// First of all this pod stops doing what is asked for: no loop is left to do it.
 func (e *Engine) EndTerm() {
+	e.stopLeading()
 	if r, ok := e.Substrate.(startStopper); ok {
 		r.StopStarts()
 	}
@@ -121,10 +127,12 @@ func termOver(ctx context.Context) bool { return ctx.Err() != nil || lease.Check
 // forgetLastTerm empties what the engine remembers about the work of a term:
 // what it did, tried, logged or puts off.
 //
-// What HTTP fills stays, because it is work that someone asked for a moment
-// ago: the wake-ups, the CI events with ciPending and ciLater, soonKeys, the rechecks and
-// graphWant. securitySources stays too: it holds the downloads that run now and
-// how many each scan started, which is limited (securitySourceTries).
+// What was asked for stays, because the last term may not have come to it: the
+// wake-ups, soonKeys, the rechecks and graphWant. Another leader may have done it
+// since, and to do it twice changes nothing. The CI events are in
+// Postgres, with their failed checks. securitySources stays too: it holds the
+// downloads that run now and how many each scan started, which is limited
+// (securitySourceTries).
 //
 // reconciledAt stays, so that a new term starts reviews at once and not after a
 // request to every repository (Run). What a full reconcile did is on the

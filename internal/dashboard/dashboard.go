@@ -69,13 +69,18 @@ type Options struct {
 	Catalogs *syncmap.Map[RepoCatalog]
 	// ReconcileSoon asks the engine for an early reconcile of the
 	// repository project on instance after it is switched on or off
-	// (engine.Engine.ReconcileSoon). It must not block. nil leaves it to
-	// the hourly reconcile.
+	// (engine.Front.ReconcileSoon). It may take as long as a short write to
+	// the database, no longer than a few seconds when that fails. nil leaves
+	// it to the hourly reconcile.
 	ReconcileSoon func(instance, project string)
-	// Wake asks the engine to look for work now (engine.Engine.Wake): the
+	// ReconcileReposSoon is ReconcileSoon for many repositories in one request
+	// (engine.Front.ReconcileReposSoon). It may take as long as ReconcileSoon,
+	// however many they are.
+	ReconcileReposSoon func(repos []store.RepoRef)
+	// Wake asks the engine to look for work now (engine.Front.Wake): the
 	// re-run, dismiss and restore buttons call it after they queue a run or
-	// ask for a review to be decided again. It must not block. nil leaves
-	// the engine to its next pass.
+	// ask for a review to be decided again. It may take as long as
+	// ReconcileSoon. nil leaves the engine to its next pass.
 	Wake func()
 	// Fetcher reads the skill sources admins install from and check for
 	// updates. Nil answers those routes 503.
@@ -116,13 +121,15 @@ type Options struct {
 // Readiness is the engine's side of the Setup tab. RequestScan returns
 // readiness.ErrScanBusy or a *readiness.ScanTooSoonError with the scan that
 // refused it, and readiness.ErrNotSwitchedOn or readiness.ErrScansOff when
-// there is nothing to scan. RecheckReadiness must not block; project ""
+// there is nothing to scan. RecheckReadiness only asks for a recheck; project ""
 // rechecks every repository that follows the default list.
-// RecheckAllReadiness rechecks every repository (a library skill's text
-// changed); it must not block either.
+// RecheckRepos asks for one of each of repos.
+// RecheckAllReadiness asks for one of every repository (a library skill's text
+// changed). Each of the 3 may take as long as Options.ReconcileSoon.
 type Readiness interface {
 	RequestScan(ctx context.Context, instance, project, actor string) (store.ReadinessScan, error)
 	RecheckReadiness(instance, project string)
+	RecheckRepos(repos []store.RepoRef)
 	RecheckAllReadiness()
 }
 
@@ -144,7 +151,8 @@ type SecurityScans interface {
 
 // Graphs is the engine's side of the Code graph switch: whether the install
 // keeps graphs, a head check after the switch goes on, and deleting the
-// graph after it goes off. WantGraph must not block.
+// graph after it goes off. WantGraph only asks for the check, and may take as long
+// as Options.ReconcileSoon.
 type Graphs interface {
 	GraphsOn() bool
 	WantGraph(instance, project string)
@@ -226,6 +234,10 @@ type Dashboard struct {
 	sources       *syncmap.Map[RepoSource]
 	catalogs      *syncmap.Map[RepoCatalog]
 	reconcileSoon func(instance, project string)
+	// reconcileReposSoon is Options.ReconcileReposSoon. A request about more than
+	// one repository uses it: each reconcileSoon can wait for the database.
+	reconcileReposSoon func(repos []store.RepoRef)
+
 	wake          func()
 	fetcher       *skillfetch.Fetcher
 	readiness     Readiness
@@ -308,6 +320,9 @@ func New(o Options) (*Dashboard, error) {
 	if o.ReconcileSoon == nil {
 		o.ReconcileSoon = func(string, string) {}
 	}
+	if o.ReconcileReposSoon == nil {
+		o.ReconcileReposSoon = func([]store.RepoRef) {}
+	}
 	if o.Wake == nil {
 		o.Wake = func() {}
 	}
@@ -320,7 +335,7 @@ func New(o Options) (*Dashboard, error) {
 	d := &Dashboard{Auth: auth, Repos: repos, Store: o.Store, Log: o.Log,
 		cfg: o.Config, registry: o.Instances, connector: o.Connector,
 		sources: o.Sources, catalogs: o.Catalogs, fetcher: o.Fetcher, readiness: o.Readiness, securityScans: o.SecurityScans, graphs: o.Graphs, deleteJob: o.DeleteJob, sendCallback: o.SendCallback, substrateProblems: o.SubstrateProblems,
-		reconcileSoon: o.ReconcileSoon, wake: o.Wake, loadLLM: o.Instances.LoadLLM, heldSecrets: o.Instances.HeldSecrets, now: o.Now,
+		reconcileSoon: o.ReconcileSoon, reconcileReposSoon: o.ReconcileReposSoon, wake: o.Wake, loadLLM: o.Instances.LoadLLM, heldSecrets: o.Instances.HeldSecrets, now: o.Now,
 		availableBudget: AvailableBudget, listBudget: listBudget, listLimit: listLimit,
 		idp: idpClient(o.HTTPClient), oidc: &oidcCache{},
 		modelClient: modelcheck.Client(o.HTTPClient), modelTests: map[int64]bool{},

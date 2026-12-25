@@ -25,6 +25,8 @@ Tests for the store and the end-to-end flow skip unless `PERGENT_SH_TEST_DATABAS
 
 Migrations in `internal/store/migrations` run at startup, in order. A migration must leave the previous release working on the migrated database, so add columns with a default or NULL. Don't edit a migration that has been released.
 
+From 0.38.0 on, two releases can run at the same time during a rollout. A change must be safe while the old and the new release both read and write.
+
 ## Releasing
 
 1. In a pull request: bump `version` and `appVersion` in `charts/pergent-sh/Chart.yaml` and `image.tag` in `values.yaml`, then run `make readme` and `make helm.create.releases`.

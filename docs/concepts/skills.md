@@ -100,7 +100,7 @@ A team can have its own skills. A team skill is written like a library skill, wi
 
 - **`.pergent/skills/` always runs.** A repository skill replaces a library skill of the same name.
 - **The other three folders are detected, not run.** A repository's **Settings → Skills** lists the skills found in `.agents/skills`, `.claude/skills` and `.github/skills` (read from the default branch), off at first. A maintainer or admin of the repository turns each on (`repoSkills`; in the config, `repositories[].repo_skills`), which is what lets a repository reuse skills it already keeps for other tools. A turned-on skill that later disappears from the target branch fails the run, as above.
-- Repository skills are changed through merge requests, not in the dashboard. The repository's **Skills & instructions** page shows the final set a review of the default branch would get (kept for 5 minutes), each skill's source and library version, and a link to each repository skill's file.
+- Repository skills are changed through merge requests, not in the dashboard. The repository's **Skills & instructions** page shows the final set a review of the default branch would get (kept for about a minute), each skill's source and library version, and a link to each repository skill's file.
 
 ## No skills, no review
 

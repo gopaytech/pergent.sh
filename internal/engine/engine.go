@@ -62,6 +62,10 @@ func (p Platform) isGitHub() bool { return p.Kind == config.PlatformGitHub }
 // and WebhookSecrets change while the engine runs, as instances are
 // connected and disconnected.
 type Engine struct {
+	// Pod is the name of this process, the same as the holder of its lease. A
+	// signal with this name is one the engine sent and did itself (tell).
+	Pod string
+	// Store may be nil in a unit test: then no signal is sent.
 	Store  *store.Store
 	Config *config.Config
 	// Instances tells which instances exist (the config's and the
@@ -119,6 +123,14 @@ type Engine struct {
 	// Below is what the engine keeps in memory between passes. A new field that
 	// holds what a term did or decided must be emptied in forgetLastTerm.
 
+	// signalMu guards leads and heard. leads says whether this pod is in a term,
+	// from StartTerm to EndTerm. heard holds what was asked for while it was not
+	// (doOrRemember). The locks of the wake-ups below are taken under it, never
+	// the other way round.
+	signalMu sync.Mutex
+	leads    bool
+	heard    []heardSignal
+
 	wakeOnce sync.Once
 	wake     chan struct{}
 
@@ -126,17 +138,10 @@ type Engine struct {
 	// checks the published reviews too. Only the engine loop touches it.
 	ciSweeps int
 
-	// ciEvents holds the CI events (CIChanged) the loop has not looked at.
-	ciOnce   sync.Once
-	ciEvents chan ciEvent
-	// ciMu guards ciPending, the events queued and not yet taken, and ciTries,
-	// how many checks of an event failed since it was last reported.
-	ciMu      sync.Mutex
-	ciPending map[ciKey]bool
-	ciTries   map[ciKey]int
-	// ciLater holds the CI events whose check failed; the next CI sweep queues
-	// them again. Only the engine loop touches it, and a new term keeps it.
-	ciLater map[ciKey]ciEvent
+	// ciWake says that a CI event may be due (wakeCI). The events are in
+	// Postgres, so a restart or another pod loses none.
+	ciOnce sync.Once
+	ciWake chan struct{}
 
 	// pullETags holds, per GitHub repository, the ETag of the first page of
 	// its open pull requests when the missed-push check last handled every
@@ -262,12 +267,13 @@ func (e *Engine) wakeCh() chan struct{} {
 }
 
 // ReconcileSoon asks the loop to reconcile the repository project on
-// instance ahead of the hourly Reconcile: the dashboard calls it when a
-// repository is switched on or off. Only that repository is reconciled
-// (ReconcileRepos), never all of them. It never blocks; requests that
-// arrive while one is pending are merged into it, their repositories
-// together. The loop starts such a reconcile at most once every 10 s
-// (reconcileSoonGap): one asked for sooner waits for the gap to pass.
+// instance ahead of the hourly Reconcile, because it was switched on or off. It
+// acts in this process only: the dashboard goes through Front, which reaches the
+// leader. Only that repository is reconciled (ReconcileRepos), never all of
+// them. It never blocks; requests that arrive while one is pending are merged
+// into it, their repositories together. The loop starts such a reconcile at most
+// once every 10 s (reconcileSoonGap): one asked for sooner waits for the gap to
+// pass.
 func (e *Engine) ReconcileSoon(instance, project string) {
 	e.soonMu.Lock()
 	if e.soonKeys == nil {
@@ -276,6 +282,13 @@ func (e *Engine) ReconcileSoon(instance, project string) {
 	e.soonKeys[keyOf(instance, project)] = RepoKey{Instance: instance, Project: project}
 	e.soonMu.Unlock()
 	e.wakeReconcile()
+}
+
+// ReconcileReposSoon is ReconcileSoon for each of repos.
+func (e *Engine) ReconcileReposSoon(repos []store.RepoRef) {
+	for _, r := range repos {
+		e.ReconcileSoon(r.Instance, r.Project)
+	}
 }
 
 // wakeReconcile asks the loop to look at soonKeys. It never blocks.
@@ -409,7 +422,8 @@ var (
 // Wake, watch every 15 s, sweep the
 // approvals every 5 minutes, look for pushes that no webhook reported every 10
 // minutes (sweepMissedPushes), check the runs waiting for CI and the published
-// reviews whose CI jobs didn't pass every 2 minutes (sweepCI), work out the
+// reviews whose CI jobs didn't pass every 2 minutes (sweepCI), check the CI
+// events that webhooks stored, one at a time (checkNextCIEvent), work out the
 // fates of the findings of changes that merged or closed every minute
 // (workFates, for at most 30 s a pass), and reconcile every hour (when it also prunes the review logs older than
 // 30 days, sweeps for changes whose merge or close no webhook recorded and
@@ -519,8 +533,8 @@ func (e *Engine) Run(ctx context.Context) {
 			e.sweepMissedPushes(ctx)
 		case <-ciSweep.C:
 			e.sweepCI(ctx)
-		case ev := <-e.ciCh():
-			e.checkCIEvent(ctx, ev)
+		case <-e.ciCh():
+			e.checkNextCIEvent(ctx)
 		case <-fate.C:
 			e.workFates(ctx)
 		case <-reconcile.C:

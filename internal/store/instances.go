@@ -241,6 +241,34 @@ func (s *Store) InstanceSecrets(ctx context.Context, name string) (map[string]Se
 	return out, rows.Err()
 }
 
+// InstanceSecretVersions returns, by instance, a digest of its secrets as they
+// are stored: it changes when one is replaced, added or deleted. It is not a
+// time, because the pods' clocks differ and a newer change can have an older
+// one. An instance with no secrets is not in the map.
+//
+// Postgres makes the digest, so the sealed values stay there. Each field and
+// value is in hex, which has no ':' and no ',', so two different sets of
+// secrets never give the same text.
+func (s *Store) InstanceSecretVersions(ctx context.Context) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT instance, encode(sha256(convert_to(
+			string_agg(encode(convert_to(field, 'UTF8'), 'hex') || ':' || encode(sealed, 'hex'), ',' ORDER BY field COLLATE "C"),
+			'UTF8')), 'hex')
+		FROM instance_secrets GROUP BY instance`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var name, version string
+		if err := rows.Scan(&name, &version); err != nil {
+			return nil, err
+		}
+		out[name] = version
+	}
+	return out, rows.Err()
+}
+
 // MarkInstanceRemoving flags the instance as being removed; found is false
 // when there is no such instance.
 func (s *Store) MarkInstanceRemoving(ctx context.Context, name string) (bool, error) {
@@ -254,8 +282,8 @@ func (s *Store) MarkInstanceRemoving(ctx context.Context, name string) (bool, er
 // DeleteInstanceData deletes the instance's platform accounts (and with
 // them their sessions and team memberships), its team repositories, its
 // dashboard repositories, its repositories' knowledge switches, its attention
-// rows, and the dismissals, commands, inline threads and finding fates of its
-// merge requests. The instance row and its secrets stay: it is still
+// rows, its CI events, and the dismissals, commands, inline threads and finding
+// fates of its merge requests. The instance row and its secrets stay: it is still
 // Removing. Accounts and rows of other instances are untouched.
 func (s *Store) DeleteInstanceData(ctx context.Context, name string) error {
 	tx, err := s.pool.Begin(ctx)
@@ -277,6 +305,7 @@ func (s *Store) DeleteInstanceData(ctx context.Context, name string) error {
 		`DELETE FROM finding_fates WHERE instance = $1`,
 		`DELETE FROM fate_jobs WHERE instance = $1`,
 		`DELETE FROM fate_checks WHERE instance = $1`,
+		`DELETE FROM ci_events WHERE instance = $1`,
 	} {
 		if _, err := tx.Exec(ctx, q, name); err != nil {
 			return err

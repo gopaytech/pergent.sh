@@ -6,10 +6,10 @@ metadata:
   labels:
     {{- include "pergent-sh.labels" . | nindent 4 }}
 spec:
-  # One replica only: a config change, such as a new instance or model in the
-  # dashboard, does not reach other pods yet. Recreate keeps an old and a new
-  # pod from overlapping during a rollout: releases up to 0.36.0 take no lease,
-  # so their engine would run next to the new one.
+  # One replica only: each pod counts the limits (password attempts, requests to
+  # the review API) for itself, and code graphs are written for one pod. Recreate
+  # keeps an old and a new pod from overlapping during a rollout: releases up to
+  # 0.37.0 take no lease, so their engine would run next to the new one.
   replicas: 1
   strategy:
     type: Recreate

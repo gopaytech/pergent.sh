@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -246,7 +247,7 @@ func TestForgetLastTermKeepsWhatHTTPAskedFor(t *testing.T) {
 		e.wakeScans()
 		e.wakeSecurity()
 		e.ReconcileSoon(testInstance, testProjectPath)
-		e.CIChanged(testInstance, testProjectPath, sha('a'))
+		e.wakeCI()
 		e.RecheckReadiness(testInstance, testProjectPath)
 		e.RecheckReadiness(testInstance, "")
 		e.RecheckAllReadiness()
@@ -279,8 +280,8 @@ func TestForgetLastTermKeepsWhatHTTPAskedFor(t *testing.T) {
 	if len(e.reconcileCh()) != 1 || e.soonKeys[want] == (RepoKey{}) {
 		t.Errorf("the reconcile is gone: %d asked, keys %v", len(e.reconcileCh()), e.soonKeys)
 	}
-	if len(e.ciCh()) != 1 || len(e.ciPending) != 1 {
-		t.Errorf("CI events = %d queued, %d pending; want 1 and 1", len(e.ciCh()), len(e.ciPending))
+	if len(e.ciCh()) != 1 {
+		t.Error("the wake-up for the CI events is gone")
 	}
 	if len(e.recheckCh()) != 1 || e.rechecks[want] == (RepoKey{}) || !e.recheckDefaults[testInstance] || !e.recheckAll {
 		t.Errorf("the recheck is gone: %d asked, %v, %v, %v", len(e.recheckCh()), e.rechecks, e.recheckDefaults, e.recheckAll)
@@ -332,219 +333,211 @@ func testTerm(t *testing.T) (context.Context, *lease.Term, context.CancelFunc) {
 	return ctx, term, cancel
 }
 
-// wantCIEvent fails unless ev is the next event of the loop, once.
-func wantCIEvent(t *testing.T, e *Engine, ev ciEvent) {
-	t.Helper()
-	if len(e.ciCh()) != 1 || len(e.ciPending) != 1 {
-		t.Fatalf("CI events = %d queued, %d pending; want 1 and 1", len(e.ciCh()), len(e.ciPending))
-	}
-	if got := <-e.ciCh(); got != ev {
-		t.Errorf("event = %+v, want %+v", got, ev)
-	}
-}
-
-// A CI event that the loop took just as the term ended is there for the next
-// one: no sweep looks at a review whose jobs had all passed. [no database]
+// A CI event that the loop comes to just as the term ends is there for the next
+// one: no sweep looks at a review whose jobs had all passed.
 func TestCIEventOutlivesTheTerm(t *testing.T) {
 	t.Parallel()
 	for name, end := range endings {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e, _ := ciEngine()
-			e.Store = &store.Store{} // answers only that the term ended
-			ctx, term, cancel := testTerm(t)
-			e.CIChanged(testInstance, testProjectPath, sha('a'))
-			ev := <-e.ciCh()
+			env := newTestEnv(t)
+			led, term := env.lead(t)
+			ctx, cancel := context.WithCancel(led)
+			defer cancel()
+			ciChanged(t, env.Engine, sha('a'))
 			end(term, cancel)
 
-			e.checkCIEvent(ctx, ev)
+			ciTurn(t, ctx, env.Engine)
 
-			wantCIEvent(t, e, ev)
+			wantDueCIEvent(t, env, store.CIEvent{Instance: testInstance, Project: testProjectPath, Head: sha('a'), Seq: 1})
 		})
 	}
 }
 
-// endsWhenUsed is a context whose term ends when somebody asks for it the
-// second time: the first is the check before the work, the second the store.
-type endsWhenUsed struct {
-	context.Context
-	term  *lease.Term
-	asked int
-}
-
-func (c *endsWhenUsed) Value(key any) any {
-	v := c.Context.Value(key)
-	if v == any(c.term) {
-		if c.asked++; c.asked == 2 {
-			c.term.End()
-		}
-	}
-	return v
-}
-
-// The same for a check that the end of the term cuts off in the middle.
-// [no database]
+// The same for a check that the end of the term cuts off in the middle, also
+// when only Postgres knows that the lease is gone.
 func TestCIEventCutInTheMiddle(t *testing.T) {
 	t.Parallel()
-	e, logs := ciEngine()
-	e.Store = &store.Store{} // answers only that the term ended
-	ctx, term, _ := testTerm(t)
-	e.CIChangedMR(testInstance, testProjectPath, 3)
-	ev := <-e.ciCh()
+	cuts := maps.Clone(endings)
+	cuts["only Postgres knows"] = nil
+	for name, end := range cuts {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := ciEnv(t)
+			head := sha('a')
+			id := publishPassed(t, env, head)
+			serveCI(env, head, "failed", "failed")
+			led, term := env.lead(t)
+			ctx, cancel := context.WithCancel(led)
+			defer cancel()
+			env.GitLab.Handle(http.MethodGet, "/projects/7/pipelines", func(w http.ResponseWriter, _ *http.Request) {
+				if end != nil {
+					end(term, cancel)
+				} else if err := env.Store.ReleaseLease(env.ctx, term.Holder(), term.Generation()); err != nil {
+					t.Errorf("ReleaseLease: %v", err)
+				}
+				fmt.Fprintf(w, `[{"id":1,"sha":%q,"ref":"feature","status":"failed"}]`, head)
+			})
+			if err := env.Engine.CIChangedMR(env.ctx, testInstance, testProjectPath, 3); err != nil {
+				t.Fatal(err)
+			}
 
-	e.checkCIEvent(&endsWhenUsed{Context: ctx, term: term}, ev)
+			ciTurn(t, ctx, env.Engine)
 
-	if !strings.Contains(logs.String(), "couldn't list the runs of the head") {
-		t.Fatalf("the check did not begin, so the test proves nothing:\n%s", logs)
+			if n := len(env.GitLab.Requests(http.MethodGet, "/projects/7/pipelines")); n == 0 {
+				t.Fatalf("the check did not begin, so the test proves nothing:\n%s", env.Logs())
+			}
+			if r := env.Run(id); r.State != store.Published {
+				t.Errorf("run = %s, want published: the term was over", r.State)
+			}
+			wantDueCIEvent(t, env, store.CIEvent{Instance: testInstance, Project: testProjectPath, IID: 3, Seq: 1})
+		})
 	}
-	wantCIEvent(t, e, ev)
 }
 
-// The database is gone while the term goes on. The event waits for the next
-// sweep: put back at once, it would keep the loop busy for the whole outage.
-// [no database]
+// The database is gone while the term goes on. The loop is not woken again
+// before the next sweep: it would be busy for the whole outage. [no database]
 func TestCIEventOutlivesAnOutage(t *testing.T) {
 	t.Parallel()
-	e, _ := ciEngine()
+	e, logs := ciEngine()
 	e.Store = closedStore(t)
 	ctx, term, _ := testTerm(t)
-	e.CIChanged(testInstance, testProjectPath, sha('a'))
-	ev := <-e.ciCh()
 
-	e.checkCIEvent(ctx, ev)
+	if err := e.CIChanged(context.Background(), testInstance, testProjectPath, sha('a')); err == nil {
+		t.Error("CIChanged = nil, want the error of the store")
+	}
+	if n := len(e.ciCh()); n != 0 {
+		t.Errorf("%d wake-ups for an event that is not stored, want 0", n)
+	}
+	e.wakeCI()
+	ciTurn(t, ctx, e)
 
 	if n := len(e.ciCh()); n != 0 {
-		t.Fatalf("%d events queued before the next sweep, want 0", n)
+		t.Fatalf("%d wake-ups before the next sweep, want 0", n)
+	}
+	if !strings.Contains(logs.String(), "CI event: couldn't read the next one") {
+		t.Errorf("the outage is not in the log:\n%s", logs)
 	}
 	e.sweepCI(ctx)
-	wantCIEvent(t, e, ev)
+	if n := len(e.ciCh()); n != 1 {
+		t.Errorf("%d wake-ups after the sweep, want 1", n)
+	}
 	if term.Err() != nil {
 		t.Error("the term ended, so the test proves nothing")
 	}
 }
 
+// refusedCIEnv is an environment with a published review of head, whose
+// platform refuses each read of its CI.
+func refusedCIEnv(t *testing.T, head string) *testEnv {
+	t.Helper()
+	env := ciEnv(t)
+	publishPassed(t, env, head)
+	env.GitLab.Reply(http.MethodGet, "/projects/7/pipelines", http.StatusForbidden, `{"message":"403 Forbidden"}`)
+	return env
+}
+
+// failCIChecks checks the one stored event until it is given up, at most limit
+// times, and returns how many checks it took. It does not wait for the time
+// between two of them.
+func failCIChecks(t *testing.T, env *testEnv, limit int) int {
+	t.Helper()
+	checks := 0
+	for ; checks < limit && len(storedCIEvents(t, env)) > 0; checks++ {
+		makeCIEventsDue(t, env)
+		env.Engine.wakeCI()
+		ciTurn(t, env.ctx, env.Engine)
+	}
+	return checks
+}
+
 // An event whose check always fails is given up in the end, with a line in the
-// log. [no database]
+// log. Between two checks it waits.
 func TestCIEventIsGivenUpAfterItsTries(t *testing.T) {
 	t.Parallel()
-	e, logs := ciEngine()
-	e.Store = closedStore(t)
-	ctx, _, _ := testTerm(t)
-	e.CIChanged(testInstance, testProjectPath, sha('a'))
+	head := sha('a')
+	env := refusedCIEnv(t, head)
+	ciChanged(t, env.Engine, head)
 
-	checks := 0
-	for ; len(e.ciCh()) > 0 && checks < 10*ciEventTries; checks++ {
-		e.checkCIEvent(ctx, <-e.ciCh())
-		e.sweepCI(ctx)
+	ciTurn(t, env.ctx, env.Engine)
+	if ev, due, err := env.Store.NextCIEvent(env.ctx); err != nil || due {
+		t.Fatalf("NextCIEvent after a failed check = %+v, %v, %v; want none due", ev, due, err)
+	}
+	if n := 1 + failCIChecks(t, env, 10*ciEventTries); n != ciEventTries {
+		t.Errorf("%d checks, want %d", n, ciEventTries)
 	}
 
-	if checks != ciEventTries {
-		t.Errorf("%d checks, want %d", checks, ciEventTries)
+	logs := env.Logs()
+	if n := strings.Count(logs, "couldn't check a run's CI jobs"); n != ciEventTries {
+		t.Errorf("%d checks failed on the platform, want %d\n%s", n, ciEventTries, logs)
 	}
-	if n := strings.Count(logs.String(), "CI event given up"); n != 1 || !strings.Contains(logs.String(), "head="+sha('a')) {
+	if n := strings.Count(logs, "CI event given up"); n != 1 || !strings.Contains(logs, "head="+head) {
 		t.Errorf("%d lines say that the event is given up; want 1, with the head\n%s", n, logs)
 	}
-	if len(e.ciTries) != 0 || len(e.ciLater) != 0 {
-		t.Errorf("the engine still remembers %v, %v", e.ciTries, e.ciLater)
+	if left := storedCIEvents(t, env); len(left) != 0 {
+		t.Errorf("events left = %+v, want none", left)
+	}
+}
+
+// An instance that is not connected can't be asked about its CI. The event waits
+// for it, with all its tries, however long that takes: the review is approved,
+// and no sweep looks at it again.
+func TestCIEventWaitsForItsInstance(t *testing.T) {
+	t.Parallel()
+	head := sha('a')
+	env := ciEnv(t)
+	id := publishPassed(t, env, head)
+	serveCI(env, head, "failed", "failed")
+	plat, _ := env.Engine.Platforms.Get(testInstance)
+	env.Engine.Platforms.Delete(testInstance)
+	ciChanged(t, env.Engine, head)
+
+	if n := failCIChecks(t, env, 2*ciEventTries); n != 2*ciEventTries {
+		t.Fatalf("the event is gone after %d looks, and nothing checked it\n%s", n, env.Logs())
+	}
+	if _, due, err := env.Store.NextCIEvent(env.ctx); err != nil || due {
+		t.Errorf("the event is due = %v, %v; want it to wait", due, err)
+	}
+	makeCIEventsDue(t, env)
+	wantDueCIEvent(t, env, store.CIEvent{Instance: testInstance, Project: testProjectPath, Head: head, Seq: 1})
+
+	env.Engine.Platforms.Set(testInstance, plat)
+	env.Engine.wakeCI()
+	ciTurn(t, env.ctx, env.Engine)
+
+	r := env.Run(id)
+	if r.State != store.Reported || len(r.CIJobs) != 1 || r.CIJobs[0].Result != "failed" {
+		t.Errorf("run = %s with CI jobs %+v; want it put back to be published, with the failed job\n%s", r.State, r.CIJobs, env.Logs())
+	}
+	if left := storedCIEvents(t, env); len(left) != 0 {
+		t.Errorf("events left = %+v, want none", left)
 	}
 }
 
 // A webhook that reports the same head again is a new change of its CI, so it gets
-// all its tries, also when an older event has used most of them. [no database]
+// all its tries, also when an older event has used most of them.
 func TestANewCIEventGetsAllItsTries(t *testing.T) {
 	t.Parallel()
-	for _, when := range []string{"the old one waits for the sweep", "the old one is queued"} {
+	for _, when := range []string{"the old one waits", "the old one is due"} {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
-			e, logs := ciEngine()
-			e.Store = closedStore(t)
-			ctx, _, _ := testTerm(t)
-			report := func() { e.CIChanged(testInstance, testProjectPath, sha('a')) }
-			report()
-			for i := range ciEventTries - 1 {
-				if i > 0 {
-					e.sweepCI(ctx)
-				}
-				e.checkCIEvent(ctx, <-e.ciCh())
+			head := sha('a')
+			env := refusedCIEnv(t, head)
+			ciChanged(t, env.Engine, head)
+			if n := failCIChecks(t, env, ciEventTries-1); n != ciEventTries-1 {
+				t.Fatalf("given up after %d checks", n)
 			}
-			if when == "the old one is queued" {
-				e.sweepCI(ctx)
+			if when == "the old one is due" {
+				makeCIEventsDue(t, env)
 			}
 
-			report()
+			ciChanged(t, env.Engine, head)
 
-			checks := 0
-			for ; len(e.ciCh()) > 0 && checks < 10*ciEventTries; checks++ {
-				e.checkCIEvent(ctx, <-e.ciCh())
-				e.sweepCI(ctx)
-			}
-			if checks != ciEventTries {
-				t.Errorf("%d checks of the new event, want %d\n%s", checks, ciEventTries, logs)
+			wantDueCIEvent(t, env, store.CIEvent{Instance: testInstance, Project: testProjectPath, Head: head, Seq: 2})
+			if n := failCIChecks(t, env, 10*ciEventTries); n != ciEventTries {
+				t.Errorf("%d checks of the new event, want %d\n%s", n, ciEventTries, env.Logs())
 			}
 		})
-	}
-}
-
-// With no room in the queue, an event whose check failed waits for another sweep.
-// [no database]
-func TestCISweepKeepsWhatHasNoRoom(t *testing.T) {
-	t.Parallel()
-	e, _ := ciEngine()
-	e.Store = closedStore(t)
-	ctx, _, _ := testTerm(t)
-	e.CIChanged(testInstance, testProjectPath, "failed")
-	e.checkCIEvent(ctx, <-e.ciCh())
-	for i := range ciEventQueue {
-		e.CIChanged(testInstance, testProjectPath, fmt.Sprintf("head%d", i))
-	}
-
-	e.sweepCI(ctx)
-	if len(e.ciLater) != 1 {
-		t.Fatalf("%d events wait for the next sweep, want 1", len(e.ciLater))
-	}
-	e.takeCIEvent(<-e.ciCh())
-	e.sweepCI(ctx)
-
-	if len(e.ciLater) != 0 || len(e.ciCh()) != ciEventQueue {
-		t.Errorf("%d events wait and %d are queued; want 0 and %d", len(e.ciLater), len(e.ciCh()), ciEventQueue)
-	}
-}
-
-// The webhooks can fill the queue while the loop checks an event. There is
-// still room for that one. [no database]
-func TestCIEventOutlivesTheTermWithAFullQueue(t *testing.T) {
-	t.Parallel()
-	e, logs := ciEngine()
-	ctx, _, cancel := testTerm(t)
-	e.CIChanged(testInstance, testProjectPath, "taken")
-	ev := <-e.ciCh()
-	e.takeCIEvent(ev)
-	for i := range ciEventQueue + 10 {
-		e.CIChanged(testInstance, testProjectPath, fmt.Sprintf("head%d", i))
-	}
-	if n := strings.Count(logs.String(), "CI event dropped"); n != 10 {
-		t.Fatalf("%d events dropped, want the 10 that had no room", n)
-	}
-	cancel()
-
-	e.checkCIEvent(ctx, ev)
-
-	if n := strings.Count(logs.String(), "CI event dropped"); n != 10 {
-		t.Error("the event that was taken is dropped")
-	}
-	// The ending loop may take more of them: none is lost, and it never blocks.
-	for range 2 * ciEventQueue {
-		e.checkCIEvent(ctx, <-e.ciCh())
-	}
-	heads := map[string]bool{}
-	for range len(e.ciCh()) {
-		got := <-e.ciCh()
-		e.takeCIEvent(got)
-		heads[got.head] = true
-	}
-	if len(heads) != ciEventQueue+1 || !heads["taken"] || len(e.ciPending) != 0 {
-		t.Errorf("%d events left, the taken one %v, %d pending; want %d with it, and 0", len(heads), heads["taken"],
-			len(e.ciPending), ciEventQueue+1)
 	}
 }
 
