@@ -27,16 +27,19 @@ type calls struct {
 	l       *Lookup
 	offered Offered
 	key     string // of the model, "" without one
-	// sessions are the open ones, by the source.
+	// By source: the open session, and what closes it once.
 	sessions []*mcp.Session
+	closers  []func()
 	rows     []Row
-	// By row: the tool, and what a review can get of its answer.
+	// By row: the tool, and what the model reads: the answer, which a review can
+	// get too, or the error of a failed call.
 	tools []offeredCall
 	texts []string
 }
 
 func (l *Lookup) newCalls(o Offered, modelKey string) *calls {
-	return &calls{l: l, offered: o, key: modelKey, sessions: make([]*mcp.Session, len(o.sources))}
+	return &calls{l: l, offered: o, key: modelKey,
+		sessions: make([]*mcp.Session, len(o.sources)), closers: make([]func(), len(o.sources))}
 }
 
 // newCall is a call that passed the checks. It has a row, which run fills.
@@ -61,8 +64,12 @@ func (c *calls) add(tool offeredCall, arguments string) (call newCall, problem s
 	source := c.offered.sources[tool.source]
 	row := Row{SourceID: source.ID, Source: source.Name, Tool: tool.name}
 	row.Arguments, row.Redacted = redactJSON(arguments, c.redactor(source))
-	c.rows, c.tools, c.texts = append(c.rows, row), append(c.tools, tool), append(c.texts, "")
+	c.addRow(row, tool)
 	return newCall{row: len(c.rows) - 1, args: args, headers: headers}, ""
+}
+
+func (c *calls) addRow(row Row, tool offeredCall) {
+	c.rows, c.tools, c.texts = append(c.rows, row), append(c.tools, tool), append(c.texts, "")
 }
 
 // redactor removes the secrets that a text about a call to source can hold: its
@@ -100,8 +107,8 @@ func (c *calls) answer(ctx context.Context, wanted []toolcall.Call) (results []t
 	}
 	for i, call := range todo {
 		result := toolcall.Result{ID: ids[i], Text: "Answer " + answerLabel(call.row) + "\n" + c.texts[call.row]}
-		if row := c.rows[call.row]; row.Result == ResultFailed {
-			result.Text, result.Failed = row.Reason, true
+		if c.rows[call.row].Result == ResultFailed {
+			result.Text, result.Failed = c.texts[call.row], true
 		}
 		results = append(results, result)
 	}
@@ -145,7 +152,11 @@ func (c *calls) open(ctx context.Context, source int) (*mcp.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.sessions[source] = session
+	// When ctx ends, every session closes at once, also beside one that is only
+	// half open: together they then take no longer than one.
+	closeOnce := sync.OnceFunc(session.Close)
+	c.sessions[source], c.closers[source] = session, closeOnce
+	context.AfterFunc(ctx, func() { c.l.parallel(1, func(int) { closeOnce() }) })
 	return session, nil
 }
 
@@ -153,8 +164,13 @@ func (c *calls) open(ctx context.Context, source int) (*mcp.Session, error) {
 func (c *calls) send(ctx context.Context, call newCall, open func() (*mcp.Session, error)) {
 	row, tool := &c.rows[call.row], c.tools[call.row]
 	source := c.offered.sources[tool.source]
+	// fail takes the reason for the row, and the one for the model.
+	fail := func(reason, forModel string) {
+		row.Result, row.Reason, c.texts[call.row] = ResultFailed, reason, forModel
+	}
 	if source.HeaderBroken {
-		row.Result, row.Reason, row.ReadAt = ResultFailed, reasonHeader, c.l.now()
+		row.ReadAt = c.l.now()
+		fail(reasonHeader, reasonHeader)
 		return
 	}
 	redact := c.redactor(source)
@@ -169,23 +185,43 @@ func (c *calls) send(ctx context.Context, call newCall, open func() (*mcp.Sessio
 	case err == nil:
 		row.Result, row.Chars, c.texts[call.row] = Searched, chars, text
 	case ctx.Err() != nil:
-		row.Result, row.Reason = ResultFailed, reasonTime
+		fail(reasonTime, reasonTime)
 	case row.Redacted:
 		// The error can quote the arguments, and it is cut: a part of the key
 		// could be left in it (Redact).
-		row.Result, row.Reason = ResultFailed, "***"
+		fail("***", "***")
 	default:
-		row.Result, row.Reason = ResultFailed, redact(clean(mcp.Reason(err, c.l.View)))
+		// The exact error can name a host inside the network. An admin may read it,
+		// and the provider of the model may not.
+		reason := func(v mcp.View) string { return redact(clean(mcp.Reason(err, v))) }
+		fail(reason(c.l.View), reason(mcp.ViewSaved))
 	}
 }
 
-// close ends the sessions. It can take 2 seconds, also after the context ended.
+// close ends the sessions and waits for those that already close. It can take 2
+// seconds, and ends at most 2 seconds after the context.
 func (c *calls) close() {
-	c.l.parallel(len(c.sessions), func(i int) {
-		if c.sessions[i] != nil {
-			c.sessions[i].Close()
+	c.l.parallel(len(c.closers), func(i int) {
+		if c.closers[i] != nil {
+			c.closers[i]()
 		}
 	})
+}
+
+// panicked is the outcome after a panic. The calls that were made stay in it, and
+// the ones with no result count as failed. c is nil when there was no call yet.
+func (c *calls) panicked() Outcome {
+	out := Outcome{Note: NoteInternal}
+	if c == nil {
+		return out
+	}
+	for i := range c.rows {
+		if row := &c.rows[i]; row.Result == "" {
+			row.Result, row.Reason = ResultFailed, reasonInternal
+		}
+	}
+	out.Rows = c.rows
+	return out
 }
 
 // parallel runs f for 0 to n-1, each in its own goroutine, and waits for all. It

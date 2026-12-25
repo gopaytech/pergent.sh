@@ -369,25 +369,38 @@ func TestLookupModelError(t *testing.T) {
 // text of a doc, so it is not logged.
 func TestLookupPanics(t *testing.T) {
 	t.Parallel()
-	for name, breakIt := range map[string]func(*Lookup){
-		"in a call": func(l *Lookup) { l.Now = func() time.Time { panic("text of a doc") } },
-		"between the calls": func(l *Lookup) {
+	const internal = "pergent.sh had an internal error"
+	worked, failed := issueRow("A-1", Searched, len("Text of A-1")), issueRow("A-2", ResultFailed, 0)
+	failed.Reason, failed.ReadAt = internal, time.Time{}
+	for name, c := range map[string]struct {
+		breakIt func(*Lookup)
+		rows    []Row
+	}{
+		"in a call": {func(l *Lookup) {
+			l.Redact = func(s string) string {
+				if s == "Text of A-2" {
+					panic("text of a doc")
+				}
+				return s
+			}
+		}, []Row{worked, failed}},
+		"between the calls": {func(l *Lookup) {
 			l.Redact = func(s string) string {
 				if s == "Doc a1" {
 					panic("text of a doc")
 				}
 				return s
 			}
-		},
+		}, []Row{worked, issueRow("A-2", Searched, len("Text of A-2"))}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := newLookup(t, wants(issue("A-1")), wants(handOver("a1")))
+			e := newLookup(t, wants(issue("A-1"), issue("A-2")), wants(handOver("a1")))
 			var log strings.Builder
 			e.lookup.Log = slog.New(slog.NewTextHandler(&log, nil))
-			breakIt(e.lookup)
+			c.breakIt(e.lookup)
 			got := e.ask(t.Context(), t)
-			if got.Note != "No doc was read: pergent.sh had an internal error" || len(got.Docs) != 0 || got.Ended ||
+			if got.Note != "No doc was read: "+internal || !slices.Equal(got.Rows, c.rows) || len(got.Docs) != 0 || got.Ended ||
 				!got.Asked || got.Usage != used(int64(e.model.requests())) {
 				t.Errorf("outcome = %+v", got)
 			}

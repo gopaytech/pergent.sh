@@ -67,13 +67,14 @@ type Outcome struct {
 
 // Ask lets the model m find the docs that t refers to. teamEntry says that m is
 // of a team. ctx carries the time limit; closing the sessions can then take 2
-// seconds more. A panic gives NoteInternal.
+// seconds more. A panic gives NoteInternal and the rows so far.
 func (l *Lookup) Ask(ctx context.Context, t Text, o Offered, m toolcall.Target, teamEntry bool) (out Outcome) {
 	var talk *toolcall.Conversation
+	var c *calls
 	defer func() {
 		if recover() != nil {
 			l.logPanic()
-			out = Outcome{Note: NoteInternal}
+			out = c.panicked()
 		}
 		if talk != nil { // the tokens count, however it ended
 			out.Usage, out.Asked = talk.Usage(), talk.Asked()
@@ -83,7 +84,7 @@ func (l *Lookup) Ask(ctx context.Context, t Text, o Offered, m toolcall.Target, 
 	if err != nil {
 		return modelFailed(err, teamEntry)
 	}
-	c := l.newCalls(o, m.Key)
+	c = l.newCalls(o, m.Key)
 	defer c.close()
 
 	var results []toolcall.Result // of the last answer's calls
@@ -117,7 +118,7 @@ func (l *Lookup) Ask(ctx context.Context, t Text, o Offered, m toolcall.Target, 
 		}
 		made, ok := c.answer(ctx, wanted)
 		if !ok {
-			return Outcome{Note: NoteInternal}
+			return c.panicked()
 		}
 		results = append(results, made...)
 	}

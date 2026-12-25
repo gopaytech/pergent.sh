@@ -128,9 +128,22 @@ func TestRepeatTimeLimit(t *testing.T) {
 func TestRepeatPanics(t *testing.T) {
 	t.Parallel()
 	e := newLookup(t)
-	e.lookup.Now = func() time.Time { panic("boom") }
-	got := e.lookup.Repeat(t.Context(), []Row{readRow("A-1", ResultRead)}, offer(t, e.source))
-	if got.Note != NoteInternal || got.Ended || len(got.Docs) != 0 {
+	e.lookup.Redact = func(s string) string {
+		if s == "Text of A-2" {
+			panic("boom")
+		}
+		return s
+	}
+	off := readRow("A-3", ResultRead)
+	off.Tool = "getPage"
+	got := e.lookup.Repeat(t.Context(), []Row{off, readRow("A-1", ResultRead), readRow("A-2", ResultRead)}, offer(t, e.source))
+
+	// The review gets no doc, so no row says that it read one.
+	off.Result, off.Reason, off.Chars, off.ReadAt = ResultFailed, "this tool is off now", 0, readTime
+	worked, failed := issueRow("A-1", Searched, len("Text of A-1")), issueRow("A-2", ResultFailed, 0)
+	worked.Name, failed.Name = "Doc A-1", "Doc A-2"
+	failed.Reason, failed.ReadAt = "pergent.sh had an internal error", time.Time{}
+	if !slices.Equal(got.Rows, []Row{off, worked, failed}) || got.Note != NoteInternal || got.Ended || len(got.Docs) != 0 {
 		t.Errorf("outcome = %+v", got)
 	}
 }

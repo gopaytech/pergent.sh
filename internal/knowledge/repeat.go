@@ -23,46 +23,44 @@ func Repeatable(rows []Row) (docs []Row, ok bool) {
 // Repeat makes the calls of docs again (Repeatable), all at the same time, and
 // asks no model: each doc keeps its name and its reason. The docs that could be
 // read are in the outcome also when others failed or when ctx ended, because a
-// model chose them before. A panic gives NoteInternal.
+// model chose them before. A panic gives NoteInternal and the rows so far.
 func (l *Lookup) Repeat(ctx context.Context, docs []Row, o Offered) (out Outcome) {
+	c := l.newCalls(o, "")
 	defer func() {
 		if recover() != nil {
 			l.logPanic()
-			out = Outcome{Note: NoteInternal}
+			out = c.panicked()
 		}
 	}()
-	c := l.newCalls(o, "")
 	defer c.close()
-	out = Outcome{Rows: make([]Row, len(docs)), Ended: true}
-	byDoc := make([]*newCall, len(docs)) // by doc; nil is one that can't be made
 	var todo []newCall
-	for i, d := range docs {
+	for _, d := range docs { // each gets one row, so the rows are in this order
+		var call newCall
 		problem := reasonOff
-		if tool, ok := o.find(d.SourceID, d.Tool); ok {
-			var call newCall
-			if call, problem = c.add(tool, d.Arguments); problem == "" {
-				todo, byDoc[i] = append(todo, call), &call
-				continue
-			}
+		tool, on := o.find(d.SourceID, d.Tool)
+		if on {
+			call, problem = c.add(tool, d.Arguments)
 		}
-		d.Result, d.Reason, d.Chars, d.ReadAt = ResultFailed, problem, 0, l.now()
-		out.Rows[i] = d
+		if problem != "" {
+			d.Result, d.Reason, d.Chars, d.ReadAt = ResultFailed, problem, 0, l.now()
+			c.addRow(d, tool)
+			continue
+		}
+		c.rows[call.row].Name = d.Name
+		todo = append(todo, call)
 	}
 	if !c.run(ctx, todo) {
-		return Outcome{Note: NoteInternal}
+		return c.panicked()
 	}
+	out = Outcome{Rows: c.rows, Ended: true}
 	for i, d := range docs {
-		row, call := &out.Rows[i], byDoc[i]
-		if call != nil {
-			*row = c.rows[call.row]
-			row.Name = d.Name
-		}
+		row := &c.rows[i]
 		if row.Result == ResultFailed {
 			out.Ended = false
 			continue
 		}
 		row.Result, row.Reason = ResultRead, d.Reason
-		out.Docs = append(out.Docs, Doc{Row: *row, Text: c.texts[call.row]})
+		out.Docs = append(out.Docs, Doc{Row: *row, Text: c.texts[i]})
 	}
 	switch {
 	case out.Ended:

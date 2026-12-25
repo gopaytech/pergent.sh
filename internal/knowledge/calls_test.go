@@ -1,13 +1,16 @@
 package knowledge
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/gopaytech/pergent.sh/internal/mcp"
 	"github.com/gopaytech/pergent.sh/internal/mcp/mcptest"
 )
 
@@ -193,6 +196,61 @@ func TestLookupOpensAgain(t *testing.T) {
 	}
 	if reason := got.Rows[0].Reason; reason != "no MCP server answered at this address" {
 		t.Errorf("reason = %q", reason)
+	}
+}
+
+// An admin reads the exact error of a server. It can name a host inside the
+// network, so the provider of the model gets the text for everyone.
+func TestLookupHidesErrorsFromTheModel(t *testing.T) {
+	t.Parallel()
+	e := newLookup(t, wants(issue("A-1")), wants(handOver()))
+	e.lookup.View, e.source.URL = mcp.ViewAdmin, "http://127.0.0.1:1"
+	got := e.ask(t.Context(), t)
+	if len(got.Rows) != 1 || !strings.Contains(got.Rows[0].Reason, "127.0.0.1:1") {
+		t.Errorf("rows = %+v, want the exact error", got.Rows)
+	}
+	if results := e.model.results(t, 1); !slices.Equal(results, []string{"no MCP server answered at this address"}) {
+		t.Errorf("the model got %q", results)
+	}
+}
+
+// When the time ends, the sessions close at the same time as one that is half
+// open: together they take no longer than one.
+func TestLookupClosesAtOnce(t *testing.T) {
+	t.Parallel()
+	e := newLookup(t, wants(issue("A-1")), wants(call{"t3", `{"key":"A-2"}`}))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	closed := make(chan struct{}) // the open session
+	e.docs.Answer = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodDelete {
+			close(closed)
+		}
+		return false
+	}
+	var together atomic.Bool
+	half := &mcptest.Server{Older: true, Answer: func(_ http.ResponseWriter, r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		switch {
+		case strings.Contains(string(body), "notifications/initialized"):
+			cancel()
+			hold(r)
+			return true
+		case r.Method == http.MethodDelete:
+			select {
+			case <-closed:
+				together.Store(true)
+			case <-r.Context().Done(): // the client gave up after 2 seconds
+			}
+		}
+		return false
+	}}
+	second := e.source
+	second.ID, second.URL = "s2", half.Start(t)
+	got := e.lookup.Ask(ctx, Text{}, offer(t, e.source, second), e.target, false)
+	if got.Note != NoteLimit || len(got.Rows) != 2 || !together.Load() {
+		t.Errorf("closed together: %v, outcome = %+v", together.Load(), got)
 	}
 }
 
