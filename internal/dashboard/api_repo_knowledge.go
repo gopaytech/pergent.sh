@@ -144,15 +144,14 @@ func (d *Dashboard) openSources(stored []store.KnowledgeSource) []knowledge.Sour
 	return out
 }
 
-// repoOffered is what a review of repo may call. note is why it reads no doc, or
-// "". Too many tools come first, as in a review. The platform is asked for the
+// repoKnowledgeNote is why no review of repo reads a doc of its sources, or "".
+// Too many tools come first, as in a review. The platform is asked for the
 // visibility only after that.
-func (d *Dashboard) repoOffered(ctx context.Context, repo settings.Effective, rs repoSources) (offered knowledge.Offered, note string) {
-	offered, err := knowledge.NewOffered(d.openSources(rs.sources), rs.off)
-	if err != nil {
-		return offered, err.Error() // only ErrTooManyTools, whose text is the note
+func (d *Dashboard) repoKnowledgeNote(ctx context.Context, repo settings.Effective, rs repoSources) string {
+	if _, err := knowledge.NewOffered(d.openSources(rs.sources), rs.off); err != nil {
+		return err.Error() // only ErrTooManyTools, whose text is the note
 	}
-	return offered, d.knowledgeVisibilityNote(ctx, repo)
+	return d.knowledgeVisibilityNote(ctx, repo)
 }
 
 // describeRepoKnowledge is the view of what was read for repo. The tools are
@@ -168,7 +167,7 @@ func (d *Dashboard) describeRepoKnowledge(ctx context.Context, repo settings.Eff
 	if len(rs.sources) == 0 {
 		return v
 	}
-	_, v.Note = d.repoOffered(ctx, repo, rs)
+	v.Note = d.repoKnowledgeNote(ctx, repo, rs)
 	v.ImageNote = config.KnowledgeBaseImageNote(d.cfg.Jobs.Image)
 	for _, k := range rs.sources {
 		sv := RepoKnowledgeSourceView{ID: k.ID, Name: k.Name, Description: k.Description, Global: k.TeamID == 0,

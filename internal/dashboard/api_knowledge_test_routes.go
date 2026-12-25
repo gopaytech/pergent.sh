@@ -40,6 +40,8 @@ const (
 	msgNoTestEntry    = "there is no model entry to test with"
 	msgTestOverLimit  = "the test needs the model, and a limit is reached: "
 	msgTestNotStored  = "this repository is not set up yet: switch it on, or try again in a minute"
+	msgTestStopped    = "pergent.sh is restarting: run the test again in a minute"
+	noteNoSource      = "This repository has no source"
 	noteNoTool        = "No tool can be used here: switch one on, or connect and save its source again"
 	repoQuotaUsed     = "repository quota used up"
 	instanceQuotaUsed = "instance quota used up"
@@ -53,16 +55,18 @@ func checkTestText(text string) string {
 	return ""
 }
 
-// longTest is r with the time of a Test. It also moves the deadlines of the
-// connection: the server's WriteTimeout would cut the answer at 60 seconds, and
-// its ReadTimeout would cancel the request.
-func longTest(w http.ResponseWriter, r *http.Request) (*http.Request, context.CancelFunc) {
+// longTest is r with the time of a Test, which also ends when pergent.sh stops:
+// its tokens must be stored before the process is gone. It moves the deadlines
+// of the connection: the server's WriteTimeout would cut the answer at 60
+// seconds, and its ReadTimeout would cancel the request.
+func (d *Dashboard) longTest(w http.ResponseWriter, r *http.Request) (*http.Request, context.CancelFunc) {
 	deadline := time.Now().Add(knowledgeTestConnection)
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(deadline)
 	_ = rc.SetReadDeadline(deadline)
 	ctx, cancel := context.WithTimeout(r.Context(), knowledgeTestLimit)
-	return r.WithContext(ctx), cancel
+	stop := context.AfterFunc(d.stopping, cancel)
+	return r.WithContext(ctx), func() { stop(); cancel() }
 }
 
 // --- which entry, and for whom ---
@@ -74,13 +78,11 @@ type testModel struct {
 	usage store.LookupUsage
 }
 
-// testEntry is the entry that a review with the chain of in would try first now.
-// refusal is why there is none, or "".
+// testEntry is the first entry of the chain of in that is there and works.
+// refusal is why there is none, or "". Unlike a review, a Test does not go past
+// an entry that a limit stops.
 func testEntry(in chain.Input) (entry chain.Decision, refusal string) {
 	entry = chain.Resolve(in)
-	if entry.Runs() {
-		return entry, ""
-	}
 	for _, skip := range entry.Skips {
 		switch skip.Reason {
 		case chain.ReasonInstanceQuota:
@@ -89,7 +91,10 @@ func testEntry(in chain.Input) (entry chain.Decision, refusal string) {
 			return entry, msgTestOverLimit + chain.ReasonWords(skip.Reason)
 		}
 	}
-	return entry, msgNoTestEntry
+	if !entry.Runs() {
+		return entry, msgNoTestEntry
+	}
+	return entry, ""
 }
 
 // sourceTestModel is the model for a source of team, or with 0 for a global one:
@@ -122,7 +127,7 @@ func (d *Dashboard) sourceTestModel(ctx context.Context, team int64) (m testMode
 	return m, refusal, nil
 }
 
-// repoTestModel is the model that the next review of repo would try first.
+// repoTestModel is the first model of the review chain of repo.
 func (d *Dashboard) repoTestModel(ctx context.Context, se Session, repo settings.Effective) (m testModel, refusal string, err error) {
 	projectID, found, err := d.projectID(ctx, se, repo.Instance, repo.Project)
 	if err != nil {
@@ -166,7 +171,7 @@ func (d *Dashboard) storeTestTokens(ctx context.Context, m testModel, used toolc
 	u, entry := m.usage, m.entry.Entry
 	u.Entry, u.Provider, u.Model, u.EntryTeam = m.entry.Ref, entry.LLM.Provider, entry.LLM.Model, entry.TeamID
 	u.At, u.Usage = d.now(), used
-	if err := d.Store.AddLookupUsage(ctx, u); err != nil {
+	if err := d.addLookupUsage(ctx, u); err != nil {
 		d.Log.Error("dashboard: the tokens of a knowledge test can't be stored, so no quota or limit counts them",
 			"instance", u.MR.Instance, "project", u.ProjectPath, "team", u.Team, "error", d.registry.Redact(err.Error()))
 	}
@@ -239,26 +244,35 @@ type knowledgeTest struct {
 	noCall            string
 }
 
-// runKnowledgeTest asks the model, stores the tokens and the audit entry, and
-// answers. A request that is refused has none of these.
+// lookUpTest asks the model of t, if t has no note, and stores the tokens. entry
+// is the name of the model's entry. refusal is why it can't be asked, or "".
+func (d *Dashboard) lookUpTest(ctx context.Context, t knowledgeTest) (out knowledge.Outcome, entry, refusal string, err error) {
+	if t.note != "" {
+		return knowledge.Outcome{Note: t.note}, "", "", nil
+	}
+	m, refusal, err := t.model(ctx)
+	if err != nil || refusal != "" {
+		return out, "", refusal, err
+	}
+	out = d.askTest(ctx, t.text, t.offered, m.entry, t.view)
+	if out.Asked {
+		d.storeTestTokens(ctx, m, out.Usage)
+	}
+	return out, entryLabel(m.entry.Entry), "", nil
+}
+
+// runKnowledgeTest makes the Test, stores the audit entry, and answers. A
+// request that is refused has no entry.
 func (d *Dashboard) runKnowledgeTest(w http.ResponseWriter, r *http.Request, t knowledgeTest) {
 	ctx, se := r.Context(), session(r)
-	out, entry := knowledge.Outcome{Note: t.note}, ""
-	if t.note == "" {
-		m, refusal, err := t.model(ctx)
-		if err != nil {
-			d.failed(w, r, "reading the model of a knowledge test", err)
-			return
-		}
-		if refusal != "" {
-			writeError(w, http.StatusConflict, refusal)
-			return
-		}
-		entry = entryLabel(m.entry.Entry)
-		out = d.askTest(ctx, t.text, t.offered, m.entry, t.view)
-		if out.Asked {
-			d.storeTestTokens(ctx, m, out.Usage)
-		}
+	out, entry, refusal, err := d.lookUpTest(ctx, t)
+	if err != nil {
+		d.failed(w, r, "reading the model of a knowledge test", err)
+		return
+	}
+	if refusal != "" {
+		writeError(w, http.StatusConflict, refusal)
+		return
 	}
 	detail := t.noCall
 	if len(out.Rows) > 0 {
@@ -267,6 +281,10 @@ func (d *Dashboard) runKnowledgeTest(w http.ResponseWriter, r *http.Request, t k
 	d.Log.Info("dashboard: knowledge tested", "instance", t.instance, "project", t.project, "calls", len(out.Rows), "docs", len(out.Docs),
 		"by", se.Username)
 	d.audit(ctx, se, "knowledge_tested", t.instance, t.project, detail)
+	if t.note == "" && !out.Ended && d.stopping.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, msgTestStopped)
+		return
+	}
 	v := d.knowledgeTestView(out, entry, t.admin)
 	v.MS = time.Since(t.started).Milliseconds()
 	writeJSON(w, http.StatusOK, v)
@@ -306,7 +324,7 @@ func (d *Dashboard) testKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 	}
 	defer release()
 	started := time.Now()
-	r, cancel := longTest(w, r)
+	r, cancel := d.longTest(w, r)
 	defer cancel()
 
 	view := sc.errorView(in.URL, before)
@@ -336,6 +354,25 @@ func (d *Dashboard) testKnowledge(w http.ResponseWriter, r *http.Request, sc kno
 
 // --- POST .../knowledge/test of a repository ---
 
+// repoTestOffer is what a Test in repo may call. note is why no model is asked,
+// or "". As in a review, the platform is asked for the visibility last.
+func (d *Dashboard) repoTestOffer(ctx context.Context, repo settings.Effective, rs repoSources) (offered knowledge.Offered, note string) {
+	switch {
+	case rs.team.ID == 0:
+		return offered, noteNoOwner
+	case len(rs.sources) == 0:
+		return offered, noteNoSource
+	}
+	offered, err := knowledge.NewOffered(d.openSources(rs.sources), rs.off)
+	switch {
+	case err != nil:
+		return offered, err.Error() // only ErrTooManyTools, whose text is the note
+	case offered.Empty():
+		return offered, noteNoTool
+	}
+	return offered, d.knowledgeVisibilityNote(ctx, repo)
+}
+
 // testRepoKnowledge tests the stored sources and switches of the repository. A
 // review also needs a new enough Job image. A Test does not, so that a source
 // can be set up before the image is changed.
@@ -361,7 +398,7 @@ func (d *Dashboard) testRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	started := time.Now()
-	r, cancel := longTest(w, r)
+	r, cancel := d.longTest(w, r)
 	defer cancel()
 
 	rs, err := d.repoSources(r.Context(), repo, owner)
@@ -369,7 +406,7 @@ func (d *Dashboard) testRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "reading the knowledge base of a repository", err)
 		return
 	}
-	t := knowledgeTest{started: started, text: in.Text, note: noteNoOwner, view: mcp.ViewSaved, admin: se.Admin,
+	t := knowledgeTest{started: started, text: in.Text, view: mcp.ViewSaved, admin: se.Admin,
 		model:    func(ctx context.Context) (testModel, string, error) { return d.repoTestModel(ctx, se, repo) },
 		instance: repo.Instance, project: repo.Project, noCall: "no call",
 		label: func(id string) string { // of a call, so it is one of these sources
@@ -379,11 +416,6 @@ func (d *Dashboard) testRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 	if se.Admin {
 		t.view = mcp.ViewAdmin
 	}
-	if rs.team.ID != 0 {
-		t.offered, t.note = d.repoOffered(r.Context(), repo, rs)
-		if t.note == "" && t.offered.Empty() {
-			t.note = noteNoTool
-		}
-	}
+	t.offered, t.note = d.repoTestOffer(r.Context(), repo, rs)
 	d.runKnowledgeTest(w, r, t)
 }

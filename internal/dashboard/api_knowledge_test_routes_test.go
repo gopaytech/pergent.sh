@@ -20,7 +20,9 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
 	"github.com/gopaytech/pergent.sh/internal/mcp"
 	"github.com/gopaytech/pergent.sh/internal/mcp/mcptest"
+	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/syncmap"
 	"github.com/gopaytech/pergent.sh/internal/toolcall"
 )
 
@@ -39,6 +41,7 @@ const (
 	testRunning    = "a test is already running"
 	noAnswer       = "No doc was read: the model did not answer"
 	refusedKey     = "No doc was read: the model refused the key (HTTP 401)"
+	noToolNote     = "No tool can be used here: switch one on, or connect and save its source again"
 	badTestText    = "type what an MR description would say, at most 16 KiB"
 	noServerAnswer = "no MCP server answered at this address"
 )
@@ -213,7 +216,7 @@ func TestKnowledgeTestDeadline(t *testing.T) {
 		}
 	}
 
-	r, cancel := longTest(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil))
+	r, cancel := d.longTest(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil))
 	defer cancel()
 	if end, ok := r.Context().Deadline(); !ok || time.Until(end) > 120*time.Second || time.Until(end) < 115*time.Second {
 		t.Errorf("the Test ends in %v, want 120 seconds", time.Until(end))
@@ -224,6 +227,7 @@ func TestKnowledgeTestDeadline(t *testing.T) {
 // the time of the server.
 func TestKnowledgeTestConnection(t *testing.T) {
 	t.Parallel()
+	d := storelessDashboard(t)
 	const limit = 20 * time.Millisecond
 	late := func(w http.ResponseWriter, _ *http.Request) {
 		over, cancel := context.WithTimeout(context.Background(), 2*limit)
@@ -233,7 +237,7 @@ func TestKnowledgeTestConnection(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /test", func(w http.ResponseWriter, r *http.Request) {
-		r, cancel := longTest(w, r)
+		r, cancel := d.longTest(w, r)
 		defer cancel()
 		late(w, r)
 	})
@@ -257,6 +261,75 @@ func TestKnowledgeTestConnection(t *testing.T) {
 	}
 	if got, err := post("/other"); err == nil && got != "" {
 		t.Errorf("the route beside it = %q, want no answer after the limit", got)
+	}
+}
+
+// When pergent.sh stops, a running Test ends at once, and its tokens are stored.
+func TestKnowledgeTestStops(t *testing.T) {
+	t.Parallel()
+	d := storelessDashboard(t)
+	stopping, stop := context.WithCancel(ctx)
+	defer stop()
+	d.stopping = stopping
+	model := (&lookupModel{before: func(_ int, r *http.Request) {
+		stop()
+		<-r.Context().Done() // the Test ends the request
+	}}).start(t)
+	var stored []store.LookupUsage
+	d.addLookupUsage = func(ctx context.Context, u store.LookupUsage) error {
+		if end, ok := ctx.Deadline(); ctx.Err() != nil || !ok || time.Until(end) > 5*time.Second {
+			t.Errorf("the tokens are stored with %v and the end %v", ctx.Err(), end)
+		}
+		stored = append(stored, u)
+		return nil
+	}
+
+	r, cancel := d.longTest(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil))
+	defer cancel()
+	start := time.Now()
+	out, _, refusal, err := d.lookUpTest(r.Context(), knowledgeTest{text: testText, offered: pageOffer(t, closedAddress),
+		model: func(context.Context) (testModel, string, error) {
+			return testModel{entry: entryAt(store.SourceTeam, model.url), usage: store.LookupUsage{Team: 3}}, "", nil
+		}})
+	if err != nil || refusal != "" || !out.Asked || out.Ended {
+		t.Errorf("a stopped Test = %+v, %q, %v", out, refusal, err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the Test ended after %v", took)
+	}
+	if len(stored) != 1 || stored[0].Team != 3 || stored[0].Entry.ID != "e" || !stored[0].Usage.Missing {
+		t.Errorf("stored %+v, want one row that misses a report", stored)
+	}
+}
+
+// Why a Test in a repository asks no model. As in a review, the platform is
+// asked for the visibility last.
+func TestKnowledgeTestNotes(t *testing.T) {
+	t.Parallel()
+	d := storelessDashboard(t)
+	d.sources = syncmap.New[RepoSource](nil)
+	team := store.Team{ID: 3, Name: "Payments"}
+	one := []store.KnowledgeSource{{ID: "s1", TeamID: 3, Name: "Docs", Tools: []knowledge.Tool{storedTool("getPage")}}}
+	for _, tc := range []struct {
+		name  string
+		rs    repoSources
+		vis   forge.Visibility
+		note  string
+		asked bool
+	}{
+		{"no owner team", repoSources{}, forge.VisPublic, noOwnerNote, false},
+		{"no source", repoSources{team: team}, forge.VisPublic, "This repository has no source", false},
+		{"the source is off", repoSources{team: team, sources: one, off: knowledge.Off{{Source: "s1"}: true}}, forge.VisPublic, noToolNote, false},
+		{"65 tools", repoSources{team: team, sources: []store.KnowledgeSource{{ID: "s1", Tools: storedTools("a", 65)}}}, forge.VisPublic, tooManyTools, false},
+		{"public", repoSources{team: team, sources: one}, forge.VisPublic, publicNote, true},
+		{"private", repoSources{team: team, sources: one}, forge.VisPrivate, "", true},
+	} {
+		src := &visSource{vis: tc.vis}
+		d.sources.Set("main", src)
+		offered, note := d.repoTestOffer(ctx, settings.Effective{Instance: "main", Project: "acme/payments"}, tc.rs)
+		if note != tc.note || (src.repo != "") != tc.asked || (note == "" && offered.Empty()) {
+			t.Errorf("%s: note %q, asked for the visibility: %v; want %q, %v", tc.name, note, src.repo != "", tc.note, tc.asked)
+		}
 	}
 }
 
@@ -337,16 +410,18 @@ func TestKnowledgeTestServer(t *testing.T) {
 	}
 }
 
-// A Test takes the entry that the next review would try first, and is refused
-// when there is none or a limit stops it.
+// A Test takes the first entry that is there and works. It is refused when
+// there is none, or when a limit stops one before it: a review would go on to
+// the next entry.
 func TestKnowledgeTestPick(t *testing.T) {
 	t.Parallel()
 	one := store.EntryRef{Source: store.SourceGlobal, ID: "one"}
 	two := store.EntryRef{Source: store.SourceGlobal, ID: "two"}
 	own := store.EntryRef{Source: store.SourceTeam, ID: "own"}
 	removed := store.EntryRef{Source: store.SourceGlobal, ID: "removed"}
+	keyless := store.EntryRef{Source: store.SourceGlobal, ID: "keyless"}
 	entries := map[store.EntryRef]instances.Model{
-		one: {ID: "one", Key: "k"}, two: {ID: "two", Key: "k"}, own: {ID: "own", Key: "k", TeamID: 3},
+		one: {ID: "one", Key: "k"}, two: {ID: "two", Key: "k"}, own: {ID: "own", Key: "k", TeamID: 3}, keyless: {ID: "keyless"},
 	}
 	limited := func(refs ...store.EntryRef) map[store.EntryRef]bool {
 		out := map[store.EntryRef]bool{}
@@ -364,7 +439,12 @@ func TestKnowledgeTestPick(t *testing.T) {
 		{"the first", chain.Input{Refs: []store.EntryRef{one, two}}, one, ""},
 		{"the first is removed", chain.Input{Refs: []store.EntryRef{removed, two}}, two, ""},
 		{"the first is marked", chain.Input{Refs: []store.EntryRef{one, two}, Marks: map[store.EntryRef]store.Mark{one: {Ref: one, Class: store.ClassAuth}}}, two, ""},
-		{"the first is over its limit", chain.Input{Refs: []store.EntryRef{one, two}, ModelLimitUsedUp: limited(one)}, two, ""},
+		{"the first has no key", chain.Input{Refs: []store.EntryRef{keyless, two}}, two, ""},
+		{"the model limit, the second is free", chain.Input{Refs: []store.EntryRef{one, two}, ModelLimitUsedUp: limited(one)}, store.EntryRef{}, overLimit + "model limit used up"},
+		{"the team limit, the second is free", chain.Input{Refs: []store.EntryRef{own, two}, OwnerTeam: 3, TeamLimitUsedUp: limited(own)}, store.EntryRef{}, overLimit + "team limit used up"},
+		{"the instance's quota, the second is free", chain.Input{Refs: []store.EntryRef{one, own}, OwnerTeam: 3, InstanceQuotaUsedUp: true}, store.EntryRef{}, overLimit + "instance quota used up"},
+		{"removed, then a limit, the third is free", chain.Input{Refs: []store.EntryRef{removed, one, two}, ModelLimitUsedUp: limited(one)}, store.EntryRef{}, overLimit + "model limit used up"},
+		{"the second is over its limit", chain.Input{Refs: []store.EntryRef{one, two}, ModelLimitUsedUp: limited(two)}, one, ""},
 		{"no chain", chain.Input{}, store.EntryRef{}, noTestEntry},
 		{"all removed", chain.Input{Refs: []store.EntryRef{removed}}, store.EntryRef{}, noTestEntry},
 		{"another team's", chain.Input{Refs: []store.EntryRef{own}, OwnerTeam: 4}, store.EntryRef{}, noTestEntry},
@@ -376,7 +456,7 @@ func TestKnowledgeTestPick(t *testing.T) {
 	} {
 		tc.in.Entries = entries
 		got, refusal := testEntry(tc.in)
-		if got.Ref != tc.want || refusal != tc.refusal {
+		if refusal != tc.refusal || (refusal == "" && got.Ref != tc.want) {
 			t.Errorf("%s: %+v, %q; want %+v, %q", tc.name, got.Ref, refusal, tc.want, tc.refusal)
 		}
 	}
@@ -694,6 +774,10 @@ func TestKnowledgeTestOverLimit(t *testing.T) {
 	refused("a repository at the team limit, admin", te.paymentsTest(te.admin), "team limit used up")
 	refused("a team's source at the team limit", te.sourceTest(te.maintainer, te.payments, address, nil), "team limit used up")
 
+	te.chainFor(te.payments, own, te.modelAt(te.payments, "free", model.url)) // a review would go on to the second
+	refused("a repository with a free second entry", te.paymentsTest(te.maintainer), "team limit used up")
+	refused("a team's source with a free second entry", te.sourceTest(te.maintainer, te.payments, address, nil), "team limit used up")
+
 	// The quota of the instance stops global entries, and that of the repository
 	// every entry. A source has neither.
 	other := te.modelAt(0, "other", model.url)
@@ -761,6 +845,18 @@ func TestKnowledgeTestCounts(t *testing.T) {
 	}
 	if got := auditDetails(te.env, "knowledge_tested"); len(got) != 4 || got[3] != "no call" {
 		t.Errorf("knowledge_tested = %q, want an entry for each Test", got)
+	}
+	// And pergent.sh stops while the model works.
+	stopping, stop := context.WithCancel(ctx)
+	defer stop()
+	te.d.stopping = stopping
+	model.before = func(_ int, r *http.Request) {
+		stop()
+		<-r.Context().Done()
+	}
+	wantRefused(t, te.paymentsTest(te.maintainer), "a Test that is stopped", http.StatusServiceUnavailable, "pergent.sh is restarting: run the test again in a minute")
+	if got := te.lookupRows(); !slices.Equal(got, append(want, repo, repo)) {
+		t.Errorf("after a stop: rows = %+v\nwant one more, %+v", got, repo)
 	}
 	// The tokens are stored before the next Test may start.
 	release, ok := te.d.startModelTest(te.accountID("maintainer@example.com"))
@@ -971,7 +1067,6 @@ func TestRepoKnowledgeTest(t *testing.T) {
 		t.Helper()
 		decode[RepoKnowledgeView](t, te.turn(te.maintainer, base, source, tool, on), "a switch", http.StatusOK)
 	}
-	const noTool = "No tool can be used here: switch one on, or connect and save its source again"
 
 	wantView(t, "an old image", te.repoTest(te.maintainer, base), readView("global"))
 	if strings.Contains(model.body(t, 0), "Widgets docs") || asked(foreign) != 0 {
@@ -980,10 +1075,10 @@ func TestRepoKnowledgeTest(t *testing.T) {
 
 	requests := model.requests()
 	turn(docs, "getPage", false)
-	wantView(t, "the tool off", te.repoTest(te.maintainer, base), noteView(noTool))
+	wantView(t, "the tool off", te.repoTest(te.maintainer, base), noteView(noToolNote))
 	turn(docs, "getPage", true)
 	turn(docs, "", false)
-	wantView(t, "the source off", te.repoTest(te.maintainer, base), noteView(noTool))
+	wantView(t, "the source off", te.repoTest(te.maintainer, base), noteView(noToolNote))
 	if n := model.requests(); n != requests {
 		t.Errorf("the model got %d requests for what is off", n-requests)
 	}

@@ -121,6 +121,10 @@ type Options struct {
 	// review. It may reach an internal address, for a team's entry too. Nil means
 	// a new client.
 	Models *toolcall.Client
+	// Stopping is done when pergent.sh starts to stop. The running Tests of the
+	// knowledge base then end, and store their tokens while the server waits for
+	// them. Nil means never.
+	Stopping context.Context
 }
 
 // Readiness is the engine's side of the Setup tab. RequestScan returns
@@ -284,6 +288,10 @@ type Dashboard struct {
 	// mcp is Options.MCP, and models is Options.Models.
 	mcp    *mcp.Client
 	models *toolcall.Client
+	// stopping is Options.Stopping, and addLookupUsage is Store.AddLookupUsage;
+	// tests replace both.
+	stopping       context.Context
+	addLookupUsage func(context.Context, store.LookupUsage) error
 	// modelTests holds the accounts that have a model test, or a Connect, Test
 	// or Save of the knowledge base, running: one at a time per person. A
 	// handler adds its account and removes it with defer, so a crash or a
@@ -341,6 +349,9 @@ func New(o Options) (*Dashboard, error) {
 	if o.Models == nil {
 		o.Models = toolcall.NewClient()
 	}
+	if o.Stopping == nil {
+		o.Stopping = context.Background()
+	}
 	d := &Dashboard{Auth: auth, Repos: repos, Store: o.Store, Log: o.Log,
 		cfg: o.Config, registry: o.Instances, connector: o.Connector,
 		sources: o.Sources, catalogs: o.Catalogs, fetcher: o.Fetcher, readiness: o.Readiness, securityScans: o.SecurityScans, graphs: o.Graphs, deleteJob: o.DeleteJob, sendCallback: o.SendCallback, substrateProblems: o.SubstrateProblems,
@@ -349,8 +360,9 @@ func New(o Options) (*Dashboard, error) {
 		idp: idpClient(o.HTTPClient), oidc: &oidcCache{},
 		modelClient: modelcheck.Client(o.HTTPClient), modelTests: map[int64]bool{},
 		memberClient: modelcheck.PublicOnly(o.HTTPClient), memberPort: modelcheck.CheckPort,
-		mcp:          o.MCP,
-		models:       o.Models,
+		mcp:      o.MCP,
+		models:   o.Models,
+		stopping: o.Stopping, addLookupUsage: o.Store.AddLookupUsage,
 		inputs:       &inputsCache{entries: map[string]inputsEntry{}, flights: map[string]*inputsFlight{}},
 		builtInRules: rule.Builtin,
 		catalog:      &catalogCache{entries: map[string]catalogEntry{}, flights: map[string]*catalogFlight{}}}

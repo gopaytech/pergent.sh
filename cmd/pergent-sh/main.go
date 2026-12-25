@@ -404,7 +404,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		// Connect, Test and Save of a knowledge source.
 		MCP: mcpClient,
 		// A Test also asks a model.
-		Models: models,
+		Models: models, Stopping: ctx,
 		// The Substrate switch in Global settings asks this what stops it.
 		// Nothing is checked at startup.
 		SubstrateProblems: substrateChecks.problems,

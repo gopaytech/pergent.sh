@@ -2439,12 +2439,14 @@ paths:
         Who may switch. `text` is what the description of a merge request would
         say; a text of only spaces, or of more than 16 KiB, is 400. The model gets
         it with the stored sources of the owner team and the repository's switches,
-        calls their tools, and hands over docs, as before a review. It is the entry
-        that the next review would try first. Its tokens count toward the quotas of
-        the repository and the instance and the limits of the entry. With a limit
-        reached, or no entry, the answer is 409 and the model is not asked, for an
-        admin too. Where a review would read nothing (no owner team, too many tools,
-        no tool to use, a public repository, or its visibility can't be read) the
+        calls their tools, and hands over docs, as before a review. The model is the
+        first of the repository's review models; one that is removed, marked or
+        without a key is passed over. Its tokens count toward the quotas of the
+        repository and the instance and the limits of the entry. With no entry, or
+        when a limit stops one, the answer is 409 and no model is asked, for an
+        admin too, and also when a review would go on to the next entry. Where a
+        review would read nothing (no owner team, no source, too many tools, no
+        tool to use, a public repository, or its visibility can't be read) the
         answer is 200 with the reason as `note`, and no model or server is asked. A
         model that fails is 200 with a `note` too. The Job image is not checked. An
         admin reads the exact errors. The time limit is 120 seconds. Audited as
@@ -2484,6 +2486,11 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorBody'}
         '500': {$ref: '#/components/responses/InternalError'}
+        '503':
+          description: '`pergent.sh is restarting: run the test again in a minute`: it stopped while the model worked.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
   /api/repositories/{instance}/{project}/reviewers:
     get:
       operationId: getRepositoryReviewers
@@ -4766,11 +4773,12 @@ paths:
         400s, and needs at least one tool. Then a model gets `text`, what the
         description of a merge request would say, calls the tools of this source,
         and hands over docs, as before a review. A text of only spaces, or of more
-        than 16 KiB, is 400. The model is the first of the team's review models that
-        can be used now, or, for a team without its own, of the global ones. Its
-        tokens count toward the limits of that entry. With a limit reached, or no
-        entry, the answer is 409 and the model is not asked, for an admin too. A
-        model that fails, or a call that fails, is 200. The time limit is 120
+        than 16 KiB, is 400. The model is the first of the team's review models, or,
+        for a team without its own, of the global ones; one that is removed, marked
+        or without a key is passed over. Its tokens count toward the limits of that
+        entry. With no entry, or when a limit stops one, the answer is 409 and no
+        model is asked, for an admin too, and also when a review would go on to the
+        next entry. A model that fails, or a call that fails, is 200. The time limit is 120
         seconds. Stores nothing of the form. Audited as `knowledge_tested` (the
         source, the tool and the result of each call; never the text, the arguments
         or a doc).
@@ -4806,6 +4814,11 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorBody'}
         '500': {$ref: '#/components/responses/InternalError'}
+        '503':
+          description: '`pergent.sh is restarting: run the test again in a minute`: it stopped while the model worked.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
   /api/teams/{id}/limits:
     get:
       operationId: getTeamLimits
@@ -6376,8 +6389,8 @@ paths:
       summary: Look up the docs of a text with the values of the form, for a global source
       description: |
         Admins only.
-        As `POST /api/teams/{id}/knowledge/test`, with the first global model that
-        can be used now. Audited as `knowledge_tested`.
+        As `POST /api/teams/{id}/knowledge/test`, with the first of the global
+        models. Audited as `knowledge_tested`.
       x-pergent-access: admin
       security:
         - sessionCookie: []
@@ -6408,6 +6421,11 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorBody'}
         '500': {$ref: '#/components/responses/InternalError'}
+        '503':
+          description: '`pergent.sh is restarting: run the test again in a minute`: it stopped while the model worked.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorBody'}
   /api/admin/api-clients:
     get:
       operationId: listApiClients
