@@ -358,6 +358,13 @@ func (d *dispatcher) waitForMembers(ctx context.Context) error {
 // recorded, which every reviewer reviewed).
 func (d *dispatcher) keepsRun() bool { return d.stage != stageReview }
 
+// askedFor says that a person asked for the review: a re-run, a start, or a
+// command that landed on the queued run of a push. The full review that
+// pergent.sh queues itself (mergeIncremental) is a re-run nobody asked for.
+func (d *dispatcher) askedFor() bool {
+	return d.run.QuotaChecked || d.run.Trigger == store.TriggerStart
+}
+
 func (d *dispatcher) dispatch(ctx context.Context) error {
 	e, run := d.e, d.run
 
@@ -484,7 +491,7 @@ func (d *dispatcher) dispatch(ctx context.Context) error {
 	// under a used-up instance quota: that is why it was let start (owner
 	// ruling 2026-11-20). The resolver also stops entries at their model or
 	// team limit, and holds when only quotas and limits are left.
-	askedFor := run.QuotaChecked || run.Trigger == store.TriggerStart
+	askedFor := d.askedFor()
 	repoUsedUp, instanceUsedUp, err := quota.Check(ctx, e.Store, e.now(), run.MR.Instance, run.MR.ProjectID, repo)
 	if err != nil {
 		return d.retry(ctx, fmt.Errorf("read the token quota: %w", err))

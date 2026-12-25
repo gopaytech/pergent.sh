@@ -24,6 +24,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/chain"
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/forge"
+	"github.com/gopaytech/pergent.sh/internal/gitlab"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/instances"
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
@@ -49,12 +50,14 @@ const (
 )
 
 // fakeLookup is a KnowledgeLookup of a test. It finds docOutcome unless ask is
-// set, and keeps what it was asked.
+// set, reads every doc again unless again is set, and keeps what it was asked.
 type fakeLookup struct {
-	ask func(ctx context.Context) knowledge.Outcome
+	ask   func(ctx context.Context) knowledge.Outcome
+	again func(ctx context.Context, docs []knowledge.Row) knowledge.Outcome
 
-	mu   sync.Mutex
-	seen []askedLookup
+	mu       sync.Mutex
+	seen     []askedLookup
+	repeated [][]knowledge.Row
 }
 
 type askedLookup struct {
@@ -74,8 +77,21 @@ func (f *fakeLookup) Ask(ctx context.Context, t knowledge.Text, o knowledge.Offe
 	return docOutcome()
 }
 
-func (f *fakeLookup) Repeat(context.Context, []knowledge.Row, knowledge.Offered) knowledge.Outcome {
-	panic("a review repeats no lookup yet")
+func (f *fakeLookup) Repeat(ctx context.Context, docs []knowledge.Row, _ knowledge.Offered) knowledge.Outcome {
+	f.mu.Lock()
+	f.repeated = append(f.repeated, docs)
+	f.mu.Unlock()
+	if f.again != nil {
+		return f.again(ctx, docs)
+	}
+	return readAgain(docs)
+}
+
+// repeats is the docs that the lookup was told to read again so far.
+func (f *fakeLookup) repeats() [][]knowledge.Row {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.repeated)
 }
 
 // asked is what the lookup was asked so far.
@@ -649,12 +665,17 @@ func serveAccess(env *testEnv, level int) {
 		map[string]any{"id": docAuthor, "access_level": level, "state": "active"})
 }
 
+// docsMR is the merge request that queueDocs serves.
+func docsMR(iid int64, head string) gitlab.MergeRequest {
+	mr := authoredBy(openMR(iid, head), docAuthor)
+	mr.Title, mr.Description, mr.SourceBranch = "Export", docLink, "PROJ-7-export"
+	return mr
+}
+
 // queueDocs serves merge request iid and queues its run.
 func queueDocs(t *testing.T, env *testEnv, iid int64, head string) string {
 	t.Helper()
-	mr := authoredBy(openMR(iid, head), docAuthor)
-	mr.Title, mr.Description, mr.SourceBranch = "Export", docLink, "PROJ-7-export"
-	env.GitLab.SetMR(mr)
+	env.GitLab.SetMR(docsMR(iid, head))
 	env.GitLab.Reply(http.MethodPost, statusPath(head), http.StatusCreated, `{}`)
 	return env.Enqueue(iid, head)
 }
@@ -1388,8 +1409,8 @@ func TestLookupRecorded(t *testing.T) {
 	})
 }
 
-// After a restart nothing is in memory, so the model is asked again. The tokens
-// of both lookups count.
+// A restart during a lookup leaves nothing of it, so the model is asked again. The
+// tokens of both lookups count.
 func TestKnowledgeRestart(t *testing.T) {
 	t.Parallel()
 	env, lookup := docsEnv(t)
@@ -1467,30 +1488,6 @@ func TestLookupInMultiReview(t *testing.T) {
 		strings.Count(body, "Knowledge base") != 1 {
 		t.Errorf("want the line once in the judge's comment:\n%s", body)
 	}
-}
-
-// After a restart the reviewers have no docs and do not ask the model: they could
-// get others than the ones that the review's page names. It sets
-// config.PanelMinVersion, so it is not parallel.
-func TestKnowledgeReviewersAfterRestart(t *testing.T) {
-	e := newMultiReviewE2E(t, []string{"team-a"}, [][]string{{"team-b"}}, []string{"team-j"})
-	env := e.env
-	lookup := serveLookup(env)
-	addDocs(t, env, ownerTeam(t, env), issueTool())
-	id := docsReview(t, env, 1, sha('a'))
-	env.Engine.forgetLastTerm()
-
-	dispatch(t, env)
-
-	for _, m := range []store.ReviewMember{memberOf(t, env, id, 1), memberOf(t, env, id, 2)} {
-		if file := jobDocs(t, env, m.ID); file != "" {
-			t.Errorf("reviewer %d got a file:\n%s", m.Reviewer, file)
-		}
-	}
-	if n := len(lookup.asked()); n != 1 {
-		t.Errorf("asked %d times, want once", n)
-	}
-	wantKnowledge(t, env, id, "", docRows...)
 }
 
 // Docs that the review could not name on its page are not given to it.

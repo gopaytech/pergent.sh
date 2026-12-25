@@ -151,7 +151,7 @@ func (e *Engine) forgetLastTerm() {
 	e.blockRules, e.blockUnread = nil, nil
 	e.blockMu.Unlock()
 
-	// The runs that wait for a lookup are due at its deadline, and then ask again.
+	// The runs that wait for a lookup are due at its deadline, and then start over.
 	e.knowledgeReads.forget()
 
 	e.warnMu.Lock()
