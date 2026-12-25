@@ -302,7 +302,8 @@ func duringTheReads(t *testing.T, env *testEnv, change func()) {
 		go func() { done <- env.Engine.Reconcile(env.ctx) }()
 		for deadline, waiting := time.Now().Add(20*time.Second), false; !waiting; time.Sleep(5 * time.Millisecond) {
 			if err := tx.QueryRow(env.ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
-				WHERE relation = 'repo_defaults'::regclass AND NOT granted)`).Scan(&waiting); err != nil {
+				WHERE relation = 'repo_defaults'::regclass AND NOT granted
+					AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))`).Scan(&waiting); err != nil {
 				t.Fatal(err)
 			}
 			if time.Now().After(deadline) {

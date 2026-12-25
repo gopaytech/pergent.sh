@@ -744,7 +744,8 @@ func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
-	electCtx, stopElection := context.WithCancel(ctx)
+	// Not a child of ctx: stopping must be set before the election stops.
+	electCtx, stopElection := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopElection()
 	electionDone := make(chan struct{})
 	go func() {
