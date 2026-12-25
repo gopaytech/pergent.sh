@@ -94,6 +94,9 @@ const (
 	// than commandRetention are deleted.
 	commandPruneEvery = time.Hour
 	commandRetention  = 90 * 24 * time.Hour
+	// loginPruneEvery is how often the password attempts that count no more are
+	// deleted. They hold client addresses, so they don't stay for long.
+	loginPruneEvery = 5 * time.Minute
 	// fetchSweepEvery is how often skill fetches that never ended are failed
 	// and expired ones deleted.
 	fetchSweepEvery = time.Minute
@@ -405,9 +408,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 			Launcher: launcher, Namespace: cfg.Jobs.Namespace, GitImage: cfg.Jobs.Image, Image: os.Getenv("PERGENT_SH_IMAGE")}
 		fetchResults = fetcher
 		// The review API is on with the dashboard: its clients are made there.
-		// Its requests per hour are counted in memory, once for the process
-		// (one replica).
-		api = &reviewapi.Handler{Store: st, Box: box, Models: reg, Wake: front.Wake, Log: log, Limiter: &reviewapi.Limiter{}}
+		api = &reviewapi.Handler{Store: st, Box: box, Models: reg, Wake: front.Wake, Log: log}
 	}
 	dash, err := newDashboard(dashboard.Options{
 		Config: cfg, Instances: reg, Connector: conn, Store: st, SecretKey: key, Log: log,
@@ -490,6 +491,9 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	loops = append(loops, func(ctx context.Context) { every(ctx, commandPruneEvery, pruneCmds) })
 	pruneHooks := pruneDeliveries(st.PruneDeliveries, time.Now, log)
 	loops = append(loops, func(ctx context.Context) { every(ctx, commandPruneEvery, pruneHooks) })
+	// Also with no dashboard: it can have been on before.
+	pruneLogins := pruneLoginAttempts(st.PruneLoginAttempts, log)
+	loops = append(loops, func(ctx context.Context) { every(ctx, loginPruneEvery, pruneLogins) })
 	// What the other pods store and ask for. The first reload comes when the pod
 	// listens: a change can come between connectAll and then.
 	follow := &podSync{listen: st.Listen, hear: eng.Hear, wakeAll: eng.WakeAll,
@@ -630,6 +634,22 @@ func pruneDeliveries(prune func(context.Context, time.Time) (int, error), now fu
 			log.Warn("couldn't prune the webhook deliveries", "error", err.Error())
 		case n > 0:
 			log.Info("pruned the webhook deliveries", "deliveries", n)
+		}
+	}
+}
+
+// pruneLoginAttempts returns a pass that deletes the password attempts that
+// count no more (prune is store.Store.PruneLoginAttempts, on the clock of
+// Postgres). It only touches the database; a failure is logged and tried again
+// next time.
+func pruneLoginAttempts(prune func(context.Context, time.Duration) (int, error), log *slog.Logger) func(context.Context) {
+	return func(ctx context.Context) {
+		n, err := prune(ctx, dashboard.LoginWindow)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			log.Warn("couldn't prune the password attempts", "error", err.Error())
+		case n > 0:
+			log.Info("pruned the password attempts", "attempts", n)
 		}
 	}
 }

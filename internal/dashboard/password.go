@@ -162,7 +162,8 @@ func loginCSRFOK(r *http.Request) bool {
 // Every failure, an unknown username included, is the same 401 after the
 // same work (an argon2id check), answered before the failure is recorded;
 // 5 wrong passwords in a row lock the
-// account for 15 minutes, and each client IP has 20 attempts per 5 minutes.
+// account for 15 minutes, and each client IP has 20 attempts per 5 minutes,
+// on all pods together.
 // With no argon2id slot free within 5 s the answer is 503.
 func (a *Auth) passwordSignIn(w http.ResponseWriter, r *http.Request) {
 	if !loginCSRFOK(r) {
@@ -178,11 +179,17 @@ func (a *Auth) passwordSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now()
-	if !a.limit.allow(clientIP(r), now) {
+	ctx := context.WithoutCancel(r.Context())
+	allowed, err := a.allowAttempt(ctx, r)
+	if err != nil {
+		a.log.Error("dashboard password sign-in: counting the attempt failed", "error", err.Error())
+		writeError(w, http.StatusInternalServerError, "sign-in failed, please try again")
+		return
+	}
+	if !allowed {
 		writeError(w, http.StatusTooManyRequests, tooManyAttempts)
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
 	acc, found, err := a.store.PasswordAccount(ctx, in.Username)
 	if err != nil {
 		a.log.Error("dashboard password sign-in: loading the account failed", "error", err.Error())
@@ -322,7 +329,14 @@ func (a *Auth) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now()
-	if !a.limit.allow(clientIP(r), now) {
+	ctx := context.WithoutCancel(r.Context())
+	allowed, err := a.allowAttempt(ctx, r)
+	if err != nil {
+		a.log.Error("dashboard password change: counting the attempt failed", "error", err.Error())
+		writeError(w, http.StatusInternalServerError, "could not change the password")
+		return
+	}
+	if !allowed {
 		writeError(w, http.StatusTooManyRequests, tooManyAttempts)
 		return
 	}
@@ -330,7 +344,6 @@ func (a *Auth) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("the new password must have at least %d characters", password.MinLength))
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
 	acc, found, err := a.store.Account(ctx, se.AccountID)
 	if err != nil || !found {
 		writeError(w, http.StatusInternalServerError, "could not change the password")

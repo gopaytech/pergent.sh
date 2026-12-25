@@ -126,8 +126,8 @@ type Auth struct {
 	now   func() time.Time
 	log   *slog.Logger
 
-	// limit counts password attempts by client IP.
-	limit *limiter
+	// attempt counts a password attempt of a client: store.Store.LoginAttempt.
+	attempt func(ctx context.Context, client string, limit int, window time.Duration) (ok bool, err error)
 	// slots holds a token per argon2id hash or check running (hashSlots);
 	// slotWait is how long a request waits for one.
 	slots    chan struct{}
@@ -155,7 +155,7 @@ func newAuth(o Options, repos *settings.Resolver) (*Auth, error) {
 	}
 	return &Auth{
 		store: o.Store, repos: repos, box: box,
-		now: o.Now, log: o.Log, limit: newLimiter(),
+		now: o.Now, log: o.Log, attempt: o.Store.LoginAttempt,
 		slots: make(chan struct{}, hashSlots), slotWait: hashSlotWait, verify: password.Verify, hash: password.Hash,
 	}, nil
 }

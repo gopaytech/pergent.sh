@@ -371,6 +371,32 @@ func TestPruneCommands(t *testing.T) {
 	}
 }
 
+// pruneLoginAttempts deletes the password attempts that left the window, logs
+// how many, and a failure as a warning.
+func TestPruneLoginAttempts(t *testing.T) {
+	var logs strings.Builder
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	var got time.Duration
+	pruneLoginAttempts(func(_ context.Context, window time.Duration) (int, error) {
+		got = window
+		return 3, nil
+	}, log)(context.Background())
+	if got != 5*time.Minute || !strings.Contains(logs.String(), "attempts=3") {
+		t.Errorf("pruned with a window of %v, want 5m; logs:\n%s", got, logs.String())
+	}
+	logs.Reset()
+	pruneLoginAttempts(func(context.Context, time.Duration) (int, error) { return 0, errors.New("database down") },
+		log)(context.Background())
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "database down") {
+		t.Errorf("a failed prune isn't a warning:\n%s", logs.String())
+	}
+	logs.Reset()
+	pruneLoginAttempts(func(context.Context, time.Duration) (int, error) { return 0, nil }, log)(context.Background())
+	if logs.Len() != 0 {
+		t.Errorf("logged with nothing pruned:\n%s", logs.String())
+	}
+}
+
 // sweepFetches logs a failed sweep as a warning, and nothing else.
 func TestSweepFetches(t *testing.T) {
 	var logs strings.Builder
