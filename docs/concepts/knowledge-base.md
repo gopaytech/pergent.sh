@@ -60,7 +60,7 @@ pergent.sh saves the description and the inputs of each tool. The model always g
 
 - **`Connect and save again to use this source`.** Version 0.38.0 saved this source, without the inputs of its tools. Reviews do not use these tools yet. Press **Edit**, **Connect and list tools** and **Save**.
 - **The server lost a tool.** Calls to it fail. After **Connect**, the form says `The server no longer has this tool. Untick it to save.` A **Save** with that tool is refused, and nothing changes.
-- **The server changed a tool.** To read the new description and inputs, press **Edit** and then **Save**, and change nothing else.
+- **The server changed a tool.** Press **Edit**, **Connect and list tools** and **Save**. After a **Connect**, a **Save** stores what the server says now.
 - **`The stored header value can't be opened. Nothing is read until it is typed again.`** This happens after `PERGENT_SH_SECRET_KEY` changed. Type the header value and save.
 - **A new URL** needs the header value again, because a stored value goes only to the URL it was saved with. The ticks **I checked that this tool only reads** count for one URL too.
 
@@ -77,7 +77,7 @@ pergent.sh saves the description and the inputs of each tool. The model always g
 | `no MCP server answered at this address` | What a maintainer reads when pergent.sh can't reach an MCP server. For an address that is not saved yet, a refused header value, a slow answer and a too large one show the same. |
 | `cannot reach the server: ...`, `not an MCP server`, `not an MCP server (HTTP 404)` | What an admin reads for a wrong address. Check the URL and its path. For a certificate error, see [Addresses](#addresses). |
 
-The check for a server that needs no token runs on **Connect**, on **Save** and on the **Test** of the source form. It does not run at each review. A **Save** that changes only the name, the description or the teams does not call the server.
+The check for a server that needs no token runs on **Connect**, on **Save** and on the **Test** of the source form. It does not run at each review. A **Save** that changes only the name, the description or the teams, with no **Connect** before it, does not call the server.
 
 ## Which sources a repository uses
 

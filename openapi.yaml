@@ -4660,11 +4660,12 @@ paths:
         sent. A stored value that can't be opened is 400 `type the header value
         again`. With `tools` left out the stored ones stay; an empty list removes
         them. At a new `url` a stored `checked` does not count: list the tools. A
-        change of only the name, the description or the teams does not ask the
-        server, and the stored tools stay as they are. The exception is such a
-        change of a source with `reconnect`: it asks the server when it lists the
-        `tools`, and does not when it leaves them out. Any Save that asks the
-        server, with `tools` or without, ends the reconnect. Audited as
+        Save that lists `tools` always asks the server, also with the stored ones,
+        and stores their descriptions and inputs as the server has them now. One
+        that leaves them out and changes only the name, the description or the
+        teams does not ask the server, and the stored tools stay as they are. One
+        that changes nothing asks it. Any Save that asks the server, with `tools`
+        or without, ends a `reconnect`. Audited as
         `knowledge_source_changed`, with the fields that changed. A source of
         another team, or a global one, is 404.
       x-pergent-access: session
@@ -9909,7 +9910,7 @@ components:
         tools:
           type: array
           maxItems: 50
-          description: The tools to offer. On a PUT, left out keeps the stored ones.
+          description: The tools to offer. A Save that lists them asks the server. On a PUT, left out keeps the stored ones.
           items: {$ref: '#/components/schemas/KnowledgeToolInput'}
         teams:
           type: array

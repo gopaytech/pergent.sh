@@ -310,18 +310,12 @@ func needsReconnect(tools []knowledge.Tool) bool {
 }
 
 // needsServer reports whether a Save of the form must ask the server. One that
-// changes the name, the description or the teams, and nothing else, does not:
-// the stored tools stay as they are. But when it lists the tools of a source
-// that needs a reconnect, it does, because that is how a person reconnects it.
-// One that changes nothing does too: it reads the server's tools again.
+// lists tools always does, so that what is stored is what the server says now.
+// One that leaves them out and changes only the name, the description or the
+// teams does not: the stored tools stay as they are, and the server may be down.
+// One that changes nothing does: it reads the server's tools again.
 func (in KnowledgeSourceInput) needsServer(before store.KnowledgeSource) bool {
-	if in.URL != before.URL || in.HeaderName != before.HeaderName || in.HeaderValue != "" {
-		return true
-	}
-	if in.Tools != nil && (needsReconnect(before.Tools) ||
-		!slices.EqualFunc(in.Tools, before.Tools, func(a KnowledgeToolInput, b knowledge.Tool) bool {
-			return a.Name == b.Name && a.Checked == b.Checked
-		})) {
+	if in.Tools != nil || in.URL != before.URL || in.HeaderName != before.HeaderName || in.HeaderValue != "" {
 		return true
 	}
 	return in.Name == before.Name && in.Description == before.Description && slices.Equal(in.Teams, before.Teams)

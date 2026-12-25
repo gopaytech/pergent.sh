@@ -545,8 +545,9 @@ func TestKnowledgeLastError(t *testing.T) {
 	}
 }
 
-// Which Save asks the server. The stored tools stay as they are in one that does
-// not, so a person reconnects an old source by a Save that lists its tools.
+// Which Save asks the server. One that lists tools always does, also the same
+// ones with a new name: the form lists them after a Connect, and what is stored
+// must then be what the server says now.
 func TestKnowledgeNeedsServer(t *testing.T) {
 	t.Parallel()
 	ready := knowledge.Tool{Name: "getPage", Schema: json.RawMessage(`{}`)}
@@ -560,6 +561,8 @@ func TestKnowledgeNeedsServer(t *testing.T) {
 	}
 	page, space := KnowledgeToolInput{Name: "getPage"}, KnowledgeToolInput{Name: "getSpace", Checked: true}
 	rename := func(in *KnowledgeSourceInput) { in.Name = "Pages" }
+	describe := func(in *KnowledgeSourceInput) { in.Description = "New" }
+	noTeam := func(in *KnowledgeSourceInput) { in.Teams = nil }
 	for _, tc := range []struct {
 		name   string
 		before store.KnowledgeSource
@@ -569,10 +572,12 @@ func TestKnowledgeNeedsServer(t *testing.T) {
 	}{
 		{"no change", stored(ready), list(page), nil, true},
 		{"no change, tools left out", stored(ready), nil, nil, true},
-		{"a new name", stored(ready, ticked), list(page, space), rename, false},
+		{"a new name, the same tools", stored(ready, ticked), list(page, space), rename, true},
 		{"a new name, tools left out", stored(ready), nil, rename, false},
-		{"a new description", stored(ready), list(page), func(in *KnowledgeSourceInput) { in.Description = "New" }, false},
-		{"new teams", stored(ready), list(page), func(in *KnowledgeSourceInput) { in.Teams = nil }, false},
+		{"a new description, the same tools", stored(ready), list(page), describe, true},
+		{"a new description, tools left out", stored(ready), nil, describe, false},
+		{"new teams, the same tools", stored(ready), list(page), noTeam, true},
+		{"new teams, tools left out", stored(ready), nil, noTeam, false},
 		{"a new URL", stored(ready), nil, func(in *KnowledgeSourceInput) { in.URL += "/" }, true},
 		{"a new header name", stored(ready), nil, func(in *KnowledgeSourceInput) { in.HeaderName = "X-Token" }, true},
 		{"a value", stored(ready), nil, func(in *KnowledgeSourceInput) { in.HeaderValue = docsToken }, true},
@@ -581,7 +586,6 @@ func TestKnowledgeNeedsServer(t *testing.T) {
 		{"a new name and no tool", stored(ready), list(), rename, true},
 		{"old, a new name, tools left out", stored(old), nil, rename, false},
 		{"old, a new name, the same tools", stored(old), list(page), rename, true},
-		{"one of 2 old, a new name, the same tools", stored(ticked, old), list(space, page), rename, true},
 		{"old, no change", stored(old), list(page), nil, true},
 	} {
 		in := KnowledgeSourceInput{KnowledgeConnectInput: KnowledgeConnectInput{URL: tc.before.URL, HeaderName: tc.before.HeaderName},
@@ -952,9 +956,10 @@ func TestKnowledgeSaveKeepsURLAndValueTogether(t *testing.T) {
 	}
 }
 
-// A new name, description or list of teams needs no server, and keeps the stored
-// schemas. One more tool does, and so does a save that changes nothing: it reads
-// the tools again.
+// A new name, description or list of teams with the tools left out needs no
+// server, and keeps the stored schemas. A save that lists tools does need it,
+// also the same ones, and so does a save that changes nothing: it reads the
+// tools again.
 func TestKnowledgeSaveWithoutServer(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
@@ -986,7 +991,9 @@ func TestKnowledgeSaveWithoutServer(t *testing.T) {
 		{"teams", func(m map[string]any) { m["name"], m["description"], m["teams"] = "Pages", "", []int64{te.payments} }},
 	} {
 		te.clock.advance(time.Second)
-		decode[KnowledgeSourceView](t, te.sendJSON(te.admin, "PUT", target, body(tc.edit)), "a new "+tc.name, http.StatusOK)
+		renamed := body(tc.edit)
+		delete(renamed, "tools")
+		decode[KnowledgeSourceView](t, te.sendJSON(te.admin, "PUT", target, renamed), "a new "+tc.name, http.StatusOK)
 	}
 	if n := asked(s) - before; n != 0 {
 		t.Errorf("the server got %d requests", n)
@@ -1008,6 +1015,10 @@ func TestKnowledgeSaveWithoutServer(t *testing.T) {
 		"one more tool": func(m map[string]any) {
 			same(m)
 			m["tools"] = []any{pageTool(), spaceTool()}
+		},
+		"a new name and the same tools": func(m map[string]any) {
+			same(m)
+			m["name"] = "Docs"
 		},
 		"no change": same,
 	} {
@@ -1228,7 +1239,8 @@ func TestKnowledgeReasonByRole(t *testing.T) {
 }
 
 // A Save stores the server's schema of each tool, and no pattern or input. The
-// next Save reads the tools again, also when it leaves them out.
+// next Save reads the tools again, also when it leaves them out, and also when
+// it lists the same ones with a new description of the source.
 func TestSaveStoresSchema(t *testing.T) {
 	t.Parallel()
 	te := newTeamsEnv(t)
@@ -1257,29 +1269,33 @@ func TestSaveStoresSchema(t *testing.T) {
 	wantStored("added")
 
 	target := teamURL(te.payments, "/knowledge/") + source.ID
-	again := func(what string) {
+	again := func(what, description string) {
 		t.Helper()
 		te.clock.advance(time.Second)
 		decode[KnowledgeSourceView](t, te.sendJSON(te.maintainer, "PUT", target, sourceBody(address, without(func(m map[string]any) {
-			m["tools"] = []any{pageTool(), spaceTool()}
+			m["description"], m["tools"] = description, []any{pageTool(), spaceTool()}
 		}))), what, http.StatusOK)
 		wantStored(what)
 	}
-	again("no change")
+	again("no change", source.Description)
 	te.exec(`UPDATE knowledge_sources SET tools = jsonb_set(tools, '{0,schema}', '{"type": "object"}') WHERE id = $1`, source.ID)
-	again("a schema that the server changed")
+	again("a schema that the server changed", source.Description)
+	te.exec(`UPDATE knowledge_sources SET tools = jsonb_set(tools, '{0,schema}', '{"type": "object"}') WHERE id = $1`, source.ID)
+	again("a schema that the server changed, and a new description", "New text")
 
 	// A new header value alone: the server is asked, and no tool gets lost.
 	before := asked(s)
-	decode[KnowledgeSourceView](t, te.sendJSON(te.maintainer, "PUT", target, sourceBody(address, func(m map[string]any) { delete(m, "tools") })),
-		"a header value with no tools", http.StatusOK)
+	decode[KnowledgeSourceView](t, te.sendJSON(te.maintainer, "PUT", target, sourceBody(address, func(m map[string]any) {
+		m["description"] = "New text"
+		delete(m, "tools")
+	})), "a header value with no tools", http.StatusOK)
 	wantStored("a header value with no tools")
 	if asked(s) == before {
 		t.Error("a new header value did not ask the server")
 	}
 
 	label := "Payments: Docs (" + hostOf(t, address) + ")"
-	want := []string{label + " (tools)", label + " (header_value)"} // none for the Save that changed nothing
+	want := []string{label + " (tools)", label + " (description, tools)", label + " (header_value)"} // none for the Save that changed nothing
 	if got := auditDetails(te.env, "knowledge_source_changed"); !slices.Equal(got, want) {
 		t.Errorf("knowledge_source_changed = %q, want %q", got, want)
 	}
