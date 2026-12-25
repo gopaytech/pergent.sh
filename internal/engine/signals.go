@@ -142,9 +142,9 @@ func (e *Engine) stopLeading() {
 	e.leads = false
 }
 
-// Leads says whether this pod is in a term, from StartTerm to EndTerm. During a
-// takeover two pods can say so for a few seconds. It never waits for long,
-// because nothing blocks under signalMu.
+// Leads says whether this pod is in a term, from StartTerm to EndTerm. A pod that
+// lost the lease says so until its work has ended, so two pods can say it at the
+// same time. It never waits for long, because nothing blocks under signalMu.
 func (e *Engine) Leads() bool {
 	e.signalMu.Lock()
 	defer e.signalMu.Unlock()

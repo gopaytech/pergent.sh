@@ -82,8 +82,8 @@ type Deps struct {
 	// wait for it before closing or dropping the store. May be nil.
 	Background *sync.WaitGroup
 	// Ready gives an error when this pod can't serve requests: it asks the
-	// database. GET /readyz logs the error, so it must hold no secret. Nil: the
-	// pod is always ready.
+	// database. It is never called twice at the same time. GET /readyz logs the
+	// error, so it must hold no secret. Nil: the pod is always ready.
 	Ready func(context.Context) error
 	Log   *slog.Logger
 }

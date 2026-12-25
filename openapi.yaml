@@ -996,7 +996,7 @@ paths:
               schema: {$ref: '#/components/schemas/ErrorBody'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503':
-          description: No hashing slot was free in time, or the attempt could not be counted in time, because the database is slow or too many attempts came at once.
+          description: No hashing slot was free in time, or too many attempts are being counted at the same time.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorBody'}
@@ -1036,7 +1036,7 @@ paths:
               schema: {$ref: '#/components/schemas/ErrorBody'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503':
-          description: No hashing slot was free in time, or the attempt could not be counted in time, because the database is slow or too many attempts came at once.
+          description: No hashing slot was free in time, or too many attempts are being counted at the same time.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorBody'}

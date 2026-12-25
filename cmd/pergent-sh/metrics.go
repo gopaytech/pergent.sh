@@ -75,8 +75,8 @@ func metricsSource(st metricsStore, repos repoLister, entries func() []instances
 
 // podMetrics returns what a scrape of this pod reads: the leader gauge, and on
 // the pod that leads also what source returns. So a sum over the pods counts
-// nothing twice, and the others ask the database for nothing. During a takeover
-// two pods can lead by their own account for a few seconds.
+// nothing twice, and the others ask the database for nothing. Only after a lost
+// lease can two pods export them, until the work of the old leader has ended.
 func podMetrics(leads func() bool, source func(context.Context) (metrics.Snapshot, error)) func(context.Context) (metrics.Snapshot, error) {
 	return func(ctx context.Context) (metrics.Snapshot, error) {
 		if !leads() {
