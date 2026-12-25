@@ -51,7 +51,7 @@ The leader exports everything, and the others export only `pergent_sh_engine_lea
 Join the pods with `max` first:
 
 ```
-sum by (repository) (increase(max without (pod, instance, node) (pergent_tokens_total{repository!="(switched off)"})[1d:1m]))
+sum by (repository) (increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{repository!="(switched off)"})[1d:1m]))
 ```
 
 `without` keeps the labels of the metric, such as `repository` and `model`. Put every label in it that differs between your pods. A label that your Prometheus does not set does no harm. `1m` is the default scrape interval of the chart.
@@ -90,7 +90,11 @@ rate(pergent_tokens_total{repository!="(switched off)"}[5m])
 
 Its other panels leave out `(switched off)`. Reviews are rare next to a scrape, so its charts show bars of at least an hour.
 
-Its queries join the pods, so several replicas do not make its totals too high: see [Several pods](#several-pods). They join on the labels `pod`, `instance` and `node`. If your Prometheus gives the pods other labels of their own, such as `kubernetes_pod_name`, add them to `without` in every query. The queries read one value per minute. With a shorter `metrics.serviceMonitor.interval` they still work.
+Its queries join the pods, so several replicas do not make its totals too high: see [Several pods](#several-pods). They leave out the labels `pod`, `instance`, `node` and `pod_template_hash`. If your Prometheus gives the pods other labels of their own, such as `kubernetes_pod_name`, add them to `without` in every query.
+
+Two installs of pergent.sh in one Prometheus must differ in another label, such as `namespace` or `job`. The ServiceMonitor sets both. If only `instance` differs, the queries take the two installs for pods of one, and the totals are too low.
+
+The queries read one value per minute. With a shorter `metrics.serviceMonitor.interval` they still work.
 
 A series only exists from its first count, so `increase()` can't see the count that created it: the first review of a new repository, skill or model is missing from the charts. Totals on the [Usage](usage.md) page include it.
 

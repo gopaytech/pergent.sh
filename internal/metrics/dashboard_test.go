@@ -19,22 +19,28 @@ func dashboardExprs(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var d struct {
-		Panels []struct {
-			Targets []struct {
-				Expr string `json:"expr"`
-			} `json:"targets"`
-		} `json:"panels"`
+	// A collapsed row holds its panels itself.
+	type panel struct {
+		Targets []struct {
+			Expr string `json:"expr"`
+		} `json:"targets"`
+		Panels []panel `json:"panels"`
 	}
+	var d panel
 	if err := json.Unmarshal(b, &d); err != nil {
 		t.Fatalf("%s: %v", dashboardFile, err)
 	}
 	var out []string
-	for _, p := range d.Panels {
+	var read func(panel)
+	read = func(p panel) {
 		for _, q := range p.Targets {
 			out = append(out, q.Expr)
 		}
+		for _, in := range p.Panels {
+			read(in)
+		}
 	}
+	read(d)
 	if len(out) == 0 {
 		t.Fatal("the dashboard has no queries")
 	}
@@ -83,8 +89,8 @@ func TestDashboardLeavesOutSwitchedOff(t *testing.T) {
 
 // joined is a selector with its pods joined: each pod that led has series of
 // its own with the same totals. "without" keeps every other label, so two
-// installs in one Prometheus stay apart.
-const joined = `max without \(pod, instance, node\) \(pergent_[a-z_]+\{[^}]*\}\)`
+// installs in one Prometheus stay apart by their namespace, service or job.
+const joined = `max without \(pod, instance, node, pod_template_hash\) \(pergent_[a-z_]+\{[^}]*\}\)`
 
 // With several pods a total is in the series of each pod that led, so a query
 // that reads the series of the pods apart counts it more than once. Every
