@@ -122,7 +122,8 @@ permissions do not change. With compaction off, the prompt does not change.
 After each opencode run with compaction on, pergent reads the session with
 `opencode session export`. It uses the same closed environment as `ReadStats`,
 a 15-second limit and a size limit. It keeps only the status and the token
-counts of `compaction` messages, and never logs the export. It must read before
+counts of `compaction` messages, plus the error of a failed one to name the
+cause, and never logs the export. It must read before
 the run's data directory is removed.
 
 | Output | Change |
@@ -131,7 +132,7 @@ the run's data directory is removed.
 | Review result, `notes` | "The context was full 2 times, so the model continued from a summary." |
 | Review tokens | The summary's tokens are added, so quotas count them |
 | Scan envelope | The same `compaction` object, for the main session only |
-| Scan tokens | No change when `opencode stats` was read: it already counts summaries |
+| Scan tokens | The summary's tokens are added to the total and to the main model's row: `opencode stats` leaves them out |
 
 - With the setting off, `compaction` is absent.
 - If the export can't be read, `unread` is true and the review note is "pergent
@@ -147,7 +148,9 @@ The old detection of opencode 1.x compaction in `internal/runner/parser.go` and
 
 - If the summary failed because of a provider error such as quota or
   authentication, the run keeps that cause, so pergent.sh can move to the next
-  model entry as today.
+  model entry as today. When the summary failed while opencode recovered from
+  an overflow, opencode reports only the overflow. pergent then takes the
+  provider error from the export.
 - Any other compaction failure is `context_overflow`, and the message says that
   the summary failed.
 

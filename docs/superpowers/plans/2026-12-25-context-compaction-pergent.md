@@ -173,8 +173,11 @@ type Compaction struct {
 	Count  int   // completed ones
 	Unread bool  // the session could not be read, so Count may be too low
 	Usage  Usage // tokens of the summary requests, failed ones included
+	// Failure is the error of the session's last compaction when that one
+	// failed, nil otherwise. It only names a cause: see EventError.
+	Failure *EventError
 }
-func (c Compaction) Add(o Compaction) Compaction // sums; Unread is either's
+func (c Compaction) Add(o Compaction) Compaction // sums; Unread is either's; Failure is o's
 func ParseCompactions(r io.Reader) (Compaction, error)
 func ReadCompactions(ctx context.Context, dataDir, sessionID string) (Compaction, error)
 ```
@@ -185,12 +188,13 @@ func ReadCompactions(ctx context.Context, dataDir, sessionID string) (Compaction
 
 Rules:
 - `ReadStats` and `ReadCompactions` share one helper that builds the command with the closed environment.
-- `ReadCompactions` refuses a session id that does not match `^ses_[A-Za-z0-9]+$`, so an id can't be read as a flag. It has a 15-second limit of its own and reads at most 64 MiB. `ParseCompactions` decodes `messages` one by one and keeps only `type`, `status` and `tokens`.
+- `ReadCompactions` refuses a session id that does not match `^ses_[A-Za-z0-9]+$`, so an id can't be read as a flag. It has a 15-second limit of its own and reads at most 64 MiB. `ParseCompactions` decodes `messages` one by one and keeps only `type`, `status`, `tokens` and `error` (`type`, `message`, `status`, `response.body`). `tokens` is missing when the provider refused the summary: that is 0, not an error.
 - `runAttempt` reads before it removes its data directory, with `context.WithoutCancel`, so a run that timed out is still read.
 - When the caller's context was cancelled (a signal, not a deadline), it does not read and sets `Unread`.
 - An attempt that named no session is `Compaction{}`: nothing ran.
 - A read error sets `Unread` and logs `Warning: could not check if the context was compacted`, with no text from opencode.
-- An error event whose name starts with `compaction.` is `CauseContextOverflow`. Its message is `The model's context was full, and opencode could not summarize it.` A provider error during a summary keeps today's class. If Task 1 recorded another name, use that one.
+- An error event whose name starts with `compaction.` is `CauseContextOverflow`. Its message is `The model's context was full, and opencode could not summarize it.` A provider error during a summary keeps today's class.
+- opencode hides a summary that failed while it recovered from an overflow: its error event is the first overflow. So when an attempt's cause is `CauseContextOverflow` and `Failure` is set, classify `Failure` with the same code instead. A quota or key error then gives `CauseOpencodeError` with its provider class, and pergent.sh can move to the next model. A `compaction.` error, or another overflow, stays `context_overflow`. `Failure.ResponseBody` is only read to classify, as in `EventError`.
 - The "no answer" message with `Compactions > 0` is `opencode compacted the context 2 times, and the run ended before the model produced a review.` (`1 time` for one).
 
 - [ ] **Step 1: Write the failing tests**
@@ -198,7 +202,9 @@ Rules:
   - `TestReadCompactionsCommand`: args `session export --standalone ses_abc`, no key or token in the environment, and its own empty directory.
   - `TestReadCompactionsRefuses`: ids `--help`, `ses_a b` and empty; an opencode that exits 1; output over the limit; a context that ends.
   - `TestRunCompaction`: off gives nil and starts no second process; on sums over a retried attempt and adds the tokens to `Usage`; a failed read gives `Unread` and the run still completes; a cancelled run starts no export and has `Unread`; no session id gives a zero value.
-  - `TestClassifyCompactionError`: `compaction.unavailable` is `context_overflow` with the message above; a quota error keeps its class.
+  - `TestClassifyCompactionError`: `compaction.failed` is `context_overflow` with the message above; a quota error keeps its class.
+  - `TestRunHiddenSummaryFailure`: the event is an overflow; an export whose last compaction failed with `provider.quota` gives class quota, one with `compaction.failed` gives the message above, and one whose last compaction completed keeps the plain overflow.
+  - End to end, `TestOpencodeE2E_OverflowSummaryQuota` in `cmd/compaction_e2e_test.go`: `overflows: 1` and `summaryStatus: 429` give class quota.
 - [ ] **Step 2: Run** `go test ./internal/runner -run 'Compact' -count=1`. Expected: FAIL to build.
 - [ ] **Step 3: Implement**, remove the 1.x detection, and set `Options.Compaction` in `runWith` only when a config was generated.
 - [ ] **Step 4: Switch** `TestOpencodeE2E_ExportShowsCompaction` to `runner.ReadCompactions`.
@@ -223,6 +229,7 @@ Rules:
   - `review.RunUsage.Compaction *runner.Compaction`
   - `compactionNotes(runs []RunUsage) []string`
   - `scanDeps.Compactions`, with the signature of `runner.ReadCompactions`
+  - `(u scan.Usage) AddCompaction(provider, model string, t runner.Usage) scan.Usage`: adds `t` to `Tokens`, and to the row of `provider` and `model` in `Models`. When `Models` has rows but not that one, it appends a row with 0 steps. When `Models` is empty, only `Tokens` changes. pergent.sh counts quotas from the rows.
 
 Notes, from the sum over a skill's runs:
 - `The context was full 2 times, so the model continued from a summary.` (`1 time` for one)
@@ -234,7 +241,8 @@ Notes, from the sum over a skill's runs:
   - `TestRunSkillCompactionNote`: a compacted batch with no findings has the verdict `no_blocking_issues`, the note, and `runs[0].compaction` equal to `{"count":1,"unread":false}`. An impact run and a judge run get the note too.
   - `TestMultiReviewKeepsCompactionNote`: a reviewer's note is in the merged result.
   - `TestResultWithoutCompaction`: off, the JSON has no `compaction` key in `runs` or in the scan envelope.
-  - `TestScanCompaction`: on, the reader is called once after the follow-up, with the first run's session id, and a scan that would be `complete` stays `complete`. A reader error gives `{"count":0,"unread":true}`. After a signal the reader is not called and `unread` is true. Scan tokens still come from `UsageFrom`, except when the source is `stream`: then the summary's tokens are added.
+  - `TestScanCompaction`: on, the reader is called once after the follow-up, with the first run's session id, and a scan that would be `complete` stays `complete`. A reader error gives `{"count":0,"unread":true}`. After a signal the reader is not called and `unread` is true. The summary's tokens are added for every usage source, because `opencode stats` leaves them out.
+  - `TestUsageAddCompaction`: the matching row, no matching row, no rows, and a zero `t` that changes nothing.
 - [ ] **Step 2: Run** `go test ./internal/review ./internal/result ./internal/scan ./cmd -run 'Compaction' -count=1`. Expected: FAIL to build.
 - [ ] **Step 3: Implement.** `runScan` leaves `runner.Options.Compaction` false and calls the reader itself, because the first run and the follow-up share one session.
 - [ ] **Step 4: Extend** `TestOpencodeE2E_AgentCompacts`: the delivered result has the note and count 1.
