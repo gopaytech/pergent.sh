@@ -51,9 +51,8 @@ var ciSweepBudget = 30 * time.Second
 // so tests can shorten it.
 var ciDispatchBudget = 60 * time.Second
 
-// ciApproveBudget bounds the CI read just before an approval (confirmCI), so a
-// slow platform can't hold up the engine loop. A variable so tests can shorten
-// it.
+// ciApproveBudget bounds the CI read just before one approval (confirmCI), which
+// runs on the engine loop. A variable so tests can shorten it.
 var ciApproveBudget = 30 * time.Second
 
 // ciDroppedMsg is logged when the inputs have no room for ci-results.md.
@@ -509,9 +508,16 @@ func (e *Engine) updateCI(ctx context.Context, st ciStore, reader forge.CIReader
 //
 // It reads nothing for a run with no blocking job in its snapshot, when the
 // repository chooses no jobs any more (jobs), or on a platform whose CI can't be
-// read. A read that fails, or takes longer than ciApproveBudget, is an error, and
-// so is a run that was superseded meanwhile: the approval has to wait for the
-// next try.
+// read.
+//
+// A read that fails, or takes longer than ciApproveBudget, is an error, so the
+// approval waits for the next publish. On the last try every job is unreadable
+// instead: the review is posted, not approved, and its status is failed. A
+// give-up would post no comment, could set a neutral status, which is success on
+// GitLab, and would be final. The sweep looks at an unreadable job again.
+//
+// A new result that can't be stored is an error too, as for a run that was
+// superseded meanwhile (store.ErrRunGone), which has no next try.
 func (e *Engine) confirmCI(ctx context.Context, st ciStore, plat Platform, run store.Run, jobs []store.CIJob) (store.Run, error) {
 	reader, canRead := ciReader(plat)
 	if !canRead || !slices.ContainsFunc(run.CIJobs, func(j store.CIJobResult) bool { return j.Blocks }) {
@@ -520,8 +526,15 @@ func (e *Engine) confirmCI(ctx context.Context, st ciStore, plat Platform, run s
 	bctx, bcancel := context.WithTimeout(ctx, ciApproveBudget)
 	defer bcancel()
 	next, changed, err := rereadCI(bctx, reader, plat, run, jobs)
+	log := e.log().With("run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath, "mr", run.MR.IID)
+	what := "a CI job's result changed just before the approval; the review is decided with the new one"
 	if err != nil {
-		return run, fmt.Errorf("before the approval: %w", err)
+		if ctx.Err() != nil || run.Attempts+1 < store.MaxPublishAttempts {
+			return run, fmt.Errorf("before the approval: %w", err)
+		}
+		log.Warn("the CI jobs can't be read before the approval, on the last try", "error", e.redact(err.Error()))
+		next, changed = unreadableResults(run.CIJobs), true
+		what = "the review is posted with its CI jobs unreadable, and not approved"
 	}
 	if !changed {
 		return run, nil
@@ -531,10 +544,22 @@ func (e *Engine) confirmCI(ctx context.Context, st ciStore, plat Platform, run s
 	if err := st.SetRunCI(sctx, run.ID, next); err != nil {
 		return run, fmt.Errorf("record the CI jobs' new results: %w", err)
 	}
-	e.log().Info("a CI job's result changed just before the approval; the review is decided with the new one",
-		"run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath, "mr", run.MR.IID)
+	log.Info(what)
 	run.CIJobs = next
 	return run, nil
+}
+
+// unreadableResults is stored with every job unreadable, as after a read that
+// failed. What the review was given stays, and so does an entry whose text read
+// failed: it is unreadable already, and mergeCI has its own rule for it.
+func unreadableResults(stored []store.CIJobResult) []store.CIJobResult {
+	out := slices.Clone(stored)
+	for i := range out {
+		if !out[i].TextFailed {
+			out[i].Result, out[i].Reason = string(ci.Unreadable), "error"
+		}
+	}
+	return out
 }
 
 // rereadCI is the snapshot of run after a status-only read of the jobs it has,

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/gitlab"
 	"github.com/gopaytech/pergent.sh/internal/inputs"
 	"github.com/gopaytech/pergent.sh/internal/store"
@@ -893,6 +894,49 @@ func TestPublishWaitsForCIItCannotRead(t *testing.T) {
 	publish(t, env)
 	if r := env.Run(id); r.State != store.Published || !r.Approved {
 		t.Errorf("run = %s, approved %v; want published and approved\n%s", r.State, r.Approved, env.Logs())
+	}
+}
+
+// CI can't be read on any try. The last one posts the review with the job
+// unreadable: the status is failed, also with failure_status neutral, which
+// GitLab shows as success. The sweep approves it once CI can be read again.
+func TestPublishPostsWithUnreadableCIOnTheLastTry(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	env.Engine.Config.Repositories[0].FailureStatus = config.FailureStatusNeutral
+	head := sha('a')
+	id := reportPassed(t, env, head)
+	serveCI(env, head, "success", "success")
+	env.GitLab.Reply(http.MethodGet, "/projects/7/pipelines", http.StatusForbidden, `{"message":"403 Forbidden"}`)
+
+	for range store.MaxPublishAttempts {
+		if r := env.Run(id); r.State != store.Reported {
+			t.Fatalf("run = %s after %d failed tries, want reported\n%s", r.State, r.Attempts, env.Logs())
+		}
+		publish(t, env)
+		env.SetNow(env.Now().Add(11 * time.Minute))
+	}
+
+	r := env.Run(id)
+	if r.State != store.Published || r.Approved || r.Outcome != store.OutcomeCI {
+		t.Fatalf("run = %s, outcome %q, approved %v; want published, %q, not approved\n%s",
+			r.State, r.Outcome, r.Approved, store.OutcomeCI, env.Logs())
+	}
+	if len(r.CIJobs) != 1 || r.CIJobs[0].Result != "unreadable" || r.CIJobs[0].TextFailed {
+		t.Errorf("snapshot = %+v, want test unreadable, which a later check can change", r.CIJobs)
+	}
+	wantNoApproval(t, env, 3)
+	createdComment(t, env, 3)
+	if got := onlyStatus(t, env, head)["state"]; got != string(gitlab.StatusFailed) {
+		t.Errorf("status = %v, want failed", got)
+	}
+
+	serveCI(env, head, "success", "success")
+	env.GitLab.Reply(http.MethodPut, notePath(3, createdNote), http.StatusOK, `{"id":555}`)
+	env.Engine.sweepCI(env.ctx)
+	publish(t, env)
+	if r := env.Run(id); r.State != store.Published || !r.Approved {
+		t.Errorf("run = %s, approved %v after CI could be read again; want published and approved\n%s", r.State, r.Approved, env.Logs())
 	}
 }
 
