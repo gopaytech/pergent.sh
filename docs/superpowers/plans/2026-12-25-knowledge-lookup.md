@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-25-knowledge-lookup-design.md`. Where this plan is silent, the spec decides.
 
-**Before Task 1:** merge `origin/main` into the branch (it is 4 commits ahead), and check that `0070` is still the next free migration number.
+**Base:** `751f5484`, with `origin/main` 63273ad1 merged in. The next free migration number is `0070`: check it again before Task 4.
 
 ## Findings (checked on 13fa3cb6 and `origin/main` 63273ad1)
 
@@ -72,7 +72,7 @@ The spec left these open. The owner can change each one.
 
 1. **A provider that wants its own fields back.** Without the thinking block, `reasoning_content` or the thought signature, the second request is refused, so every lookup with a call fails. Pinned in Task 1 (`TestConversationSendsBackWhatItGot`).
 2. **A schema as real servers write it:** no `type`, or `anyOf` at the top. One such tool must not get the whole request refused. Pinned in Task 1 (`TestWireSchema`).
-3. **A model that answers oddly:** two calls in one answer, an unknown tool, broken JSON, no call ID, `hand_over` of an answer that does not exist. The lookup tells it and goes on. Pinned in Task 3 (`TestLookupOddAnswers`).
+3. **A model that answers oddly:** two calls in one answer, an unknown tool, broken JSON, no call ID, `hand_over` of an answer that does not exist. The lookup tells it and goes on. Pinned in Task 1 (`TestCallIDs`) and Task 3 (`TestLookupOddAnswers`).
 4. **A push or a restart in the middle of a lookup.** The tokens already used must still count. Pinned in Task 6 (`TestCancelledLookupStoresItsTokens`).
 5. **A review that a newer push replaced after its lookup.** Its tokens count, and it must not become a review in Usage. Pinned in Task 5 (`TestLookupIsNoReview`).
 
@@ -133,6 +133,8 @@ want := `{"role":"assistant","content":null,"reasoning_content":"r","tool_calls"
 // "is_error": true on a failed one.
 ```
 
+`TestCallIDs` (OpenAI): an answer whose calls have no ID, or the same ID twice, gives calls with the IDs `call_1`, `call_2`, unique in the whole conversation; the assistant message that goes back and the tool results use the same ones.
+
 `TestWireSchema`: `{}`: `{"type":"object"}`; top-level `anyOf`, `oneOf`, `allOf`, `not`, `enum`, `$schema` removed; the same words deeper stay; `properties` and `required` unchanged.
 
 `TestUsage`, rows of received usage: `Usage`:
@@ -152,7 +154,7 @@ No value goes below 0. Two answers add up.
 
 `TestTransportNoProxy` moves to `netguard`; add `TestPublicHTTP` for both values of `publicHTTP`.
 
-- [ ] **Step 2: Run them, expect FAIL** (undefined): `go test ./internal/toolcall ./internal/netguard -count=1 -run '^(TestConversationSendsBackWhatItGot|TestWireSchema|TestUsage|TestNextErrors|TestNextRequest|TestTransportNoProxy|TestPublicHTTP)$'`
+- [ ] **Step 2: Run them, expect FAIL** (undefined): `go test ./internal/toolcall ./internal/netguard -count=1 -run '^(TestConversationSendsBackWhatItGot|TestCallIDs|TestWireSchema|TestUsage|TestNextErrors|TestNextRequest|TestTransportNoProxy|TestPublicHTTP)$'`
 - [ ] **Step 3: Implement.** Move `checkAddress`, `transport` and `conn` with their comments. Whether an address was public comes from `httptrace.GotConnInfo` and `modelcheck.IsPublic`.
 - [ ] **Step 4: Run them again, expect PASS**, plus every test of `internal/mcp` and `internal/modelcheck` that names a moved function.
 - [ ] **Step 5: Commit** `feat: talk to a model that calls tools`
@@ -191,7 +193,8 @@ A nested input that the server wants as a header stays a `Problem`, as today.
 
 **Files:**
 - Create: `internal/knowledge/lookup.go`, `internal/knowledge/prompt.go`, `internal/knowledge/handover.go`, `internal/knowledge/lookup_test.go`, `internal/knowledge/repeat.go`, `internal/knowledge/repeat_test.go`
-- Modify: `internal/knowledge/plan.go` (`Row`, results, `CommentLine`), `internal/knowledge/read.go` (`File`, sharing the MCP call and `cutDoc`)
+- Modify: `internal/knowledge/plan.go` (`Row`, results, `CommentLine`), `internal/knowledge/read.go` (`File`, sharing the MCP call and `cutDoc`), `internal/store/knowledge.go` (`Open` fills `Source.Description`), and the assertions of `internal/engine` and `internal/dashboard` tests on the text of the file
+- `Reader`, `Plan` and the patterns stay: the engine uses them until Task 6 and the dashboard until Task 9.
 
 **Interfaces:**
 - Consumes: Task 1 `toolcall`, Task 2 `Tool.Schema`, `mcp.ParseSchema`.
@@ -242,7 +245,6 @@ func Repeatable(rows []Row) (docs []Row, ok bool) // the read and dropped rows; 
 | calls 2 tools in one answer | makes both at the same time, answers both in one message, rows in the order of the calls |
 | calls `t9` | answers `there is no tool t9`, no row, goes on |
 | arguments `{"key":`, `[]`, 4 KiB + 1, an input the tool does not have, a required one missing | answers with the reason, no MCP call, no row, goes on |
-| gives no call ID, or the same twice | makes IDs `call_1`, `call_2` and uses them in what it sends back |
 | hands over `a9`, a failed answer, 6 answers, or an empty name | answers with the reason, takes nothing, goes on |
 | hands over the same answer twice | one doc |
 | calls a tool and `hand_over` in one answer | makes no more calls and ends |
@@ -292,7 +294,7 @@ Rules:
 
 **Files:**
 - Create: `internal/store/migrations/0070_knowledge_lookup.sql`, `internal/store/knowledge_lookup.go`, `internal/store/knowledge_lookup_test.go`
-- Modify: `internal/store/knowledge.go`, `internal/store/review_members.go:1325-1380`
+- Modify: `internal/store/knowledge.go`, `internal/store/review_members.go:1325-1380`, the callers of `SetRunKnowledge` (they pass `nil`)
 
 **Interfaces:**
 - Consumes: `knowledge.Row`, `toolcall.Usage`.
@@ -438,6 +440,8 @@ func (s *Store) RunLookupUsage(ctx context.Context, runID string) (t TokenSum, m
 
 **Files:**
 - Modify: `internal/dashboard/api_knowledge.go`, `internal/dashboard/api_repo_knowledge.go`, `internal/dashboard/view.go`, `internal/dashboard/api_read.go`, `openapi.yaml`, and their tests
+
+The old Test routes still compile after this task, and their tests that need a pattern go away here. Task 9 replaces the routes.
 
 **Interfaces:**
 - Produces (JSON): `KnowledgeToolInput{name, checked}`; `KnowledgeToolView{name, description, checked}`; `KnowledgeSourceView` and `RepoKnowledgeSourceView` get `reconnect bool` (a tool without a schema); `RepoKnowledgeToolView{name, description, on}`; `RepoKnowledgeView.note` also carries `Too many tools are on: switch some off`; `RunKnowledgeView{note, calls, tokens, tokensMissing}` with `calls[]{link, source, tool, arguments, name, result, chars, reason}`.
