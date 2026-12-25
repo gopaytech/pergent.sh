@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -49,6 +50,11 @@ var ciSweepBudget = 30 * time.Second
 // addCIResults), so a slow platform can't hold up the engine loop. A variable
 // so tests can shorten it.
 var ciDispatchBudget = 60 * time.Second
+
+// ciApproveBudget bounds the CI read just before an approval (confirmCI), so a
+// slow platform can't hold up the engine loop. A variable so tests can shorten
+// it.
+var ciApproveBudget = 30 * time.Second
 
 // ciDroppedMsg is logged when the inputs have no room for ci-results.md.
 const ciDroppedMsg = "reviewing without the CI job results: the inputs are too large for them"
@@ -494,6 +500,41 @@ func (e *Engine) updateCI(ctx context.Context, st ciStore, reader forge.CIReader
 	}
 	log.Info("a CI job's result changed while the review runs; the review is decided with the new one")
 	return nil
+}
+
+// confirmCI reads the CI jobs of run, which is about to be approved, once more,
+// status only, and returns it with the results of now. They are stored first,
+// so the run page and a later check have what the review was decided with. An
+// event only says that something changed: it can be lost, or not be checked yet.
+//
+// It reads nothing for a run with no blocking job in its snapshot, when the
+// repository chooses no jobs any more (jobs), or on a platform whose CI can't be
+// read. A read that fails, or takes longer than ciApproveBudget, is an error, and
+// so is a run that was superseded meanwhile: the approval has to wait for the
+// next try.
+func (e *Engine) confirmCI(ctx context.Context, st ciStore, plat Platform, run store.Run, jobs []store.CIJob) (store.Run, error) {
+	reader, canRead := ciReader(plat)
+	if !canRead || !slices.ContainsFunc(run.CIJobs, func(j store.CIJobResult) bool { return j.Blocks }) {
+		return run, nil
+	}
+	bctx, bcancel := context.WithTimeout(ctx, ciApproveBudget)
+	defer bcancel()
+	next, changed, err := rereadCI(bctx, reader, plat, run, jobs)
+	if err != nil {
+		return run, fmt.Errorf("before the approval: %w", err)
+	}
+	if !changed {
+		return run, nil
+	}
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	if err := st.SetRunCI(sctx, run.ID, next); err != nil {
+		return run, fmt.Errorf("record the CI jobs' new results: %w", err)
+	}
+	e.log().Info("a CI job's result changed just before the approval; the review is decided with the new one",
+		"run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath, "mr", run.MR.IID)
+	run.CIJobs = next
+	return run, nil
 }
 
 // rereadCI is the snapshot of run after a status-only read of the jobs it has,

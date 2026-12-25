@@ -802,6 +802,130 @@ func TestCIEventWhileTheReviewRuns(t *testing.T) {
 	}
 }
 
+// reportPassed is a clean review of head on merge request 3, ready to be
+// published, whose blocking job test had passed when the review started.
+func reportPassed(t *testing.T, env *testEnv, head string) string {
+	t.Helper()
+	servePublish(env, 3, head)
+	id := env.Report(3, head, resultFor(t, head, reviewed("no_blocking_issues", "a.go")))
+	if err := env.Store.SetRunCI(env.ctx, id, []store.CIJobResult{{Name: "test", Result: "passed", Read: "log", Size: 30, Blocks: true}}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// ciReads is how many times the pipelines of a head were listed.
+func ciReads(env *testEnv) int {
+	return len(env.GitLab.Requests(http.MethodGet, "/projects/7/pipelines"))
+}
+
+// A job that had passed failed later, and no event told pergent.sh. The read
+// just before the approval finds it: the first publish says so, and approves
+// nothing.
+func TestPublishReadsCIBeforeItApproves(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	head := sha('a')
+	id := reportPassed(t, env, head)
+	serveCI(env, head, "failed", "failed")
+
+	publish(t, env)
+
+	r := env.Run(id)
+	if r.State != store.Published || r.Approved || r.Outcome != store.OutcomeCI {
+		t.Errorf("run = %s, outcome %q, approved %v; want published, %q, not approved\n%s",
+			r.State, r.Outcome, r.Approved, store.OutcomeCI, env.Logs())
+	}
+	if len(r.CIJobs) != 1 || r.CIJobs[0].Result != "failed" {
+		t.Errorf("snapshot = %+v, want failed", r.CIJobs)
+	}
+	wantNoApproval(t, env, 3)
+	wantStatus(t, env, head, gitlab.StatusFailed, "CI blocks approval: test failed")
+	if body := createdComment(t, env, 3); !strings.Contains(body, "_CI: test failed (blocks approval)_") {
+		t.Errorf("the comment lacks the new result:\n%s", body)
+	}
+	if n := len(env.GitLab.Requests(http.MethodGet, "/projects/7/jobs/5/trace")); n != 0 {
+		t.Errorf("the log was read %d times, want a status-only read", n)
+	}
+}
+
+// The job still passes: the review is approved, after one read.
+func TestPublishApprovesWhenCIStillPasses(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	head := sha('a')
+	id := reportPassed(t, env, head)
+	serveCI(env, head, "success", "success")
+
+	publish(t, env)
+
+	if r := env.Run(id); r.State != store.Published || !r.Approved {
+		t.Errorf("run = %s, approved %v; want published and approved\n%s", r.State, r.Approved, env.Logs())
+	}
+	if n := ciReads(env); n != 1 {
+		t.Errorf("CI was read %d times, want 1", n)
+	}
+}
+
+// CI can't be read just before the approval: nothing is posted, and the publish
+// is tried again. It approves once the platform answers.
+func TestPublishWaitsForCIItCannotRead(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	head := sha('a')
+	id := reportPassed(t, env, head)
+	serveCI(env, head, "success", "success")
+	env.GitLab.Reply(http.MethodGet, "/projects/7/pipelines", http.StatusForbidden, `{"message":"403 Forbidden"}`)
+
+	publish(t, env)
+
+	r := env.Run(id)
+	if r.State != store.Reported || r.Attempts != 1 {
+		t.Fatalf("run = %s, %d attempts; want reported, 1\n%s", r.State, r.Attempts, env.Logs())
+	}
+	if n := len(env.GitLab.Requests(http.MethodPost, notesPath(3))) + len(env.GitLab.Requests(http.MethodPost, statusPath(head))); n != 0 {
+		t.Errorf("posted %d comments or statuses before CI could be read", n)
+	}
+	wantNoApproval(t, env, 3)
+
+	serveCI(env, head, "success", "success")
+	env.SetNow(r.NotBefore)
+	publish(t, env)
+	if r := env.Run(id); r.State != store.Published || !r.Approved {
+		t.Errorf("run = %s, approved %v; want published and approved\n%s", r.State, r.Approved, env.Logs())
+	}
+}
+
+// A review that is not approved anyway reads no CI.
+func TestPublishReadsNoCIWithoutAnApproval(t *testing.T) {
+	t.Parallel()
+	head := sha('a')
+	for name, set := range map[string]func(*testEnv){
+		"a draft": func(env *testEnv) {
+			mr := openMR(3, head)
+			mr.Draft = true
+			env.GitLab.SetMR(mr)
+		},
+		"approval off": func(env *testEnv) { env.Engine.Config.Repositories[0].Approve = new(bool) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := ciEnv(t)
+			id := reportPassed(t, env, head)
+			serveCI(env, head, "failed", "failed")
+			set(env)
+
+			publish(t, env)
+
+			wantPublished(t, env, id)
+			wantNoApproval(t, env, 3)
+			if n := ciReads(env); n != 0 {
+				t.Errorf("CI was read %d times, want none", n)
+			}
+		})
+	}
+}
+
 // Two events are due. One call checks one of them and wakes the loop for the
 // next, so a burst can't keep the passes waiting.
 func TestOneCIEventPerTurn(t *testing.T) {
