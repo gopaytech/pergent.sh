@@ -317,6 +317,20 @@ func windowEnv(llm config.LLM, image string) []corev1.EnvVar {
 	}
 }
 
+// compactionEnv is PERGENT_COMPACTION=true when the model entry a Job runs has
+// compaction on and the image runs a pergent that reads it, else nothing. It
+// does not need a context window: opencode knows the size of many models. An
+// env var, not a flag, as in windowEnv.
+func compactionEnv(llm config.LLM, image string) []corev1.EnvVar {
+	if !llm.Compaction {
+		return nil
+	}
+	if ok, _ := config.CompactionImage(image); !ok {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: "PERGENT_COMPACTION", Value: "true"}}
+}
+
 // BuildJob builds the (not yet suspended) review Job; Launch suspends it.
 // With p.Judge set it is a multi review's judge (forJudge). What pergent and the
 // checkout are given is in actor.go, shared with a run on Substrate.

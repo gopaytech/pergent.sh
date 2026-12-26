@@ -298,3 +298,28 @@ func TestJobDeadline(t *testing.T) {
 		}
 	}
 }
+
+// An actor's variables are the Job's, compaction too.
+func TestActorSpecCompaction(t *testing.T) {
+	want := func(on bool) string {
+		if on {
+			return "true"
+		}
+		return ""
+	}
+	for _, c := range compactionCases {
+		t.Run(c.name, func(t *testing.T) {
+			p := goldenParams()
+			p.Image = "ghcr.io/x/pergent:" + c.tag
+			c.apply(&p.LLM)
+			sp := testSecurityParams()
+			sp.Image = p.Image
+			c.apply(&sp.LLM)
+			for name, spec := range map[string]ActorSpec{"review": ReviewActorSpec(p), "scan": SecurityActorSpec(sp)} {
+				if got, ok := spec.Env["PERGENT_COMPACTION"]; ok != c.want || got != want(c.want) {
+					t.Errorf("%s: PERGENT_COMPACTION = %q (set %v), want set %v", name, got, ok, c.want)
+				}
+			}
+		})
+	}
+}
