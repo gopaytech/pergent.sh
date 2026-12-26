@@ -316,7 +316,8 @@ func TestMetricsSourceReadsAllThree(t *testing.T) {
 
 // The cache and reasoning counts are unknown, never zero: with no row of a
 // group reporting them their series are absent, and with some rows reporting
-// them the sum of those stands.
+// them the sum of those stands. A count that is known stands also when its row
+// lacks another one.
 func TestSnapshotOfLeavesOutUnknownCounts(t *testing.T) {
 	on := []settings.Effective{metricsEff("main", "acme/widgets", []string{"security", "style", "docs"}, nil)}
 	totals := store.MetricsTotals{Tokens: []store.TokenTotal{
@@ -326,6 +327,8 @@ func TestSnapshotOfLeavesOutUnknownCounts(t *testing.T) {
 		{Instance: "main", Project: "acme/widgets", Skill: "style", Model: "m", Tokens: store.TokenSum{In: 30, Out: 3, CacheRead: 8, CacheWrite: 4, Reasoning: 2, Unknown: 1}, Rows: 3},
 		// A row that reported zeros: the series are there, with 0.
 		{Instance: "main", Project: "acme/widgets", Skill: "docs", Model: "m", Tokens: store.TokenSum{In: 1, Out: 1}, Rows: 1},
+		// A row with cache_read alone: the other two are not known.
+		{Instance: "main", Project: "acme/widgets", Skill: "knowledge-lookup", Model: "m", Tokens: store.TokenSum{In: 9, Out: 1, CacheRead: 6, Unknown: 1}, Rows: 1},
 	}}
 	out := metricsText(t, snapshotOf(totals, on, nil))
 	series := func(skill, kind string) string {
@@ -349,6 +352,14 @@ func TestSnapshotOfLeavesOutUnknownCounts(t *testing.T) {
 	for _, kind := range []string{"reasoning", "cache_read", "cache_write"} {
 		if want := series("docs", kind) + " 0\n"; !strings.Contains(out, want) {
 			t.Errorf("docs: a reported zero must be written, missing %q in:\n%s", want, out)
+		}
+	}
+	if want := series("knowledge-lookup", "cache_read") + " 6\n"; !strings.Contains(out, want) {
+		t.Errorf("knowledge-lookup: missing %q in:\n%s", want, out)
+	}
+	for _, kind := range []string{"reasoning", "cache_write"} {
+		if strings.Contains(out, series("knowledge-lookup", kind)) {
+			t.Errorf("knowledge-lookup: %s is written though no row reported it:\n%s", kind, out)
 		}
 	}
 }
@@ -548,6 +559,18 @@ func TestMetricsScanSkillLabel(t *testing.T) {
 	}
 	if strings.Contains(out, `skill="(other)"`) || strings.Contains(out, "@q/sub") {
 		t.Errorf("a scan's tokens are labelled with another skill:\n%s", out)
+	}
+}
+
+// A lookup's tokens are labelled skill="knowledge-lookup", not "(other)".
+func TestMetricsLookupSkillLabel(t *testing.T) {
+	on := []settings.Effective{metricsEff("main", "acme/widgets", []string{"security"}, nil)}
+	totals := store.MetricsTotals{Tokens: []store.TokenTotal{
+		{Instance: "main", Project: "acme/widgets", Skill: "knowledge-lookup", Model: "m", Tokens: store.TokenSum{In: 7}, Rows: 1},
+	}}
+	out := metricsText(t, snapshotOf(totals, on, nil))
+	if want := `skill="knowledge-lookup",model="m",kind="input"} 7`; !strings.Contains(out, want) {
+		t.Errorf("metrics lack %q:\n%s", want, out)
 	}
 }
 

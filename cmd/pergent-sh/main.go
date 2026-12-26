@@ -71,6 +71,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/skillfetch"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/gopaytech/pergent.sh/internal/syncmap"
+	"github.com/gopaytech/pergent.sh/internal/toolcall"
 	tokenusage "github.com/gopaytech/pergent.sh/internal/usage"
 	"github.com/gopaytech/pergent.sh/internal/webhook"
 )
@@ -79,7 +80,8 @@ const (
 	defaultConfigPath = "/etc/pergent-sh/config.yaml"
 	shutdownTimeout   = 20 * time.Second
 	// writeTimeout bounds writing a response. It must leave room above the
-	// longest dashboard request (dashboard.AvailableBudget).
+	// longest dashboard request (dashboard.AvailableBudget). A Test of the
+	// knowledge base takes longer and moves its own deadline.
 	writeTimeout = 60 * time.Second
 	// sessionPruneEvery is how often the dashboard's expired sessions are
 	// deleted.
@@ -322,6 +324,8 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	substrateRunner, substrateChecks := newSubstrate(cfg, clientset, dyn, st, log)
 	// One client for every request to the MCP servers of the knowledge base.
 	mcpClient := mcp.NewClient(version())
+	// And one for the requests to the models that look up docs.
+	models := toolcall.NewClient()
 	// The name tells the engine its own signals from those of the other pods.
 	pod := holderName()
 	eng := &engine.Engine{
@@ -334,8 +338,10 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		Launcher:       launcher,
 		Substrate:      substrateRunner,
 		Box:            box,
-		Knowledge:      &knowledge.Reader{MCP: mcpClient, Redact: reg.Redact},
-		Log:            log,
+		Knowledge: func(redact func(string) string) engine.KnowledgeLookup {
+			return &knowledge.Lookup{Models: models, MCP: mcpClient, Redact: redact, Log: log}
+		},
+		Log: log,
 		// An instance removed in the dashboard is taken out of use once the
 		// engine has finished removing it.
 		OnInstanceRemoved: conn.Disconnect,
@@ -397,6 +403,8 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		SecurityScans: eng,
 		// Connect, Test and Save of a knowledge source.
 		MCP: mcpClient,
+		// A Test also asks a model.
+		Models: models, Stopping: ctx,
 		// The Substrate switch in Global settings asks this what stops it.
 		// Nothing is checked at startup.
 		SubstrateProblems: substrateChecks.problems,

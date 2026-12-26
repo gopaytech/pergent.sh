@@ -1312,8 +1312,8 @@ func (s *Store) EnqueueJudgeRetry(ctx context.Context, from Run) (id string, cre
 // the links, the runner and the change's details. It is never the review's first run as
 // such: a review can fall back on reviewer 1's chain before it is split, and
 // those attempts carry older values. The judge Job writes none of them itself, and its
-// result is checked against them. It takes what the review read of the linked docs
-// too, in place of what the attempt has: its reviewers had them. The CI jobs are
+// result is checked against them. It takes what the review read of its docs, and the
+// record of its lookup, too, in place of what the attempt has: its reviewers had them. The CI jobs are
 // taken only when the attempt has none (one that an older release queued): its
 // own can be newer. Any other run is an error.
 func (s *Store) InheritMultiReviewSplit(ctx context.Context, id string) error {
@@ -1367,9 +1367,16 @@ func (s *Store) InheritMultiReviewSplit(ctx context.Context, id string) error {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO run_knowledge (run_id, position, link, source_id, source, tool, name,
-			result, chars, reason, read_at)
-		SELECT $1::uuid, position, link, source_id, source, tool, name, result, chars, reason, read_at
+			result, chars, reason, read_at, arguments, redacted)
+		SELECT $1::uuid, position, link, source_id, source, tool, name, result, chars, reason, read_at, arguments, redacted
 		FROM run_knowledge WHERE run_id = $2::uuid`, id, from); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM knowledge_lookups WHERE run_id = $1::uuid`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO knowledge_lookups (run_id, key, ended, admin_note, at)
+		SELECT $1::uuid, key, ended, admin_note, at FROM knowledge_lookups WHERE run_id = $2::uuid`, id, from); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

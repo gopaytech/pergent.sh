@@ -54,10 +54,11 @@ const sortKeys = [...new Set([...usageSortKeys(repoColumns), ...usageSortKeys(mo
 const textKeys = [...new Set([...usageTextKeys(repoColumns), ...usageTextKeys(modelColumns)])];
 
 // TeamUsage is the Usage tab of a team's page, for its maintainers and
-// admins: the tokens of the reviews the team owns, the tokens per day, then a
-// tab each for its repositories and its models. The period, the kinds, the
-// view and the table's search, sort and page are in the address, beside the
-// page's own tab=usage. The numbers are text only.
+// admins: the tokens of the reviews the team owns and of the Tests of its
+// knowledge sources, the tokens per day, then a tab each for its repositories
+// and its models. The period, the kinds, the view and the table's search, sort
+// and page are in the address, beside the page's own tab=usage. The numbers are
+// text only.
 export default function TeamUsage({ team }: { team: number }) {
   const state = useUsageState(VIEWS, sortKeys, textKeys);
   const { period } = state;
@@ -69,7 +70,7 @@ export default function TeamUsage({ team }: { team: number }) {
     <>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="text-muted-foreground text-sm">
-          {`Tokens of the reviews in the repositories this team owns: ${periodText(period)}. Days start at midnight UTC. A review counts on the team that owned the repository when it ran.`}
+          {`Tokens of the reviews in the repositories this team owns, and of the Tests of its knowledge sources: ${periodText(period)}. Days start at midnight UTC. A review counts on the team that owned the repository when it ran.`}
         </div>
         <div className="flex items-center gap-2">
           <UsagePeriodSelect period={period} onChange={state.setPeriod} />
@@ -87,7 +88,15 @@ function Body({ view, state }: { view: TeamUsageView; state: UsageState<View> })
   return (
     <div className="flex flex-col gap-4">
       {view.partialRange && <p className="text-muted-foreground text-sm">Counts reviews since v0.19.0</p>}
-      <UsageTop tokens={view.tokens} reviews={view.reviews} daily={view.daily} kinds={kinds} onToggle={state.toggleKind} onAll={state.allKinds} />
+      <UsageTop
+        tokens={view.tokens}
+        tests={view.tests}
+        reviews={view.reviews}
+        daily={view.daily}
+        kinds={kinds}
+        onToggle={state.toggleKind}
+        onAll={state.allKinds}
+      />
       <div>
         <Tabs<View> tabs={TABS} value={state.view} onChange={state.setView} />
         <div role="tabpanel">

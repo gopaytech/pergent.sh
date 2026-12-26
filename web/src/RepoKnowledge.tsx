@@ -1,18 +1,18 @@
 // The knowledge base of one repository, on its settings page: the sources of
-// its owner team with a switch for each source and tool, and a Test with a
-// link. A switch saves at once. The texts of a source are shown as text only.
+// its owner team with a switch for each source and tool, and a Test. A
+// switch saves at once. The texts of a source are shown as text only.
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 
 import { api, paths, type RepoKnowledgeInput, type RepoKnowledgeSourceView, type RepoKnowledgeView } from "./api";
+import { reconnectText } from "./KnowledgeForm";
+import { knowledgeLine } from "./KnowledgeSources";
 import { KnowledgeTest } from "./KnowledgeTest";
 import { useWrite } from "./layout/write";
 import { ErrorBox, Loading, focusLost } from "./ui";
-
-const line = "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.";
 
 const muted = "text-muted-foreground";
 
@@ -62,6 +62,18 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
   }, [save.isPending, save.submittedAt, saving]);
 
   const v = knowledge.data;
+
+  // A Test can be made while there is a source, no note and the right to it.
+  // The list is read again in the background, and what comes back must not take
+  // away the box with the typed text and a running Test: once it was there, it
+  // stays for this repository, with its button disabled. stamp is the sources
+  // that a Test last read.
+  const testPath = paths.apiRepoKnowledgeTest(instance, project);
+  const [tested, setTested] = useState({ path: "", stamp: "" });
+  const testable = !!v && v.canEdit && v.sources.length > 0;
+  const stamp = testable ? JSON.stringify(v.sources) : tested.path === testPath ? tested.stamp : "";
+  if (stamp !== "" && (tested.path !== testPath || tested.stamp !== stamp)) setTested({ path: testPath, stamp });
+
   const press = (which: Which, on: boolean, el: HTMLInputElement) => {
     // 2 clicks can come before the switches are disabled.
     if (client.isMutating({ mutationKey }) > 0) return;
@@ -94,7 +106,7 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
 
   return (
     <div ref={box} tabIndex={-1} className="grid grid-cols-1 gap-3 px-4 py-3 text-sm wrap-anywhere">
-      <p className={muted}>{line}</p>
+      <p className={muted}>{knowledgeLine}</p>
       {knowledge.isPending && <Loading />}
       {knowledge.isError && <ErrorBox error={knowledge.error} onRetry={() => void knowledge.refetch()} />}
       {v && (
@@ -103,7 +115,7 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
             <div>
               {v.sources.length > 0
                 ? `These sources come from the owner team, ${v.team.name}.`
-                : `The owner team, ${v.team.name}, has no source, so a review reads no linked doc.`}
+                : `The owner team, ${v.team.name}, has no source, so a review reads no doc.`}
             </div>
           )}
           {!v.canEdit && v.team && v.sources.length > 0 && (
@@ -115,9 +127,10 @@ export function RepoKnowledge({ instance, project }: { instance: string; project
           {v.sources.map((s) => (
             <Source key={s.id} source={s} oneSwitch={oneSwitch} under={under} />
           ))}
-          {v.note === "" && v.canEdit && v.sources.length > 0 && (
-            // A switch changes what a Test reads: an old result goes.
-            <KnowledgeTest path={paths.apiRepoKnowledgeTest(instance, project)} stamp={JSON.stringify(v.sources)} />
+          {stamp !== "" && (
+            // A switch changes what a Test reads: an old result goes. The text
+            // above says why no Test can be made.
+            <KnowledgeTest key={testPath} path={testPath} stamp={stamp} off={!testable || v.note !== ""} />
           )}
         </>
       )}
@@ -149,6 +162,7 @@ function Source({
         </div>
         <div className="col-start-2 grid grid-cols-1 gap-1">
           {source.description !== "" && <div className={muted}>{source.description}</div>}
+          {source.reconnect && <div className="text-warn">{reconnectText}</div>}
           {under(own)}
         </div>
       </div>
@@ -161,21 +175,13 @@ function Source({
             return (
               <li
                 key={t.name}
-                className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-1 border-t p-3 md:grid-cols-[auto_minmax(0,2fr)_minmax(0,3fr)]"
+                className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-1 border-t p-3"
               >
                 <div className="flex h-5 items-center">{oneSwitch(which, `${t.name} of ${named}`, t.on, !source.on)}</div>
                 <div className="grid grid-cols-1 content-start gap-1">
                   <b className="font-mono text-xs leading-5 font-semibold break-all">{t.name}</b>
                   {t.description !== "" && <div className={`${muted} text-xs`}>{t.description}</div>}
                   {under(which)}
-                </div>
-                <div className={`${muted} col-start-2 text-xs md:col-start-3`}>
-                  <div>Reads links like</div>
-                  {t.patterns.map((p, i) => (
-                    <div key={i} className="font-mono break-all">
-                      {p}
-                    </div>
-                  ))}
                 </div>
               </li>
             );

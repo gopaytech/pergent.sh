@@ -8,11 +8,11 @@ import { UsageTop } from "./UsageTop";
 
 const all = KINDS.map((k) => k.key);
 
-function setup({ tokens = fiveParts, kinds = all }: { tokens?: UsageTokensView; kinds?: Kind[] } = {}) {
+function setup({ tokens = fiveParts, tests, kinds = all }: { tokens?: UsageTokensView; tests?: UsageTokensView; kinds?: Kind[] } = {}) {
   const onToggle = vi.fn();
   const onAll = vi.fn();
   const view = render(
-    <UsageTop tokens={tokens} reviews={7282} daily={[{ day: "2026-12-10", tokens }]} kinds={kinds} onToggle={onToggle} onAll={onAll}>
+    <UsageTop tokens={tokens} tests={tests} reviews={7282} daily={[{ day: "2026-12-10", tokens }]} kinds={kinds} onToggle={onToggle} onAll={onAll}>
       <p>under the total</p>
     </UsageTop>,
   );
@@ -83,6 +83,18 @@ describe("UsageTop", () => {
     const { kind, region } = setup({ tokens: tok(100, 5, { cacheRead: 0, cacheWrite: 0, reasoning: 0, unknown: 3 }) });
     expect(kind("Cache read")).toHaveTextContent("— of the prompt");
     expect(region).toHaveTextContent("cache and reasoning unknown for 3 skill runs");
+  });
+
+  it.each([
+    ["counts the skill runs and leaves out the Tests", 3, 1, "cache and reasoning unknown for 2 skill runs"],
+    ["is not there when only Tests are unknown", 2, 2, null],
+  ])("the unknown line %s", (_, both, ofTests, want) => {
+    const none = { cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+    const { region } = setup({ tokens: tok(100, 5, { ...none, unknown: both }), tests: tok(40, 2, { ...none, unknown: ofTests }) });
+    const line = within(region).queryByText(/^cache and reasoning unknown/);
+    if (want === null) expect(line).toBeNull();
+    else expect(line).toHaveTextContent(want);
+    expect(within(region).getByText(/^Knowledge base tests: at least 42 of these tokens/)).toBeInTheDocument();
   });
 
   it("no unknown skill runs: no line", () => {

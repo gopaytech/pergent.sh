@@ -10,16 +10,14 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/forge"
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
-	"github.com/gopaytech/pergent.sh/internal/mcp"
 	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
 // The knowledge base of one repository: which sources and tools of its owner
-// team are on, and a Test with a link, which reads as a review would. Anyone
-// who sees the repository reads the switches, and nothing of a source's URL,
-// header or inputs. A switch and a Test are for admins and maintainers of the
-// owner team.
+// team are on. Anyone who sees the repository reads the switches, and nothing of
+// a source's URL or header. A switch and a Test (api_knowledge_test_routes.go)
+// are for admins and maintainers of the owner team.
 
 const (
 	// repoVisibilityTimeout is how long the platform has to say who may read a
@@ -28,7 +26,7 @@ const (
 
 	msgRepoKnowledgeWrite   = "only admins and maintainers of the repository's owner team change its knowledge base"
 	msgBadRepoKnowledge     = `the body must be {"source": ..., "tool": ..., "on": ...}`
-	msgBadRepoKnowledgeTest = `the body must be {"link": ...}`
+	msgBadRepoKnowledgeTest = `the body must be {"text": ...}`
 	msgSwitchGone           = "reload the page: this source or tool is gone"
 
 	// Why nothing is read in a repository; knowledge.NotePublic is one more.
@@ -136,9 +134,29 @@ func (d *Dashboard) repoKnowledgeView(ctx context.Context, se Session, repo sett
 	return d.describeRepoKnowledge(ctx, repo, rs, canEdit), nil
 }
 
-// describeRepoKnowledge is the view of what was read for repo. The platform is
-// asked for the visibility, and the Job image is checked, only when there is a
-// source to read.
+// openSources are the stored sources as a lookup takes them, with their header
+// values: never log one.
+func (d *Dashboard) openSources(stored []store.KnowledgeSource) []knowledge.Source {
+	out := make([]knowledge.Source, len(stored))
+	for i, k := range stored {
+		out[i] = k.Open(d.Auth.box.Open)
+	}
+	return out
+}
+
+// repoKnowledgeNote is why no review of repo reads a doc of its sources, or "".
+// Too many tools come first, as in a review. The platform is asked for the
+// visibility only after that.
+func (d *Dashboard) repoKnowledgeNote(ctx context.Context, repo settings.Effective, rs repoSources) string {
+	if _, err := knowledge.NewOffered(d.openSources(rs.sources), rs.off); err != nil {
+		return err.Error() // only ErrTooManyTools, whose text is the note
+	}
+	return d.knowledgeVisibilityNote(ctx, repo)
+}
+
+// describeRepoKnowledge is the view of what was read for repo. The tools are
+// counted, the platform is asked and the Job image is checked only when there is
+// a source to read.
 func (d *Dashboard) describeRepoKnowledge(ctx context.Context, repo settings.Effective, rs repoSources, canEdit bool) RepoKnowledgeView {
 	v := RepoKnowledgeView{CanEdit: canEdit, Sources: []RepoKnowledgeSourceView{}}
 	if rs.team.ID == 0 {
@@ -149,14 +167,14 @@ func (d *Dashboard) describeRepoKnowledge(ctx context.Context, repo settings.Eff
 	if len(rs.sources) == 0 {
 		return v
 	}
-	v.Note = d.knowledgeVisibilityNote(ctx, repo)
+	v.Note = d.repoKnowledgeNote(ctx, repo, rs)
 	v.ImageNote = config.KnowledgeBaseImageNote(d.cfg.Jobs.Image)
 	for _, k := range rs.sources {
 		sv := RepoKnowledgeSourceView{ID: k.ID, Name: k.Name, Description: k.Description, Global: k.TeamID == 0,
-			On: !rs.off[knowledge.Switch{Source: k.ID}], Tools: make([]RepoKnowledgeToolView, 0, len(k.Tools))}
+			On: !rs.off[knowledge.Switch{Source: k.ID}], Reconnect: needsReconnect(k.Tools), Tools: make([]RepoKnowledgeToolView, 0, len(k.Tools))}
 		for _, t := range k.Tools {
 			sv.Tools = append(sv.Tools, RepoKnowledgeToolView{Name: t.Name, Description: t.Description,
-				Patterns: nonNilStrings(t.Patterns), On: !rs.off[knowledge.Switch{Source: k.ID, Tool: t.Name}]})
+				On: !rs.off[knowledge.Switch{Source: k.ID, Tool: t.Name}]})
 		}
 		v.Sources = append(v.Sources, sv)
 	}
@@ -301,102 +319,23 @@ func (d *Dashboard) putRepoKnowledge(w http.ResponseWriter, r *http.Request) {
 	d.repositoryKnowledge(w, r, se, repo)
 }
 
-// --- POST .../knowledge/test ---
-
-// testRepoKnowledge reads one link with the stored sources and switches of the
-// repository. It stores nothing but an audit entry, without the text.
-func (d *Dashboard) testRepoKnowledge(w http.ResponseWriter, r *http.Request) {
-	ctx, se := r.Context(), session(r)
-	repo, owner, ok := d.repoKnowledgeTarget(w, r, "/knowledge/test")
-	if !ok {
-		return
-	}
-	var in RepoKnowledgeTestInput
-	if err := decodeStrict(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, msgBadRepoKnowledgeTest)
-		return
-	}
-	link := strings.TrimSpace(in.Link)
-	if !slices.Equal(knowledge.Links(link, ""), []string{link}) {
-		writeError(w, http.StatusBadRequest, msgOneLink)
-		return
-	}
-	release, ok := d.startModelTest(se.AccountID)
-	if !ok {
-		writeError(w, http.StatusTooManyRequests, msgTestRunning)
-		return
-	}
-	defer release()
-	rs, err := d.repoSources(ctx, repo, owner)
-	if err != nil {
-		d.failed(w, r, "reading the knowledge base of a repository", err)
-		return
-	}
-	sources := make([]knowledge.Source, len(rs.sources))
-	for i, k := range rs.sources {
-		sources[i] = k.Open(d.Auth.box.Open)
-	}
-	note := ""
-	if len(sources) > 0 {
-		note = d.knowledgeVisibilityNote(ctx, repo)
-	}
-	view := mcp.ViewSaved
-	if se.Admin {
-		view = mcp.ViewAdmin
-	}
-
-	start := time.Now()
-	row, text := d.testRepoLink(ctx, sources, rs.off, note, link, view)
-	row = knowledge.Redact([]knowledge.Row{row}, d.registry.Redact)[0]
-
-	detail := "link=" + row.Link + ", result=" + string(row.Result)
-	if i := slices.IndexFunc(rs.sources, func(k store.KnowledgeSource) bool { return k.ID == row.SourceID }); i >= 0 {
-		detail = sourceLabel(rs.sources[i], rs.team) + ", tool=" + row.Tool + ", " + detail
-	}
-	d.Log.Info("dashboard: knowledge tested on a repository", "instance", repo.Instance, "project", repo.Project,
-		"source_id", row.SourceID, "result", string(row.Result), "by", se.Username)
-	d.audit(ctx, se, "knowledge_tested", repo.Instance, repo.Project, detail)
-	writeJSON(w, http.StatusOK, KnowledgeTestView{Result: string(row.Result), Reason: row.Reason, Source: row.Source, Tool: row.Tool,
-		Name: row.Name, Chars: row.Chars, Text: d.registry.Redact(text), MS: time.Since(start).Milliseconds()})
-}
-
-// testRepoLink reads link as a review of a repository with these sources and
-// switches would. With a note nothing is read there: the link is off for that
-// reason, and no server is asked.
-func (d *Dashboard) testRepoLink(ctx context.Context, sources []knowledge.Source, off knowledge.Off, note, link string, view mcp.View) (knowledge.Row, string) {
-	links := []string{link}
-	if note != "" {
-		// A plan with no source cuts the link as a row keeps it.
-		row := knowledge.NewPlan(links, nil, nil).Rows()[0]
-		row.Result, row.Reason = knowledge.ResultOff, note
-		return row, ""
-	}
-	ctx, cancel := context.WithTimeout(ctx, knowledgeTestLimit+knowledgeCloseGrace)
-	defer cancel()
-	return d.readPlan(ctx, knowledge.NewPlan(links, sources, off), view)
-}
-
-// readPlan reads the plan of one link, within the time of a Test.
-func (d *Dashboard) readPlan(ctx context.Context, plan *knowledge.Plan, view mcp.View) (row knowledge.Row, text string) {
-	reader := knowledge.Reader{MCP: d.mcp, Now: d.now, View: view, Limit: knowledgeTestLimit, Redact: d.registry.Redact}
-	if docs := reader.Read(ctx, plan); len(docs) > 0 {
-		text = docs[0].Text
-	}
-	return plan.Rows()[0], text
-}
-
 // --- what a review read ---
 
 // runKnowledgeView is what a run's page shows of the knowledge base: nil for a
-// run with neither a link nor a note.
+// run with neither a row nor a note.
 func runKnowledgeView(rows []knowledge.Row, note string) *RunKnowledgeView {
 	if len(rows) == 0 && note == "" {
 		return nil
 	}
-	v := &RunKnowledgeView{Note: note, Links: make([]RunKnowledgeLinkView, 0, len(rows))}
+	return &RunKnowledgeView{Note: note, Calls: knowledgeCallViews(rows)}
+}
+
+// knowledgeCallViews are the rows as a page shows them.
+func knowledgeCallViews(rows []knowledge.Row) []RunKnowledgeCallView {
+	out := make([]RunKnowledgeCallView, 0, len(rows))
 	for _, r := range rows {
-		v.Links = append(v.Links, RunKnowledgeLinkView{Link: r.Link, Source: r.Source, Tool: r.Tool, Name: r.Name,
+		out = append(out, RunKnowledgeCallView{Link: r.Link, Source: r.Source, Tool: r.Tool, Arguments: r.Arguments, Name: r.Name,
 			Result: string(r.Result), Chars: r.Chars, Reason: r.Reason})
 	}
-	return v
+	return out
 }

@@ -13,9 +13,10 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/knowledge"
 )
 
-// The knowledge base: the sources a review reads linked docs from, what a
-// repository switched off and what each review read. No text of a doc is
-// stored, and a header value only sealed.
+// The knowledge base: the sources a review reads docs from, what a repository
+// switched off and what each review read. No text of a doc is stored, and a
+// header value only sealed. The lookups and their tokens are in
+// knowledge_lookup.go.
 //
 // Locks are taken in one order: teams by ID, then sources by ID, then the
 // rows that name a source. A removal of a team or a source holds it and then
@@ -40,7 +41,7 @@ type KnowledgeSource struct {
 // Open is the source as a read takes it, with the header value opened by
 // open. A value that can't be opened sets HeaderBroken.
 func (k KnowledgeSource) Open(open func([]byte) ([]byte, error)) knowledge.Source {
-	out := knowledge.Source{ID: k.ID, Name: k.Name, URL: k.URL, HeaderName: k.HeaderName, Tools: k.Tools}
+	out := knowledge.Source{ID: k.ID, Name: k.Name, Description: k.Description, URL: k.URL, HeaderName: k.HeaderName, Tools: k.Tools}
 	value, err := open(k.HeaderSealed)
 	if err != nil {
 		out.HeaderBroken = true
@@ -84,7 +85,7 @@ func (s *Store) KnowledgeSources(ctx context.Context, teamID int64) ([]Knowledge
 
 // KnowledgeSourcesFor returns the sources the repositories of team teamID
 // use: the team's own, then the global ones assigned to it, oldest first in
-// each. The order decides which source reads a link that 2 of them match.
+// each. The model gets the tools in this order.
 func (s *Store) KnowledgeSourcesFor(ctx context.Context, teamID int64) ([]KnowledgeSource, error) {
 	return s.knowledgeSources(ctx, `WHERE k.team_id = $1
 		OR (k.team_id IS NULL AND EXISTS (SELECT 1 FROM knowledge_source_teams a WHERE a.source_id = k.id AND a.team_id = $1))
@@ -350,10 +351,10 @@ func (s *Store) SetKnowledgeOff(ctx context.Context, instance, project string, s
 	return before, after, nil
 }
 
-// SetRunKnowledge replaces what run runID read, and the note that says why it
-// read nothing. A row whose source was removed is stored with no source ID.
-// An unknown run is an error.
-func (s *Store) SetRunKnowledge(ctx context.Context, runID string, rows []knowledge.Row, note string) error {
+// SetRunKnowledge replaces what run runID read, the note that says why it read
+// nothing, and the record of its lookup; with a nil rec it has none. A row whose
+// source was removed is stored with no source ID. An unknown run is an error.
+func (s *Store) SetRunKnowledge(ctx context.Context, runID string, rows []knowledge.Row, note string, rec *LookupRecord) error {
 	if !validUUID(runID) {
 		return fmt.Errorf("store: run %q not found", runID)
 	}
@@ -389,22 +390,32 @@ func (s *Store) SetRunKnowledge(ctx context.Context, runID string, rows []knowle
 		if slices.Contains(there, r.SourceID) {
 			sourceID = &r.SourceID
 		}
-		var readAt *time.Time // NULL for a link that was not read
+		var readAt *time.Time // NULL for a row that was not read
 		if !r.ReadAt.IsZero() {
 			readAt = &r.ReadAt
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO run_knowledge (run_id, position, link, source_id, source, tool, name,
-				result, chars, reason, read_at)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-			runID, i, r.Link, sourceID, r.Source, r.Tool, r.Name, string(r.Result), r.Chars, r.Reason, readAt); err != nil {
+				result, chars, reason, read_at, arguments, redacted)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			runID, i, r.Link, sourceID, r.Source, r.Tool, r.Name, string(r.Result), r.Chars, r.Reason, readAt,
+			r.Arguments, r.Redacted); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM knowledge_lookups WHERE run_id = $1::uuid`, runID); err != nil {
+		return err
+	}
+	if rec != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO knowledge_lookups (run_id, key, ended, admin_note, at)
+			VALUES ($1::uuid, $2, $3, $4, $5)`, runID, rec.Key, rec.Ended, rec.AdminNote, rec.At); err != nil {
 			return err
 		}
 	}
 	return tx.Commit(ctx)
 }
 
-// RunKnowledge returns what run runID read, in the order of the links, and
-// its note. An unknown run has neither.
+// RunKnowledge returns what run runID read, in the order of the calls, or of
+// the links for an old run, and its note. An unknown run has neither.
 func (s *Store) RunKnowledge(ctx context.Context, runID string) ([]knowledge.Row, string, error) {
 	if !validUUID(runID) {
 		return nil, "", nil
@@ -417,22 +428,30 @@ func (s *Store) RunKnowledge(ctx context.Context, runID string) ([]knowledge.Row
 	if err != nil {
 		return nil, "", err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT link, COALESCE(source_id, ''), source, tool, name, result, chars, reason, read_at
-		FROM run_knowledge WHERE run_id = $1::uuid ORDER BY position`, runID)
+	rows, err := runKnowledgeRows(ctx, s.pool, runID)
 	if err != nil {
 		return nil, "", err
 	}
-	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (knowledge.Row, error) {
+	return rows, note, nil
+}
+
+// runKnowledgeRows returns the rows of run runID by position, on the pool or in
+// a transaction.
+func runKnowledgeRows(ctx context.Context, q rowsQuerier, runID string) ([]knowledge.Row, error) {
+	rows, err := q.Query(ctx, `SELECT link, COALESCE(source_id, ''), source, tool, name, result, chars, reason, read_at,
+			arguments, redacted
+		FROM run_knowledge WHERE run_id = $1::uuid ORDER BY position`, runID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (knowledge.Row, error) {
 		var r knowledge.Row
 		var readAt *time.Time
-		err := row.Scan(&r.Link, &r.SourceID, &r.Source, &r.Tool, &r.Name, &r.Result, &r.Chars, &r.Reason, &readAt)
+		err := row.Scan(&r.Link, &r.SourceID, &r.Source, &r.Tool, &r.Name, &r.Result, &r.Chars, &r.Reason, &readAt,
+			&r.Arguments, &r.Redacted)
 		r.ReadAt = deref(readAt)
 		return r, err
 	})
-	if err != nil {
-		return nil, "", err
-	}
-	return out, note, nil
 }
 
 // DropRunKnowledge marks the docs run runID read as dropped: they were too
@@ -445,20 +464,21 @@ func (s *Store) DropRunKnowledge(ctx context.Context, runID string) error {
 	return err
 }
 
-// KnowledgeHealth is how the reads of a source went. A dropped doc was read.
+// KnowledgeHealth is how the calls of a source went. Read is the ones that
+// worked: also a search, and a doc that was dropped later.
 type KnowledgeHealth struct {
 	Read, Failed int
-	LastError    string // the reason of the newest failed read
+	LastError    string // the reason of the newest failed call
 }
 
-// KnowledgeHealth returns the health of the sources ids from the reads at
-// since or later. A source with no read in that time is not in the map. One
-// read of a link counts once, also when several runs stored it: a later
-// attempt and a backup model store the rows of the read they reuse.
+// KnowledgeHealth returns the health of the sources ids from the calls at
+// since or later. A source with no call in that time is not in the map. One
+// call counts once, also when several runs stored it: a later attempt and a
+// backup model store the rows of the calls they reuse.
 func (s *Store) KnowledgeHealth(ctx context.Context, ids []string, since time.Time) (map[string]KnowledgeHealth, error) {
 	rows, err := s.pool.Query(ctx, `SELECT source_id,
-			count(DISTINCT (link, read_at)) FILTER (WHERE result IN ('read', 'dropped')),
-			count(DISTINCT (link, read_at)) FILTER (WHERE result = 'failed'),
+			count(DISTINCT (link, source_id, tool, arguments, read_at)) FILTER (WHERE result IN ('read', 'searched', 'dropped')),
+			count(DISTINCT (link, source_id, tool, arguments, read_at)) FILTER (WHERE result = 'failed'),
 			COALESCE((array_agg(reason ORDER BY read_at DESC) FILTER (WHERE result = 'failed'))[1], '')
 		FROM run_knowledge WHERE source_id = ANY($1) AND read_at >= $2
 		GROUP BY source_id`, ids, since)
@@ -476,6 +496,13 @@ func (s *Store) KnowledgeHealth(ctx context.Context, ids []string, since time.Ti
 		out[id] = h
 	}
 	return out, rows.Err()
+}
+
+// EndedRuns returns those of runIDs that need no docs any more: a newer push or
+// the close of the change ended the run, or it is gone.
+func (s *Store) EndedRuns(ctx context.Context, runIDs []string) ([]string, error) {
+	return s.queryIDs(ctx, `SELECT u.id::text FROM unnest($1::uuid[]) AS u(id)
+		WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = u.id AND r.state IN ('queued', 'running', 'waiting'))`, runIDs)
 }
 
 // ReleaseKnowledgeWait makes these runs and their reviewers due at now, when

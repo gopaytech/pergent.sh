@@ -21,6 +21,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/secretbox"
 	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/toolcall"
 )
 
 // The names of an instance's secrets, as stored (instance_secrets.field).
@@ -642,6 +643,12 @@ type Model struct {
 // Usable reports whether a review may run on the entry: it has a key, or it
 // needs none.
 func (m Model) Usable() bool { return m.Key != "" || m.NoKey }
+
+// LookupTarget is where a lookup in the knowledge base asks the entry: at the
+// address and with the key of a review.
+func (m Model) LookupTarget() toolcall.Target {
+	return toolcall.Target{Provider: m.LLM.Provider, Model: m.LLM.Model, BaseURL: m.LLM.BaseURL, Key: m.Key, MaxOutput: int(m.LLM.MaxOutput)}
+}
 
 // LLMState is the default LLM as the dashboard shows it. Source is
 // SourceConfig when the config file has an llm: block (then the dashboard

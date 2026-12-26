@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gopaytech/pergent.sh/internal/mcp/mcptest"
+	"github.com/gopaytech/pergent.sh/internal/netguard"
 )
 
 func TestReason(t *testing.T) {
@@ -26,15 +27,17 @@ func TestReason(t *testing.T) {
 		{&failure{kind: refused, status: 403}, "the server refused the header value (HTTP 403)", "the server refused the header value (HTTP 403)", none},
 		{&failure{kind: timedOut}, "no answer in 30 seconds", "no answer in 30 seconds", none},
 		{&failure{kind: tooLarge}, "the answer is larger than 1 MiB", "the answer is larger than 1 MiB", none},
-		{&failure{kind: badAddress, detail: errLinkLocal.Error()}, "link-local and cloud metadata addresses are refused",
+		{&failure{kind: badAddress, detail: netguard.ErrLinkLocal.Error()}, "link-local and cloud metadata addresses are refused",
 			"link-local and cloud metadata addresses are refused", "link-local and cloud metadata addresses are refused"},
-		{&failure{kind: badAddress, detail: errPublicHTTP.Error()}, "http:// works only for internal addresses",
+		{&failure{kind: badAddress, detail: netguard.ErrPublicHTTP.Error()}, "http:// works only for internal addresses",
 			"http:// works only for internal addresses", "http:// works only for internal addresses"},
 		{&failure{kind: serverSaid, detail: "x"}, "the server said: x", "the server said: x", "the server said: x"},
 		{&failure{kind: unknownVersion, detail: "9"}, "the server speaks MCP 9, which pergent.sh does not know",
 			"the server speaks MCP 9, which pergent.sh does not know", "the server speaks MCP 9, which pergent.sh does not know"},
 		{&failure{kind: wantsInput}, "the server asked for more input, which a review can't give",
 			"the server asked for more input, which a review can't give", "the server asked for more input, which a review can't give"},
+		{&failure{kind: longList, status: 200}, "the server's list of tools is too long",
+			"the server's list of tools is too long", "the server's list of tools is too long"},
 		{&failure{kind: noText}, "the answer has no text", "the answer has no text", "the answer has no text"},
 	} {
 		if c.err.Error() != c.admin {
@@ -48,7 +51,7 @@ func TestReason(t *testing.T) {
 			}
 		}
 	}
-	s := &Session{redact: redactor("")}
+	s := &Session{redact: Redactor("")}
 	// A context that was canceled says so, whatever the read says.
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()

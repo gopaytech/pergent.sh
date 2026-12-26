@@ -6,7 +6,7 @@ A review comment has a fixed top and bottom, and five blocks between them. A rep
 
 | Block | What it shows |
 |---|---|
-| `summary` | What the model looked at and concluded. With several skills, one section per skill. Also the [knowledge base](knowledge-base.md#what-people-see) line, which says what linked docs the review read. |
+| `summary` | What the model looked at and concluded. With several skills, one section per skill. Also the [knowledge base](knowledge-base.md#what-people-see) line, which names the docs that the review read. |
 | `findings` | The findings. Blocking ones are always open. Required: every layout has it. |
 | `dismissed` | The findings people dismissed, with who and why. |
 | `checks` | The checklist results, grouped by area. |

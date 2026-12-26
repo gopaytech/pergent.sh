@@ -135,8 +135,8 @@ func expandLabel(secret []byte, label string, n int) []byte {
 }
 
 // floodKeyUpdates asks the client for a new key again and again, and reads none
-// of its answers, until the client can't write any more. crypto/tls can't send
-// a key update, so the records are made here.
+// of its answers, until the client takes no more: it is stuck in a write.
+// crypto/tls can't send a key update, so the records are made here.
 func floodKeyUpdates(raw net.Conn, keyLog string) error {
 	var secret []byte
 	for _, line := range strings.Split(keyLog, "\n") {
@@ -158,7 +158,7 @@ func floodKeyUpdates(raw net.Conn, keyLog string) error {
 		}
 		inner := []byte{24, 0, 0, 1, 1, 22} // key_update, update_requested; a handshake record
 		header := []byte{23, 3, 3, 0, byte(len(inner) + gcm.Overhead())}
-		raw.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
+		raw.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
 		if _, err := raw.Write(gcm.Seal(header, expandLabel(secret, "iv", 12), inner, header)); err != nil {
 			return err
 		}
@@ -169,7 +169,9 @@ func floodKeyUpdates(raw net.Conn, keyLog string) error {
 // A test holds the lock of the person who runs it, so it must end at its time
 // limit, or with its context, whatever the server does.
 func TestRunEndsOnTime(t *testing.T) {
-	run := func(t *testing.T, ctx context.Context, client *http.Client, url string) Result {
+	// up is closed when the time of the test is up. What the server does before
+	// that can take seconds on a busy machine, and does not count.
+	run := func(t *testing.T, ctx context.Context, client *http.Client, url string, up <-chan struct{}) Result {
 		t.Helper()
 		req, err := NewRequest(ctx, "custom", "m", url, hostileKey)
 		if err != nil {
@@ -177,6 +179,13 @@ func TestRunEndsOnTime(t *testing.T) {
 		}
 		ended := make(chan Result, 1)
 		go func() { ended <- Run(ctx, client, req, hostileKey) }()
+		select {
+		case r := <-ended:
+			return r
+		case <-up:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the server was not ready in 30 seconds")
+		}
 		select {
 		case r := <-ended:
 			return r
@@ -195,33 +204,42 @@ func TestRunEndsOnTime(t *testing.T) {
 		})
 		client := Client(base)
 		client.Timeout = 50 * time.Millisecond
-		if r := run(t, context.Background(), client, url); r.OK || r.Status != http.StatusSwitchingProtocols {
+		up := make(chan struct{})
+		close(up) // 50 milliseconds are part of the 3 seconds
+		if r := run(t, context.Background(), client, url, up); r.OK || r.Status != http.StatusSwitchingProtocols {
 			t.Errorf("%+v", r)
 		}
 	})
 
 	// The client's answer to a key update blocks under a lock that the close of
-	// a TLS connection waits for.
+	// a TLS connection waits for. A net.Pipe has no buffer, so the first answer
+	// blocks. With TCP, the buffers of the system must be full first, and that can
+	// take longer than a test may.
 	t.Run("key updates", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		trusted := httptest.NewTLSServer(nil) // for its certificate only
+		defer trusted.Close()
 		var keyLog bytes.Buffer
-		config := &tls.Config{MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true, KeyLogWriter: &keyLog}
+		config := &tls.Config{MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true, KeyLogWriter: &keyLog,
+			Certificates: trusted.TLS.Certificates}
+		ours, theirs := net.Pipe()
+		defer theirs.Close()
+		theirs.SetDeadline(time.Now().Add(5 * time.Second)) // a failing test ends too
 		flood := make(chan error, 1)
-		url, base, _ := hostile(t, "https", config, func(c net.Conn) {
-			tc := c.(*tls.Conn)
+		go func() {
+			defer cancel()
+			tc := tls.Server(theirs, config)
 			readRequest(tc)
 			if id := tc.ConnectionState().CipherSuite; id != tls.TLS_AES_128_GCM_SHA256 {
 				flood <- errors.New("not the cipher suite of this test: " + tls.CipherSuiteName(id))
 				return
 			}
-			raw := tc.NetConn()
-			raw.(*net.TCPConn).SetReadBuffer(4096)
-			flood <- floodKeyUpdates(raw, keyLog.String())
-			cancel()
-			<-t.Context().Done()
-		})
-		run(t, ctx, Client(base), url)
+			flood <- floodKeyUpdates(theirs, keyLog.String())
+		}()
+		base := trusted.Client()
+		base.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) { return ours, nil }
+		run(t, ctx, Client(base), "https://example.com", ctx.Done())
 		if err := <-flood; !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("the client was never stuck: %v", err)
 		}

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -8,9 +9,12 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/gopaytech/pergent.sh/internal/jsonlist"
 )
 
 const (
+	// maxTools is the most items of one list, the ones that can't be read too.
 	maxTools = 1000
 	// maxPages stops a list of empty pages, each with a new cursor.
 	maxPages = 1000
@@ -27,6 +31,16 @@ const (
 	maxToolDescription  = 1000
 	maxInputDescription = 500
 	maxInputs           = 100
+	// maxSchema is the most bytes of a tool's compacted input schema,
+	// maxSchemaDepth the most objects and lists inside one another, and
+	// maxNumber the most characters of a number in it.
+	maxSchema      = 16 << 10
+	maxSchemaDepth = 100
+	// maxRawSchema is the most bytes of a schema that is decoded, without its
+	// spaces. Escapes are the longest thing that the cleaning makes shorter, 6
+	// bytes to 1, so a larger one is over maxSchema too.
+	maxRawSchema = 8 * maxSchema
+	maxNumber    = 400
 
 	headerKey          = "x-mcp-header"
 	problemHeader      = "pergent.sh can't send this tool's inputs (x-mcp-header)"
@@ -35,6 +49,8 @@ const (
 	problemName        = "this tool's name has more than 200 characters"
 	problemInputs      = "this tool has more than 100 inputs"
 	problemInputName   = "this tool has an input name of more than 200 characters"
+	problemSchema      = "its inputs are described in more than 16 KiB"
+	problemNotValid    = "its input schema is not valid"
 )
 
 // Tool is one tool of a server.
@@ -43,8 +59,11 @@ type Tool struct {
 	// ReadOnly and Destructive are the server's hints, true only when it says
 	// so.
 	ReadOnly, Destructive bool
-	Inputs                []Input // by name
-	Problem               string  // why the tool can't be offered, or empty
+	// Schema is the input schema, compacted: an object, {} when the server gave
+	// none.
+	Schema  json.RawMessage
+	Inputs  []Input // by name
+	Problem string  // why the tool can't be offered, or empty
 }
 
 // Input is one input of a tool.
@@ -64,11 +83,12 @@ type wireTool struct {
 	} `json:"annotations"`
 }
 
-// Tools lists the tools of the server: 1,000 at most, from 1,000 pages at
-// most. A tool that can't be read is left out.
+// Tools lists the tools of the server. A tool that can't be read is left out. A
+// list that does not end within 1,000 tools, 1,000 pages and 8 MiB is an error:
+// nobody would see that a part of it is missing.
 func (s *Session) Tools(ctx context.Context) ([]Tool, error) {
 	var tools []Tool
-	cursor, size := "", 0
+	cursor, size, count := "", 0, 0
 	seen := map[string]bool{"": true} // no next cursor is the end too
 	for pages := 1; ; pages++ {
 		params := map[string]any{}
@@ -80,28 +100,37 @@ func (s *Session) Tools(ctx context.Context) ([]Tool, error) {
 			return nil, err
 		}
 		var page struct {
-			// Each tool is decoded on its own: one bad tool is left out alone.
-			Tools      []json.RawMessage `json:"tools"`
-			NextCursor string            `json:"nextCursor"`
+			Tools      json.RawMessage `json:"tools"`
+			NextCursor string          `json:"nextCursor"`
 		}
-		if json.Unmarshal(result, &page) != nil || page.Tools == nil {
+		if json.Unmarshal(result, &page) != nil || len(page.Tools) == 0 || string(page.Tools) == "null" {
 			return nil, &failure{kind: notMCP, status: http.StatusOK}
 		}
-		for _, raw := range page.Tools {
-			if len(tools) == maxTools {
-				break
+		// Each tool is decoded on its own: one bad tool is left out alone.
+		err = jsonlist.Each(page.Tools, func(raw json.RawMessage) bool {
+			if count++; count > maxTools {
+				return false
 			}
 			var w wireTool
 			if json.Unmarshal(raw, &w) != nil {
-				continue
+				return true
 			}
 			if t, ok := s.tool(w); ok {
 				tools = append(tools, t)
 			}
+			return true
+		})
+		if err != nil {
+			return nil, &failure{kind: notMCP, status: http.StatusOK}
 		}
 		cursor, size = page.NextCursor, size+len(result)
-		if seen[cursor] || len(tools) == maxTools || size > maxList || pages == maxPages {
+		switch {
+		case count > maxTools:
+			return nil, &failure{kind: longList, status: http.StatusOK}
+		case seen[cursor]:
 			return tools, nil
+		case size > maxList || pages == maxPages:
+			return nil, &failure{kind: longList, status: http.StatusOK}
 		}
 		seen[cursor] = true
 	}
@@ -153,12 +182,48 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 	if t.Name == "" || !s.shown(w.Name) {
 		return Tool{}, false
 	}
+	var problem string
+	t.Schema, t.Inputs, problem = s.parseSchema(w.InputSchema)
+	switch {
+	case t.Destructive:
+		t.Problem = problemDestructive
+	case utf8.RuneCountInString(w.Name) > maxName:
+		t.Problem = problemName
+	default:
+		t.Problem = problem
+	}
+	return t, true
+}
+
+// ParseSchema reads the input schema of a tool: its first 100 inputs, by name,
+// and why a tool with this schema can't be offered, or "". Any text can be
+// given to it.
+func ParseSchema(schema json.RawMessage) (inputs []Input, problem string) {
+	_, inputs, problem = (&Session{redact: Redactor("")}).parseSchema(schema)
+	return inputs, problem
+}
+
+// parseSchema is ParseSchema for the schema as the server wrote it, and also
+// returns the schema as it leaves the package. Of a schema over maxRawSchema it
+// gives no input: decoded, a server's list of tiny items can take 50 times its
+// bytes.
+func (s *Session) parseSchema(raw json.RawMessage) (clean json.RawMessage, inputs []Input, problem string) {
+	if len(raw) > maxRawSchema {
+		var compact bytes.Buffer
+		if json.Compact(&compact, raw) == nil && compact.Len() > maxRawSchema {
+			return json.RawMessage("{}"), nil, problemSchema
+		}
+	}
 	// A schema that is not as expected gives the parts that can be read.
 	var schema struct {
 		Properties map[string]json.RawMessage `json:"properties"`
 		Required   []string                   `json:"required"`
 	}
-	_ = json.Unmarshal(w.InputSchema, &schema)
+	_ = json.Unmarshal(raw, &schema)
+	// The check comes first: the cleaning changes the lists of the tree.
+	tree, decoded := decodeSchema(raw)
+	valid := decoded && validSchema(tree)
+	clean = s.cleanSchema(tree)
 	headers := map[string]bool{}
 	badInput, longInput, badHeader := false, false, false
 	names := slices.Sorted(maps.Keys(schema.Properties))
@@ -183,23 +248,140 @@ func (s *Session) tool(w wireTool) (Tool, bool) {
 				in.Header, headers[key] = header, true
 			}
 		}
-		t.Inputs = append(t.Inputs, in)
+		inputs = append(inputs, in)
 	}
 	switch {
-	case t.Destructive:
-		t.Problem = problemDestructive
-	case utf8.RuneCountInString(w.Name) > maxName:
-		t.Problem = problemName
 	case len(names) > maxInputs:
-		t.Problem = problemInputs
+		problem = problemInputs
 	case longInput:
-		t.Problem = problemInputName
+		problem = problemInputName
 	case badInput:
-		t.Problem = problemInput
-	case badHeader || nestedHeader(w.InputSchema):
-		t.Problem = problemHeader
+		problem = problemInput
+	case badHeader || nestedHeader(raw):
+		problem = problemHeader
+	case !valid:
+		problem = problemNotValid
+	case len(clean) > maxSchema:
+		problem = problemSchema
 	}
-	return t, true
+	return clean, inputs, problem
+}
+
+// decodeSchema is raw as a tree, with each number as it is written. The tree
+// of a schema that is missing or null is nil. ok is false for a broken one.
+func decodeSchema(raw json.RawMessage) (tree any, ok bool) {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	if !json.Valid(raw) {
+		return nil, false
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	err := d.Decode(&tree)
+	return tree, err == nil
+}
+
+// validSchema reports whether a later step can use a decoded schema: it is
+// missing, or an object whose properties and required have the shape that JSON
+// Schema gives them, and a database can store it.
+func validSchema(node any) bool {
+	if node == nil {
+		return true
+	}
+	root, ok := node.(map[string]any)
+	if !ok {
+		return false
+	}
+	if below := root["properties"]; below != nil {
+		properties, ok := below.(map[string]any)
+		if !ok {
+			return false
+		}
+		for _, p := range properties {
+			switch p.(type) {
+			case map[string]any, bool:
+			default:
+				return false
+			}
+		}
+	}
+	if below := root["required"]; below != nil {
+		names, ok := below.([]any)
+		if !ok || slices.ContainsFunc(names, func(name any) bool { _, ok := name.(string); return !ok }) {
+			return false
+		}
+	}
+	return storable(root, maxSchemaDepth)
+}
+
+// storable reports whether a database can store a decoded JSON value: no text
+// or name in it holds U+0000, no number is too large for a float64 or too long,
+// and it has at most levels objects and lists inside one another.
+func storable(node any, levels int) bool {
+	switch node := node.(type) {
+	case string:
+		return !strings.ContainsRune(node, 0)
+	case json.Number:
+		_, err := node.Float64()
+		return len(node) <= maxNumber && err == nil
+	case map[string]any:
+		if levels == 0 {
+			return false
+		}
+		for name, below := range node {
+			if !storable(name, 0) || !storable(below, levels-1) {
+				return false
+			}
+		}
+	case []any:
+		return levels > 0 && !slices.ContainsFunc(node, func(below any) bool { return !storable(below, levels-1) })
+	}
+	return true
+}
+
+// cleanSchema is a decoded schema as it leaves the package: a compacted object
+// with every text made safe, so that a database can store it, and with each
+// name of an object once, in sorted order. It is {} for a schema that is missing
+// or is not an object.
+func (s *Session) cleanSchema(tree any) json.RawMessage {
+	root, ok := tree.(map[string]any)
+	var out bytes.Buffer
+	e := json.NewEncoder(&out)
+	e.SetEscapeHTML(false)
+	if !ok || e.Encode(s.clean(root)) != nil {
+		return json.RawMessage("{}")
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
+}
+
+// clean is plain for every text of a decoded JSON value, the names in it too.
+// So an enum text or nested name with a control character changes, on purpose.
+func (s *Session) clean(node any) any {
+	switch node := node.(type) {
+	case string:
+		return s.plain(node, "\n\t")
+	case json.Number:
+		if s.redact(node.String()) != node.String() {
+			return s.redact(node.String())
+		}
+		// A database can't store a number such as 1e-1000000 as it is written.
+		if f, err := node.Float64(); err == nil && f == 0 {
+			return json.Number("0")
+		}
+	case map[string]any:
+		out := make(map[string]any, len(node))
+		// In order: of two names that become the same, the last one stays.
+		for _, name := range slices.Sorted(maps.Keys(node)) {
+			out[s.plain(name, "")] = s.clean(node[name])
+		}
+		return out
+	case []any:
+		for i := range node {
+			node[i] = s.clean(node[i])
+		}
+	}
+	return node
 }
 
 // isToken reports whether s can be a part of a header name.
@@ -271,26 +453,30 @@ func (s *Session) Call(ctx context.Context, tool string, args map[string]json.Ra
 		return "", err
 	}
 	var out struct {
-		Content []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			Resource struct {
-				Text string `json:"text"`
-			} `json:"resource"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
+		Content json.RawMessage `json:"content"`
+		IsError bool            `json:"isError"`
 	}
-	if json.Unmarshal(result, &out) != nil {
-		return "", &failure{kind: notMCP, status: http.StatusOK}
+	type part struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Resource struct {
+			Text string `json:"text"`
+		} `json:"resource"`
 	}
+	bad := json.Unmarshal(result, &out) != nil
+	// Only the texts are kept: they are never larger than the answer.
 	var parts []string
-	for _, c := range out.Content {
+	err = jsonlist.Each(out.Content, func(p part) bool {
 		switch {
-		case c.Type == "text" && c.Text != "":
-			parts = append(parts, c.Text)
-		case c.Type == "resource" && c.Resource.Text != "":
-			parts = append(parts, c.Resource.Text)
+		case p.Type == "text" && p.Text != "":
+			parts = append(parts, p.Text)
+		case p.Type == "resource" && p.Resource.Text != "":
+			parts = append(parts, p.Resource.Text)
 		}
+		return true
+	})
+	if bad || err != nil {
+		return "", &failure{kind: notMCP, status: http.StatusOK}
 	}
 	text := s.redact(strings.Join(parts, "\n\n"))
 	switch {

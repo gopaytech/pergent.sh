@@ -1,4 +1,7 @@
-package mcp
+// Package netguard makes the connections to servers whose address a person
+// typed: MCP servers and model providers. Such a server may be hostile, or the
+// address may be one that pergent.sh must not reach.
+package netguard
 
 import (
 	"context"
@@ -10,13 +13,16 @@ import (
 	"slices"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/modelcheck"
 )
 
 var (
-	errLinkLocal  = errors.New("link-local and cloud metadata addresses are refused")
-	errPublicHTTP = errors.New("http:// works only for internal addresses")
+	// ErrLinkLocal means the address is link-local or of a cloud metadata service.
+	ErrLinkLocal = errors.New("link-local and cloud metadata addresses are refused")
+	// ErrPublicHTTP means http:// to a public address, where it is not allowed.
+	ErrPublicHTTP = errors.New("http:// works only for internal addresses")
 )
 
 // metadata holds the addresses of cloud metadata services that are not
@@ -33,11 +39,12 @@ var metadata = []netip.Addr{
 var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
 // checkAddress is the address rule for one connection. address is the IP and
-// port that is about to be connected to, after the name was resolved.
-func checkAddress(scheme, address string) error {
+// port that is about to be connected to, after the name was resolved. publicHTTP
+// allows http:// to a public address.
+func checkAddress(scheme string, publicHTTP bool, address string) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
-		return errLinkLocal // not expected: refuse what can't be checked
+		return ErrLinkLocal // not expected: refuse what can't be checked
 	}
 	// A mapped address is the IPv4 address it holds, and a zone would make an
 	// address differ from the ones in the list.
@@ -47,22 +54,27 @@ func checkAddress(scheme, address string) error {
 		addr = netip.AddrFrom4([4]byte(b[12:]))
 	}
 	if addr.IsLinkLocalUnicast() || slices.Contains(metadata, addr) {
-		return errLinkLocal
+		return ErrLinkLocal
 	}
-	if scheme == "http" && modelcheck.IsPublic(addr) {
-		return errPublicHTTP
+	if scheme == "http" && !publicHTTP && modelcheck.IsPublic(addr) {
+		return ErrPublicHTTP
 	}
 	return nil
 }
 
-// transport is a copy of Go's default transport for one scheme. It connects
+// Transport is a copy of Go's default transport for one scheme. It connects
 // only where checkAddress lets it, once for each address it tries. It uses no
 // proxy: a proxy would connect for it, and the check would see only the proxy.
+//
+// publicHTTP allows http:// to a public address. dialTimeout is for one
+// connection without its TLS handshake, and maxHeader is the most bytes of the
+// headers of an answer. A request has no time limit but its context, and a
+// caller that uses RoundTrip follows no redirect.
 //
 // Each request has a connection of its own (a conn), and it speaks HTTP/1.1
 // only. Over HTTP/2, a server that sends pings and reads nothing can block the
 // client's own writes, under a lock that no context ends.
-func transport(scheme string) *http.Transport {
+func Transport(scheme string, publicHTTP bool, dialTimeout time.Duration, maxHeader int64) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DisableKeepAlives = true
 	var http1 http.Protocols
@@ -75,9 +87,9 @@ func transport(scheme string) *http.Transport {
 	// A dial function of the default transport would skip the address check.
 	tr.Dial, tr.DialTLS = nil, nil
 	dialer := &net.Dialer{
-		Timeout: requestTimeout,
+		Timeout: dialTimeout,
 		Control: func(_, address string, _ syscall.RawConn) error {
-			return checkAddress(scheme, address)
+			return checkAddress(scheme, publicHTTP, address)
 		},
 	}
 	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {

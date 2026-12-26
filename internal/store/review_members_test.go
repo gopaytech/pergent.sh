@@ -1706,7 +1706,7 @@ func TestInheritMultiReviewSplitKnowledge(t *testing.T) {
 	stale := []knowledge.Row{row("9", knowledge.ResultRead, "")}
 
 	root := released(mr1)
-	if err := s.SetRunKnowledge(ctx, root, rows, "a note"); err != nil {
+	if err := s.SetRunKnowledge(ctx, root, rows, "a note", nil); err != nil {
 		t.Fatal(err)
 	}
 	next := retry(root)
@@ -1734,7 +1734,7 @@ func TestInheritMultiReviewSplitKnowledge(t *testing.T) {
 
 	// A review that read nothing: what the attempt had goes too.
 	none := retry(released(mr2))
-	if err := s.SetRunKnowledge(ctx, none, stale, "old"); err != nil {
+	if err := s.SetRunKnowledge(ctx, none, stale, "old", nil); err != nil {
 		t.Fatal(err)
 	}
 	inherit(none)

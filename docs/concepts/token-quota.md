@@ -29,6 +29,7 @@ Only admins set or change a quota. Maintainers and viewers see neither the field
 - A review that a quota held costs nothing, so it counts nothing.
 - **A [security scan](security-scan.md) counts too**, in its repository's and its instance's usage, on the day it ends. It is not a review. A scan that starts takes a token budget from the room left under every quota and limit that applies, and stops partial when it reaches it. A quota used up stops **Start scan** for a maintainer, and an admin may start past it.
 - **Every Job of a multi review counts**: each reviewer and the judge ([Multi review](multi-review.md)).
+- **A lookup in the [knowledge base](knowledge-base.md#tokens-quotas-and-limits) counts too**, in every quota and limit, on the entry it used and as soon as it ends. The quotas and limits are checked again after it, so a push can be held although its lookup was made. A Test counts the same way, but the Test of a source has no repository, so only the model and team limits count it. At a limit a Test is refused, for an admin too.
 
 ## When a quota is used up
 

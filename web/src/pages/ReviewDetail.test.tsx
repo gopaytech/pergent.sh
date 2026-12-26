@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Can, CIJobResult, FindingView, ReviewDetailView, RunDetailView } from "../api";
 import { fakeApi } from "../test/fakeApi";
-import { allCan, ssoAdmin, fiveParts, reviewDetail, runDetail, runKnowledge, runKubernetes, tok } from "../test/fixtures";
+import { allCan, ssoAdmin, fiveParts, reviewDetail, runDetail, runKubernetes, runLookup, tok } from "../test/fixtures";
 import { renderApp } from "../test/render";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -30,10 +30,11 @@ const tokenRows = (scope: HTMLElement) =>
     .map((r) => Array.from(r.children, (c) => c.textContent).join(" "));
 
 describe("ReviewDetail", () => {
-  it("has a knowledge base card after the CI jobs, and none for a run with no link and no note", async () => {
-    const { unmount } = renderAndWait({ ...runDetail, ciJobs: [], knowledge: runKnowledge });
+  it("has a knowledge base card after the CI jobs, and none for a run with nothing of it", async () => {
+    const { unmount } = renderAndWait({ ...runDetail, ciJobs: [], knowledge: runLookup });
     const card = await screen.findByRole("region", { name: "Knowledge base" });
-    expect(within(card).getByRole("link", { name: "https://docs.example.com/pages/884" })).toBeInTheDocument();
+    expect(within(card).getByRole("table", { name: "Calls" })).toHaveTextContent("Why: The text names <i>this</i> PRD.");
+    expect(within(card).getByText("knowledge-lookup: 8,214 tokens")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "CI jobs" }).compareDocumentPosition(card)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     unmount();
 

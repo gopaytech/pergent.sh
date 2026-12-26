@@ -42,13 +42,13 @@ Values are read from the database at each scrape, so they survive a restart and 
 
 **`platform_instance`** is the GitLab or GitHub instance's name in pergent.sh. It isn't called `instance` because Prometheus sets that label to the scrape address.
 
-**Tokens** add up like the Usage page: a total is all 5 kinds: `input`, `cache_read`, `cache_write`, `output` and `reasoning`. The `reasoning`, `cache_read` and `cache_write` series are absent until a Job runs a pergent that reports them. Absent means unknown; there's no zero standing in for it.
+**Tokens** add up like the Usage page: a total is all 5 kinds: `input`, `cache_read`, `cache_write`, `output` and `reasoning`. The `reasoning`, `cache_read` and `cache_write` series are absent until a Job runs a pergent that reports them, or a [knowledge base](knowledge-base.md) lookup uses such tokens. Absent means unknown; there's no zero standing in for it.
 
 **`model`** is the model name alone, with no provider. The same name from two providers is one series. The [Usage](usage.md) page and its CSV show the provider.
 
 **`repository`** is named only while the repository is switched on. Otherwise it's `(switched off)`.
 
-**`skill`** is named only if the library or a switched-on repository's skill list names it, or it's the fixed `impact` check. Anything else, including skills from a repository's `.pergent/skills` folder, is `(other)`.
+**`skill`** is named only if the library or a switched-on repository's skill list names it, or it's the fixed `impact` check, `security-scan` or `knowledge-lookup`. The last one is the tokens of the [knowledge base](knowledge-base.md#tokens-quotas-and-limits) lookups. It has the Tests on a repository, and not the Tests of a source, which have no repository. Anything else, including skills from a repository's `.pergent/skills` folder, is `(other)`.
 
 **`client`** (the three `pergent_api_` metrics) is the API client's name, which only an admin makes. It is the only label they have: a tenant, subject, key or review is never one, and the API metrics carry no `repository`, `skill` or `model`. Removing a client removes its series. A client's tokens add up as on the [Usage](usage.md) page, and the `reasoning`, `cache_read` and `cache_write` series are absent for a client until one of its reviews reports them.
 
