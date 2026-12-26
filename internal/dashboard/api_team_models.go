@@ -15,8 +15,8 @@ import (
 
 const (
 	msgTeamWrite        = "only maintainers of this team change its models"
-	msgBadTeamModelBody = `the body must be {"name": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ..., "noKey": ..., "contextWindow": ..., "maxOutput": ...}`
-	msgBadTeamModelEdit = `the body must be {"name": ..., "baseURL": ..., "apiKey": ..., "noKey": ..., "contextWindow": ..., "maxOutput": ...}, each optional: an entry's provider and model never change`
+	msgBadTeamModelBody = `the body must be {"name": ..., "provider": ..., "model": ..., "baseURL": ..., "apiKey": ..., "noKey": ..., "contextWindow": ..., "maxOutput": ..., "compaction": ...}`
+	msgBadTeamModelEdit = `the body must be {"name": ..., "baseURL": ..., "apiKey": ..., "noKey": ..., "contextWindow": ..., "maxOutput": ..., "compaction": ...}, each optional: an entry's provider and model never change`
 )
 
 // teamAPIRoutes adds the user area's team API to mux: session routes, each
@@ -228,7 +228,8 @@ func (d *Dashboard) teamPage(w http.ResponseWriter, r *http.Request) {
 func (d *Dashboard) teamModelView(m store.TeamModel, l modelLists, edit bool) TeamModelView {
 	v := TeamModelView{ID: m.ID, Name: m.Name, Provider: m.Provider, Model: m.Model,
 		NoKey:         instances.EntryNoKey(m.APIKeySealed, m.NoKey, m.BaseURL),
-		ContextWindow: tokensOrNull(m.ContextWindow), MaxOutput: tokensOrNull(m.MaxOutput)}
+		ContextWindow: tokensOrNull(m.ContextWindow), MaxOutput: tokensOrNull(m.MaxOutput),
+		Compaction: m.Compaction}
 	if edit {
 		v.BaseURL = m.BaseURL
 	}
@@ -296,7 +297,8 @@ func (d *Dashboard) teamModels(w http.ResponseWriter, r *http.Request) {
 	}
 	edit := role >= RoleMaintainer
 	v := TeamModelsView{Team: TeamRef{ID: t.ID, Name: t.Name}, Role: role.String(), CanEdit: edit, Models: []TeamModelView{},
-		WindowOff: modelWindowOff(d.cfg.Jobs.Image, d.cfg.Jobs.SecurityImage)}
+		WindowOff:     modelWindowOff(d.cfg.Jobs.Image, d.cfg.Jobs.SecurityImage),
+		CompactionOff: modelCompactionOff(d.cfg.Jobs.Image, d.cfg.Jobs.SecurityImage)}
 	for _, m := range rows {
 		v.Models = append(v.Models, d.teamModelView(m, l, edit))
 	}
@@ -312,12 +314,13 @@ func (d *Dashboard) createTeamModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name     *string `json:"name"`
-		Provider string  `json:"provider"`
-		Model    string  `json:"model"`
-		BaseURL  string  `json:"baseURL"`
-		APIKey   *string `json:"apiKey"`
-		NoKey    bool    `json:"noKey"`
+		Name       *string `json:"name"`
+		Provider   string  `json:"provider"`
+		Model      string  `json:"model"`
+		BaseURL    string  `json:"baseURL"`
+		APIKey     *string `json:"apiKey"`
+		NoKey      bool    `json:"noKey"`
+		Compaction bool    `json:"compaction"`
 
 		ContextWindow json.RawMessage `json:"contextWindow"`
 		MaxOutput     json.RawMessage `json:"maxOutput"`
@@ -346,7 +349,7 @@ func (d *Dashboard) createTeamModel(w http.ResponseWriter, r *http.Request) {
 	sealed, hidden := d.sealKey(in.APIKey)
 	m, err := d.Store.CreateTeamModel(ctx, store.TeamModel{TeamID: t.ID, Name: name, Provider: in.Provider, Model: in.Model,
 		BaseURL: in.BaseURL, APIKeySealed: sealed, NoKey: in.NoKey,
-		ContextWindow: contextWindow, MaxOutput: maxOutput}, d.now())
+		ContextWindow: contextWindow, MaxOutput: maxOutput, Compaction: in.Compaction}, d.now())
 	if errors.Is(err, store.ErrNameTaken) {
 		writeError(w, http.StatusConflict, msgNameTaken)
 		return
@@ -373,10 +376,11 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name    *string `json:"name"`
-		BaseURL *string `json:"baseURL"`
-		APIKey  *string `json:"apiKey"`
-		NoKey   *bool   `json:"noKey"`
+		Name       *string `json:"name"`
+		BaseURL    *string `json:"baseURL"`
+		APIKey     *string `json:"apiKey"`
+		NoKey      *bool   `json:"noKey"`
+		Compaction *bool   `json:"compaction"`
 
 		ContextWindow json.RawMessage `json:"contextWindow"`
 		MaxOutput     json.RawMessage `json:"maxOutput"`
@@ -446,6 +450,11 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An absent compaction (an old browser tab) or null keeps the stored one.
+	compaction := before.Compaction
+	if in.Compaction != nil {
+		compaction = *in.Compaction
+	}
 	if noKey {
 		found, err = d.Store.UpdateTeamModelNoKey(ctx, t.ID, id, name, baseURL, d.now())
 	} else {
@@ -476,10 +485,23 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if compaction != before.Compaction {
+		found, err = d.Store.SetTeamModelCompaction(ctx, t.ID, id, compaction, d.now())
+		if err != nil {
+			d.Log.Error("dashboard: changing a team model failed", "team", t.ID, "model_id", id, "error", d.registry.Redact(err.Error()))
+			writeError(w, http.StatusInternalServerError, msgWriteFailed)
+			return
+		}
+		if !found {
+			notFound(w) // removed meanwhile
+			return
+		}
+	}
 	d.reloadModels(ctx, hidden)
 
 	after := before
 	after.ContextWindow, after.MaxOutput = contextWindow, maxOutput
+	after.Compaction = compaction
 	var changed []string
 	if name != nil && *name != before.Name {
 		after.Name = *name
@@ -500,6 +522,7 @@ func (d *Dashboard) updateTeamModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	changed = append(changed, windowChanges(before.ContextWindow, before.MaxOutput, contextWindow, maxOutput)...)
+	changed = append(changed, compactionChanges(before.Compaction, compaction)...)
 	if len(changed) > 0 {
 		detail := t.Name + ": " + modelDetail(after.Name, after.Provider, after.Model) + " (" + strings.Join(changed, ", ") + ")"
 		d.Log.Info("dashboard: team model updated", "team", t.ID, "model_id", id, "fields", changed, "by", se.Username)
