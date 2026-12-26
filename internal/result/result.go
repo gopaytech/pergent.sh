@@ -26,20 +26,20 @@ const SchemaVersion = 1
 // the text is pergent's, so changing it there means changing it here.
 const LeftOutNotePrefix = "Left out because of past dismissals:"
 
-// The notes pergent writes in a skill's notes about its context: a prefix of
-// the one that says how often it was full, and the one for a session pergent
-// could not read. As with LeftOutNotePrefix, the texts are pergent's.
-const (
-	contextFullNotePrefix = "The context was full "
-	contextUnreadNote     = "pergent could not check if the context was compacted."
-)
+// The notes pergent writes in a skill's notes about its context: how often it
+// was full, and that a session could not be read. Both are matched whole. The
+// texts are pergent's, from compactionNotes in internal/review/usage.go of
+// pergent v0.18.0: check them there when pergent is upgraded.
+var contextFullNote = regexp.MustCompile(`^The context was full (1 time|([2-9]|[1-9][0-9]+) times), so the model continued from a summary\.$`)
+
+const contextUnreadNote = "pergent could not check if the context was compacted."
 
 // CompactionNotes returns the notes of s about its context, in order; empty,
 // never nil, for none.
 func (s Skill) CompactionNotes() []string {
 	out := []string{}
 	for _, n := range s.Notes {
-		if strings.HasPrefix(n, contextFullNotePrefix) || n == contextUnreadNote {
+		if contextFullNote.MatchString(n) || n == contextUnreadNote {
 			out = append(out, n)
 		}
 	}

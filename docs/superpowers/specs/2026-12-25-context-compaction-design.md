@@ -183,7 +183,9 @@ the sizes of many models.
 - It applies to reviews, each reviewer and the judge of a multi-review, scans,
   and runs on Substrate. After a fallback, the next entry's setting applies.
 - With an older image, the form says that Jobs do not use the setting.
-- A review shows the note from its result. That needs no new code.
+- A review shows the note from its result. The posted comment has it, but the
+  review's page did not show skill notes. The page now has a `compactionNotes`
+  field for these notes only.
 - A scan's page shows "Compacted 2 times", or "Could not check for compaction".
   The scan stores this value.
 

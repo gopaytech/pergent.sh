@@ -17,6 +17,7 @@ import (
 func TestReviewShowsCompactionNote(t *testing.T) {
 	t.Parallel()
 	const (
+		one    = "The context was full 1 time, so the model continued from a summary."
 		full   = "The context was full 2 times, so the model continued from a summary."
 		unread = "pergent could not check if the context was compacted."
 		other  = "Verification skipped: less than 1m of the review budget was left."
@@ -26,6 +27,9 @@ func TestReviewShowsCompactionNote(t *testing.T) {
 		notes, want []string
 	}{
 		{"compacted", []string{full}, []string{full}},
+		{"compacted 1 time", []string{one}, []string{one}},
+		{"text after the note", []string{full + " And more."}, []string{}},
+		{"text before the note", []string{"Note: " + full}, []string{}},
 		{"both, with another note", []string{other, full, unread}, []string{full, unread}},
 		{"another note only", []string{other}, []string{}},
 		{"no note", nil, []string{}},
