@@ -1147,9 +1147,7 @@ type compactionCase struct {
 	want    bool
 }
 
-// compactionCases are shared by the review, scan and actor tests. A fallback
-// builds its Job from the next entry, so "off" is also the Job after an entry
-// that had it on.
+// compactionCases are shared by the review, scan and actor tests.
 var compactionCases = []compactionCase{
 	{"on", true, 200_000, "v0.18.0", true},
 	{"on with no context window", true, 0, "v0.18.0", true},

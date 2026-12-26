@@ -172,7 +172,8 @@ func TestFallbackCompaction(t *testing.T) {
 		t.Errorf("first attempt env = %v, want PERGENT_COMPACTION=true", v)
 	}
 	second := e.attempt(t, "key-team-b", clean(t, head), first)
-	if v := jobEnv(env, second); v["PERGENT_COMPACTION"] != "" {
+	v := jobEnv(env, second)
+	if _, ok := v["PERGENT_COMPACTION"]; ok {
 		t.Errorf("second attempt has PERGENT_COMPACTION: %v", v)
 	}
 }

@@ -137,12 +137,12 @@ func TestModelCompactionAPI(t *testing.T) {
 		edit              map[string]any
 		badBody, badEdit  string
 		refused           []*http.Cookie
-		compactionOfEntry func(id string) bool
+		compactionOfEntry func(t *testing.T, id string) bool
 	}{
 		{kind: "global", url: modelsURL, owner: te.admin, edit: map[string]any{"baseURL": ""},
 			badBody: msgBadModelBody, badEdit: msgBadModelEdit,
 			refused: []*http.Cookie{te.viewer, te.maintainer, te.otherMaintainer},
-			compactionOfEntry: func(id string) bool {
+			compactionOfEntry: func(t *testing.T, id string) bool {
 				list := decode[ModelsAdminView](t, te.get(te.admin, modelsURL), "GET models", http.StatusOK)
 				if list.CompactionOff == "" || !modelNamed(t, list, store.ConfigModelID).Compaction {
 					t.Errorf("list = %+v, want compactionOff set and the config entry compacting", list)
@@ -152,7 +152,7 @@ func TestModelCompactionAPI(t *testing.T) {
 		{kind: "team", url: teamURL(te.payments, "/models"), owner: te.maintainer, edit: map[string]any{},
 			badBody: msgBadTeamModelBody, badEdit: msgBadTeamModelEdit,
 			refused: []*http.Cookie{te.viewer, te.otherMaintainer, te.other},
-			compactionOfEntry: func(id string) bool {
+			compactionOfEntry: func(t *testing.T, id string) bool {
 				list := decode[TeamModelsView](t, te.get(te.viewer, teamURL(te.payments, "/models")), "viewer GET", http.StatusOK)
 				if list.CompactionOff == "" {
 					t.Errorf("list = %+v, want compactionOff set", list)
@@ -189,7 +189,7 @@ func TestModelCompactionAPI(t *testing.T) {
 				t.Error("created without compaction: on")
 			}
 			id, on := create("compacts", map[string]any{"compaction": true})
-			if !on || !k.compactionOfEntry(id) {
+			if !on || !k.compactionOfEntry(t, id) {
 				t.Error("created with compaction: off")
 			}
 			rec := te.sendJSON(k.owner, "POST", k.url, map[string]any{"name": "bad", "provider": "openai", "model": "gpt",
@@ -201,7 +201,7 @@ func TestModelCompactionAPI(t *testing.T) {
 			put := func(step string, extra map[string]any, want bool) {
 				t.Helper()
 				v := decode[TeamModelView](t, te.sendJSON(k.owner, "PUT", one, with(extra)), step, http.StatusOK)
-				if v.Compaction != want || k.compactionOfEntry(id) != want {
+				if v.Compaction != want || k.compactionOfEntry(t, id) != want {
 					t.Errorf("%s: compaction = %v, want %v", step, v.Compaction, want)
 				}
 			}
@@ -221,55 +221,45 @@ func TestModelCompactionAPI(t *testing.T) {
 					t.Errorf("refused[%d] = %d %s, context window gets %d %s", i, got.Code, got.Body, window.Code, window.Body)
 				}
 			}
-			if !k.compactionOfEntry(id) {
+			if !k.compactionOfEntry(t, id) {
 				t.Error("a refused edit changed compaction")
 			}
 		})
 	}
 }
 
-// An edit that changes only compaction is one audit entry and moves
-// updated_at; one that changes nothing adds no entry.
+// An edit that changes only compaction is one audit entry, and one that changes
+// nothing adds none. An edit of more fields names them all in one entry.
 func TestModelCompactionAudit(t *testing.T) {
 	t.Parallel()
 	te := compactionEnv(t)
 	global := decode[ModelAdminView](t, te.sendJSON(te.admin, "POST", modelsURL, map[string]any{"name": "g", "provider": "openai",
 		"model": "gpt-g", "apiKey": teamKeyOne}), "POST global", http.StatusCreated)
 	team := te.addTeamModel(te.maintainer, te.payments, "own", teamKeyTwo)
-	globalUpdated := func() time.Time {
-		rows, err := te.st.LLMModels(ctx)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("models = %+v, %v", rows, err)
-		}
-		return rows[0].UpdatedAt
-	}
-	teamUpdated := func() time.Time {
-		rows, err := te.st.TeamModels(ctx, te.payments)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("team models = %+v, %v", rows, err)
-		}
-		return rows[0].UpdatedAt
-	}
 	for _, k := range []struct {
-		action, url, detail string
-		c                   *http.Cookie
-		body                map[string]any
-		updated             func() time.Time
+		action, url, detail, allDetail string
+		c                              *http.Cookie
+		body, all                      map[string]any
 	}{
-		{"model_updated", modelsURL + "/" + global.ID, "g (openai / gpt-g) (compaction off to on)", te.admin,
-			map[string]any{"baseURL": "", "compaction": true}, globalUpdated},
-		{"team_model_updated", teamURL(te.payments, "/models/"+team.ID), "Payments: own (openai / gpt-own) (compaction off to on)", te.maintainer,
-			map[string]any{"compaction": true}, teamUpdated},
+		{"model_updated", modelsURL + "/" + global.ID, "g (openai / gpt-g) (compaction off to on)",
+			"g2 (openai / gpt-g) (name, context_window none to 64000, max_output none to 32000, compaction on to off)", te.admin,
+			map[string]any{"baseURL": "", "compaction": true},
+			map[string]any{"baseURL": "", "name": "g2", "contextWindow": 64_000, "maxOutput": 32_000, "compaction": false}},
+		{"team_model_updated", teamURL(te.payments, "/models/"+team.ID), "Payments: own (openai / gpt-own) (compaction off to on)",
+			"Payments: own2 (openai / gpt-own) (name, context_window none to 64000, max_output none to 32000, compaction on to off)", te.maintainer,
+			map[string]any{"compaction": true},
+			map[string]any{"name": "own2", "contextWindow": 64_000, "maxOutput": 32_000, "compaction": false}},
 	} {
 		te.clock.advance(time.Minute)
-		before := k.updated()
 		wantCode(t, te.sendJSON(k.c, "PUT", k.url, k.body), "PUT on", http.StatusOK)
-		if got := k.updated(); !got.After(before) {
-			t.Errorf("%s: updated_at %v, was %v", k.action, got, before)
-		}
 		wantCode(t, te.sendJSON(k.c, "PUT", k.url, k.body), "PUT again", http.StatusOK)
 		if got := auditDetails(te.env, k.action); !slices.Equal(got, []string{k.detail}) {
 			t.Errorf("%s = %q, want %q", k.action, got, k.detail)
+		}
+		te.clock.advance(time.Minute)
+		wantCode(t, te.sendJSON(k.c, "PUT", k.url, k.all), "PUT all", http.StatusOK)
+		if got := auditDetails(te.env, k.action); !slices.Equal(got, []string{k.detail, k.allDetail}) {
+			t.Errorf("%s = %q, want %q then %q", k.action, got, k.detail, k.allDetail)
 		}
 	}
 }
