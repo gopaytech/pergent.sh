@@ -239,6 +239,7 @@ export const runDetail: RunDetailView = {
       ],
       dismissed: [],
       checks: [{ batch: 1, section: "Money", name: "Idempotent writes", status: "fail", detail: "Checked after the write." }],
+      compactionNotes: [],
     },
     {
       name: "code-review",
@@ -259,6 +260,7 @@ export const runDetail: RunDetailView = {
       ],
       dismissed: [],
       checks: [],
+      compactionNotes: [],
     },
   ],
   entry: null,

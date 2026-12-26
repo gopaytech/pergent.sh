@@ -12017,7 +12017,7 @@ components:
     SkillView:
       description: One skill's outcome.
       type: object
-      required: [name, verdict, source, version, findings, dismissed, checks]
+      required: [name, verdict, source, version, findings, dismissed, checks, compactionNotes]
       properties:
         name: {type: string}
         verdict:
@@ -12042,6 +12042,11 @@ components:
         checks:
           type: array
           items: {$ref: '#/components/schemas/CheckView'}
+        compactionNotes:
+          type: array
+          items: {type: string}
+          description: pergent's notes that the context was full and the model continued from a summary, or that pergent
+            could not check; empty for none.
     SkillWrittenView:
       description: The version a create, an edit or a copy saved.
       type: object

@@ -26,6 +26,26 @@ const SchemaVersion = 1
 // the text is pergent's, so changing it there means changing it here.
 const LeftOutNotePrefix = "Left out because of past dismissals:"
 
+// The notes pergent writes in a skill's notes about its context: a prefix of
+// the one that says how often it was full, and the one for a session pergent
+// could not read. As with LeftOutNotePrefix, the texts are pergent's.
+const (
+	contextFullNotePrefix = "The context was full "
+	contextUnreadNote     = "pergent could not check if the context was compacted."
+)
+
+// CompactionNotes returns the notes of s about its context, in order; empty,
+// never nil, for none.
+func (s Skill) CompactionNotes() []string {
+	out := []string{}
+	for _, n := range s.Notes {
+		if strings.HasPrefix(n, contextFullNotePrefix) || n == contextUnreadNote {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // Result is one delivered review result.
 type Result struct {
 	SchemaVersion  int     `json:"schema_version"`

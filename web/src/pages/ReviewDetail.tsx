@@ -759,6 +759,11 @@ function RunBody({ id, actions: allowed }: { id: string; actions: Actions }) {
                 {plural(s.findings.filter((x) => x.severity === "suggestion").length, "suggestion")}
                 {s.dismissed.length > 0 && ` · ${s.dismissed.length} dismissed`} · {skillOrigin(s.source, s.version)}
               </div>
+              {s.compactionNotes.map((n) => (
+                <div className={muted} key={n}>
+                  {n}
+                </div>
+              ))}
             </div>
           </div>
         ))}

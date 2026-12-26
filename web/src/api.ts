@@ -190,6 +190,9 @@ export type SkillView = {
   findings: FindingView[];
   dismissed: FindingView[];
   checks: CheckView[];
+  // compactionNotes are pergent's notes that the context was full and the model
+  // continued from a summary, or that pergent could not check; [] for none.
+  compactionNotes: string[];
 };
 
 export type RunDetailView = {

@@ -62,6 +62,17 @@ describe("ReviewDetail", () => {
     expect(row("from-team")).toHaveTextContent(/· team v3$/);
   });
 
+  it("shows a skill's compaction notes in its row, and nothing for a skill with none", async () => {
+    const note = "The context was full 2 times, so the model continued from a summary.";
+    const run = structuredClone(runDetail);
+    run.skills[0].compactionNotes = [note];
+    renderAndWait(run);
+    const skills = await screen.findByRole("region", { name: "Skills" });
+    const row = (name: string) => within(skills).getByText(name).closest(".verdict") as HTMLElement;
+    expect(within(row("security-review")).getByText(note)).toBeInTheDocument();
+    expect(row("code-review")).not.toHaveTextContent("context was full");
+  });
+
   it("says a failed skill's findings are missing, not zero, and opens the logs", async () => {
     const run = structuredClone(runDetail);
     run.skills = [{ ...run.skills[0], verdict: "failed", findings: [], dismissed: [], checks: [] }];

@@ -405,6 +405,10 @@ type SkillView struct {
 	Findings  []FindingView `json:"findings"`
 	Dismissed []FindingView `json:"dismissed"`
 	Checks    []CheckView   `json:"checks"`
+	// CompactionNotes are pergent's notes that the context was full and the
+	// model continued from a summary, or that pergent could not check; [] for
+	// none.
+	CompactionNotes []string `json:"compactionNotes"`
 }
 
 // FindingView is one finding.
