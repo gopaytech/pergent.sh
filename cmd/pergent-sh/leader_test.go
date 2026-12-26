@@ -165,8 +165,10 @@ type running struct {
 	addr string
 	ln   net.Listener
 	stop context.CancelFunc // SIGTERM
-	done chan struct{}      // closed when serveUntilDone returned
-	err  error              // what it returned; read it after done
+	// draining is closed when serveUntilDone ended the long requests.
+	draining chan struct{}
+	done     chan struct{} // closed when serveUntilDone returned
+	err      error         // what it returned; read it after done
 }
 
 // startServer runs serveUntilDone with no shutdown delay.
@@ -183,10 +185,11 @@ func startServerWithDelay(t *testing.T, delay time.Duration, handler http.Handle
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	r := &running{addr: "http://" + ln.Addr().String(), ln: ln, stop: cancel, done: make(chan struct{})}
+	r := &running{addr: "http://" + ln.Addr().String(), ln: ln, stop: cancel,
+		draining: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
-		r.err = serveUntilDone(ctx, ln, handler, elect, loops, delay, slog.New(slog.DiscardHandler))
+		r.err = serveUntilDone(ctx, ln, handler, elect, loops, delay, func() { close(r.draining) }, slog.New(slog.DiscardHandler))
 	}()
 	return r
 }
@@ -224,6 +227,7 @@ func TestShutdownStopsTheElectionAtOnce(t *testing.T) {
 
 	r.stop()
 	waitFor(t, electionStopped, "the election still runs while the drain waits")
+	waitFor(t, r.draining, "the drain waits for long requests that were not told to end")
 	select {
 	case <-loopsStopped:
 		t.Error("the loops of every pod stopped before the drain was over")
@@ -344,6 +348,8 @@ func TestTheShutdownDelayStillServes(t *testing.T) {
 		t.Error("the loops of every pod stopped in the delay")
 	case <-r.done:
 		t.Error("serveUntilDone returned in the delay")
+	case <-r.draining:
+		t.Error("the long requests were ended in the delay, when the server still takes new ones")
 	default:
 	}
 

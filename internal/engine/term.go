@@ -114,12 +114,15 @@ func (e *Engine) deleteLostJobs(ctx context.Context, ids []string) (failed []str
 // So all of it fits in the 60 seconds that the pod gets to stop.
 //
 // First of all this pod stops doing what is asked for: no loop is left to do it.
+// Last, it forgets the docs of those lookups: only a pod that leads drops old
+// ones, and another pod can lead for days.
 func (e *Engine) EndTerm() {
 	e.stopLeading()
 	if r, ok := e.Substrate.(startStopper); ok {
 		r.StopStarts()
 	}
 	e.knowledgeReads.running.Wait()
+	e.knowledgeReads.forget()
 }
 
 // termOver says whether the work on ctx is cut off: pergent.sh stops, or the

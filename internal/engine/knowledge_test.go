@@ -553,6 +553,10 @@ func TestKnowledgeGoroutineEnds(t *testing.T) {
 	if !errors.Is(ended, context.Canceled) {
 		t.Errorf("EndTerm returned while the context of the lookup was at %v", ended)
 	}
+	// Another pod can lead for days, and only a leader drops old docs.
+	if left := d.e.knowledgeReads.byReview; len(left) != 0 {
+		t.Errorf("%d lookups, with the text of their docs, stay in memory after the term", len(left))
+	}
 }
 
 // Nothing is looked up for a judge and without a lookup. A reviewer with nothing

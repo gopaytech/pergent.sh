@@ -121,9 +121,9 @@ type Options struct {
 	// review. It may reach an internal address, for a team's entry too. Nil means
 	// a new client.
 	Models *toolcall.Client
-	// Stopping is done when pergent.sh starts to stop. The running Tests of the
-	// knowledge base then end, and store their tokens while the server waits for
-	// them. Nil means never.
+	// Stopping is done when the server stops taking requests, which is a moment
+	// after the signal to stop. The running Tests of the knowledge base then end,
+	// and store their tokens while the server waits for them. Nil means never.
 	Stopping context.Context
 }
 

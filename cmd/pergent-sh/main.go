@@ -358,6 +358,9 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	mcpClient := mcp.NewClient(version())
 	// And one for the requests to the models that look up docs.
 	models := toolcall.NewClient()
+	// draining ends the long requests of the dashboard when the server shuts down.
+	draining, drain := context.WithCancel(context.WithoutCancel(ctx))
+	defer drain()
 	// The name tells the engine its own signals from those of the other pods.
 	pod := holderName()
 	started, err := st.Now(ctx)
@@ -440,7 +443,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		// Connect, Test and Save of a knowledge source.
 		MCP: mcpClient,
 		// A Test also asks a model.
-		Models: models, Stopping: ctx,
+		Models: models, Stopping: draining,
 		// The Substrate switch in Global settings asks this what stops it.
 		// Nothing is checked at startup.
 		SubstrateProblems: substrateChecks.problems,
@@ -564,7 +567,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	elector := &lease.Elector{Store: leaseStore, Holder: pod, Log: log}
 	lead := leadWith(eng, leaderLoops...)
 	elect := func(ctx context.Context) { elector.Run(ctx, lead) }
-	return serveUntilDone(ctx, ln, handler, elect, together(loops...), delay, log)
+	return serveUntilDone(ctx, ln, handler, elect, together(loops...), delay, drain, log)
 }
 
 // version is the version Go recorded in this binary, which an MCP server sees.
@@ -727,12 +730,13 @@ func together(loops ...func(context.Context)) func(context.Context) {
 // it, is stopped at once: the sooner the lease is released, the sooner the next
 // pod leads. Next to that, the server goes on for delay, because the nodes still
 // send requests here until they know that this pod stops. There is no delay when
-// the server failed, and it ends when the server fails in it. Then the server
-// shuts down (20 s for requests in flight). A result received until then is
+// the server failed, and it ends when the server fails in it. Then drain ends the
+// requests that can take minutes, not before: until then new ones still come. And
+// the server shuts down (20 s for requests in flight). A result received until then is
 // stored, and the next leader publishes it. The loops, which need no lease, are
 // stopped after the requests. It returns when elect and the loops have returned,
 // so the lease is released before the process exits.
-func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, elect, loops func(context.Context), delay time.Duration, log *slog.Logger) error {
+func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, elect, loops func(context.Context), delay time.Duration, drain func(), log *slog.Logger) error {
 	// From the stop on, each answer asks the client to close its connection, so it
 	// opens the next one to another pod. SetKeepAlivesEnabled(false) would also cut
 	// the idle connections at once, and lose a request that is on its way on one.
@@ -784,6 +788,7 @@ func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, 
 			serveErr = fmt.Errorf("http server: %w", err)
 		}
 	}
+	drain()
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
