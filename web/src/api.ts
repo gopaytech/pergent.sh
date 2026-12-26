@@ -1289,6 +1289,8 @@ export type ModelAdminView = {
   // neither (null: opencode's own value).
   contextWindow: number | null;
   maxOutput: number | null;
+  // compaction lets the model summarize a full context and continue.
+  compaction: boolean;
   source: "config" | "dashboard";
   default: boolean;
   // teamsMayUse lets team chains name the entry.
@@ -1318,11 +1320,13 @@ export type TeamLimitView = { teamId: number; team: string; limit: number; used:
 // followingDefault counts the repositories that name no model, which a change
 // of the default moves.
 // windowOff is why Jobs get no context window or max output for now ("" when
-// they do).
+// they do). compactionOff is why Jobs do not compact for now ("" when they
+// can).
 export type ModelsAdminView = {
   canSetDefault: boolean;
   followingDefault: number;
   windowOff: string;
+  compactionOff: string;
   models: ModelAdminView[];
 };
 
@@ -1964,6 +1968,8 @@ export type TeamModelView = {
   // contextWindow and maxOutput are ModelAdminView's (null: opencode's own).
   contextWindow: number | null;
   maxOutput: number | null;
+  // compaction is ModelAdminView's.
+  compaction: boolean;
   key: SecretView;
   // noKey is ModelAdminView's.
   noKey: boolean;
@@ -1981,8 +1987,8 @@ export type ModelTestView = { ok: boolean; status: number; ms: number; body: str
 
 // TeamModelsView is GET /api/teams/{id}/models. canEdit says the session may
 // add, change and remove the entries (a maintainer of the team, or an admin).
-// windowOff is ModelsAdminView's.
-export type TeamModelsView = { team: TeamRef; role: Role; canEdit: boolean; windowOff: string; models: TeamModelView[] };
+// windowOff and compactionOff are ModelsAdminView's.
+export type TeamModelsView = { team: TeamRef; role: Role; canEdit: boolean; windowOff: string; compactionOff: string; models: TeamModelView[] };
 
 // TeamLimitsView is GET /api/teams/{id}/limits, for the team's maintainers
 // and admins: the team's own entries with their limits (null: none), and the

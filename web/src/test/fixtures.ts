@@ -670,6 +670,7 @@ export const modelSonnet: ModelAdminView = {
   baseURL: "",
   contextWindow: null,
   maxOutput: null,
+  compaction: false,
   source: "dashboard",
   default: true,
   teamsMayUse: false,
@@ -690,6 +691,7 @@ export const modelOpus: ModelAdminView = {
   baseURL: "https://llm.example.com/v1",
   contextWindow: null,
   maxOutput: null,
+  compaction: false,
   source: "dashboard",
   default: false,
   teamsMayUse: false,
@@ -704,7 +706,7 @@ export const modelOpus: ModelAdminView = {
 };
 
 // The list of models: three repositories follow the default.
-export const models: ModelsAdminView = { canSetDefault: true, followingDefault: 3, windowOff: "", models: [modelSonnet, modelOpus] };
+export const models: ModelsAdminView = { canSetDefault: true, followingDefault: 3, windowOff: "", compactionOff: "", models: [modelSonnet, modelOpus] };
 
 export const instanceGitLab: InstanceAdminView = {
   name: "main",
@@ -1231,6 +1233,7 @@ export const teamModelQwen: TeamModelView = {
   baseURL: "https://router.example.com/v1",
   contextWindow: null,
   maxOutput: null,
+  compaction: false,
   key: { set: true, updatedAt: minutesAgo(60) },
   noKey: false,
   usedIn: ["team Payments", "main/acme/payments"],
@@ -1242,6 +1245,7 @@ export const teamModelsPayments: TeamModelsView = {
   role: "maintainer",
   canEdit: true,
   windowOff: "",
+  compactionOff: "",
   models: [teamModelQwen],
 };
 

@@ -6,12 +6,12 @@ Nothing changes on upgrade. Every review runs on the model it used before, and n
 
 ## Entries
 
-An entry has a **name**, a provider, a model, a base URL (optional), a context window and a max output (both optional) and an API key.
+An entry has a **name**, a provider, a model, a base URL (optional), a context window and a max output (both optional), the [Compact when the context is full](#compact-when-the-context-is-full) setting and an API key.
 
 - The name is 1 to 64 characters: letters, digits, spaces and `. _ : / + -`, starting with a letter or digit. It is unique among the global entries, and unique in its team, with no regard to case. After a fallback the merge request comment names the entry, so a name can hold no markdown.
 - The same model can be added more than once, each time with its own key. The names tell them apart.
 - The key is write-only. A page shows whether one is set, never the key. A Job gets only the key of the entry it runs.
-- The provider and model can't be changed. Add another entry instead. The name, the base URL, the context window, the max output and the key can be changed, and the change applies from the next Job.
+- The provider and model can't be changed. Add another entry instead. The name, the base URL, the context window, the max output, the compaction setting and the key can be changed, and the change applies from the next Job.
 - A new base URL needs the key typed again. A saved key goes only to the base URL it was saved with, so Save refuses a changed base URL with no key (`type the key again to use a new base URL`) and stores nothing. The same base URL, with or without a trailing `/`, needs no key.
 - **An entry can need no API key**, for a model server of your own that takes none. Tick **This model needs no API key** on the add or edit form. The key field goes away, and the base URL is then required (`a model with no API key needs a base URL`). A provider with no base URL always needs a key. The list shows `No key` for such an entry. Reviews run on it with no key: the Job gets `OPENCODE_API_KEY` as an empty value. Ticking the box on a saved entry deletes its key. Typing a key on an entry with no key gives it that key. In the API, send `noKey: true` in place of `apiKey`; both together is 400 (`send apiKey or noKey, not both`). The config file's entries always need `api_key_env`.
 
@@ -75,11 +75,24 @@ These 2 optional fields tell a Job how big the model is. They are on global entr
 - Set them for a model id that opencode does not know, such as one on a custom base URL or one spelled another way. Take the context window from the provider's page.
 - A model id that opencode does not know gets a context window of 0 and a max output of 32,000.
 - For max output, 64,000 is enough for reviews and scans. A provider that counts the asked amount against a per-minute rate limit throttles a higher value.
-- A declared window sizes each reply to the room left. It does not make opencode compact: pergent keeps compaction off.
+- A declared window sizes each reply to the room left. It does not turn on compaction. For that, see [Compact when the context is full](#compact-when-the-context-is-full).
 - Whoever may change the entry's base URL and key may change these. A change is in the audit, in the same entry as other edits to the entry, with the old and the new values. It applies from the next Job.
 - Every Job that runs the entry gets them: reviews, the reviewers and the judge of a multi-review, and security scans. After a fallback, the next entry's values apply.
 
 **The pergent image.** A Job gets `PERGENT_CONTEXT_LIMIT` and `PERGENT_OUTPUT_LIMIT` only when both fields are set and the Job's image is a pergent at or above the version that reads them. A review Job is checked against `jobs.image`, a scan Job against `jobs.security_image`. An image with a digest only, a tag such as `main`, or no tag never gets them. Older pergent versions read only the context window and also size the diff batches from it, so a large window would make batches too big. That version is pergent v0.14.0, the default since pergent.sh 0.27.0. With an older image the model form says in one line that Jobs do not use the values, and Jobs run as if both fields were empty.
+
+### Compact when the context is full
+
+A long review or scan can fill the model's context. With this setting off, the run then fails. With it on, the model writes a summary of the conversation and continues the same run from that summary.
+
+- **Default.** Off, for new entries and for entries that exist already. Tick **Compact when the context is full** on the add or edit form. In the config file, set `llm.compaction`, or `compaction` on a `llm.fallbacks` item. In the API, send `compaction`.
+- **When to use it.** For a model with a small context window.
+- **Sizes.** Opencode can write the summary before the context is full only when it knows the context window. For a model id that opencode does not know, also set [Context window and Max output](#context-window-and-max-output). Without them, opencode writes a summary only after the provider refuses a request as too long. The entry is saved with or without them.
+- **Reviews and scans** share the setting: reviews, the reviewers and the judge of a multi-review, and security scans. After a fallback, the next entry's setting applies.
+- **A summary can lose details.** The model may miss something that it read before the summary. A review says in a note when the model continued from a summary.
+- **Cost.** Each summary is one more model call, and its tokens count against the limits. A run with summaries can also take longer.
+- **The pergent image.** A Job gets `PERGENT_COMPACTION` only when its image is pergent v0.18.0 or later. A review Job is checked against `jobs.image`, a scan Job against `jobs.security_image`. With an older image, a digest only, `main` or no tag, the model form says in one line that Jobs do not compact.
+- Whoever may change the entry's context window may change this setting. A change is in the audit, in the same entry as other edits to the entry.
 
 ## The config file
 

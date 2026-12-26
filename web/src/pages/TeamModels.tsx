@@ -81,13 +81,14 @@ function ModelList({ team, v }: { team: number; v: TeamModelsView }) {
       <MarkBanner entries={v.models} />
       {v.models.length === 0 && <div className="text-muted-foreground px-4 py-3 text-sm">No models yet.</div>}
       {v.models.map((m) => (
-        <TeamModelRow key={m.id} team={team} m={m} canEdit={v.canEdit} windowOff={v.windowOff} />
+        <TeamModelRow key={m.id} team={team} m={m} canEdit={v.canEdit} windowOff={v.windowOff} compactionOff={v.compactionOff} />
       ))}
       {v.canEdit && adding && (
         <AddModelForm<TeamModelView>
           path={paths.apiTeamModels(team)}
           testPath={paths.apiTeamModelsTest(team)}
           windowOff={v.windowOff}
+          compactionOff={v.compactionOff}
           onCancel={() => setAdding(false)}
           onAdded={changed}
         />
@@ -112,7 +113,19 @@ function useTeamChanged(team: number) {
   };
 }
 
-function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamModelView; canEdit: boolean; windowOff: string }) {
+function TeamModelRow({
+  team,
+  m,
+  canEdit,
+  windowOff,
+  compactionOff,
+}: {
+  team: number;
+  m: TeamModelView;
+  canEdit: boolean;
+  windowOff: string;
+  compactionOff: string;
+}) {
   const write = useWrite();
   const changed = useTeamChanged(team);
   const [editing, setEditing] = useState(false);
@@ -163,6 +176,7 @@ function TeamModelRow({ team, m, canEdit, windowOff }: { team: number; m: TeamMo
           path={paths.apiTeamModel(team, m.id)}
           testPath={paths.apiTeamModelsTest(team)}
           windowOff={windowOff}
+          compactionOff={compactionOff}
           onDone={() => setEditing(false)}
           onSaved={changed}
         />
