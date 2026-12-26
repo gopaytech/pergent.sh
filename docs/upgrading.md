@@ -1,6 +1,6 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.39.0
 
 - **Knowledge base: connect and save each source again.** A model now finds the docs of a review, and it needs the inputs of each tool, which 0.38.0 did not save. Open each global source and each team source, press **Edit**, **Connect and list tools** and **Save**. Until then reviews still work, and read no doc from it. The review's page says nothing about this. The message `Connect and save again to use this source` is on the source's card and in the settings of each repository that uses it. See [Knowledge base](concepts/knowledge-base.md).
 - **A ticket key or the name of a doc is enough now.** Before, a review read only full links that fit a link pattern. Link patterns and the mapping of inputs are gone. The model can use search tools too. Write in the description of each source what is in it and how its keys look, because the model reads it.
