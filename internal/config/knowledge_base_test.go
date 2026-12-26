@@ -10,9 +10,9 @@ func TestKnowledgeBaseImage(t *testing.T) {
 	}{
 		{"ghcr.io/x/pergent:v0.17.0", ""},
 		{"ghcr.io/x/pergent:v0.18.1", ""},
-		{"ghcr.io/x/pergent:v0.16.0", `image tag "v0.16.0" is older than v0.17.0, the first pergent that reads them`},
-		{"ghcr.io/x/pergent:latest", `image tag "latest" is not a version (vX.Y.Z); they need v0.17.0 or later`},
-		{"ghcr.io/x/pergent", "the image has no tag, so its pergent version is not known; they need v0.17.0 or later"},
+		{"ghcr.io/x/pergent:v0.16.0", `image tag "v0.16.0" is older than v0.17.0, the first pergent that supports this`},
+		{"ghcr.io/x/pergent:latest", `image tag "latest" is not a version (vX.Y.Z); this needs v0.17.0 or later`},
+		{"ghcr.io/x/pergent", "the image has no tag, so its pergent version is not known; this needs v0.17.0 or later"},
 	} {
 		ok, reason := KnowledgeBaseImage(tc.image)
 		if ok != (tc.reason == "") || reason != tc.reason {

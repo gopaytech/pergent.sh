@@ -18,7 +18,9 @@ func TestCompactionImage(t *testing.T) {
 		{"v0.18.0", "ghcr.io/x/pergent:v0.19.0", true, ""},
 		{"v0.18.0", "ghcr.io/x/pergent:main", false, `image tag "main" is not a version`},
 		{"v0.18.0", "ghcr.io/x/pergent@sha256:abc123", false, "the image has no tag"},
-		{"", "ghcr.io/x/pergent:v0.18.0", false, "no pergent image reads them yet"},
+		{"v0.18.0", "ghcr.io/x/pergent:v0.18.0@sha256:abc123", true, ""},
+		{"v0.18.0", "ghcr.io/x/pergent:v0.18.0-rc1", false, `image tag "v0.18.0-rc1"`},
+		{"", "ghcr.io/x/pergent:v0.18.0", false, "no pergent image supports this yet"},
 	} {
 		CompactionMinVersion = tc.min
 		ok, reason := CompactionImage(tc.image)

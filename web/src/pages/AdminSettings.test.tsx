@@ -1253,7 +1253,7 @@ describe("AdminSettings models", () => {
   });
 
   it("says on the model form when Jobs get no context window or max output", async () => {
-    const off = "Jobs get no context window or max output for now: no pergent image reads them yet.";
+    const off = "Jobs get no context window or max output for now: no pergent image supports this yet.";
     fakeApi(listed({ windowOff: off }));
     await openSettings();
     const form = await openAddModel();
