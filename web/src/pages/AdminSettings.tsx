@@ -1228,7 +1228,7 @@ function Models({ v }: { v: ModelsAdminView }) {
         )}
         {v.models.length === 0 && <div className={cardText}>No models yet. Add one with Add model; the first is the default.</div>}
         {v.models.map((m) => (
-          <ModelRow key={m.id} m={m} canSetDefault={v.canSetDefault} following={v.followingDefault} windowOff={v.windowOff} />
+          <ModelRow key={m.id} m={m} canSetDefault={v.canSetDefault} following={v.followingDefault} windowOff={v.windowOff} compactionOff={v.compactionOff} />
         ))}
         {adding && (
           <AddModelForm<ModelAdminView>
@@ -1236,6 +1236,7 @@ function Models({ v }: { v: ModelsAdminView }) {
             testPath={paths.apiModelsTest}
             teamsMayUse
             windowOff={v.windowOff}
+            compactionOff={v.compactionOff}
             onCancel={() => setAdding(false)}
             onAdded={() => {
               // The first entry is the default: the list says which.
@@ -1261,11 +1262,13 @@ function ModelRow({
   canSetDefault,
   following,
   windowOff,
+  compactionOff,
 }: {
   m: ModelAdminView;
   canSetDefault: boolean;
   following: number;
   windowOff: string;
+  compactionOff: string;
 }) {
   const client = useQueryClient();
   const write = useWrite();
@@ -1413,6 +1416,7 @@ function ModelRow({
             path={`/api/admin/models/${encodeURIComponent(m.id)}`}
             testPath={paths.apiModelsTest}
             windowOff={windowOff}
+            compactionOff={compactionOff}
             onDone={() => setEditing(false)}
             onSaved={changed}
           />

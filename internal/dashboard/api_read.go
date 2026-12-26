@@ -891,7 +891,7 @@ func fillSkills(view *RunDetailView, res *result.Result, raw []byte, sources map
 	reviewed, skipped, notReviewed, ruled := map[string]bool{}, map[SkippedFile]bool{}, map[string]bool{}, map[string]bool{}
 	for i, s := range res.Skills {
 		sv := SkillView{Name: s.Name, Verdict: decided[i].Verdict, Findings: []FindingView{}, Dismissed: []FindingView{},
-			Checks: []CheckView{}}
+			Checks: []CheckView{}, CompactionNotes: s.CompactionNotes()}
 		if src, ok := sources[s.Name]; ok {
 			sv.Source = &src
 		}

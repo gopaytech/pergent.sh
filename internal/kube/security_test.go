@@ -389,6 +389,21 @@ func TestSecurityJobModelWindow(t *testing.T) {
 	}
 }
 
+func TestSecurityJobCompaction(t *testing.T) {
+	for _, c := range compactionCases {
+		t.Run(c.name, func(t *testing.T) {
+			p := testSecurityParams()
+			p.Image = "ghcr.io/x/pergent-security:" + c.tag
+			c.apply(&p.LLM)
+			spec := BuildSecurityJob(p).Spec.Template.Spec
+			checkCompactionEnv(t, spec.Containers[0].Env, c.want)
+			for _, ic := range spec.InitContainers {
+				checkCompactionEnv(t, ic.Env, false)
+			}
+		})
+	}
+}
+
 func TestSecurityJobCategories(t *testing.T) {
 	for _, c := range []struct {
 		name       string

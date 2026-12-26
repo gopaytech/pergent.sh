@@ -841,7 +841,8 @@ func (r *Registry) LoadTeamModels(ctx context.Context) error {
 	unopened := map[string]string{}
 	for _, row := range rows {
 		m := Model{ID: row.ID, Name: row.Name, LLM: config.LLM{Provider: row.Provider, Model: row.Model, BaseURL: row.BaseURL,
-			ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput)},
+			ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput),
+			Compaction: row.Compaction},
 			Source: SourceTeam, TeamID: row.TeamID}
 		m.Key, m.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a team model's", row.ID, r.teamUnopened, unopened)
 		next = append(next, m)
@@ -881,7 +882,8 @@ func (r *Registry) loadGlobal(ctx context.Context) error {
 	for _, row := range rows {
 		e := llmEntry{updatedAt: row.UpdatedAt, Model: Model{
 			ID: row.ID, Name: row.Name, LLM: config.LLM{Provider: row.Provider, Model: row.Model, BaseURL: row.BaseURL,
-				ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput)},
+				ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput),
+				Compaction: row.Compaction},
 			Default: row.Default, Source: SourceDashboard, TeamsMayUse: row.TeamsMayUse,
 		}}
 		e.Key, e.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a model's", row.ID, r.unopened, unopened)

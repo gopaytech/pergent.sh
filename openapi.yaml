@@ -8423,6 +8423,10 @@ components:
           minimum: 1024
           maximum: 10000000
           description: At most contextWindow when that is set. Optional; null or left out means opencode's own value.
+        compaction:
+          type: [boolean, 'null']
+          default: false
+          description: The model writes a summary when its context is full and continues, instead of failing. False, null or left out is off.
     UpdateModelRequest:
       type: object
       required: [baseURL]
@@ -8458,6 +8462,9 @@ components:
           minimum: 1024
           maximum: 10000000
           description: At most contextWindow when that is set. Leaving a field out keeps it on a PUT; null empties it, and both must be emptied together.
+        compaction:
+          type: [boolean, 'null']
+          description: The model writes a summary when its context is full and continues, instead of failing. Leaving it out or null keeps it.
     CreateSkillRequest:
       type: object
       required: [name, content]
@@ -10005,11 +10012,14 @@ components:
     ModelsAdminView:
       description: The list of models and how many repositories follow the default.
       type: object
-      required: [canSetDefault, followingDefault, models, windowOff]
+      required: [canSetDefault, followingDefault, models, windowOff, compactionOff]
       properties:
         windowOff:
           type: string
           description: Why Jobs get no context window or max output for now; empty when they do.
+        compactionOff:
+          type: string
+          description: Why Jobs do not compact for now; empty when they can.
         canSetDefault:
           type: boolean
           description: False while the config file has an `llm:` block, which is the default then; making another entry the default is 409. Entries can still be added, changed and removed.
@@ -10022,7 +10032,7 @@ components:
     ModelAdminView:
       description: One entry of the list of models.
       type: object
-      required: [id, name, provider, model, baseURL, source, default, teamsMayUse, key, noKey, repositories, usedIn, mark, limit, used, teamLimits, contextWindow, maxOutput]
+      required: [id, name, provider, model, baseURL, source, default, teamsMayUse, key, noKey, repositories, usedIn, mark, limit, used, teamLimits, contextWindow, maxOutput, compaction]
       properties:
         contextWindow:
           type: [integer, 'null']
@@ -10030,6 +10040,9 @@ components:
         maxOutput:
           type: [integer, 'null']
           description: "null: opencode's own value."
+        compaction:
+          type: boolean
+          description: The model writes a summary when its context is full and continues, instead of failing.
         id:
           type: string
           description: The entry's ID, which stays; `config` for the entry the config file's `llm:` block supplies, `config-1` to `config-4` for `llm.fallbacks`.
@@ -11433,7 +11446,7 @@ components:
       type: object
       required: [id, number, state, reason, startedBy, queuedAt, startedAt, finishedAt, durationSeconds, branch, commit,
         model, skillName, skillCommit, skillUpdated, coverage, tokens, usageSource, newCount, fixedCount, hasSarif,
-        cancelRequested, categories, mode, continuedFrom, continueNote]
+        cancelRequested, categories, mode, continuedFrom, continueNote, compaction]
       properties:
         id: {type: string, format: uuid}
         number:
@@ -11504,6 +11517,11 @@ components:
         continueNote:
           type: string
           description: What a Continue did when it did not go as asked, as plain text; "" for none.
+        compaction:
+          oneOf:
+          - $ref: '#/components/schemas/SecurityCompactionView'
+          - type: 'null'
+          description: Null when the scan did not report it.
     SecurityCoverageView:
       description: How many of the planned parts the scan covered.
       type: object
@@ -11511,6 +11529,16 @@ components:
       properties:
         done: {type: integer}
         planned: {type: integer}
+    SecurityCompactionView:
+      description: How often the scan's context was full, so that the model continued from a summary. Only the scan's
+        main session counts, not its sub-agents.
+      type: object
+      required: [count, unread]
+      properties:
+        count: {type: integer}
+        unread:
+          type: boolean
+          description: pergent could not read the session, so count can be too low.
     SecurityScansView:
       description: The newest 100 scans, newest first.
       type: object
@@ -11735,6 +11763,11 @@ components:
         continue_ignored:
           type: string
           description: Why the image ran a Continue as a Fresh scan; "" when it did not.
+        compaction:
+          oneOf:
+          - $ref: '#/components/schemas/security.Compaction'
+          - type: 'null'
+          description: Absent when compaction was off, or from an older pergent.
     security.Skill:
       type: object
       properties:
@@ -11745,6 +11778,14 @@ components:
       properties:
         done: {type: integer}
         planned: {type: integer}
+    security.Compaction:
+      description: How often the scan's context was full, so that the model continued from a summary.
+      type: object
+      properties:
+        count: {type: integer, minimum: 0, maximum: 10000}
+        unread:
+          type: boolean
+          description: pergent could not read the session, so count can be too low.
     security.Usage:
       type: object
       properties:
@@ -11976,7 +12017,7 @@ components:
     SkillView:
       description: One skill's outcome.
       type: object
-      required: [name, verdict, source, version, findings, dismissed, checks]
+      required: [name, verdict, source, version, findings, dismissed, checks, compactionNotes]
       properties:
         name: {type: string}
         verdict:
@@ -12001,6 +12042,11 @@ components:
         checks:
           type: array
           items: {$ref: '#/components/schemas/CheckView'}
+        compactionNotes:
+          type: array
+          items: {type: string}
+          description: pergent's notes that the context was full and the model continued from a summary, or that pergent
+            could not check; empty for none.
     SkillWrittenView:
       description: The version a create, an edit or a copy saved.
       type: object
@@ -12139,11 +12185,14 @@ components:
     TeamModelsView:
       description: A team's own entries.
       type: object
-      required: [team, role, canEdit, models, windowOff]
+      required: [team, role, canEdit, models, windowOff, compactionOff]
       properties:
         windowOff:
           type: string
           description: Why Jobs get no context window or max output for now; empty when they do.
+        compactionOff:
+          type: string
+          description: Why Jobs do not compact for now; empty when they can.
         team: {$ref: '#/components/schemas/TeamRef'}
         role:
           type: string
@@ -12157,7 +12206,7 @@ components:
     TeamModelView:
       description: One of a team's entries. It runs only for repositories its team owns.
       type: object
-      required: [id, name, provider, model, baseURL, key, noKey, usedIn, mark, contextWindow, maxOutput]
+      required: [id, name, provider, model, baseURL, key, noKey, usedIn, mark, contextWindow, maxOutput, compaction]
       properties:
         contextWindow:
           type: [integer, 'null']
@@ -12165,6 +12214,9 @@ components:
         maxOutput:
           type: [integer, 'null']
           description: "null: opencode's own value."
+        compaction:
+          type: boolean
+          description: The model writes a summary when its context is full and continues, instead of failing.
         id: {type: string}
         name:
           type: string
@@ -12263,6 +12315,10 @@ components:
           minimum: 1024
           maximum: 10000000
           description: At most contextWindow when that is set. Optional; null or left out means opencode's own value.
+        compaction:
+          type: [boolean, 'null']
+          default: false
+          description: The model writes a summary when its context is full and continues, instead of failing. False, null or left out is off.
     UpdateTeamModelRequest:
       type: object
       additionalProperties: false
@@ -12291,6 +12347,9 @@ components:
           minimum: 1024
           maximum: 10000000
           description: At most contextWindow when that is set. Leaving a field out keeps it on a PUT; null empties it, and both must be emptied together.
+        compaction:
+          type: [boolean, 'null']
+          description: The model writes a summary when its context is full and continues, instead of failing. Leaving it out or null keeps it.
     TeamView:
       description: One team.
       type: object

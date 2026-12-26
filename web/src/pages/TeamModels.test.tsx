@@ -226,6 +226,18 @@ describe("TeamModels", () => {
     expect(fake.find("PUT", "/api/teams/2/models/t-qwen")[0].body).toEqual({ name: "qwen main", baseURL: "https://router.example.com/v1" });
   });
 
+  it("hands the compaction line to the team's add and edit forms, and shows a stored tick", async () => {
+    const off = "Jobs do not compact for now: no pergent image supports this yet.";
+    fakeApi(routes(maintainer, { ...teamModelsPayments, compactionOff: off, models: [{ ...teamModelQwen, compaction: true }] }));
+    renderApp("/teams/2?tab=models", { unfolded: true });
+    await userEvent.click(within(await entry("qwen3.5")).getByRole("button", { name: "Edit qwen3.5" }));
+    const edit = screen.getByRole("form", { name: "Edit qwen3.5" });
+    expect(within(edit).getByRole("checkbox", { name: "Compact when the context is full" })).toBeChecked();
+    expect(within(edit).getByText(off)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add model" }));
+    expect(within(await screen.findByRole("form", { name: "Add a model" })).getByText(off)).toBeInTheDocument();
+  });
+
   it.each([
     ["a maintainer", maintainer, teamModelsPayments],
     ["an admin", ssoAdmin, { ...teamModelsPayments, role: "admin" as const }],

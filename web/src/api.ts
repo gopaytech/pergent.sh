@@ -190,6 +190,9 @@ export type SkillView = {
   findings: FindingView[];
   dismissed: FindingView[];
   checks: CheckView[];
+  // compactionNotes are pergent's notes that the context was full and the model
+  // continued from a summary, or that pergent could not check; [] for none.
+  compactionNotes: string[];
 };
 
 export type RunDetailView = {
@@ -621,6 +624,11 @@ export type SecurityStartView = {
 
 export type SecurityCoverageView = { done: number; planned: number };
 
+// SecurityCompactionView is how many times the scan's context was full and the
+// model continued from a summary. unread: pergent could not check, so count
+// can be too low.
+export type SecurityCompactionView = { count: number; unread: boolean };
+
 // SecurityScanView is one security scan. reason says why it is partial or
 // failed ("cancelled" for a cancelled one). A time not reached is null.
 // usageSource is "stats", "stats_poll" or "stream" (a string: more may come);
@@ -628,7 +636,8 @@ export type SecurityCoverageView = { done: number; planned: number };
 // the category keys the scan covers (empty: a full scan); continuedFrom is the
 // scan a Continue started from (null with none, or when that scan is gone);
 // continueNote says what a Continue did when it did not go as asked ("" for
-// none), shown as plain text.
+// none), shown as plain text. compaction is null when the scan did not report
+// it.
 export type SecurityScanView = {
   id: string;
   number: number;
@@ -656,6 +665,7 @@ export type SecurityScanView = {
   mode: SecurityMode;
   continuedFrom: SecurityScanRefView | null;
   continueNote: string;
+  compaction: SecurityCompactionView | null;
 };
 
 // SecurityView is GET .../security. startOff is why Start scan is off ("" when
@@ -1289,6 +1299,8 @@ export type ModelAdminView = {
   // neither (null: opencode's own value).
   contextWindow: number | null;
   maxOutput: number | null;
+  // compaction lets the model summarize a full context and continue.
+  compaction: boolean;
   source: "config" | "dashboard";
   default: boolean;
   // teamsMayUse lets team chains name the entry.
@@ -1318,11 +1330,13 @@ export type TeamLimitView = { teamId: number; team: string; limit: number; used:
 // followingDefault counts the repositories that name no model, which a change
 // of the default moves.
 // windowOff is why Jobs get no context window or max output for now ("" when
-// they do).
+// they do). compactionOff is why Jobs do not compact for now ("" when they
+// can).
 export type ModelsAdminView = {
   canSetDefault: boolean;
   followingDefault: number;
   windowOff: string;
+  compactionOff: string;
   models: ModelAdminView[];
 };
 
@@ -1964,6 +1978,8 @@ export type TeamModelView = {
   // contextWindow and maxOutput are ModelAdminView's (null: opencode's own).
   contextWindow: number | null;
   maxOutput: number | null;
+  // compaction is ModelAdminView's.
+  compaction: boolean;
   key: SecretView;
   // noKey is ModelAdminView's.
   noKey: boolean;
@@ -1981,8 +1997,8 @@ export type ModelTestView = { ok: boolean; status: number; ms: number; body: str
 
 // TeamModelsView is GET /api/teams/{id}/models. canEdit says the session may
 // add, change and remove the entries (a maintainer of the team, or an admin).
-// windowOff is ModelsAdminView's.
-export type TeamModelsView = { team: TeamRef; role: Role; canEdit: boolean; windowOff: string; models: TeamModelView[] };
+// windowOff and compactionOff are ModelsAdminView's.
+export type TeamModelsView = { team: TeamRef; role: Role; canEdit: boolean; windowOff: string; compactionOff: string; models: TeamModelView[] };
 
 // TeamLimitsView is GET /api/teams/{id}/limits, for the team's maintainers
 // and admins: the team's own entries with their limits (null: none), and the

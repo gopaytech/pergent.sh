@@ -105,7 +105,7 @@ func TestModelWindowOff(t *testing.T) {
 	t.Cleanup(func() { config.ModelWindowMinVersion = old })
 
 	config.ModelWindowMinVersion = ""
-	const want = "Jobs get no context window or max output for now: no pergent image reads them yet."
+	const want = "Jobs get no context window or max output for now: no pergent image supports this yet."
 	if got := modelWindowOff("r/pergent:v0.14.0", "r/pergent-security:v0.14.0"); got != want {
 		t.Errorf("no floor = %q, want %q", got, want)
 	}

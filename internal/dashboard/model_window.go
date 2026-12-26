@@ -116,16 +116,40 @@ func tokensOrNull(n int) *int {
 // modelWindowOff is why Jobs get no context window or max output for now,
 // "" when both images read them (config.ModelWindowImage).
 func modelWindowOff(reviewImage, scanImage string) string {
-	reviewOK, reviewWhy := config.ModelWindowImage(reviewImage)
-	scanOK, scanWhy := config.ModelWindowImage(scanImage)
+	return imagesOff(config.ModelWindowImage, "get no context window or max output", reviewImage, scanImage)
+}
+
+// modelCompactionOff is why Jobs do not compact for now, "" when both images
+// can (config.CompactionImage).
+func modelCompactionOff(reviewImage, scanImage string) string {
+	return imagesOff(config.CompactionImage, "do not compact", reviewImage, scanImage)
+}
+
+// imagesOff checks both Job images against gate and names which Jobs lack
+// what, "" when both pass.
+func imagesOff(gate func(string) (bool, string), what, reviewImage, scanImage string) string {
+	reviewOK, reviewWhy := gate(reviewImage)
+	scanOK, scanWhy := gate(scanImage)
 	switch {
 	case reviewOK && scanOK:
 		return ""
 	case !reviewOK && !scanOK:
-		return "Jobs get no context window or max output for now: " + reviewWhy + "."
+		return "Jobs " + what + " for now: " + reviewWhy + "."
 	case !reviewOK:
-		return "Reviews get no context window or max output for now: " + reviewWhy + "."
+		return "Reviews " + what + " for now: " + reviewWhy + "."
 	default:
-		return "Security scans get no context window or max output for now: " + scanWhy + "."
+		return "Security scans " + what + " for now: " + scanWhy + "."
 	}
+}
+
+// compactionChanges names a change of compaction, for the audit entry and the
+// log.
+func compactionChanges(before, after bool) []string {
+	if before == after {
+		return nil
+	}
+	if after {
+		return []string{"compaction off to on"}
+	}
+	return []string{"compaction on to off"}
 }

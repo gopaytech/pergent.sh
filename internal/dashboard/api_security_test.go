@@ -1029,3 +1029,35 @@ func TestSecurityFindingsCategory(t *testing.T) {
 		t.Errorf("category=bogus = %d %s; want 400", rec.Code, rec.Body)
 	}
 }
+
+// A scan's view says how often the context was compacted, and null when the
+// scan did not report it. No database: the view is made from the stored scan.
+func TestSecurityScanViewCompaction(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		sc   store.SecurityScan
+		want string
+	}{
+		{"not reported", store.SecurityScan{}, `null`},
+		{"none", store.SecurityScan{Compactions: ptr(0)}, `{"count":0,"unread":false}`},
+		{"compacted", store.SecurityScan{Compactions: ptr(2)}, `{"count":2,"unread":false}`},
+		{"unread", store.SecurityScan{Compactions: ptr(1), CompactionUnread: true}, `{"count":1,"unread":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := json.Marshal(securityScanView(tc.sc, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Compaction json.RawMessage `json:"compaction"`
+			}
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatal(err)
+			}
+			if string(got.Compaction) != tc.want {
+				t.Errorf("compaction = %s; want %s", got.Compaction, tc.want)
+			}
+		})
+	}
+}

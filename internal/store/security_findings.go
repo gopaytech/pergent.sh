@@ -85,7 +85,9 @@ type SecurityFindingInput struct {
 // or SARIF is none. SkillName and SkillCommit are empty when the result does
 // not say. Usage is what each model used, stored in the same transaction.
 // ContinueNote "" keeps the note the scan got at launch; any other value
-// replaces it.
+// replaces it. Compactions is how many times the scan compacted its context,
+// nil when the result does not say. CompactionUnread: pergent could not check,
+// so the count can be too low.
 type SecurityResult struct {
 	Status, Reason, Commit, UsageSource string
 	CoverageDone, CoveragePlanned       *int
@@ -95,6 +97,8 @@ type SecurityResult struct {
 	Findings                            []SecurityFindingInput
 	Usage                               []ScanModelUsage
 	ContinueNote                        string
+	Compactions                         *int
+	CompactionUnread                    bool
 }
 
 // SecurityFinding is one finding of a repository, open, dismissed or fixed.
@@ -319,7 +323,7 @@ func jsonParam(v map[string]string) (*string, error) {
 // with a reason that says so and keeps none of it but its usage source and
 // usage. Otherwise, in this order:
 //  1. The scan ends with the status, reason, usage source, coverage, skill,
-//     state and SARIF; its token is spent. A result's ContinueNote replaces
+//     state, SARIF and compactions; its token is spent. A result's ContinueNote replaces
 //     the scan's note, and "" keeps it. Its usage rows are stored
 //     (insertScanUsage).
 //  2. Each finding is recorded by its fingerprint (see upsertFindingSQL); a
@@ -385,10 +389,12 @@ func (s *Store) FinishSecurityScan(ctx context.Context, id string, hash []byte, 
 	if _, err := tx.Exec(ctx, `UPDATE security_scans SET state = $2, reason = $3, usage_source = $4,
 			coverage_done = $5, coverage_planned = $6, skill_name = $7, skill_commit = $8, state_files = $9::jsonb,
 			sarif = $10::jsonb, finished_at = $11, token_hash = NULL,
-			continue_note = CASE WHEN $12::text = '' THEN continue_note ELSE $12::text END
+			continue_note = CASE WHEN $12::text = '' THEN continue_note ELSE $12::text END,
+			compactions = $13, compaction_unread = $14
 		WHERE id = $1::uuid`,
 		id, res.Status, cutText(res.Reason), cutText(res.UsageSource), res.CoverageDone, res.CoveragePlanned,
-		skillName, skillCommit, state, sarif, now, cutText(res.ContinueNote)); err != nil {
+		skillName, skillCommit, state, sarif, now, cutText(res.ContinueNote),
+		res.Compactions, res.CompactionUnread); err != nil {
 		return false, err
 	}
 	if err := insertScanUsage(ctx, tx, id, res.Usage); err != nil {

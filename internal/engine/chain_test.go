@@ -138,6 +138,46 @@ func reportedWith(t *testing.T, env *testEnv, iid int64, head string, ref store.
 	return env.Run(id)
 }
 
+// compactionFloor sets the version gate for a test and restores it. Such a
+// test is serial: the gate is a package variable.
+func compactionFloor(t *testing.T, v string) {
+	t.Helper()
+	old := config.CompactionMinVersion
+	config.CompactionMinVersion = v
+	t.Cleanup(func() { config.CompactionMinVersion = old })
+}
+
+// Each attempt gets the compaction setting of the entry it runs: the fallback
+// entry has it off, so its Job gets no variable.
+func TestFallbackCompaction(t *testing.T) {
+	compactionFloor(t, "v0.5.0") // testImage is v0.5.2
+	e := newE2E(t)
+	env := e.env
+	team := teamOwning(t, env, "Payments")
+	a := addTeamModel(t, env, team, "team-a", "gpt-team-a", "key-team-a")
+	b := addTeamModel(t, env, team, "team-b", "gpt-team-b", "key-team-b")
+	if found, err := env.Store.SetTeamModelCompaction(env.ctx, team, a.ID, true, env.Now()); err != nil || !found {
+		t.Fatalf("SetTeamModelCompaction = %v, %v", found, err)
+	}
+	if err := env.Engine.Instances.LoadLLM(env.ctx); err != nil {
+		t.Fatal(err)
+	}
+	saveChain(t, env, store.Chain{Scope: store.ScopeTeam, TeamID: team, Entries: []store.EntryRef{a, b}})
+	head := sha('a')
+	servePublish(env, 1, head)
+	env.Enqueue(1, head)
+
+	first := e.attempt(t, "key-team-a", failedOn(t, head, "quota"))
+	if v := jobEnv(env, first); v["PERGENT_COMPACTION"] != "true" {
+		t.Errorf("first attempt env = %v, want PERGENT_COMPACTION=true", v)
+	}
+	second := e.attempt(t, "key-team-b", clean(t, head), first)
+	v := jobEnv(env, second)
+	if _, ok := v["PERGENT_COMPACTION"]; ok {
+		t.Errorf("second attempt has PERGENT_COMPACTION: %v", v)
+	}
+}
+
 // A repository's own chain wins over its owner team's.
 func TestDispatchUsesCustomChain(t *testing.T) {
 	t.Parallel()

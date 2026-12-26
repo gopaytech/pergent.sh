@@ -1138,6 +1138,78 @@ func checkWindowEnv(t *testing.T, env []corev1.EnvVar, c windowCase) {
 	}
 }
 
+type compactionCase struct {
+	name string
+	on   bool
+	// context is the entry's window and max output is set with it; 0 is none.
+	context config.TokenCount
+	tag     string
+	want    bool
+}
+
+// compactionCases are shared by the review, scan and actor tests.
+var compactionCases = []compactionCase{
+	{"on", true, 200_000, "v0.18.0", true},
+	{"on with no context window", true, 0, "v0.18.0", true},
+	{"off", false, 200_000, "v0.18.0", false},
+	{"on with an older image", true, 200_000, "v0.17.0", false},
+}
+
+func (c compactionCase) apply(llm *config.LLM) {
+	llm.Compaction, llm.ContextWindow = c.on, c.context
+	if c.context != 0 {
+		llm.MaxOutput = 64_000
+	}
+}
+
+func checkCompactionEnv(t *testing.T, env []corev1.EnvVar, want bool) {
+	t.Helper()
+	var got []string
+	for _, e := range env {
+		if e.Name == "PERGENT_COMPACTION" {
+			got = append(got, e.Value)
+		}
+	}
+	var wanted []string
+	if want {
+		wanted = []string{"true"}
+	}
+	if !slices.Equal(got, wanted) {
+		t.Errorf("PERGENT_COMPACTION values = %q, want %q", got, wanted)
+	}
+}
+
+func TestBuildJobCompaction(t *testing.T) {
+	jobs := []struct {
+		name string
+		make func() JobParams
+	}{
+		{"review", goldenParams},
+		{"reviewer", func() JobParams {
+			p := goldenParams()
+			p.SkipSkillVerify = true
+			p.Reviewer = "2"
+			return p
+		}},
+		{"judge", judgeParams},
+		{"api review", apiParams},
+	}
+	for _, j := range jobs {
+		for _, c := range compactionCases {
+			t.Run(j.name+"/"+c.name, func(t *testing.T) {
+				p := j.make()
+				p.Image = "ghcr.io/x/pergent:" + c.tag
+				c.apply(&p.LLM)
+				spec := BuildJob(p).Spec.Template.Spec
+				checkCompactionEnv(t, containerByName(t, spec.Containers, "pergent").Env, c.want)
+				for _, ic := range spec.InitContainers {
+					checkCompactionEnv(t, ic.Env, false)
+				}
+			})
+		}
+	}
+}
+
 func TestBuildJobModelWindow(t *testing.T) {
 	jobs := []struct {
 		name string

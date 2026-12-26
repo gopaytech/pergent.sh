@@ -36,6 +36,8 @@ const noKeyURLHelp = "Required for a model with no API key: the address of your 
 const noKeyURLText = "A model with no API key needs a base URL.";
 const noKeyHelp = "For a model server of your own that takes no key. Reviews then send no key to it.";
 
+const compactionHelp =
+  "The model writes a summary and continues, instead of failing. Turn this on for a model with a small context window. If opencode does not know this model, also set Context window and Max output.";
 const contextWindowHelp =
   "Leave empty for models opencode knows. Set them for a model id it does not know: the context window from the provider's page.";
 const maxOutputHelp =
@@ -153,6 +155,34 @@ function NoKeyBox({ id, checked, onChange }: { id: string; checked: boolean; onC
   );
 }
 
+// CompactionBox is the tick that lets a full context be summarized, with its
+// help and, when Jobs do not compact yet, the line that says why.
+function CompactionBox({ id, checked, onChange, off }: { id: string; checked: boolean; onChange: (on: boolean) => void; off: string }) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id} className="font-normal">
+        <input
+          id={id}
+          type="checkbox"
+          className="accent-primary size-4 shrink-0"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          aria-describedby={off === "" ? `${id}-help` : `${id}-help ${id}-off`}
+        />
+        <span>Compact when the context is full</span>
+      </Label>
+      <div id={`${id}-help`} className={hint}>
+        {compactionHelp}
+      </div>
+      {off !== "" && (
+        <div id={`${id}-off`} className={cn(hint, checked && "problem text-bad")}>
+          {off}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // sameBaseURL says whether 2 base URLs are the same, as the server compares
 // them: trimmed, and with one trailing "/" dropped.
 export function sameBaseURL(a: string, b: string): boolean {
@@ -161,18 +191,20 @@ export function sameBaseURL(a: string, b: string): boolean {
 }
 
 // AddModelForm adds an entry with a POST to path: its name, provider, model,
-// base URL, context window, max output and key, and with teamsMayUse, the admins' switch that lets team
-// chains use it. onAdded gets the new entry's name. With onCancel, the form
-// sits inside the caller's Models card, opened by its Add model button,
-// with a Cancel beside Add model; without, it is a card of its own. Test
-// sends the provider, model, base URL and key typed to testPath, and adds
-// nothing. Ticked as needing no API key, the form has no key field, needs a
-// base URL, and sends noKey in place of the key.
+// base URL, context window, max output, compaction tick and key, and with
+// teamsMayUse, the admins' switch that lets team chains use it. onAdded gets
+// the new entry's name. With onCancel, the form sits inside the caller's
+// Models card, opened by its Add model button, with a Cancel beside Add
+// model; without, it is a card of its own. Test sends the provider, model,
+// base URL and key typed to testPath, and adds nothing. Ticked as needing no
+// API key, the form has no key field, needs a base URL, and sends noKey in
+// place of the key.
 export function AddModelForm<T extends { name: string }>({
   path,
   testPath,
   teamsMayUse,
   windowOff,
+  compactionOff,
   onAdded,
   onCancel,
 }: {
@@ -180,6 +212,7 @@ export function AddModelForm<T extends { name: string }>({
   testPath: string;
   teamsMayUse?: boolean;
   windowOff: string;
+  compactionOff: string;
   onAdded: (added: T) => void;
   onCancel?: () => void;
 }) {
@@ -192,6 +225,7 @@ export function AddModelForm<T extends { name: string }>({
   const [baseURL, setBaseURL] = useState("");
   const [contextWindow, setContextWindow] = useState("");
   const [maxOutput, setMaxOutput] = useState("");
+  const [compaction, setCompaction] = useState(false);
   const [refusal, setRefusal] = useState("");
   const [key, setKey] = useState("");
   const [noKey, setNoKey] = useState(false);
@@ -215,6 +249,7 @@ export function AddModelForm<T extends { name: string }>({
       setBaseURL("");
       setContextWindow("");
       setMaxOutput("");
+      setCompaction(false);
       setKey("");
       setNoKey(false);
       retest();
@@ -254,6 +289,7 @@ export function AddModelForm<T extends { name: string }>({
       // An empty field is not sent: the model keeps opencode's value.
       ...(w.contextWindow !== null ? { contextWindow: w.contextWindow } : {}),
       ...(w.maxOutput !== null ? { maxOutput: w.maxOutput } : {}),
+      ...(compaction ? { compaction: true } : {}),
       ...(noKey ? { noKey: true } : { apiKey: key }),
       ...(teamsMayUse ? { teamsMayUse: forTeams } : {}),
     });
@@ -355,6 +391,7 @@ export function AddModelForm<T extends { name: string }>({
         onMaxOutput={setMaxOutput}
         windowOff={windowOff}
       />
+      <CompactionBox id="llm-compaction" checked={compaction} onChange={setCompaction} off={compactionOff} />
       <NoKeyBox
         id="llm-no-key"
         checked={noKey}
@@ -448,23 +485,26 @@ export type EditableModel = {
   baseURL: string;
   contextWindow: number | null;
   maxOutput: number | null;
+  compaction: boolean;
   key: SecretView;
   noKey: boolean;
 };
 
-// EditModelForm changes an entry's name, its base URL, its context window and
-// max output (each sent only when it changed) and, when typed, its key, with a PUT to path. The provider and model never change: another one
-// is a new entry. Test sends the entry's id, the base URL and a typed key to
-// testPath. The stored key never goes to a new base URL: with a changed one,
-// Test and Save send nothing until the key is typed again. Ticked as needing
-// no API key, the form hides the key and needs a base URL; Save then sends
-// noKey, which deletes a stored key. Unticked on an entry with no key, Save
-// needs a key typed.
+// EditModelForm changes an entry's name, its base URL, its context window
+// and max output and its compaction tick (each sent only when it changed)
+// and, when typed, its key, with a PUT to path. The provider and model never
+// change: another one is a new entry. Test sends the entry's id, the base
+// URL and a typed key to testPath. The stored key never goes to a new base
+// URL: with a changed one, Test and Save send nothing until the key is typed
+// again. Ticked as needing no API key, the form hides the key and needs a
+// base URL; Save then sends noKey, which deletes a stored key. Unticked on
+// an entry with no key, Save needs a key typed.
 export function EditModelForm({
   m,
   path,
   testPath,
   windowOff,
+  compactionOff,
   onDone,
   onSaved,
 }: {
@@ -472,6 +512,7 @@ export function EditModelForm({
   path: string;
   testPath: string;
   windowOff: string;
+  compactionOff: string;
   onDone: () => void;
   onSaved: () => void;
 }) {
@@ -483,6 +524,7 @@ export function EditModelForm({
   const [refusal, setRefusal] = useState("");
   const [key, setKey] = useState("");
   const [noKey, setNoKey] = useState(m.noKey);
+  const [compaction, setCompaction] = useState(m.compaction);
   // With a key stored, its input waits for Replace; with none, it is offered.
   const [replacing, setReplacing] = useState(false);
   const askKey = !m.key.set || replacing;
@@ -552,6 +594,7 @@ export function EditModelForm({
       baseURL: baseURL.trim(),
       ...(w.contextWindow !== m.contextWindow ? { contextWindow: w.contextWindow } : {}),
       ...(w.maxOutput !== m.maxOutput ? { maxOutput: w.maxOutput } : {}),
+      ...(compaction !== m.compaction ? { compaction } : {}),
       // noKey goes only when it changed: it deletes a stored key.
       ...(noKey && !m.noKey ? { noKey: true } : {}),
       ...(typedKey ? { apiKey: key } : {}),
@@ -598,6 +641,7 @@ export function EditModelForm({
         onMaxOutput={setMaxOutput}
         windowOff={windowOff}
       />
+      <CompactionBox id={`${id}-compaction`} checked={compaction} onChange={setCompaction} off={compactionOff} />
       <NoKeyBox
         id={`${id}-no-key`}
         checked={noKey}

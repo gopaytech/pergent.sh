@@ -44,7 +44,7 @@ func TestLoadValid(t *testing.T) {
 	if cfg.CallbackURL != cfg.PublicURL {
 		t.Errorf("CallbackURL = %q, want PublicURL %q", cfg.CallbackURL, cfg.PublicURL)
 	}
-	if cfg.Jobs.Image != "ghcr.io/gopaytech/pergent:v0.17.0@sha256:067ad159a7ff9c4074772edaff30274899edddc2f28fe4d634141d87104430be" {
+	if cfg.Jobs.Image != "ghcr.io/gopaytech/pergent:v0.18.0@sha256:8745ebdc2bc6bc8be16935a2175709d2f9240cf14945126b4af4bc6c4ed6e6d1" {
 		t.Errorf("Jobs.Image = %q", cfg.Jobs.Image)
 	}
 	if cfg.Jobs.MaxRunning != 5 {
@@ -2338,5 +2338,27 @@ func TestSignInProvidersProblems(t *testing.T) {
 	empty := dashboardYAML(t) + "\n  sign_in:\n    mode: jwt\n    providers: []\n"
 	if _, err := Load(writeConfig(t, empty)); err == nil || !strings.Contains(err.Error(), "providers takes 1 to 10 entries") {
 		t.Errorf("Load with providers: [] = %v", err)
+	}
+}
+
+// compaction is a key of the main entry and of each fallback. It needs no
+// context window.
+func TestLLMCompactionKey(t *testing.T) {
+	body := minimalYAML + "dashboard:\n  url: https://pergent.example.com\n"
+	main := "llm:\n  provider: anthropic\n  model: claude-sonnet-4\n"
+	fallbacks := "  fallbacks:\n    - {provider: o, model: a, api_key_env: K, compaction: true}\n    - {provider: o, model: b, api_key_env: K}\n"
+
+	cfg, err := Load(writeConfig(t, body+main+"  compaction: true\n"+fallbacks))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.LLM.Compaction || len(cfg.LLMFallbacks) != 2 || !cfg.LLMFallbacks[0].Compaction || cfg.LLMFallbacks[1].Compaction {
+		t.Errorf("LLM = %+v, LLMFallbacks = %+v", cfg.LLM, cfg.LLMFallbacks)
+	}
+	if cfg, err = Load(writeConfig(t, body+main)); err != nil || cfg.LLM.Compaction {
+		t.Fatalf("Load without the key = %+v, %v", cfg, err)
+	}
+	if _, err := Load(writeConfig(t, body+main+"  compaction: \"maybe\"\n")); err == nil || !strings.Contains(err.Error(), "into bool") {
+		t.Errorf("Load with compaction maybe = %v; want a bool error", err)
 	}
 }

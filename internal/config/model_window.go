@@ -23,23 +23,23 @@ func ModelWindowImage(image string) (ok bool, reason string) {
 	return imageGate(image, ModelWindowMinVersion)
 }
 
-// imageGate is the check behind ModelWindowImage, SecurityScopeImage and
-// KnowledgeBaseImage: the image tag must be a version at or above min. "" as
-// min refuses every image.
+// imageGate is the check behind ModelWindowImage, SecurityScopeImage,
+// KnowledgeBaseImage and CompactionImage: the image tag must be a version at
+// or above min. "" as min refuses every image.
 func imageGate(image, min string) (bool, string) {
 	if min == "" {
-		return false, "no pergent image reads them yet"
+		return false, "no pergent image supports this yet"
 	}
 	tag := ImageTag(image)
 	if tag == "" {
-		return false, fmt.Sprintf("the image has no tag, so its pergent version is not known; they need %s or later", min)
+		return false, fmt.Sprintf("the image has no tag, so its pergent version is not known; this needs %s or later", min)
 	}
 	atLeast, known := result.VersionAtLeast(tag, min)
 	if !known {
-		return false, fmt.Sprintf("image tag %q is not a version (vX.Y.Z); they need %s or later", tag, min)
+		return false, fmt.Sprintf("image tag %q is not a version (vX.Y.Z); this needs %s or later", tag, min)
 	}
 	if !atLeast {
-		return false, fmt.Sprintf("image tag %q is older than %s, the first pergent that reads them", tag, min)
+		return false, fmt.Sprintf("image tag %q is older than %s, the first pergent that supports this", tag, min)
 	}
 	return true, ""
 }
