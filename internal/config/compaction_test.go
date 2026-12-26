@@ -31,4 +31,10 @@ func TestCompactionImage(t *testing.T) {
 	if old != "v0.18.0" {
 		t.Errorf("CompactionMinVersion = %q, want v0.18.0", old)
 	}
+	CompactionMinVersion = old
+	for _, image := range []string{defaultImage, defaultSecurityImage} {
+		if ok, reason := CompactionImage(image); !ok {
+			t.Errorf("the default image %s refused: %s", image, reason)
+		}
+	}
 }

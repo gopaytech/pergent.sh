@@ -23,7 +23,11 @@
 - **The pod opens one more database connection,** to hear changes from other pods. It comes on top of `pool_max_conns` in `DATABASE_URL`.
 - **Connect to Postgres directly, or through a pooler in session mode.** pergent.sh now uses `LISTEN`. With a pooler in transaction mode, pods do not hear each other, and some requests between them are done much later. One replica is not affected: it does its own requests at once. See [Environment variables](reference/configuration.md#environment-variables).
 - **Two migrations, `0068` and `0069`, only add.** `0068` adds the table `ci_events`. `0069` adds triggers that tell the pods when an instance, a model, a team, a skill, a rule set or a repository setting changes. Rolling back to 0.38.0 is safe: it does not read the stored CI events, and its check every 2 minutes still starts a review that waits for CI.
-- **There is no new config key and no new Helm value.**
+- **Compact when the context is full.** A model entry has a new checkbox, and it is off by default, also for entries that exist. With it on, the model writes a summary when the context of a review or a scan is full, and continues instead of failing. See [Compact when the context is full](concepts/models.md#compact-when-the-context-is-full).
+- **It needs pergent `v0.18.0` or newer** in `jobs.image` for reviews and in `jobs.security_image` for scans. The new defaults work. An install that sets its own images must move them. With an older image, the model form says that Jobs do not compact.
+- **The default Job images are pergent v0.18.0, with a digest** (was v0.17.0). See the [pergent v0.18.0 release](https://github.com/gopaytech/pergent/releases/tag/v0.18.0).
+- **One migration, `0073`, only adds** the column `compaction` (default `false`) to `llm_models` and `team_models`, and `compactions` and `compaction_unread` to `security_scans`. 0.38.0 does not read them, so after a rollback an entry with the box on does not compact.
+- **The one new config key is `llm.compaction`,** also allowed on a `llm.fallbacks` item as `compaction`. 0.38.0 refuses unknown keys and does not start with it. Remove every such key before you go back to 0.38.0. There is no new Helm value.
 
 ## Upgrading to 0.38.0
 
