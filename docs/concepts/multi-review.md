@@ -107,7 +107,7 @@ All the Jobs spend tokens. Tokens are counted per model: [Usage](usage.md#multi-
 
 ## The image check
 
-Multi review needs pergent v0.12.0 or newer in `jobs.image`, the first release with `agent --multi-review` (`PanelMinVersion` in the code). The default image is v0.12.0. With an older image, adding a reviewer fails with `a second reviewer needs a review image with pergent v0.12.0 or later; jobs.image is <tag>`. Removing a reviewer needs no check. If reviewers are already stored and the image is too old, the review runs with reviewer 1 alone, and the footer says `multi review off: the review image does not support it`.
+Multi review needs pergent v0.12.0 or newer in `jobs.image`, the first release with `agent --multi-review` (`PanelMinVersion` in the code). The default image works. With an older image, adding a reviewer fails with `a second reviewer needs a review image with pergent v0.12.0 or later; jobs.image is <tag>`. Removing a reviewer needs no check. If reviewers are already stored and the image is too old, the review runs with reviewer 1 alone, and the footer says `multi review off: the review image does not support it`.
 
 ## A known limit
 
