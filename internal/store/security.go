@@ -53,7 +53,9 @@ const securityScanLock = 0x7365_6375 // "secu"
 // order; none is a full scan. Mode is fresh or continue. ContinuedFrom is
 // the scan it continues from and ContinuedFromNumber that scan's number:
 // "" and 0 when none, or when that scan is gone. ContinueNote says what the
-// scan ran when it is not what was asked.
+// scan ran when it is not what was asked. Compactions is how many times the
+// scan compacted its context, nil when its result did not say or it has none;
+// CompactionUnread is whether that count can be too low.
 type SecurityScan struct {
 	ID, RunID                                          string
 	Number                                             int64
@@ -76,6 +78,8 @@ type SecurityScan struct {
 	Categories                                         []string
 	Mode, ContinuedFrom, ContinueNote                  string
 	ContinuedFromNumber                                int64
+	Compactions                                        *int
+	CompactionUnread                                   bool
 	// Runner is what launched the scan's Job (RunnerKubernetes before it
 	// has one).
 	Runner string
@@ -120,7 +124,8 @@ const securityColumns = `id::text, run_id::text, number, instance, project, proj
 	model, entry_name, max_steps, subagent_max_steps, timeout_seconds, token_budget, skill_name, skill_commit,
 	skill_updated, coverage_done, coverage_planned, usage_source, new_count, fixed_count, sarif IS NOT NULL, categories,
 	mode, COALESCE(continued_from::text, ''), continue_note,
-	COALESCE((SELECT c.number FROM security_scans c WHERE c.id = security_scans.continued_from), 0), runner`
+	COALESCE((SELECT c.number FROM security_scans c WHERE c.id = security_scans.continued_from), 0), runner,
+	compactions, compaction_unread`
 
 // securityDest are the fields of sc that securityColumns scan into, in order.
 func securityDest(sc *SecurityScan) []any {
@@ -129,7 +134,8 @@ func securityDest(sc *SecurityScan) []any {
 		&sc.CancelRequestedAt, &sc.JobName, &sc.Provider, &sc.Model, &sc.EntryName, &sc.MaxSteps, &sc.SubagentMaxSteps,
 		&sc.TimeoutSeconds, &sc.TokenBudget, &sc.SkillName, &sc.SkillCommit, &sc.SkillUpdated, &sc.CoverageDone,
 		&sc.CoveragePlanned, &sc.UsageSource, &sc.NewCount, &sc.FixedCount, &sc.HasSARIF, &sc.Categories, &sc.Mode,
-		&sc.ContinuedFrom, &sc.ContinueNote, &sc.ContinuedFromNumber, &sc.Runner}
+		&sc.ContinuedFrom, &sc.ContinueNote, &sc.ContinuedFromNumber, &sc.Runner,
+		&sc.Compactions, &sc.CompactionUnread}
 }
 
 func scanSecurity(row pgx.Row) (SecurityScan, error) {

@@ -1375,6 +1375,7 @@ const scanBase: SecurityScanView = {
   mode: "fresh",
   continuedFrom: null,
   continueNote: "",
+  compaction: null,
 };
 export const securityScanComplete: SecurityScanView = scanBase;
 export const securityScanPartial: SecurityScanView = {

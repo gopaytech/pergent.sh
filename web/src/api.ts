@@ -621,6 +621,11 @@ export type SecurityStartView = {
 
 export type SecurityCoverageView = { done: number; planned: number };
 
+// SecurityCompactionView is how many times the scan's context was full and the
+// model continued from a summary. unread: pergent could not check, so count
+// can be too low.
+export type SecurityCompactionView = { count: number; unread: boolean };
+
 // SecurityScanView is one security scan. reason says why it is partial or
 // failed ("cancelled" for a cancelled one). A time not reached is null.
 // usageSource is "stats", "stats_poll" or "stream" (a string: more may come);
@@ -628,7 +633,8 @@ export type SecurityCoverageView = { done: number; planned: number };
 // the category keys the scan covers (empty: a full scan); continuedFrom is the
 // scan a Continue started from (null with none, or when that scan is gone);
 // continueNote says what a Continue did when it did not go as asked ("" for
-// none), shown as plain text.
+// none), shown as plain text. compaction is null when the scan did not report
+// it.
 export type SecurityScanView = {
   id: string;
   number: number;
@@ -656,6 +662,7 @@ export type SecurityScanView = {
   mode: SecurityMode;
   continuedFrom: SecurityScanRefView | null;
   continueNote: string;
+  compaction: SecurityCompactionView | null;
 };
 
 // SecurityView is GET .../security. startOff is why Start scan is off ("" when

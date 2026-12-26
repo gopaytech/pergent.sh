@@ -179,6 +179,8 @@ The filters of the findings list (state, severity, rule and the search text) sta
 - `Continued from scan #N`, for a Continue scan. It links to that scan.
 - The note, as plain text, when a Continue did not run as asked ([the 4 notes](#fresh-and-continue)).
 
+When the model [continued from a summary](models.md#compact-when-the-context-is-full), one more line says how many times. It also says when pergent could not check.
+
 **Download result** downloads the stored SARIF file of the scan.
 
 **Texts.** The titles, descriptions, files, reasons and the log come from the model or from people. The dashboard shows them as plain text, never as Markdown or HTML.

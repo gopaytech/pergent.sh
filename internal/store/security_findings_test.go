@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -799,6 +800,58 @@ func TestSecurityScanReads(t *testing.T) {
 		}
 		if got, err := s.RunUsages(ctx, nil); err != nil || len(got) != 0 {
 			t.Errorf("RunUsages(nil) = %v, %v", got, err)
+		}
+	})
+}
+
+// What a result says about compaction is stored and read back, by the scan's
+// own query and by the list's. A result that does not say, one for another
+// commit and a scan that has not ended leave NULL.
+func TestFinishSecurityScanCompaction(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	r := newSecRepo(s, "acme/api")
+	reported := func(count *int, unread bool) SecurityResult {
+		res := secResult(SecurityComplete, "aaa")
+		res.Compactions, res.CompactionUnread = count, unread
+		return res
+	}
+	other := reported(ptrTo(2), true)
+	other.Commit = "ffffffffffffffffffffffffffffffffffffffff"
+	for _, tc := range []struct {
+		name   string
+		res    SecurityResult
+		state  string
+		count  *int
+		unread bool
+	}{
+		{"reported", reported(ptrTo(2), false), SecurityComplete, ptrTo(2), false},
+		{"none", reported(ptrTo(0), false), SecurityComplete, ptrTo(0), false},
+		{"unread", reported(ptrTo(1), true), SecurityComplete, ptrTo(1), true},
+		{"not reported", reported(nil, false), SecurityComplete, nil, false},
+		{"another commit", other, SecurityFailed, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(from string, got SecurityScan) {
+				t.Helper()
+				if got.State != tc.state || !reflect.DeepEqual(got.Compactions, tc.count) || got.CompactionUnread != tc.unread {
+					t.Errorf("%s: state %s, compactions %v, unread %v; want %s, %v, %v", from, got.State,
+						got.Compactions, got.CompactionUnread, tc.state, tc.count, tc.unread)
+				}
+			}
+			got := r.run(t, tc.res)
+			check("scan", got)
+			rows, err := s.SecurityScanList(ctx, SecurityScanFilter{Visible: Visibility{All: true}, Limit: 1})
+			if err != nil || len(rows) != 1 || rows[0].Scan.ID != got.ID {
+				t.Fatalf("SecurityScanList = %+v, %v; want scan %s", rows, err, got.ID)
+			}
+			check("list", rows[0].Scan)
+		})
+	}
+	t.Run("not ended", func(t *testing.T) {
+		sc := queueSecurity(t, s, scanRequest("main", "acme/queued"), t0)
+		if sc.Compactions != nil || sc.CompactionUnread {
+			t.Errorf("queued scan: compactions %v, unread %v; want nil, false", sc.Compactions, sc.CompactionUnread)
 		}
 	})
 }

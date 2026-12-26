@@ -23,6 +23,7 @@ const (
 	MaxPriorBytes     = 800 << 10
 	MaxFindings       = 5000
 	MaxDismissedBytes = 256 << 10
+	MaxCompactions    = 10000
 	ReviewInputLimit  = 32 << 10
 
 	DefaultMaxSteps         = 600
@@ -57,6 +58,10 @@ type Envelope struct {
 	Categories      []string `json:"categories"`
 	ContinueIgnored string   `json:"continue_ignored"`
 
+	// Compaction is nil when the body has none: the setting was off, or an
+	// older pergent sent it.
+	Compaction *Compaction `json:"compaction"`
+
 	StateDropped int `json:"-"`
 }
 
@@ -70,6 +75,14 @@ type Skill struct {
 type Coverage struct {
 	Done    int `json:"done"`
 	Planned int `json:"planned"`
+}
+
+// Compaction is how many times the model continued from a summary because its
+// context was full. Unread is true when pergent could not read the session,
+// so Count can be too low.
+type Compaction struct {
+	Count  int  `json:"count"`
+	Unread bool `json:"unread"`
 }
 
 // Usage is what the scan used. Source is stats, stats_poll or stream.
@@ -129,6 +142,9 @@ func ParseEnvelope(body []byte) (Envelope, error) {
 	}
 	if c := env.Coverage; c != nil && (c.Done < 0 || c.Planned < 0) {
 		return Envelope{}, errors.New("coverage must not be negative")
+	}
+	if c := env.Compaction; c != nil && (c.Count < 0 || c.Count > MaxCompactions) {
+		return Envelope{}, fmt.Errorf("compaction.count must be from 0 to %d", MaxCompactions)
 	}
 
 	env.Reason = noNUL(env.Reason)

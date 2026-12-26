@@ -96,6 +96,25 @@ describe("SecurityScan", () => {
     expect(container.querySelector("b")).toBeNull();
   });
 
+  it.each([
+    ["not reported", null, null],
+    ["none", { count: 0, unread: false }, null],
+    ["once", { count: 1, unread: false }, "Compacted 1 time: the context was full, so the model continued from a summary"],
+    ["twice", { count: 2, unread: false }, "Compacted 2 times: the context was full, so the model continued from a summary"],
+    ["unread", { count: 0, unread: true }, "Could not check for compaction"],
+    [
+      "counted and unread",
+      { count: 2, unread: true },
+      "Compacted 2 times: the context was full, so the model continued from a summary. Could not check for more",
+    ],
+  ])("says how often the context was compacted: %s", async (_, compaction, text) => {
+    fakeApi(routes(detail({ ...securityScanComplete, compaction })));
+    renderApp(page(id));
+    await screen.findByRole("heading", { name: "Scan 1" });
+    if (text === null) expect(screen.queryByText(/compact/i)).not.toBeInTheDocument();
+    else expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
   it("a stream usage source shows the sub-agent note", async () => {
     fakeApi(routes(detail({ ...securityScanComplete, usageSource: "stream" })));
     renderApp(page(id));

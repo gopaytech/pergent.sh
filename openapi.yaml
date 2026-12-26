@@ -11446,7 +11446,7 @@ components:
       type: object
       required: [id, number, state, reason, startedBy, queuedAt, startedAt, finishedAt, durationSeconds, branch, commit,
         model, skillName, skillCommit, skillUpdated, coverage, tokens, usageSource, newCount, fixedCount, hasSarif,
-        cancelRequested, categories, mode, continuedFrom, continueNote]
+        cancelRequested, categories, mode, continuedFrom, continueNote, compaction]
       properties:
         id: {type: string, format: uuid}
         number:
@@ -11517,6 +11517,11 @@ components:
         continueNote:
           type: string
           description: What a Continue did when it did not go as asked, as plain text; "" for none.
+        compaction:
+          oneOf:
+          - $ref: '#/components/schemas/SecurityCompactionView'
+          - type: 'null'
+          description: Null when the scan did not report it.
     SecurityCoverageView:
       description: How many of the planned parts the scan covered.
       type: object
@@ -11524,6 +11529,16 @@ components:
       properties:
         done: {type: integer}
         planned: {type: integer}
+    SecurityCompactionView:
+      description: How often the scan's context was full, so that the model continued from a summary. Only the scan's
+        main session counts, not its sub-agents.
+      type: object
+      required: [count, unread]
+      properties:
+        count: {type: integer}
+        unread:
+          type: boolean
+          description: pergent could not read the session, so count can be too low.
     SecurityScansView:
       description: The newest 100 scans, newest first.
       type: object
@@ -11748,6 +11763,11 @@ components:
         continue_ignored:
           type: string
           description: Why the image ran a Continue as a Fresh scan; "" when it did not.
+        compaction:
+          oneOf:
+          - $ref: '#/components/schemas/security.Compaction'
+          - type: 'null'
+          description: Absent when compaction was off, or from an older pergent.
     security.Skill:
       type: object
       properties:
@@ -11758,6 +11778,14 @@ components:
       properties:
         done: {type: integer}
         planned: {type: integer}
+    security.Compaction:
+      description: How often the scan's context was full, so that the model continued from a summary.
+      type: object
+      properties:
+        count: {type: integer, minimum: 0, maximum: 10000}
+        unread:
+          type: boolean
+          description: pergent could not read the session, so count can be too low.
     security.Usage:
       type: object
       properties:

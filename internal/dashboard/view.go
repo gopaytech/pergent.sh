@@ -2438,7 +2438,8 @@ type SecurityScanRefView struct {
 // the category keys the scan covers (empty: a full scan); Mode is fresh or
 // continue; ContinuedFrom is the scan a Continue started from (null when
 // none, or when that scan is gone); ContinueNote says what the Continue did
-// when it did not go as asked ("" for none).
+// when it did not go as asked ("" for none). Compaction is null when the scan
+// did not report it.
 type SecurityScanView struct {
 	ID              string                `json:"id"`
 	Number          int64                 `json:"number"`
@@ -2466,6 +2467,16 @@ type SecurityScanView struct {
 	Mode            string                `json:"mode"`
 	ContinuedFrom   *SecurityScanRefView  `json:"continuedFrom"`
 	ContinueNote    string                `json:"continueNote"`
+
+	Compaction *SecurityCompactionView `json:"compaction"`
+}
+
+// SecurityCompactionView is how many times the scan's context was full and the
+// model continued from a summary. Unread: pergent could not check, so Count
+// can be too low.
+type SecurityCompactionView struct {
+	Count  int  `json:"count"`
+	Unread bool `json:"unread"`
 }
 
 // SecurityCoverageView is how many of the planned parts the scan covered.
