@@ -87,7 +87,15 @@ function Body({ view, state }: { view: UsageOverviewView; state: UsageState<View
   const columns: UsageColumn<UsageRepositoryRowView>[] = [{ ...repoColumns[0], cell: (r) => <RepoName row={r} state={state} /> }, repoColumns[1]];
   return (
     <div className="flex flex-col gap-4">
-      <UsageTop tokens={view.tokens} reviews={view.reviews} daily={view.daily} kinds={kinds} onToggle={state.toggleKind} onAll={state.allKinds} />
+      <UsageTop
+        tokens={view.tokens}
+        tests={view.tests}
+        reviews={view.reviews}
+        daily={view.daily}
+        kinds={kinds}
+        onToggle={state.toggleKind}
+        onAll={state.allKinds}
+      />
       <div>
         <Tabs<View> tabs={TABS} value={state.view} onChange={state.setView} />
         <div role="tabpanel">

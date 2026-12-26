@@ -6,7 +6,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 
-import { api, paths, type SecurityFindingRowView, type SecurityScanDetailView } from "../api";
+import { api, paths, type SecurityCompactionView, type SecurityFindingRowView, type SecurityScanDetailView } from "../api";
 import { categoriesText } from "../securityCategories";
 import { ErrorBox, Loading, Pill, duration } from "../ui";
 import { SeverityPill } from "./SecurityFindings";
@@ -19,6 +19,15 @@ const lineClass = "border-b px-4 py-3 text-sm last:border-b-0";
 
 // The same polling as the tab: ask again while the scan is queued or running.
 const pollMs = 10_000;
+
+// compactionText says how often the scan's context was compacted; "" when there
+// is nothing to say.
+function compactionText(c: SecurityCompactionView | null): string {
+  if (!c) return "";
+  if (c.count === 0) return c.unread ? "Could not check for compaction" : "";
+  const text = `Compacted ${c.count} ${c.count === 1 ? "time" : "times"}: the context was full, so the model continued from a summary`;
+  return c.unread ? `${text}. Could not check for more` : text;
+}
 
 // SecurityScan is a scan's page (?tab=security&scan=<id>): its state and
 // reason, coverage, usage, the log, the findings it added and fixed, and the
@@ -53,6 +62,7 @@ export default function SecurityScan({ instance, project, id }: { instance: stri
     );
   const { scan: s, log, new: added, fixed } = scan.data;
   const [tone, label] = scanStateTone[s.state];
+  const compaction = compactionText(s.compaction);
   // A finding's page drops scan and keeps the list filters.
   const findingHref = (fid: number) => {
     const next = new URLSearchParams(list);
@@ -84,6 +94,7 @@ export default function SecurityScan({ instance, project, id }: { instance: stri
         {s.continueNote !== "" && <div className={lineClass}>{s.continueNote}</div>}
         {(s.state === "partial" || s.state === "failed") && s.reason !== "" && <div className={lineClass}>Reason: {s.reason}</div>}
         <div className={lineClass}>{s.coverage ? `Coverage: ${s.coverage.done} of ${s.coverage.planned} planned` : "Coverage not reported"}</div>
+        {compaction !== "" && <div className={lineClass}>{compaction}</div>}
         {s.skillUpdated && <div className={lineClass + " text-muted-foreground"}>Skill updated: some findings may show as new</div>}
         <div className={lineClass + " text-muted-foreground"}>
           The scan read the platform&apos;s archive of this commit: Git LFS files and submodules are not in it.

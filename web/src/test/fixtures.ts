@@ -239,6 +239,7 @@ export const runDetail: RunDetailView = {
       ],
       dismissed: [],
       checks: [{ batch: 1, section: "Money", name: "Idempotent writes", status: "fail", detail: "Checked after the write." }],
+      compactionNotes: [],
     },
     {
       name: "code-review",
@@ -259,6 +260,7 @@ export const runDetail: RunDetailView = {
       ],
       dismissed: [],
       checks: [],
+      compactionNotes: [],
     },
   ],
   entry: null,
@@ -670,6 +672,7 @@ export const modelSonnet: ModelAdminView = {
   baseURL: "",
   contextWindow: null,
   maxOutput: null,
+  compaction: false,
   source: "dashboard",
   default: true,
   teamsMayUse: false,
@@ -690,6 +693,7 @@ export const modelOpus: ModelAdminView = {
   baseURL: "https://llm.example.com/v1",
   contextWindow: null,
   maxOutput: null,
+  compaction: false,
   source: "dashboard",
   default: false,
   teamsMayUse: false,
@@ -704,7 +708,7 @@ export const modelOpus: ModelAdminView = {
 };
 
 // The list of models: three repositories follow the default.
-export const models: ModelsAdminView = { canSetDefault: true, followingDefault: 3, windowOff: "", models: [modelSonnet, modelOpus] };
+export const models: ModelsAdminView = { canSetDefault: true, followingDefault: 3, windowOff: "", compactionOff: "", models: [modelSonnet, modelOpus] };
 
 export const instanceGitLab: InstanceAdminView = {
   name: "main",
@@ -876,6 +880,7 @@ export const usageOverview: UsageOverviewView = {
   days: 30,
   // The repositories (1,200k in, 300k out) plus the clients (55k in, 11k out); the reviews are 40 + 8.
   tokens: tok(1_255_000, 311_000, { cacheRead: 500_000, cacheWrite: 20_000, reasoning: 0, unknown: 0 }),
+  tests: tok(0, 0),
   reviews: 48,
   daily: [
     { day: "2026-11-05", tokens: tok(200_000, 50_000) },
@@ -1230,6 +1235,7 @@ export const teamModelQwen: TeamModelView = {
   baseURL: "https://router.example.com/v1",
   contextWindow: null,
   maxOutput: null,
+  compaction: false,
   key: { set: true, updatedAt: minutesAgo(60) },
   noKey: false,
   usedIn: ["team Payments", "main/acme/payments"],
@@ -1241,6 +1247,7 @@ export const teamModelsPayments: TeamModelsView = {
   role: "maintainer",
   canEdit: true,
   windowOff: "",
+  compactionOff: "",
   models: [teamModelQwen],
 };
 
@@ -1370,6 +1377,7 @@ const scanBase: SecurityScanView = {
   mode: "fresh",
   continuedFrom: null,
   continueNote: "",
+  compaction: null,
 };
 export const securityScanComplete: SecurityScanView = scanBase;
 export const securityScanPartial: SecurityScanView = {
@@ -1523,17 +1531,10 @@ export const sourceWiki: KnowledgeSourceView = {
   url: "https://mcp.example.com/mcp",
   headerName: "Authorization",
   headerBroken: false,
+  reconnect: false,
   serverName: "Wiki MCP Server",
   serverVersion: "1.4.0",
-  tools: [
-    {
-      name: "get_page",
-      description: "Get one page as markdown.",
-      patterns: ["https://docs.example.com/pages/{id}", "https://docs.example.com/p/{id}/**"],
-      inputs: { pageId: "{id}" },
-      checked: false,
-    },
-  ],
+  tools: [{ name: "get_page", description: "Get one page as markdown.", checked: false }],
   teams: [{ id: 2, name: "Payments" }],
   health: { read: 120, failed: 30, lastError: "no answer in 30 seconds" },
 };
@@ -1546,7 +1547,7 @@ export const sourceTracker: KnowledgeSourceView = {
   url: "https://tracker.example.com/mcp",
   serverName: "",
   serverVersion: "",
-  tools: [{ name: "get_issue", description: "Get one issue.", patterns: ["https://tracker.example.com/issue/{key}"], inputs: { key: "{key}" }, checked: true }],
+  tools: [{ name: "get_issue", description: "Get one issue.", checked: true }],
   teams: [],
   health: { read: 0, failed: 0, lastError: "" },
 };
@@ -1554,13 +1555,7 @@ export const sourceTracker: KnowledgeSourceView = {
 export const knowledgeGlobal: KnowledgeSourcesView = { canEdit: true, sources: [sourceWiki, sourceTracker], global: [] };
 
 // What the server sends of a source to who does not manage it.
-const hidden = (s: KnowledgeSourceView): KnowledgeSourceView => ({
-  ...s,
-  url: "",
-  headerName: "",
-  teams: [],
-  tools: s.tools.map((t) => ({ ...t, inputs: {} })),
-});
+const hidden = (s: KnowledgeSourceView): KnowledgeSourceView => ({ ...s, url: "", headerName: "", teams: [] });
 
 export const knowledgeTeam: KnowledgeSourcesView = { canEdit: true, sources: [sourceTracker], global: [hidden(sourceWiki)] };
 export const knowledgeTeamViewer: KnowledgeSourcesView = { canEdit: false, sources: [hidden(sourceTracker)], global: [hidden(sourceWiki)] };
@@ -1572,7 +1567,7 @@ export const knowledgeConnect: KnowledgeConnectView = {
   tools: [
     {
       name: "get_page",
-      description: "Get one page as markdown.",
+      description: "Get one page as <i>markdown</i>.",
       readOnly: true,
       problem: "",
       inputs: [
@@ -1591,15 +1586,48 @@ export const knowledgeConnect: KnowledgeConnectView = {
   ],
 };
 
-export const knowledgeRead: KnowledgeTestView = {
-  result: "read",
-  reason: "",
-  source: "Team wiki",
-  tool: "get_page",
-  name: "884",
-  chars: 6120,
-  text: "# Checkout\n\n<b>Refunds</b> need a second approver.",
-  ms: 840,
+// A Test that searched, read one page and failed to read an issue.
+export const knowledgeFound: KnowledgeTestView = {
+  entry: "sonnet-main",
+  ms: 5120,
+  note: "",
+  calls: [
+    {
+      link: "",
+      source: "Team wiki",
+      tool: "search",
+      arguments: '{"query":"<b>checkout</b> refunds"}',
+      name: "",
+      result: "searched",
+      chars: 912,
+      reason: "",
+    },
+    {
+      link: "",
+      source: "Team wiki",
+      tool: "get_page",
+      arguments: '{"pageId":"884"}',
+      name: "<b>Checkout</b> PRD",
+      result: "read",
+      chars: 6120,
+      reason: "The text names <i>this</i> PRD.",
+    },
+    {
+      link: "",
+      source: "Issue tracker",
+      tool: "get_issue",
+      arguments: '{"key":"PROJ-9"}',
+      name: "",
+      result: "failed",
+      chars: 0,
+      reason: "<i>403</i>: the bot account cannot read it",
+    },
+  ],
+  docs: [
+    { name: "<b>Checkout</b> PRD", source: "Team wiki", tool: "get_page", text: "# Checkout\n\n<b>Refunds</b> need a second approver." },
+  ],
+  tokens: tok(8_000, 214),
+  tokensMissing: false,
 };
 
 // The knowledge base of a repository: the team's own source first, then a
@@ -1616,7 +1644,8 @@ export const repoKnowledge: RepoKnowledgeView = {
       description: "",
       global: false,
       on: true,
-      tools: [{ name: "get_issue", description: "Get one issue.", patterns: ["https://tracker.example.com/issue/{key}"], on: true }],
+      reconnect: false,
+      tools: [{ name: "get_issue", description: "Get one issue.", on: true }],
     },
     {
       id: "src-wiki",
@@ -1624,26 +1653,34 @@ export const repoKnowledge: RepoKnowledgeView = {
       description: "Product docs of the platform team",
       global: true,
       on: false,
+      reconnect: false,
       tools: [
-        {
-          name: "get_page",
-          description: "Get one page as markdown.",
-          patterns: ["https://docs.example.com/pages/{id}", "https://docs.example.com/p/{id}/**"],
-          on: true,
-        },
-        { name: "get_comment", description: "", patterns: ["https://docs.example.com/comments/{id}"], on: false },
+        { name: "get_page", description: "Get one page as markdown.", on: true },
+        { name: "get_comment", description: "", on: false },
       ],
     },
   ],
 };
 
+// A run whose lookup made the calls of knowledgeFound.
+export const runLookup: RunKnowledgeView = {
+  note: "",
+  calls: knowledgeFound.calls,
+  tokens: knowledgeFound.tokens,
+  tokensMissing: false,
+};
+
+// A run of v0.38.0: one row for each link of the description.
 export const runKnowledge: RunKnowledgeView = {
   note: "",
-  links: [
+  tokens: null,
+  tokensMissing: false,
+  calls: [
     {
       link: "https://docs.example.com/pages/884",
       source: "Team wiki",
       tool: "get_page",
+      arguments: "",
       name: "<b>Checkout</b> PRD",
       result: "read",
       chars: 6120,
@@ -1653,11 +1690,12 @@ export const runKnowledge: RunKnowledgeView = {
       link: "https://tracker.example.com/issue/HR-9",
       source: "Issue tracker",
       tool: "get_issue",
+      arguments: "",
       name: "",
       result: "failed",
       chars: 0,
       reason: "<i>403</i>: the bot account cannot read it",
     },
-    { link: "https://files.example.com/d/1", source: "", tool: "", name: "", result: "ignored", chars: 0, reason: "" },
+    { link: "https://files.example.com/d/1", source: "", tool: "", arguments: "", name: "", result: "ignored", chars: 0, reason: "" },
   ],
 };

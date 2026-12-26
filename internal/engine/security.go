@@ -1365,7 +1365,8 @@ type securityIntake struct {
 // partial, unless it failed. A complete or partial envelope whose categories
 // are not the scan's is failed (msgSecurityIgnoredCategories,
 // msgSecurityUnaskedCategories), with its usage but no findings, SARIF or
-// state. A continue_ignored text becomes the result's ContinueNote.
+// state. A continue_ignored text becomes the result's ContinueNote. Every
+// envelope that could be read keeps its compaction, as it keeps its usage.
 func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (store.SecurityResult, []store.ScanModelUsage, securityIntake) {
 	var in securityIntake
 	unusable := func(why, commit, usageSource string) store.SecurityResult {
@@ -1387,6 +1388,12 @@ func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 	if env.ContinueIgnored != "" {
 		note = "continue ignored: " + securityReason(env.ContinueIgnored, secrets)
 	}
+	compacted := func(res store.SecurityResult) store.SecurityResult {
+		if c := env.Compaction; c != nil {
+			res.Compactions, res.CompactionUnread = &c.Count, c.Unread
+		}
+		return res
+	}
 	// Only a complete or partial envelope is checked: a failed one keeps its
 	// own reason (pergent sends no categories on an early input error).
 	if env.Status != store.SecurityFailed {
@@ -1398,14 +1405,14 @@ func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 			why = msgSecurityUnaskedCategories
 		}
 		if why != "" {
-			return store.SecurityResult{Status: store.SecurityFailed, Reason: why, Commit: env.Commit,
-				UsageSource: env.Usage.Source, ContinueNote: note}, usage, in
+			return compacted(store.SecurityResult{Status: store.SecurityFailed, Reason: why, Commit: env.Commit,
+				UsageSource: env.Usage.Source, ContinueNote: note}), usage, in
 		}
 	}
 
 	p, err := security.ReadSARIF(env.SARIF)
 	if err != nil {
-		return unusable(err.Error(), env.Commit, env.Usage.Source), usage, in
+		return compacted(unusable(err.Error(), env.Commit, env.Usage.Source)), usage, in
 	}
 	res := store.SecurityResult{
 		Status: env.Status, Reason: securityReason(env.Reason, secrets), Commit: env.Commit,
@@ -1429,9 +1436,9 @@ func securityResultOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 		}
 	}
 	if err := store.CheckSecurityResult(res); err != nil {
-		return unusable(msgSecurityBadFinding, env.Commit, env.Usage.Source), usage, in
+		return compacted(unusable(msgSecurityBadFinding, env.Commit, env.Usage.Source)), usage, in
 	}
-	return res, usage, in
+	return compacted(res), usage, in
 }
 
 // sameSet reports whether a and b hold the same keys, in any order.

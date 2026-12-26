@@ -2,6 +2,7 @@ package security
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -173,5 +174,43 @@ func TestParseEnvelopeScope(t *testing.T) {
 	env = parse(`"sarif"`, `"categories":["obv\u0000ious"],"continue_ignored":"to\u0000o old","sarif"`)
 	if len(env.Categories) != 1 || env.Categories[0] != "obvious" || env.ContinueIgnored != "too old" {
 		t.Fatalf("NUL: %+v", env)
+	}
+}
+
+// The compaction of an envelope is optional, and its count has limits.
+func TestParseEnvelopeCompaction(t *testing.T) {
+	t.Parallel()
+	const refused = "compaction.count must be from 0 to 10000"
+	for _, tc := range []struct {
+		name, field string
+		want        *Compaction
+		err         string // a part of the error; "" for none
+	}{
+		{name: "absent"},
+		{name: "null", field: `"compaction":null,`},
+		{name: "read", field: `"compaction":{"count":2,"unread":false},`, want: &Compaction{Count: 2}},
+		{name: "unread", field: `"compaction":{"count":1,"unread":true},`, want: &Compaction{Count: 1, Unread: true}},
+		{name: "none", field: `"compaction":{"count":0,"unread":false},`, want: &Compaction{}},
+		{name: "the most", field: `"compaction":{"count":10000,"unread":false},`, want: &Compaction{Count: 10000}},
+		{name: "below 0", field: `"compaction":{"count":-1,"unread":false},`, err: refused},
+		{name: "over the most", field: `"compaction":{"count":10001,"unread":false},`, err: refused},
+		{name: "not a number", field: `"compaction":{"count":"2"},`, err: "the body is not a valid envelope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, err := ParseEnvelope(body(`"sarif"`, tc.field+`"sarif"`))
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("error = %v; want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(env.Compaction, tc.want) {
+				t.Errorf("compaction = %+v; want %+v", env.Compaction, tc.want)
+			}
+		})
 	}
 }

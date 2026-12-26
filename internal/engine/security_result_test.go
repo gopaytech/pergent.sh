@@ -302,6 +302,50 @@ func TestSecurityResultCategories(t *testing.T) {
 	})
 }
 
+// Every envelope that was read passes on how often the context was compacted,
+// also when the rest of the result can't be used: like the usage, it is a fact
+// of the run. An envelope that says nothing, or can't be read, gives nil.
+func TestSecurityResultCompaction(t *testing.T) {
+	t.Parallel()
+	sc := store.SecurityScan{ID: "s1", Commit: sha('c'), Provider: "acme", Model: "big"}
+	two := &security.Compaction{Count: 2}
+	for _, tc := range []struct {
+		name   string
+		in     *security.Compaction
+		edit   func(e *security.Envelope)
+		status string
+		count  int // -1 for nil
+		unread bool
+	}{
+		{"complete", two, func(*security.Envelope) {}, "complete", 2, false},
+		{"partial", two, func(e *security.Envelope) { e.Status, e.Reason = "partial", "timeout" }, "partial", 2, false},
+		{"failed", two, func(e *security.Envelope) { e.Status, e.Reason = "failed", "boom" }, "failed", 2, false},
+		{"unread", &security.Compaction{Count: 1, Unread: true}, func(*security.Envelope) {}, "complete", 1, true},
+		{"none", &security.Compaction{}, func(*security.Envelope) {}, "complete", 0, false},
+		{"not reported", nil, func(*security.Envelope) {}, "complete", -1, false},
+		{"other categories", two, func(e *security.Envelope) { e.Categories = []string{"injection"} }, "failed", 2, false},
+		{"bad SARIF", two, func(e *security.Envelope) { e.SARIF = json.RawMessage(`{"version":"2.0.0","runs":[]}`) },
+			"failed", 2, false},
+		{"bad envelope", two, func(e *security.Envelope) { e.Kind = "review" }, "failed", -1, false},
+		{"too many", &security.Compaction{Count: 10001}, func(*security.Envelope) {}, "failed", -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, _ := securityResultOf(sc, secBody(t, sha('c'), func(e *security.Envelope) {
+				e.Compaction = tc.in
+				tc.edit(e)
+			}), nil)
+			count := -1
+			if res.Compactions != nil {
+				count = *res.Compactions
+			}
+			if res.Status != tc.status || count != tc.count || res.CompactionUnread != tc.unread {
+				t.Errorf("result = %s, count %d, unread %v; want %s, %d, %v", res.Status, count, res.CompactionUnread,
+					tc.status, tc.count, tc.unread)
+			}
+		})
+	}
+}
+
 // secRunning starts a scan of acme/widgets and returns it with its Job's
 // result token.
 func secRunning(t *testing.T, env *testEnv) (store.SecurityScan, string) {

@@ -8,7 +8,7 @@ The leader holds a lease in Postgres. After a clean stop it finishes its step an
 
 ## Turn it on
 
-1. Upgrade to the first release with `replicaCount`, or a later one, with 1 replica and an empty `strategy`. **From 0.37.0 or earlier this is a must:** those releases have no lease, so an old and a new engine would run at the same time. 0.38.0 has the lease, but it is made for one pod too.
+1. Upgrade to the first release with `replicaCount`, or a later one, with 1 replica and an empty `strategy`. **From 0.37.0 or earlier this is a must:** those releases have no lease, so an old and a new engine would run at the same time. 0.38.0 and 0.39.0 have the lease, but they are made for one pod too.
 2. When that works, set `replicaCount: 2` and run `helm upgrade` again. With code graphs on, [move them](#what-it-needs) first.
 
 The chart then replaces pods one at a time, prefers a different node for each pod, and adds a PodDisruptionBudget that keeps one ready pod during a node drain. From Kubernetes 1.27 on, pods that are not ready do not block a drain. Going back to 1 replica stops the service for a short time, because the strategy is `Recreate` then.
@@ -42,6 +42,7 @@ The next review of each repository asks for a new graph, and runs without one.
 | --- | --- |
 | Work that was just starting | A readiness scan, a security scan or a graph build can fail. Run it again. |
 | A command that was being answered | It can wait up to 5 minutes. |
+| A review that was looking up docs in the [knowledge base](knowledge-base.md) | It can wait up to about 2 minutes more, and the new leader looks them up again. That uses tokens again, and after a crash the tokens of the first lookup are not counted. |
 | The source of a security scan | When the pod that sends it crashes, or stops while more than 25 seconds of the download are left, that scan fails. Start it again. |
 | Requests to a pod that stops | It still answers for 5 seconds, so that the nodes can move to the other pods. A request is lost only rarely, for example when a node learns of the stop later. A review Job sends its result again. The check every 10 minutes finds a lost push, a new change and a draft that was marked ready. It does not find a comment command: write it again. |
 | A leader that froze | It can post a late status or approval when it wakes up. This is very rare: see [What can still go wrong](../superpowers/specs/2026-12-12-leader-election-design.md#what-can-still-go-wrong). |

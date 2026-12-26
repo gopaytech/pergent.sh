@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Can, CIJobResult, FindingView, ReviewDetailView, RunDetailView } from "../api";
 import { fakeApi } from "../test/fakeApi";
-import { allCan, ssoAdmin, fiveParts, reviewDetail, runDetail, runKnowledge, runKubernetes, tok } from "../test/fixtures";
+import { allCan, ssoAdmin, fiveParts, reviewDetail, runDetail, runKubernetes, runLookup, tok } from "../test/fixtures";
 import { renderApp } from "../test/render";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -30,10 +30,11 @@ const tokenRows = (scope: HTMLElement) =>
     .map((r) => Array.from(r.children, (c) => c.textContent).join(" "));
 
 describe("ReviewDetail", () => {
-  it("has a knowledge base card after the CI jobs, and none for a run with no link and no note", async () => {
-    const { unmount } = renderAndWait({ ...runDetail, ciJobs: [], knowledge: runKnowledge });
+  it("has a knowledge base card after the CI jobs, and none for a run with nothing of it", async () => {
+    const { unmount } = renderAndWait({ ...runDetail, ciJobs: [], knowledge: runLookup });
     const card = await screen.findByRole("region", { name: "Knowledge base" });
-    expect(within(card).getByRole("link", { name: "https://docs.example.com/pages/884" })).toBeInTheDocument();
+    expect(within(card).getByRole("table", { name: "Calls" })).toHaveTextContent("Why: The text names <i>this</i> PRD.");
+    expect(within(card).getByText("knowledge-lookup: 8,214 tokens")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "CI jobs" }).compareDocumentPosition(card)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     unmount();
 
@@ -59,6 +60,25 @@ describe("ReviewDetail", () => {
     expect(row("older")).toHaveTextContent(/· repo$/);
     expect(row("unversioned")).toHaveTextContent(/· library$/);
     expect(row("from-team")).toHaveTextContent(/· team v3$/);
+  });
+
+  it("shows a skill's compaction notes in its row, and nothing for a skill with none", async () => {
+    const note = "The context was full 2 times, so the model continued from a summary.";
+    const run = structuredClone(runDetail);
+    run.skills[0].compactionNotes = [note];
+    renderAndWait(run);
+    const skills = await screen.findByRole("region", { name: "Skills" });
+    const row = (name: string) => within(skills).getByText(name).closest(".verdict") as HTMLElement;
+    expect(within(row("security-review")).getByText(note)).toBeInTheDocument();
+    expect(row("code-review")).not.toHaveTextContent("context was full");
+  });
+
+  it("renders a skill from an older server, which sends no compaction notes", async () => {
+    const run = structuredClone(runDetail);
+    for (const s of run.skills) delete (s as { compactionNotes?: string[] }).compactionNotes;
+    renderAndWait(run);
+    const skills = await screen.findByRole("region", { name: "Skills" });
+    expect(within(skills).getByText("security-review")).toBeInTheDocument();
   });
 
   it("says a failed skill's findings are missing, not zero, and opens the logs", async () => {

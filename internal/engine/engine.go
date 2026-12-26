@@ -118,9 +118,11 @@ type Engine struct {
 	// CallbackClient sends the API reviews' callbacks; nil means one with a
 	// 10 s timeout. Whatever it is, a redirect is never followed.
 	CallbackClient *http.Client
-	// Knowledge reads the docs that the description of a change links to
-	// (knowledge.Reader). Nil, as in most tests: reviews get no docs.
-	Knowledge KnowledgeReader
+	// Knowledge returns what finds the docs that a change refers to
+	// (knowledge.Lookup), for one review. redact removes the secrets of that
+	// review, and the lookup must use it on every answer before the model gets
+	// it (Lookup.Redact). Nil, as in most tests: reviews get no docs.
+	Knowledge func(redact func(string) string) KnowledgeLookup
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Log may be nil.
@@ -200,8 +202,8 @@ type Engine struct {
 
 	// knowledgeReads holds the docs that reviews wait for or got a moment ago.
 	// EndTerm waits for its goroutines and a new term empties it.
-	// knowledgeLimit is the time for one read, 60 seconds when zero; tests
-	// shorten it.
+	// knowledgeLimit is the time for one lookup, knowledgeReadLimit when zero;
+	// tests shorten it.
 	knowledgeReads knowledgeReads
 	knowledgeLimit time.Duration
 
@@ -441,8 +443,8 @@ var (
 	settleInterval = 5 * time.Minute
 )
 
-// Run runs the loops until ctx is done: release the reviews whose linked docs
-// are read, dispatch, publish, cleanup and comment commands every 2 s or on
+// Run runs the loops until ctx is done: release the reviews whose docs are
+// read, dispatch, publish, cleanup and comment commands every 2 s or on
 // Wake, watch every 15 s, sweep the
 // approvals every 5 minutes, look for pushes that no webhook reported every 10
 // minutes (sweepMissedPushes), check the runs waiting for CI and the published
@@ -627,7 +629,7 @@ func (e *Engine) sweepApprovals(ctx context.Context) {
 	}
 }
 
-// pass releases the reviews whose linked docs are read, dispatches, publishes,
+// pass releases the reviews whose docs are read, dispatches, publishes,
 // cleans up, drops the API reviews' stored files no Job needs and answers comment
 // commands once, logging failures.
 func (e *Engine) pass(ctx context.Context) {

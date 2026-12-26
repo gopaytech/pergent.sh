@@ -6,12 +6,12 @@ Nothing changes on upgrade. Every review runs on the model it used before, and n
 
 ## Entries
 
-An entry has a **name**, a provider, a model, a base URL (optional), a context window and a max output (both optional) and an API key.
+An entry has a **name**, a provider, a model, a base URL (optional), a context window and a max output (both optional), the [Compact when the context is full](#compact-when-the-context-is-full) setting and an API key.
 
 - The name is 1 to 64 characters: letters, digits, spaces and `. _ : / + -`, starting with a letter or digit. It is unique among the global entries, and unique in its team, with no regard to case. After a fallback the merge request comment names the entry, so a name can hold no markdown.
 - The same model can be added more than once, each time with its own key. The names tell them apart.
 - The key is write-only. A page shows whether one is set, never the key. A Job gets only the key of the entry it runs.
-- The provider and model can't be changed. Add another entry instead. The name, the base URL, the context window, the max output and the key can be changed, and the change applies from the next Job.
+- The provider and model can't be changed. Add another entry instead. The name, the base URL, the context window, the max output, the compaction setting and the key can be changed, and the change applies from the next Job.
 - A new base URL needs the key typed again. A saved key goes only to the base URL it was saved with, so Save refuses a changed base URL with no key (`type the key again to use a new base URL`) and stores nothing. The same base URL, with or without a trailing `/`, needs no key.
 - **An entry can need no API key**, for a model server of your own that takes none. Tick **This model needs no API key** on the add or edit form. The key field goes away, and the base URL is then required (`a model with no API key needs a base URL`). A provider with no base URL always needs a key. The list shows `No key` for such an entry. Reviews run on it with no key: the Job gets `OPENCODE_API_KEY` as an empty value. Ticking the box on a saved entry deletes its key. Typing a key on an entry with no key gives it that key. In the API, send `noKey: true` in place of `apiKey`; both together is 400 (`send apiKey or noKey, not both`). The config file's entries always need `api_key_env`.
 
@@ -42,7 +42,8 @@ The **Test** button on an entry checks that its key and base URL work. It is on 
 - **Where it is sent from.** The pergent.sh server Pod sends the test to the host and port in the entry. The review Jobs' egress policy (`jobEgress`) does not apply to it, so a test can reach places that a review Job cannot.
 - **Limits for a maintainer.** A team maintainer's test goes only to ports 80 and 443. A base URL with no port uses 80 for `http` and 443 for `https`. Any other port is refused with `a team maintainer can test only ports 80 and 443`, and nothing is sent. The test also goes only to public addresses. pergent checks each address it connects to. A private, loopback or link-local address, and other addresses that are not public, get the reason `not a public address`. The test never uses an HTTP proxy. To test a model server on an internal address, ask an admin. An admin's test has no limit.
 - **Providers with no base URL.** `openai`, `google`, `deepseek`, `openrouter`, `groq`, `mistral` and `xai` have a known address, so they can be tested with no base URL. For any other provider with no base URL, Test says `pergent cannot test this provider without a base URL`.
-- **Time and redirects.** A test waits 30 seconds at most. Each test opens its own HTTP/1.1 connection and closes it at the end. It does not follow a redirect, so you see the status of the first answer. Only one test runs at a time for each person. A **Connect**, a **Test** or a **Save** that asks a [knowledge base](knowledge-base.md) server counts too.
+- **Time and redirects.** A test waits 30 seconds at most. Each test opens its own HTTP/1.1 connection and closes it at the end. It does not follow a redirect, so you see the status of the first answer. Only one test runs at a time for each person. A **Connect**, a **Test**, and a **Save** that asks the server of a [knowledge base](knowledge-base.md) source count too.
+- **The knowledge base lookup is another request.** Before a review, pergent.sh can ask the same entry which docs to read. It uses no HTTP proxy, so a model that passes this Test can fail there. See [Addresses](knowledge-base.md#addresses).
 - **A form with a new base URL.** The stored key is never sent to a new place. Type the key again to test or save with a new base URL.
 - **An entry with no API key.** The test sends no key header at all. It has no stored key, so it can go to a new base URL.
 
@@ -74,11 +75,25 @@ These 2 optional fields tell a Job how big the model is. They are on global entr
 - Set them for a model id that opencode does not know, such as one on a custom base URL or one spelled another way. Take the context window from the provider's page.
 - A model id that opencode does not know gets a context window of 0 and a max output of 32,000.
 - For max output, 64,000 is enough for reviews and scans. A provider that counts the asked amount against a per-minute rate limit throttles a higher value.
-- A declared window sizes each reply to the room left. It does not make opencode compact: pergent keeps compaction off.
+- A declared window sizes each reply to the room left. It does not turn on compaction. For that, see [Compact when the context is full](#compact-when-the-context-is-full).
 - Whoever may change the entry's base URL and key may change these. A change is in the audit, in the same entry as other edits to the entry, with the old and the new values. It applies from the next Job.
 - Every Job that runs the entry gets them: reviews, the reviewers and the judge of a multi-review, and security scans. After a fallback, the next entry's values apply.
 
 **The pergent image.** A Job gets `PERGENT_CONTEXT_LIMIT` and `PERGENT_OUTPUT_LIMIT` only when both fields are set and the Job's image is a pergent at or above the version that reads them. A review Job is checked against `jobs.image`, a scan Job against `jobs.security_image`. An image with a digest only, a tag such as `main`, or no tag never gets them. Older pergent versions read only the context window and also size the diff batches from it, so a large window would make batches too big. That version is pergent v0.14.0, the default since pergent.sh 0.27.0. With an older image the model form says in one line that Jobs do not use the values, and Jobs run as if both fields were empty.
+
+### Compact when the context is full
+
+A long review or scan can fill the model's context. With this setting off, the run then fails. With it on, the model writes a summary of the conversation and continues the same run from that summary.
+
+- **Default.** Off, for new entries and for entries that exist already. Tick **Compact when the context is full** on the add or edit form. In the config file, set `llm.compaction`, or `compaction` on a `llm.fallbacks` item. In the API, send `compaction`.
+- **When to use it.** For a model with a small context window.
+- **Sizes.** Opencode can write the summary before the context is full only when it knows the context window. For a model id that opencode does not know, also set [Context window and Max output](#context-window-and-max-output). Without them, opencode writes a summary only after the provider refuses a request as too long. The entry is saved with or without them.
+- **Reviews and scans** share the setting: reviews, the reviewers and the judge of a multi-review, and security scans. After a fallback, the next entry's setting applies.
+- **A summary can lose details.** The model may miss something that it read before the summary. A review says in a note when the model continued from a summary. The note is in the comment and on the review's page, under the skill.
+- **A summary can fail.** A review whose summary fails is a failed run. A scan is `failed`, or `partial` when it already wrote a valid report. One cause is a Max output that is too low. Set [Context window and Max output](#context-window-and-max-output) to the real values from the provider's page, or use another model.
+- **Cost.** Each summary is one more model call, and its tokens are in the usage. They count toward the quotas and limits when the review or scan ends. A scan's token budget does not count them while the scan runs, so a scan can pass it. The summaries of a scan's sub-agents are not counted. The tokens of summaries are also missing from the usage when pergent can't read the session, or when a signal stops the run and pergent skips the read. A run with summaries can also take longer.
+- **The pergent image.** A Job gets `PERGENT_COMPACTION` only when its image is pergent v0.18.0 or later. A review Job is checked against `jobs.image`, a scan Job against `jobs.security_image`. With an older image, a digest only, `main` or no tag, the model form says in one line that Jobs do not compact. For an entry of the config file, check the image tag yourself.
+- Whoever may change the entry's context window may change this setting. A change is in the audit, in the same entry as other edits to the entry.
 
 ## The config file
 

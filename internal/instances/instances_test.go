@@ -1189,6 +1189,43 @@ func TestModelWindowFromStore(t *testing.T) {
 	}
 }
 
+// Compaction reaches a Model from a config entry, a global row and a team's
+// row. The config part needs no database.
+func TestInstancesCompaction(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.LLM = config.LLM{Provider: "anthropic", Model: "main", Compaction: true}
+	cfg.LLMFallbacks = []config.LLM{{Provider: "openai", Model: "backup"}}
+	models := New(cfg, nil, nil).GlobalModels()
+	if len(models) != 2 || !models[0].LLM.Compaction || models[1].LLM.Compaction {
+		t.Errorf("config entries = %+v; want compaction on the first only", models)
+	}
+
+	st := newStore(t)
+	g, err := st.CreateLLMModel(ctx, store.LLMModel{Provider: "anthropic", Model: "claude", Compaction: true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm, err := st.CreateTeam(ctx, "platform", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTeamModel(ctx, store.TeamModel{TeamID: tm.ID, Name: "t", Provider: "openai", Model: "gpt", Compaction: true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r := New(testConfig(), st, nil)
+	if err := r.LoadLLM(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// ok is false here: the entry has no key.
+	if m, _ := r.ModelByID(g.ID); m.ID != g.ID || !m.LLM.Compaction {
+		t.Errorf("ModelByID(global) = %+v, %+v", m.ID, m.LLM)
+	}
+	if tms := r.TeamModels(tm.ID); len(tms) != 1 || !tms[0].LLM.Compaction {
+		t.Errorf("TeamModels = %+v", tms)
+	}
+}
+
 // openKey decides when a stored entry is usable without a key: only with the
 // no-key mark, nothing sealed and a base URL. A key that is stored but can't
 // be opened stays unusable, mark or not. An empty key is never held for

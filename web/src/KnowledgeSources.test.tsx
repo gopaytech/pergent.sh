@@ -11,7 +11,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const line = "The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.";
+const line = "Before a review, a model reads the MR description and finds the docs it refers to in these sources. Doc text is not stored.";
+const reconnectText = "Connect and save again to use this source";
 const source = (name: string) => screen.findByRole("group", { name });
 
 describe("KnowledgeSources", () => {
@@ -27,16 +28,15 @@ describe("KnowledgeSources", () => {
       "Server: Wiki MCP Server · version 1.4.0",
       "Teams: Payments",
       "get_page",
-      "https://docs.example.com/pages/{id}",
-      "https://docs.example.com/p/{id}/**",
-      "Last 7 days: 120 read, 30 failed · last error: no answer in 30 seconds",
+      "Last 7 days: 120 calls worked, 30 failed · last error: no answer in 30 seconds",
     ]) {
       expect(within(wiki).getByText(text)).toBeInTheDocument();
     }
     const tracker = await source("Issue tracker");
-    expect(within(tracker).getByText("Last 7 days: no docs read")).toBeInTheDocument();
+    expect(within(tracker).getByText("Last 7 days: no calls")).toBeInTheDocument();
     expect(tracker).not.toHaveTextContent("last error");
     expect(tracker).not.toHaveTextContent("Server:");
+    expect(screen.queryByText(reconnectText)).not.toBeInTheDocument();
     expect(within(tracker).getByText("No team uses it yet.")).toBeInTheDocument();
     expect(tracker).toHaveTextContent("Nothing is read until it is typed again.");
     expect(wiki).not.toHaveTextContent("Nothing is read until it is typed again.");
@@ -45,6 +45,13 @@ describe("KnowledgeSources", () => {
     }
     expect(screen.queryByRole("heading", { name: "From global settings" })).not.toBeInTheDocument();
     expect(container.querySelector("[style]")).toBeNull();
+  });
+
+  it("says at a source of v0.38.0 to connect and save again, to who can and who can't edit it", async () => {
+    const [own, shared] = [knowledgeTeamViewer.sources[0], knowledgeTeamViewer.global[0]];
+    fakeApi({ "GET /api/teams/2/knowledge": { body: { ...knowledgeTeamViewer, sources: [{ ...own, reconnect: true }], global: [{ ...shared, reconnect: true }] } } });
+    renderPart(<KnowledgeSources scope={{ team: 2 }} />, viewer);
+    for (const name of ["Issue tracker", "Team wiki"]) expect(within(await source(name)).getByText(reconnectText)).toBeInTheDocument();
   });
 
   it("shows a viewer of a team both lists, with no address and no buttons", async () => {

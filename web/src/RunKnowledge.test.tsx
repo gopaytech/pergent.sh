@@ -1,62 +1,58 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { RunKnowledgeLinkView } from "./api";
+import type { RunKnowledgeView } from "./api";
 import { RunKnowledge } from "./RunKnowledge";
-import { runKnowledge } from "./test/fixtures";
+import { runKnowledge, runLookup, tok } from "./test/fixtures";
 
-const rows = () => within(screen.getByRole("table")).getAllByRole("row");
-const cells = (row: HTMLElement) => within(row).getAllByRole("cell");
+const card = () => screen.getByRole("region", { name: "Knowledge base" });
+const table = () => within(card()).queryByRole("table", { name: "Calls" });
+const follows = (a: HTMLElement, b: HTMLElement) => a.compareDocumentPosition(b) === Node.DOCUMENT_POSITION_FOLLOWING;
 
 describe("RunKnowledge", () => {
-  it("lists each link with its source, tool, result and characters, all as text", () => {
-    const { container } = render(<RunKnowledge knowledge={runKnowledge} />);
-    expect(screen.getByRole("region", { name: "Knowledge base" })).toBeInTheDocument();
-    expect(within(rows()[0]).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
-      "Link in the description",
+  it("lists what the lookup asked, why it chose a doc, and its tokens under the table, all as text", () => {
+    const { container } = render(<RunKnowledge knowledge={runLookup} />);
+    const rows = within(table()!).getAllByRole("row");
+    expect(within(rows[0]).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
       "Source and tool",
+      "Asked for",
       "Result",
       "Characters",
     ]);
-    const [, read, failed, ignored] = rows();
-    expect(cells(read)[0]).toHaveTextContent("https://docs.example.com/pages/884");
-    expect(cells(read)[0]).toHaveTextContent("<b>Checkout</b> PRD");
-    expect(cells(read)[1]).toHaveTextContent("Team wiki · get_page");
-    expect(cells(read)[2]).toHaveTextContent(/^read$/);
-    expect(cells(read)[3]).toHaveTextContent(/^6,120 characters$/);
-    expect(cells(failed)[2]).toHaveTextContent("failed<i>403</i>: the bot account cannot read it");
-    expect(cells(failed)[3]).toBeEmptyDOMElement();
-    expect(cells(ignored)[1]).toHaveTextContent("no source");
-    expect(cells(ignored)[2]).toHaveTextContent(/^ignored$/);
-    expect(container.querySelector("b b, i")).toBeNull();
-    expect(container.querySelector("[style]")).toBeNull();
-
-    const link = within(read).getByRole("link", { name: "https://docs.example.com/pages/884" });
-    expect(link).toHaveAttribute("href", "https://docs.example.com/pages/884");
-    expect(link).toHaveAttribute("target", "_blank");
-    expect(link.getAttribute("rel")?.split(" ").sort()).toEqual(["noopener", "noreferrer"]);
+    expect(rows).toHaveLength(4);
+    expect(rows[1]).toHaveTextContent('Team wiki · search{"query":"<b>checkout</b> refunds"}Used to search912 characters');
+    expect(rows[2]).toHaveTextContent("Read<b>Checkout</b> PRDWhy: The text names <i>this</i> PRD.");
+    expect(follows(table()!, screen.getByText("knowledge-lookup: 8,214 tokens"))).toBe(true);
+    expect(container.querySelector("b, i, [style]")).toBeNull();
   });
 
-  it("makes no link of an address that is not http or https, or that was cut", () => {
-    const texts = [
-      "javascript:alert(1)",
-      "data:text/html,x",
-      "//docs.example.com/pages/1",
-      "PROJ-123",
-      `https://docs.example.com/pages/${"a".repeat(40)}…`,
-    ];
-    const link = (text: string): RunKnowledgeLinkView => ({ ...runKnowledge.links[2], link: text });
-    render(<RunKnowledge knowledge={{ note: "", links: texts.map(link) }} />);
-    for (const text of texts) expect(screen.getByText(text)).toBeInTheDocument();
-    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  it("still lists the links of a run of v0.38.0, with no word about tokens", () => {
+    render(<RunKnowledge knowledge={runKnowledge} />);
+    expect(within(table()!).getByRole("link", { name: "https://docs.example.com/pages/884" })).toBeInTheDocument();
+    expect(card()).not.toHaveTextContent(/knowledge-lookup|token|usage/);
   });
 
-  it("shows the note above the table, or alone", () => {
-    const note = "No doc was read: the author has no write access";
-    const { rerender } = render(<RunKnowledge knowledge={{ note, links: runKnowledge.links }} />);
-    expect(screen.getByText(note).compareDocumentPosition(screen.getByRole("table"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    rerender(<RunKnowledge knowledge={{ note, links: [] }} />);
-    expect(screen.getByText(note)).toBeInTheDocument();
-    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  it("shows the note above the table", () => {
+    const note = "Same docs as the review before, read again";
+    render(<RunKnowledge knowledge={{ ...runLookup, note, tokens: null }} />);
+    expect(follows(screen.getByText(note), table()!)).toBe(true);
+  });
+
+  const nothing: RunKnowledgeView = { note: "", calls: [], tokens: null, tokensMissing: false };
+  const note = "The lookup found nothing to read in the description";
+  it.each<[string, Partial<RunKnowledgeView>, string]>([
+    ["only a note", { note }, note],
+    ["only tokens", { tokens: tok(8_000, 214) }, "knowledge-lookup: 8,214 tokens"],
+    ["a note and tokens", { note, tokens: tok(8_000, 214) }, `${note}knowledge-lookup: 8,214 tokens`],
+    ["tokens that the provider did not report", { note, tokens: tok(0, 0), tokensMissing: true }, `${note}knowledge-lookup: The provider reported no usage`],
+  ])("shows %s, and no table", (_, change, text) => {
+    render(<RunKnowledge knowledge={{ ...nothing, ...change }} />);
+    expect(card().textContent).toBe(`Knowledge base${text}`);
+    expect(table()).toBeNull();
+  });
+
+  it("is no card when there is nothing to say", () => {
+    const { container } = render(<RunKnowledge knowledge={nothing} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

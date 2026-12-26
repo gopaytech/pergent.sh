@@ -27,7 +27,7 @@
 | [Roles](concepts/roles.md) | Who can do what: admin, maintainer, viewer, and how teams onboard repositories |
 | [Skills and instructions](concepts/skills.md) | How a review picks its skills, the skill library and team skills |
 | [Path rules](concepts/rules.md) | Checklists per kind of file, added to the review that runs on it, never blocking |
-| [Knowledge base](concepts/knowledge-base.md) | Give reviews the tickets and design docs that a merge request links to, through MCP servers |
+| [Knowledge base](concepts/knowledge-base.md) | A model finds the tickets and design docs that a merge request refers to, through MCP servers, and the review reads them |
 | [Commands](concepts/commands.md) | `@<bot> review`, `review failed`, `dismiss` |
 | [How approval works](concepts/approval.md) | When pergent.sh approves, and when it takes it back |
 | [Models](concepts/models.md) | Global and team models, review models, and the backup model when a key is out of quota or credit |

@@ -216,6 +216,7 @@ func reviewEnv(p JobParams) []corev1.EnvVar {
 		env = append(env, corev1.EnvVar{Name: "OPENCODE_BASE_URL", Value: p.LLM.BaseURL})
 	}
 	env = append(env, windowEnv(p.LLM, p.Image)...)
+	env = append(env, compactionEnv(p.LLM, p.Image)...)
 	if in.dismissals {
 		// An environment variable, not an argument: an older image ignores a
 		// variable it doesn't know, but exits 2 on an unknown flag.
@@ -383,6 +384,7 @@ func securityEnv(p SecurityJobParams) []corev1.EnvVar {
 		env = append(env, corev1.EnvVar{Name: "OPENCODE_BASE_URL", Value: p.LLM.BaseURL})
 	}
 	env = append(env, windowEnv(p.LLM, p.Image)...)
+	env = append(env, compactionEnv(p.LLM, p.Image)...)
 	env = append(env, categoriesEnv(p.Categories, p.Image)...)
 	env = append(env,
 		secretEnv("OPENCODE_API_KEY", secret, keyLLMKey),

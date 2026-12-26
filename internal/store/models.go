@@ -31,22 +31,24 @@ const modelsLockKey = 0x6d6f646c // "modl"
 // release writes none) reads as provider/model. TeamsMayUse lets team and
 // repository chains name it. ContextWindow and MaxOutput are token counts;
 // 0 is not set (stored as NULL). NoKey marks an entry that needs no key (a
-// model server that takes none); its APIKeySealed is nil.
+// model server that takes none); its APIKeySealed is nil. Compaction lets the
+// model summarize a full context and continue.
 type LLMModel struct {
 	ID, Name, Provider, Model, BaseURL string
 	APIKeySealed                       []byte
 	Default, TeamsMayUse, NoKey        bool
+	Compaction                         bool
 	ContextWindow, MaxOutput           int
 	CreatedAt, UpdatedAt               time.Time
 }
 
 const modelColumns = `id, COALESCE(name, provider || '/' || model), provider, model, base_url, api_key_sealed, is_default,
-	teams_may_use, COALESCE(context_window, 0), COALESCE(max_output, 0), created_at, updated_at, no_key`
+	teams_may_use, COALESCE(context_window, 0), COALESCE(max_output, 0), created_at, updated_at, no_key, compaction`
 
 func scanModel(row pgx.Row) (LLMModel, error) {
 	var m LLMModel
 	err := row.Scan(&m.ID, &m.Name, &m.Provider, &m.Model, &m.BaseURL, &m.APIKeySealed, &m.Default, &m.TeamsMayUse,
-		&m.ContextWindow, &m.MaxOutput, &m.CreatedAt, &m.UpdatedAt, &m.NoKey)
+		&m.ContextWindow, &m.MaxOutput, &m.CreatedAt, &m.UpdatedAt, &m.NoKey, &m.Compaction)
 	return m, err
 }
 
@@ -128,11 +130,11 @@ func (s *Store) CreateLLMModel(ctx context.Context, m LLMModel, at time.Time) (L
 		m.APIKeySealed = nil
 	}
 	out, err := scanModel(tx.QueryRow(ctx, `INSERT INTO llm_models (id, name, provider, model, base_url, api_key_sealed, is_default,
-			teams_may_use, context_window, max_output, created_at, updated_at, no_key)
+			teams_may_use, context_window, max_output, created_at, updated_at, no_key, compaction)
 		VALUES (gen_random_uuid()::text, NULLIF($1, ''), $2, $3, $4, $5, NOT EXISTS (SELECT 1 FROM llm_models WHERE is_default),
-			$6, NULLIF($7, 0), NULLIF($8, 0), $9, $9, $10)
+			$6, NULLIF($7, 0), NULLIF($8, 0), $9, $9, $10, $11)
 		RETURNING `+modelColumns, m.Name, m.Provider, m.Model, m.BaseURL, m.APIKeySealed, m.TeamsMayUse,
-		m.ContextWindow, m.MaxOutput, at, m.NoKey))
+		m.ContextWindow, m.MaxOutput, at, m.NoKey, m.Compaction))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return LLMModel{}, ErrNameTaken
@@ -239,6 +241,14 @@ func (s *Store) SetLLMModelMeta(ctx context.Context, id string, name *string, te
 func (s *Store) SetLLMModelWindow(ctx context.Context, id string, contextWindow, maxOutput int, at time.Time) (found bool, err error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE llm_models SET context_window = NULLIF($2, 0), max_output = NULLIF($3, 0), updated_at = $4
 		WHERE id = $1`, id, contextWindow, maxOutput, at)
+	return tag.RowsAffected() > 0, err
+}
+
+// SetLLMModelCompaction turns compaction of an entry on or off. found is
+// false when there is no such entry. It takes no list lock: llm_settings does
+// not change.
+func (s *Store) SetLLMModelCompaction(ctx context.Context, id string, on bool, at time.Time) (found bool, err error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE llm_models SET compaction = $2, updated_at = $3 WHERE id = $1`, id, on, at)
 	return tag.RowsAffected() > 0, err
 }
 

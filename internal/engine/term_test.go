@@ -195,8 +195,8 @@ func TestForgetLastTerm(t *testing.T) {
 		e.upgradeDone = true
 		note(len(e.pullETags) == 0, "pull request list read in full")
 		e.pullETags = map[repoKey]string{keyOf(ghInstance, ghRepoPath): `"pulls-page-1"`}
-		note(len(e.knowledgeReads.byReview) == 0, "linked docs read")
-		e.knowledgeReads.add("run-1", now)
+		note(len(e.knowledgeReads.byReview) == 0, "docs looked up")
+		e.knowledgeReads.add("run-1", "key", false, now, func() {})
 		note(len(e.missedTried) == 0, "failed missed-push list remembered")
 		e.missedTried = map[repoKey]time.Time{keyOf(testInstance, testProjectPath): now}
 		e.askUnsettled([]RepoKey{{testInstance, testProjectPath}})

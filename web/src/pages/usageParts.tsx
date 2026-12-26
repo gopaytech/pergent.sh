@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 
 import { paths, type UsageTokensView } from "../api";
 import { count } from "../ui";
+import { type Kind, sumKinds } from "../usageKinds";
 import type { UsagePeriod } from "../usageState";
 
 // dash stands for a number that doesn't exist, such as the median of no reviews.
@@ -141,6 +142,23 @@ export function UsageCard({ label, title, children }: { label: string; title?: s
 
 // sourceText is a usage's tokens split by whose key paid.
 export const sourceText = (global: number, team: number) => `Tokens on global keys: ${count(global)} · on team keys: ${count(team)}`;
+
+// testsText says how much of the total the Tests of knowledge sources used, in
+// the kinds that are on, or "" when none ran. unknown counts the Tests whose
+// provider did not report all of their usage: what they did report is in the
+// number, so the real one is higher.
+export function testsText(tests: UsageTokensView, kinds: readonly Kind[]): string {
+  const known = `${count(sumKinds(tests, kinds))} of these tokens`;
+  const unknown = `unknown for ${tests.unknown.toLocaleString("en")} ${tests.unknown === 1 ? "test" : "tests"}`;
+  if (tests.unknown > 0) return `Knowledge base tests: ${tests.total > 0 ? `at least ${known} · some usage ${unknown}` : unknown}`;
+  return tests.total > 0 ? `Knowledge base tests: ${known}` : "";
+}
+
+// TestsLine is testsText as a line of the Totals card.
+export function TestsLine({ tests, kinds }: { tests: UsageTokensView; kinds: readonly Kind[] }) {
+  const text = testsText(tests, kinds);
+  return text === "" ? null : <p className="text-muted-foreground text-sm">{text}</p>;
+}
 
 // TokensTotal is a total that can be reached with Tab: its name is the total
 // and the 5 parts it adds up (a title shows them on hover).

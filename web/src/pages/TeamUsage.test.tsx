@@ -12,6 +12,7 @@ afterEach(() => vi.unstubAllGlobals());
 const usage: TeamUsageView = {
   days: 30,
   tokens: fiveParts,
+  tests: tok(0, 0),
   reviews: 12,
   daily: [
     { day: "2026-11-06", tokens: tok(600_000, 150_000) },
@@ -146,6 +147,23 @@ describe("Team Usage tab", () => {
     renderApp("/teams/2?tab=usage");
     await screen.findByRole("region", { name: "Totals" });
     expect(screen.queryByText(/since v0\.19\.0/)).not.toBeInTheDocument();
+  });
+
+  it("says that the total holds the Tests of its knowledge sources too", async () => {
+    fakeApi(routes());
+    renderApp("/teams/2?tab=usage");
+    expect(await screen.findByText(/^Tokens of the reviews in the repositories this team owns, and of the Tests of its knowledge sources: /)).toBeInTheDocument();
+  });
+
+  it("says how much of the total the Tests of its knowledge sources used, and nothing without one", async () => {
+    fakeApi(routes({ ...usage, tests: tok(12_000, 345) }));
+    const first = renderApp("/teams/2?tab=usage&kinds=out");
+    const totals = await screen.findByRole("region", { name: "Totals" });
+    expect(within(totals).getByText("Knowledge base tests: 345 of these tokens")).toBeInTheDocument();
+    first.unmount();
+    fakeApi(routes());
+    renderApp("/teams/2?tab=usage");
+    expect(await screen.findByRole("region", { name: "Totals" })).not.toHaveTextContent("Knowledge base tests");
   });
 
   it("no usage shows an empty row", async () => {

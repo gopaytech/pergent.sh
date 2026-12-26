@@ -2,8 +2,8 @@
 // the tools and calls one, and it is the only code that talks to those servers.
 //
 // Anyone who adds a source types its URL, so the server behind it may be
-// hostile. Every connection is checked against the address rules (see
-// checkAddress), no redirect or proxy is used, an answer is at most 1 MiB and
+// hostile. Every connection is checked against the address rules (see package
+// netguard), no redirect or proxy is used, an answer is at most 1 MiB and
 // takes at most 30 seconds, and no text that leaves the package holds the
 // header value.
 package mcp
@@ -24,6 +24,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/gopaytech/pergent.sh/internal/jsonlist"
+	"github.com/gopaytech/pergent.sh/internal/netguard"
 )
 
 const (
@@ -34,6 +37,9 @@ const (
 	closeTimeout   = 2 * time.Second
 	maxAnswer      = 1 << 20
 	maxHeader      = 64 << 10
+	// maxVersions is the most versions that are read of what a server supports.
+	// MCP has a handful.
+	maxVersions = 1000
 )
 
 // olderVersions are the revisions with initialize that the client can speak.
@@ -57,6 +63,12 @@ type Client struct {
 // NewClient returns a client that names itself pergent.sh with this version.
 func NewClient(version string) *Client {
 	return &Client{version: version, http: transport("http"), https: transport("https")}
+}
+
+// transport refuses http:// to a public address: the header value would go over
+// the internet in plain text.
+func transport(scheme string) *http.Transport {
+	return netguard.Transport(scheme, false, requestTimeout, maxHeader)
 }
 
 // Session is one connection to a server. Once it is open, it is safe to use
@@ -87,7 +99,7 @@ func (c *Client) Open(ctx context.Context, e Endpoint) (*Session, error) {
 		return nil, &failure{kind: noConnection, detail: "the URL is not an http or https address"}
 	}
 	s := &Session{
-		endpoint: e, tr: c.http, current: true, redact: redactor(e.HeaderValue),
+		endpoint: e, tr: c.http, current: true, redact: Redactor(e.HeaderValue),
 		info: map[string]string{"name": "pergent.sh", "version": c.version},
 	}
 	if u.Scheme == "https" {
@@ -125,13 +137,20 @@ func (s *Session) discover(ctx context.Context) error {
 		return err
 	}
 	var d struct {
-		SupportedVersions []string `json:"supportedVersions"`
-		Instructions      string   `json:"instructions"`
+		SupportedVersions json.RawMessage `json:"supportedVersions"`
+		Instructions      string          `json:"instructions"`
 		Meta              struct {
 			Server ServerInfo `json:"io.modelcontextprotocol/serverInfo"`
 		} `json:"_meta"`
 	}
-	if json.Unmarshal(result, &d) != nil || !slices.Contains(d.SupportedVersions, currentVersion) {
+	bad := json.Unmarshal(result, &d) != nil
+	current, count := false, 0
+	err = jsonlist.Each(d.SupportedVersions, func(version string) bool {
+		current = version == currentVersion
+		count++
+		return !current && count < maxVersions
+	})
+	if bad || err != nil || !current {
 		return &failure{kind: notMCP, status: http.StatusOK}
 	}
 	s.setServer(d.Meta.Server.Name, d.Meta.Server.Version, d.Instructions)

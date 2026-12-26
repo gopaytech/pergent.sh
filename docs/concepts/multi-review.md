@@ -36,7 +36,7 @@ A review with N reviewers runs N + 1 Jobs:
 
 ## What a reviewer does
 
-- **Linked docs.** Each reviewer Job gets the docs of the [knowledge base](knowledge-base.md). The judge Job does not. The comment's line and the run page say what the review read. One reviewer can lack a doc: when it had to read again and that failed, such as after a restart, or when its own inputs were too large.
+- **Knowledge base docs.** The review makes one [lookup](knowledge-base.md), on the model of reviewer 1, and each reviewer Job gets the same docs. The judge Job does not. The comment's line and the run page say what the review read. One reviewer can lack a doc: when it had to read again and that failed, such as after a restart, or when its own inputs were too large.
 - **Fallback per reviewer.** If a reviewer's model is out of quota or credit, or its key is rejected, that reviewer starts again on the next entry of its own models. Each attempt gets the full timeout. Reviewers do not fall back for each other.
 - **The same model is skipped.** A reviewer never takes a model that an earlier reviewer runs on. It takes the next entry of its own models.
 - **A reviewer that failed partway** still gives its blocking findings. They stay in the review, and the comment says that this reviewer could not review the skill.
@@ -107,7 +107,7 @@ All the Jobs spend tokens. Tokens are counted per model: [Usage](usage.md#multi-
 
 ## The image check
 
-Multi review needs pergent v0.12.0 or newer in `jobs.image`, the first release with `agent --multi-review` (`PanelMinVersion` in the code). The default image is v0.12.0. With an older image, adding a reviewer fails with `a second reviewer needs a review image with pergent v0.12.0 or later; jobs.image is <tag>`. Removing a reviewer needs no check. If reviewers are already stored and the image is too old, the review runs with reviewer 1 alone, and the footer says `multi review off: the review image does not support it`.
+Multi review needs pergent v0.12.0 or newer in `jobs.image`, the first release with `agent --multi-review` (`PanelMinVersion` in the code). The default image works. With an older image, adding a reviewer fails with `a second reviewer needs a review image with pergent v0.12.0 or later; jobs.image is <tag>`. Removing a reviewer needs no check. If reviewers are already stored and the image is too old, the review runs with reviewer 1 alone, and the footer says `multi review off: the review image does not support it`.
 
 ## A known limit
 

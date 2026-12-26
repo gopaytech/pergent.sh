@@ -733,7 +733,8 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 	// The cluster's names and its words about a failure are for admins: a
 	// viewer's JSON has no kubernetes key at all.
 	// A launch that failed leaves no Job, but may have words about why.
-	if (run.JobName != "" || run.FailureDetail != "") && se.Role(run.MR.Instance, run.ProjectPath) >= RoleAdmin {
+	admin := se.Role(run.MR.Instance, run.ProjectPath) >= RoleAdmin
+	if (run.JobName != "" || run.FailureDetail != "") && admin {
 		view.Kubernetes = &KubernetesView{Namespace: d.cfg.Jobs.Namespace, Job: run.JobName, Pod: run.PodName,
 			Detail: run.FailureDetail}
 	}
@@ -741,7 +742,7 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "loading a review's attempts", err)
 		return
 	}
-	if view.MultiReview, err = d.multiReviewOf(ctx, run); err != nil {
+	if view.MultiReview, err = d.multiReviewOf(ctx, run, admin); err != nil {
 		d.failed(w, r, "loading a multi review", err)
 		return
 	}
@@ -750,7 +751,26 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "loading what a review read", err)
 		return
 	}
+	if admin {
+		// The exact error, when the note hides it.
+		rec, _, err := d.Store.RunLookup(ctx, run.ID)
+		if err != nil {
+			d.failed(w, r, "loading the lookup of a review", err)
+			return
+		}
+		if rec.AdminNote != "" {
+			note = rec.AdminNote
+		}
+	}
 	view.Knowledge = runKnowledgeView(rows, note)
+	lookup, missing, looked := d.lookupTokens(ctx, run.ID, admin)
+	if looked {
+		if view.Knowledge == nil {
+			view.Knowledge = &RunKnowledgeView{Calls: []RunKnowledgeCallView{}}
+		}
+		t := usageTokens(lookup)
+		view.Knowledge.Tokens, view.Knowledge.TokensMissing = &t, missing
+	}
 	// The change's dismissals are applied to its newest decided review only,
 	// the one a dismissal or restore decides again; an older run shows what
 	// was published for it.
@@ -760,6 +780,9 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view.LatestDecided = decided && latest.ID == run.ID
+	// used is what the run used: its skills, and its lookup if this reader may
+	// see that.
+	var used store.TokenSum
 	// The skills of a result the publisher could use: one that parses and
 	// is for the run's own base and head.
 	if res, err := result.Parse(run.Result); err == nil && res.Base == run.BaseSHA && res.Head == run.HeadSHA {
@@ -782,7 +805,7 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 			view.IncrementalNote = notMergedNote
 		}
 		view.RulesUsed = res.Rules != nil
-		fillSkills(&view, res, run.Result, run.SkillSources, run.SkillVersions, dismissals)
+		used = fillSkills(&view, res, run.Result, run.SkillSources, run.SkillVersions, dismissals)
 		// A re-run of failed skills stores the other skills' results with its
 		// own, so the sum of the result counts their tokens a second time.
 		// The usage table has only what this run used. Until it is filled in
@@ -791,10 +814,35 @@ func (d *Dashboard) run(w http.ResponseWriter, r *http.Request) {
 		if t, found, err := d.Store.RunUsage(ctx, run.ID); err != nil {
 			d.Log.Warn("dashboard: reading a run's usage failed", "run", run.ID, "error", err.Error())
 		} else if found {
-			view.Tokens = usageTokens(t)
+			used = t
 		}
 	}
+	used.Add(lookup)
+	view.Tokens = usageTokens(used)
 	writeJSON(w, http.StatusOK, view)
+}
+
+// lookupTokens is what the knowledge base lookup of run id used, for a reader
+// who is an admin of the repository or not. found is false when it asked no
+// model, and when this reader may not know that it did. For anyone but an admin
+// that is a lookup whose error the note hides, because the tokens would tell
+// whether something answered at the address, and one that has no record yet, so
+// nobody knows how it ended. Tokens that can't be read never break the page: it
+// shows none.
+func (d *Dashboard) lookupTokens(ctx context.Context, id string, admin bool) (t store.TokenSum, missing, found bool) {
+	t, missing, found, err := d.Store.RunLookupUsage(ctx, id)
+	if err == nil && found && !admin {
+		var rec store.LookupRecord
+		rec, found, err = d.Store.RunLookup(ctx, id)
+		found = found && rec.AdminNote == ""
+	}
+	if err != nil {
+		d.Log.Warn("dashboard: reading the tokens of a lookup failed", "run", id, "error", err.Error())
+	}
+	if err != nil || !found {
+		return store.TokenSum{}, false, false
+	}
+	return t, missing, true
 }
 
 // skillExtra is what the view shows of a skill beyond result.Skill.
@@ -822,13 +870,13 @@ type notReviewedJSON struct {
 	Cause string `json:"cause"`
 }
 
-// fillSkills adds the skills, findings, checks, files and tokens of a
-// parsed result (raw is the same result, for the fields result.Result
-// doesn't declare), each skill with its recorded source and library version.
+// fillSkills adds the skills, findings, checks and files of a parsed result
+// (raw is the same result, for the fields result.Result doesn't declare), each
+// skill with its recorded source and library version, and returns its tokens.
 // A part that doesn't decode is left out, not guessed. Findings that
 // dismissals cover are moved to the skill's Dismissed, and its verdict is the one the policy
 // decides on with them set aside.
-func fillSkills(view *RunDetailView, res *result.Result, raw []byte, sources map[string]string, versions map[string]int, dismissals []store.Dismissal) {
+func fillSkills(view *RunDetailView, res *result.Result, raw []byte, sources map[string]string, versions map[string]int, dismissals []store.Dismissal) store.TokenSum {
 	var extra struct {
 		Skills []json.RawMessage `json:"skills"`
 	}
@@ -843,7 +891,7 @@ func fillSkills(view *RunDetailView, res *result.Result, raw []byte, sources map
 	reviewed, skipped, notReviewed, ruled := map[string]bool{}, map[SkippedFile]bool{}, map[string]bool{}, map[string]bool{}
 	for i, s := range res.Skills {
 		sv := SkillView{Name: s.Name, Verdict: decided[i].Verdict, Findings: []FindingView{}, Dismissed: []FindingView{},
-			Checks: []CheckView{}}
+			Checks: []CheckView{}, CompactionNotes: s.CompactionNotes()}
 		if src, ok := sources[s.Name]; ok {
 			sv.Source = &src
 		}
@@ -902,7 +950,7 @@ func fillSkills(view *RunDetailView, res *result.Result, raw []byte, sources map
 		}
 		view.Skills = append(view.Skills, sv)
 	}
-	view.Tokens = usageTokens(sum)
+	return sum
 }
 
 // findingView is f as the page shows it.
@@ -978,13 +1026,13 @@ func findingsIn(raw []byte) int {
 // multiReviewOf is the multi review of run's page: one row per reviewer (its
 // final attempt, why it has no result, its findings, tokens and attempts),
 // the judge this run judged with, and the tokens of the whole review (every
-// reviewer attempt and every judge run, the same on each attempt's page;
-// each run's own tokens stay in its Tokens); or why its multi review did not
-// start (its review_members off row); nil for a run that is no multi review.
-// Model names are shown as the run's own model is, never a key or a base
-// URL. The tokens never break the page: when they can't be read, the page
-// shows none.
-func (d *Dashboard) multiReviewOf(ctx context.Context, run store.Run) (*RunMultiReviewView, error) {
+// reviewer attempt, every judge run and the lookup as lookupTokens shows it, the
+// same on each attempt's page; each run's own tokens stay in its Tokens); or why
+// its multi review did not start (its review_members off row); nil for a run
+// that is no multi review. Model names are shown as the run's own model is,
+// never a key or a base URL. The tokens never break the page: when they can't be
+// read, the page shows none.
+func (d *Dashboard) multiReviewOf(ctx context.Context, run store.Run, admin bool) (*RunMultiReviewView, error) {
 	members, attempts, err := d.reviewMembers(ctx, run)
 	if err != nil {
 		return nil, err
@@ -1060,6 +1108,10 @@ func (d *Dashboard) multiReviewOf(ctx context.Context, run store.Run) (*RunMulti
 		case c.Part == "reviewer" && ok:
 			judge[1+i].Add(c.Tokens)
 		}
+	}
+	for _, a := range attempts {
+		t, _, _ := d.lookupTokens(ctx, a.ID, admin)
+		total.Add(t)
 	}
 	mv.Total = usageTokens(total)
 	if mv.Judge != nil {

@@ -119,9 +119,9 @@ func cutMRs(mrs []store.MRUsage, limit int) ([]store.MRUsage, bool) {
 
 // usageOverview serves what every repository used in the last days: the
 // totals, each day, the repositories busiest first, those switched off since
-// and those of a removed instance too, and the API clients busiest first. The
-// totals are the repositories plus the clients, which is what the daily chart
-// adds up to.
+// and those of a removed instance too, the API clients busiest first, and the
+// Tests of knowledge sources. The total of the tokens is these three, which is
+// what the daily chart adds up to.
 func (d *Dashboard) usageOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	period, days, problem := usagePeriod(r, d.now())
@@ -135,6 +135,11 @@ func (d *Dashboard) usageOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clients, err := d.Store.UsageByAPIClient(ctx, period)
+	if err != nil {
+		d.failed(w, r, "reading usage", err)
+		return
+	}
+	tests, err := d.Store.UsageOfSourceTests(ctx, period)
 	if err != nil {
 		d.failed(w, r, "reading usage", err)
 		return
@@ -182,15 +187,17 @@ func (d *Dashboard) usageOverview(w http.ResponseWriter, r *http.Request) {
 		total.Add(c.Tokens)
 		out.Reviews += c.Reviews
 	}
-	out.Tokens = usageTokens(total)
+	total.Add(tests)
+	out.Tokens, out.Tests = usageTokens(total), usageTokens(tests)
 	writeJSON(w, http.StatusOK, out)
 }
 
 // --- GET /api/teams/{id}/usage ---
 
-// teamUsage serves what the repositories team {id} owned used in the last
-// days (TeamUsageView): only the rows written while the team owned them. 404
-// for a non-member, 403 for a viewer, as teamLimits.
+// teamUsage serves what the repositories team {id} owned, and the Tests of its
+// knowledge sources, used in the last days (TeamUsageView): only the rows
+// written while the team owned them. 404 for a non-member, 403 for a viewer, as
+// teamLimits.
 func (d *Dashboard) teamUsage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	t, role, ok := d.teamFor(w, r, RoleViewer)
@@ -216,7 +223,7 @@ func (d *Dashboard) teamUsage(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "reading usage", err)
 		return
 	}
-	out := TeamUsageView{Days: days, Tokens: usageTokens(u.Tokens), Reviews: u.Reviews, Daily: usageDays(u.Daily, period.Since, days),
+	out := TeamUsageView{Days: days, Tokens: usageTokens(u.Tokens), Tests: usageTokens(u.Tests), Reviews: u.Reviews, Daily: usageDays(u.Daily, period.Since, days),
 		Repositories: make([]TeamUsageRepoView, 0, len(u.Repos)), Models: usageNamed(u.Models),
 		PartialRange: found && period.Since.Before(start)}
 	for _, repo := range u.Repos {
@@ -328,8 +335,8 @@ var usageCSVHeader = []string{"reported_at", "instance", "repository", "merge_re
 	"skill", "verdict", "tokens_in", "tokens_out", "cache_read", "cache_write", "reasoning", "findings", "blocking", "provider",
 	"source", "tokens"}
 
-// rowTokens is all the tokens of a usage row: a count pergent did not report
-// is 0.
+// rowTokens is all the tokens of a usage row: a count that was not reported is
+// 0.
 func rowTokens(u store.UsageRow) int64 {
 	n := u.In + u.Out
 	for _, c := range []*int64{u.CacheRead, u.CacheWrite, u.Reasoning} {
@@ -357,9 +364,9 @@ func optionalCount(n *int64) string {
 }
 
 // usageCSV exports what each skill of each run used in the last days, one row
-// a run and skill, oldest first, for every repository or for the one given by
-// instance and project; provider and source (whose key paid) come last, so
-// the others keep their places. A row holds no title and no text a person
+// a run and skill and one a lookup, oldest first, for every repository or for the
+// one given by instance and project; provider and source (whose key paid) come
+// last, so the others keep their places. A row holds no title and no text a person
 // wrote, and no dismissal: those belong to a change. The rows go out as the
 // database sends them.
 func (d *Dashboard) usageCSV(w http.ResponseWriter, r *http.Request) {

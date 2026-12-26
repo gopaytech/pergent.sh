@@ -21,6 +21,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/secretbox"
 	"github.com/gopaytech/pergent.sh/internal/store"
+	"github.com/gopaytech/pergent.sh/internal/toolcall"
 )
 
 // The names of an instance's secrets, as stored (instance_secrets.field).
@@ -643,6 +644,12 @@ type Model struct {
 // needs none.
 func (m Model) Usable() bool { return m.Key != "" || m.NoKey }
 
+// LookupTarget is where a lookup in the knowledge base asks the entry: at the
+// address and with the key of a review.
+func (m Model) LookupTarget() toolcall.Target {
+	return toolcall.Target{Provider: m.LLM.Provider, Model: m.LLM.Model, BaseURL: m.LLM.BaseURL, Key: m.Key, MaxOutput: int(m.LLM.MaxOutput)}
+}
+
 // LLMState is the default LLM as the dashboard shows it. Source is
 // SourceConfig when the config file has an llm: block (then the dashboard
 // can't change it) and SourceDashboard otherwise, even when nothing is set
@@ -834,7 +841,8 @@ func (r *Registry) LoadTeamModels(ctx context.Context) error {
 	unopened := map[string]string{}
 	for _, row := range rows {
 		m := Model{ID: row.ID, Name: row.Name, LLM: config.LLM{Provider: row.Provider, Model: row.Model, BaseURL: row.BaseURL,
-			ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput)},
+			ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput),
+			Compaction: row.Compaction},
 			Source: SourceTeam, TeamID: row.TeamID}
 		m.Key, m.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a team model's", row.ID, r.teamUnopened, unopened)
 		next = append(next, m)
@@ -874,7 +882,8 @@ func (r *Registry) loadGlobal(ctx context.Context) error {
 	for _, row := range rows {
 		e := llmEntry{updatedAt: row.UpdatedAt, Model: Model{
 			ID: row.ID, Name: row.Name, LLM: config.LLM{Provider: row.Provider, Model: row.Model, BaseURL: row.BaseURL,
-				ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput)},
+				ContextWindow: config.TokenCount(row.ContextWindow), MaxOutput: config.TokenCount(row.MaxOutput),
+				Compaction: row.Compaction},
 			Default: row.Default, Source: SourceDashboard, TeamsMayUse: row.TeamsMayUse,
 		}}
 		e.Key, e.NoKey = r.openKey(row.APIKeySealed, row.NoKey, row.BaseURL, "a model's", row.ID, r.unopened, unopened)

@@ -190,6 +190,9 @@ export type SkillView = {
   findings: FindingView[];
   dismissed: FindingView[];
   checks: CheckView[];
+  // compactionNotes are pergent's notes that the context was full and the model
+  // continued from a summary, or that pergent could not check; [] for none.
+  compactionNotes: string[];
 };
 
 export type RunDetailView = {
@@ -248,8 +251,8 @@ export type RunDetailView = {
   // multiReview is the multi review of a run that was split, or of a later
   // attempt of its judge; the key is absent for any other run.
   multiReview?: RunMultiReviewView;
-  // knowledge is what the run read of the linked docs; null for a run that had
-  // no link to list and no note.
+  // knowledge is what the lookup of docs did for the run; null for a run with
+  // no call, no note and no tokens.
   knowledge: RunKnowledgeView | null;
 };
 
@@ -621,6 +624,11 @@ export type SecurityStartView = {
 
 export type SecurityCoverageView = { done: number; planned: number };
 
+// SecurityCompactionView is how many times the scan's context was full and the
+// model continued from a summary. unread: pergent could not check, so count
+// can be too low.
+export type SecurityCompactionView = { count: number; unread: boolean };
+
 // SecurityScanView is one security scan. reason says why it is partial or
 // failed ("cancelled" for a cancelled one). A time not reached is null.
 // usageSource is "stats", "stats_poll" or "stream" (a string: more may come);
@@ -628,7 +636,8 @@ export type SecurityCoverageView = { done: number; planned: number };
 // the category keys the scan covers (empty: a full scan); continuedFrom is the
 // scan a Continue started from (null with none, or when that scan is gone);
 // continueNote says what a Continue did when it did not go as asked ("" for
-// none), shown as plain text.
+// none), shown as plain text. compaction is null when the scan did not report
+// it.
 export type SecurityScanView = {
   id: string;
   number: number;
@@ -656,6 +665,7 @@ export type SecurityScanView = {
   mode: SecurityMode;
   continuedFrom: SecurityScanRefView | null;
   continueNote: string;
+  compaction: SecurityCompactionView | null;
 };
 
 // SecurityView is GET .../security. startOff is why Start scan is off ("" when
@@ -891,8 +901,9 @@ export type SkillTokensView = { skill: string; tokens: UsageTokensView };
 
 // UsageTokensView is tokens used, all 5 parts: prompt is in + cacheRead +
 // cacheWrite, output is out + reasoning, total is prompt + output. unknown
-// counts the review-and-skill rows whose pergent didn't report cache and
-// reasoning: they are then unknown, never zero.
+// counts the rows that lack a cache or reasoning count, which is then unknown,
+// never zero: a review and skill whose pergent did not report it, or a
+// knowledge base lookup or Test whose provider reported no usage for a request.
 export type UsageTokensView = {
   in: number;
   out: number;
@@ -940,10 +951,13 @@ export type UsageClientView = {
 };
 
 // UsageOverviewView is GET /api/admin/usage?days=N (admins), read by the
-// Usage page. tokens and reviews cover the repositories and the clients.
+// Usage page. tokens covers the repositories, the clients and tests. tests is
+// what the Tests of knowledge sources used: they belong to no repository, and
+// are no reviews.
 export type UsageOverviewView = {
   days: number;
   tokens: UsageTokensView;
+  tests: UsageTokensView;
   reviews: number;
   daily: UsageDayView[];
   repositories: UsageRepositoryRowView[];
@@ -1285,6 +1299,8 @@ export type ModelAdminView = {
   // neither (null: opencode's own value).
   contextWindow: number | null;
   maxOutput: number | null;
+  // compaction lets the model summarize a full context and continue.
+  compaction: boolean;
   source: "config" | "dashboard";
   default: boolean;
   // teamsMayUse lets team chains name the entry.
@@ -1314,11 +1330,13 @@ export type TeamLimitView = { teamId: number; team: string; limit: number; used:
 // followingDefault counts the repositories that name no model, which a change
 // of the default moves.
 // windowOff is why Jobs get no context window or max output for now ("" when
-// they do).
+// they do). compactionOff is why Jobs do not compact for now ("" when they
+// can).
 export type ModelsAdminView = {
   canSetDefault: boolean;
   followingDefault: number;
   windowOff: string;
+  compactionOff: string;
   models: ModelAdminView[];
 };
 
@@ -1690,8 +1708,9 @@ export type KnowledgeScope = "global" | { team: number };
 export type KnowledgeSourcesView = { canEdit: boolean; sources: KnowledgeSourceView[]; global: KnowledgeSourceView[] };
 
 // KnowledgeSourceView is one source, an MCP server. The header value is never
-// sent. Who does not manage it gets url and headerName as "", no inputs and no
-// teams. headerBroken: the stored header value can't be opened.
+// sent. Who does not manage it gets url and headerName as "" and no teams.
+// headerBroken: the stored header value can't be opened. reconnect: v0.38.0
+// saved it, and no model gets its tools until a Save that asks the server.
 export type KnowledgeSourceView = {
   id: string;
   name: string;
@@ -1699,6 +1718,7 @@ export type KnowledgeSourceView = {
   url: string;
   headerName: string;
   headerBroken: boolean;
+  reconnect: boolean;
   serverName: string;
   serverVersion: string;
   tools: KnowledgeToolView[];
@@ -1707,17 +1727,11 @@ export type KnowledgeSourceView = {
 };
 
 // KnowledgeToolView is one tool that a source offers. description is the
-// server's text. inputs holds {url}, {name} or a fixed value for each input
-// that has one.
-export type KnowledgeToolView = {
-  name: string;
-  description: string;
-  patterns: string[];
-  inputs: Record<string, string>;
-  checked: boolean;
-};
+// server's text. checked: a person says that the tool only reads.
+export type KnowledgeToolView = { name: string; description: string; checked: boolean };
 
-// KnowledgeHealthView is how the reads of a source went in the last 7 days.
+// KnowledgeHealthView is how the calls to a source went in the last 7 days. read
+// counts the ones that worked, a search too.
 export type KnowledgeHealthView = { read: number; failed: number; lastError: string };
 
 // KnowledgeConnectView is what a server says about itself. The server wrote
@@ -1738,41 +1752,49 @@ export type KnowledgeConnectToolView = {
 // KnowledgeInputView is one input of a tool; type is its JSON Schema type.
 export type KnowledgeInputView = { name: string; type: string; description: string; required: boolean };
 
-// KnowledgeResult is what became of one link.
-export type KnowledgeResult = "read" | "failed" | "off" | "over_limit" | "ignored" | "dropped";
+// KnowledgeResult is what became of one call. off, over_limit and ignored are
+// only in runs of v0.38.0.
+export type KnowledgeResult = "read" | "searched" | "failed" | "dropped" | "off" | "over_limit" | "ignored";
 
-// KnowledgeTestView is what a Test read. reason says why it failed, or why
-// nothing is read in a repository. source, tool and name are "" when no tool
-// matched.
+// KnowledgeTestView is what a Test found. entry is the model entry it used, ""
+// when no model was asked. note says why a review would get no doc, or "".
+// tokens is null when no model was asked, and for a reader from whom note hides
+// the exact error. tokensMissing: the provider reported no usage for a request,
+// so the real number is higher.
 export type KnowledgeTestView = {
-  result: KnowledgeResult;
-  reason: string;
-  source: string;
-  tool: string;
-  name: string;
-  chars: number;
-  text: string;
+  entry: string;
   ms: number;
+  note: string;
+  calls: RunKnowledgeCallView[];
+  docs: KnowledgeTestDocView[];
+  tokens: UsageTokensView | null;
+  tokensMissing: boolean;
 };
+
+// KnowledgeTestDocView is one doc that a review would get. The model gave the
+// name, and the text is the server's.
+export type KnowledgeTestDocView = { name: string; source: string; tool: string; text: string };
 
 // KnowledgeConnectInput is the body of a Connect. id is the stored source that
 // the form edits: with it and no headerValue, the stored value is used, at the
 // stored URL only.
 export type KnowledgeConnectInput = { id?: string; url: string; headerName: string; headerValue: string };
 
-// KnowledgeSourceInput is the body of a Save. teams is for a global source.
+// KnowledgeSourceInput is the body of a Save. teams is for a global source. A
+// change that leaves tools out keeps the stored ones.
 export type KnowledgeSourceInput = KnowledgeConnectInput & {
   name: string;
   description: string;
-  tools: KnowledgeToolInput[];
+  tools?: KnowledgeToolInput[];
   teams: number[];
 };
 
 // KnowledgeToolInput is one tool that a source shall offer.
-export type KnowledgeToolInput = { name: string; patterns: string[]; inputs: Record<string, string>; checked: boolean };
+export type KnowledgeToolInput = { name: string; checked: boolean };
 
-// KnowledgeTestInput is the body of a source's Test: the form and a link.
-export type KnowledgeTestInput = KnowledgeSourceInput & { link: string };
+// KnowledgeTestInput is the body of a source's Test: the form, and what an MR
+// description would say.
+export type KnowledgeTestInput = KnowledgeSourceInput & { text: string };
 
 // RepoKnowledgeView is GET /api/repositories/{instance}/{project}/knowledge:
 // the sources of the owner team. note says why nothing can be read here, and
@@ -1786,33 +1808,46 @@ export type RepoKnowledgeView = {
   sources: RepoKnowledgeSourceView[];
 };
 
+// RepoKnowledgeSourceView is one source of a repository. global: an admin's.
+// reconnect is as in KnowledgeSourceView.
 export type RepoKnowledgeSourceView = {
   id: string;
   name: string;
   description: string;
   global: boolean;
   on: boolean;
+  reconnect: boolean;
   tools: RepoKnowledgeToolView[];
 };
 
 // RepoKnowledgeToolView is one tool of a source. on is its own switch.
-export type RepoKnowledgeToolView = { name: string; description: string; patterns: string[]; on: boolean };
+export type RepoKnowledgeToolView = { name: string; description: string; on: boolean };
 
 // RepoKnowledgeInput is one switch of a repository and its new value. tool ""
 // is the whole source.
 export type RepoKnowledgeInput = { source: string; tool: string; on: boolean };
-export type RepoKnowledgeTestInput = { link: string };
+export type RepoKnowledgeTestInput = { text: string };
 
-// RunKnowledgeView is what a run read of the linked docs. note says why it read
-// nothing, or "".
-export type RunKnowledgeView = { note: string; links: RunKnowledgeLinkView[] };
+// RunKnowledgeView is what the lookup of a run did. note says why it read
+// nothing, or that it read the docs of the review before again, or "". tokens
+// and tokensMissing are as in a Test.
+export type RunKnowledgeView = {
+  note: string;
+  calls: RunKnowledgeCallView[];
+  tokens: UsageTokensView | null;
+  tokensMissing: boolean;
+};
 
-// RunKnowledgeLinkView is one link of a run. reason may be a text of the
-// source's server.
-export type RunKnowledgeLinkView = {
+// RunKnowledgeCallView is one call of a tool. arguments is a JSON object as
+// text. A run of v0.38.0 has link in its place, and arguments is "". name is
+// that of a doc that was handed over. reason is why the model chose the doc, or
+// the error of a failed call, which may be a text of the source's server, or, in
+// a run of v0.38.0, why a link was ignored.
+export type RunKnowledgeCallView = {
   link: string;
   source: string;
   tool: string;
+  arguments: string;
   name: string;
   result: KnowledgeResult;
   chars: number;
@@ -1914,10 +1949,12 @@ export type TeamUsageRepoView = { instance: string; project: string; tokens: Usa
 
 // TeamUsageView is GET /api/teams/{id}/usage (maintainers and admins).
 // partialRange: the range starts before the oldest usage row with any owner
-// team, so the numbers start there.
+// team, so the numbers start there. tests is what the Tests of the team's
+// knowledge sources used, a part of tokens that belongs to no repository.
 export type TeamUsageView = {
   days: number;
   tokens: UsageTokensView;
+  tests: UsageTokensView;
   reviews: number;
   daily: UsageDayView[];
   repositories: TeamUsageRepoView[];
@@ -1941,6 +1978,8 @@ export type TeamModelView = {
   // contextWindow and maxOutput are ModelAdminView's (null: opencode's own).
   contextWindow: number | null;
   maxOutput: number | null;
+  // compaction is ModelAdminView's.
+  compaction: boolean;
   key: SecretView;
   // noKey is ModelAdminView's.
   noKey: boolean;
@@ -1958,8 +1997,8 @@ export type ModelTestView = { ok: boolean; status: number; ms: number; body: str
 
 // TeamModelsView is GET /api/teams/{id}/models. canEdit says the session may
 // add, change and remove the entries (a maintainer of the team, or an admin).
-// windowOff is ModelsAdminView's.
-export type TeamModelsView = { team: TeamRef; role: Role; canEdit: boolean; windowOff: string; models: TeamModelView[] };
+// windowOff and compactionOff are ModelsAdminView's.
+export type TeamModelsView = { team: TeamRef; role: Role; canEdit: boolean; windowOff: string; compactionOff: string; models: TeamModelView[] };
 
 // TeamLimitsView is GET /api/teams/{id}/limits, for the team's maintainers
 // and admins: the team's own entries with their limits (null: none), and the
@@ -2138,7 +2177,14 @@ const gateCodes = new Set(["waiting", "password_change_required"]);
 // on that page and recovers from it.
 const wrongPasswordIs401 = new Set(["/auth/password", "/auth/password/change"]);
 
-async function request<T>(method: string, path: string, body?: unknown, csrf?: string, quiet401 = false): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  csrf?: string,
+  quiet401 = false,
+  signal?: AbortSignal,
+): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (method !== "GET") {
     // Every write carries the session's CSRF token.
@@ -2150,6 +2196,7 @@ async function request<T>(method: string, path: string, body?: unknown, csrf?: s
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: "same-origin",
+    signal,
   });
   if (res.status === 401 && !quiet401 && !wrongPasswordIs401.has(path)) {
     for (const fn of [...unauthorized]) fn();
@@ -2186,7 +2233,9 @@ export const api = {
   post: <T>(path: string, body: unknown, csrf: string) => request<T>("POST", path, body, csrf),
   put: <T>(path: string, body: unknown, csrf: string) => request<T>("PUT", path, body, csrf),
   del: <T>(path: string, csrf: string) => request<T>("DELETE", path, undefined, csrf),
-  write: <T>(method: WriteMethod, path: string, body: unknown, csrf: string) => request<T>(method, path, body, csrf),
+  // signal stops the request, for a slow one that nobody waits for any more.
+  write: <T>(method: WriteMethod, path: string, body: unknown, csrf: string, signal?: AbortSignal) =>
+    request<T>(method, path, body, csrf, false, signal),
   // signIn signs a password account in: the sign-in form's CSRF token
   // first, then the password. The session is a cookie; nothing is returned.
   signIn: async (username: string, password: string): Promise<void> => {

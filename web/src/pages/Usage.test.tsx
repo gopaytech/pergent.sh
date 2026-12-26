@@ -38,6 +38,20 @@ describe("Usage", () => {
     expect(document.querySelector("[style]")).toBeNull();
   });
 
+  it("says how much of the total the Tests of knowledge sources used, and nothing without one", async () => {
+    let tests = tok(12_000, 345);
+    fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: () => ({ body: { ...usageOverview, tests } }) });
+    const first = renderApp("/admin/usage");
+    const totals = await screen.findByRole("region", { name: "Totals" });
+    expect(within(totals).getByText("Knowledge base tests: 12.3k of these tokens")).toBeInTheDocument();
+    // The total holds them already.
+    expect(within(totals).getByText("2.1M")).toBeInTheDocument();
+    first.unmount();
+    tests = tok(0, 0);
+    renderApp("/admin/usage");
+    expect(await screen.findByRole("region", { name: "Totals" })).not.toHaveTextContent("Knowledge base tests");
+  });
+
   it("heads the table Repository, Reviews, the 5 kinds and Total, with no split by key", async () => {
     fakeApi({ "GET /api/me": { body: operator }, [`GET ${overviewPath}`]: { body: usageOverview } });
     renderApp("/admin/usage");
@@ -401,6 +415,14 @@ describe("Usage of a repository", () => {
     const models = await screen.findByRole("region", { name: "Models" });
     expect(heads(models).slice(0, 3)).toEqual(["Model", "Provider", "Runs"]);
     expect(within(models).queryByRole("columnheader", { name: "Failed" })).toBeNull();
+  });
+
+  it("lists the lookup in the knowledge base like any other skill", async () => {
+    const lookup = { provider: "", name: "knowledge-lookup", tokens: tok(8_000, 214), runs: 3, failed: 0 };
+    fakeApi(routes({ skills: [...usageRepository.skills, lookup] }));
+    renderApp(`${page}?view=skills`);
+    const skills = await screen.findByRole("region", { name: "Skills" });
+    expect(cells(bodyRows(skills)[2])).toEqual(["knowledge-lookup", "3", "0", "8k", "0", "0", "214", "0", "8.2k"]);
   });
 
   it("shows a provider or model as text, never as HTML", async () => {

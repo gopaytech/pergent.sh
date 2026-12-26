@@ -21,7 +21,7 @@ import (
 const (
 	scopeImage    = "example.com/pergent-security:v0.15.0"
 	scopeOldImage = "example.com/pergent-security:v0.14.0"
-	scopeOldText  = `Categories and Continue are off: image tag "v0.14.0" is older than v0.15.0, the first pergent that reads them`
+	scopeOldText  = `Categories and Continue are off: image tag "v0.14.0" is older than v0.15.0, the first pergent that supports this`
 	scopeOtherID  = "00000000-0000-4000-8000-000000000001"
 )
 

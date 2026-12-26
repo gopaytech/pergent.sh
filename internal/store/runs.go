@@ -206,7 +206,7 @@ type Run struct {
 	ModelTeamID                               *int64
 	StatusRef                                 int64
 	// KnowledgeRecorded says that an earlier dispatch of the run recorded what
-	// it read of the linked docs, or why it read none (SetRunKnowledge). Only
+	// it read of the docs, or why it read none (SetRunKnowledge). Only
 	// ClaimQueued sets it.
 	KnowledgeRecorded bool
 }

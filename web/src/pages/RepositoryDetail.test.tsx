@@ -932,7 +932,7 @@ describe("RepositoryDetail", () => {
     // Open at first, as the review models are here.
     await within(card).findByRole("switch", { name: "Issue tracker" });
     for (const s of within(card).getAllByRole("switch")) expect(s).toBeDisabled();
-    expect(within(card).queryByLabelText("Test with a link")).not.toBeInTheDocument();
+    expect(within(card).queryByLabelText("Type what an MR description would say")).not.toBeInTheDocument();
   });
 
   it("does not show a maintainer the knowledge base on this tab: it is on Settings", async () => {

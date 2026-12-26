@@ -30,7 +30,7 @@ func fullReviewParams() JobParams {
 	p.Image = agentImage
 	p.LLM.ContextWindow, p.LLM.MaxOutput = 200000, 64000
 	p.Inputs.SecurityFindings = []byte("# Open findings\n")
-	p.Inputs.KnowledgeBase = []byte("# Documents linked from this change's description\n")
+	p.Inputs.KnowledgeBase = []byte("# Documents this change refers to\n")
 	p.Inputs.Rules = []byte(`[{"source":"acme","path":"*.go","rule":"check errors"}]`)
 	p.BuiltInRules = []string{"go", "sql"}
 	return p
@@ -296,5 +296,30 @@ func TestJobDeadline(t *testing.T) {
 		if got, want := JobDeadline(p), time.Duration(*BuildJob(p).Spec.ActiveDeadlineSeconds)*time.Second; got != want {
 			t.Errorf("%s: %v, want the Job's %v", name, got, want)
 		}
+	}
+}
+
+// An actor's variables are the Job's, compaction too.
+func TestActorSpecCompaction(t *testing.T) {
+	want := func(on bool) string {
+		if on {
+			return "true"
+		}
+		return ""
+	}
+	for _, c := range compactionCases {
+		t.Run(c.name, func(t *testing.T) {
+			p := goldenParams()
+			p.Image = "ghcr.io/x/pergent:" + c.tag
+			c.apply(&p.LLM)
+			sp := testSecurityParams()
+			sp.Image = p.Image
+			c.apply(&sp.LLM)
+			for name, spec := range map[string]ActorSpec{"review": ReviewActorSpec(p), "scan": SecurityActorSpec(sp)} {
+				if got, ok := spec.Env["PERGENT_COMPACTION"]; ok != c.want || got != want(c.want) {
+					t.Errorf("%s: PERGENT_COMPACTION = %q (set %v), want set %v", name, got, ok, c.want)
+				}
+			}
+		})
 	}
 }

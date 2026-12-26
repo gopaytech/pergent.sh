@@ -255,6 +255,9 @@ func securityScanView(sc store.SecurityScan, usage map[string]store.TokenSum) Se
 	if sc.CoverageDone != nil && sc.CoveragePlanned != nil {
 		v.Coverage = &SecurityCoverageView{Done: *sc.CoverageDone, Planned: *sc.CoveragePlanned}
 	}
+	if sc.Compactions != nil {
+		v.Compaction = &SecurityCompactionView{Count: *sc.Compactions, Unread: sc.CompactionUnread}
+	}
 	if t, ok := usage[sc.RunID]; ok {
 		u := usageTokens(t)
 		v.Tokens = &u

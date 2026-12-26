@@ -93,7 +93,7 @@ describe("AdminSettings knowledge base", () => {
     renderApp("/admin/settings", { unfolded: true });
     const card = await screen.findByRole("region", { name: "Knowledge base" });
     expect(await within(card).findByRole("group", { name: "Team wiki" })).toBeInTheDocument();
-    expect(card).toHaveTextContent("The review reads the docs linked in the MR description from these sources. Nothing is searched or stored.");
+    expect(card).toHaveTextContent("Before a review, a model reads the MR description and finds the docs it refers to in these sources. Doc text is not stored.");
     const review = await screen.findByRole("region", { name: "Review models" });
     expect(review.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -1253,7 +1253,7 @@ describe("AdminSettings models", () => {
   });
 
   it("says on the model form when Jobs get no context window or max output", async () => {
-    const off = "Jobs get no context window or max output for now: no pergent image reads them yet.";
+    const off = "Jobs get no context window or max output for now: no pergent image supports this yet.";
     fakeApi(listed({ windowOff: off }));
     await openSettings();
     const form = await openAddModel();
@@ -1265,6 +1265,19 @@ describe("AdminSettings models", () => {
     await openSettings();
     const form = await openAddModel();
     expect(within(form).queryByText(/Jobs get no context window/)).not.toBeInTheDocument();
+  });
+
+  it("hands the compaction line to the add and edit forms, and gives a config file entry no box", async () => {
+    const off = "Jobs do not compact for now: no pergent image supports this yet.";
+    const fromConfig = { ...modelSonnet, id: "config", name: "From config", source: "config" as const, compaction: true };
+    fakeApi(listed({ compactionOff: off, models: [fromConfig, modelOpus] }));
+    await openSettings();
+    const config = await entry("From config");
+    expect(within(config).queryByRole("button", { name: "Edit From config" })).not.toBeInTheDocument();
+    expect(within(config).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(within(await openAddModel()).getByText(off)).toBeInTheDocument();
+    await userEvent.click(within(await entry("Claude Opus")).getByRole("button", { name: "Edit Claude Opus" }));
+    expect(within(screen.getByRole("form", { name: "Edit Claude Opus" })).getByText(off)).toBeInTheDocument();
   });
 
   it("refuses a context window that is not a whole number and sends nothing", async () => {

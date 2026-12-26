@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/gopaytech/pergent.sh/internal/modelcheck"
+	"github.com/gopaytech/pergent.sh/internal/netguard"
 )
 
 // maxErrorText is the most characters of a text of the server that an error
@@ -36,6 +37,7 @@ const (
 	unknownVersion
 	wantsInput
 	noText
+	longList
 )
 
 // failure is every error of this package. Its text is the one for admins.
@@ -71,6 +73,8 @@ func (f *failure) Error() string {
 		return "the server speaks MCP " + f.detail + ", which pergent.sh does not know"
 	case wantsInput:
 		return "the server asked for more input, which a review can't give"
+	case longList:
+		return "the server's list of tools is too long"
 	default:
 		return "the answer has no text"
 	}
@@ -158,10 +162,10 @@ func transient(status int) bool {
 func (s *Session) netError(ctx context.Context, err error) *failure {
 	var large *http.MaxBytesError
 	switch {
-	case errors.Is(err, errLinkLocal):
-		return &failure{kind: badAddress, detail: errLinkLocal.Error()}
-	case errors.Is(err, errPublicHTTP):
-		return &failure{kind: badAddress, detail: errPublicHTTP.Error()}
+	case errors.Is(err, netguard.ErrLinkLocal):
+		return &failure{kind: badAddress, detail: netguard.ErrLinkLocal.Error()}
+	case errors.Is(err, netguard.ErrPublicHTTP):
+		return &failure{kind: badAddress, detail: netguard.ErrPublicHTTP.Error()}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return &failure{kind: timedOut}
 	case ctx.Err() != nil:
@@ -189,10 +193,10 @@ func isNetwork(err error) bool {
 		errors.Is(err, http.ErrSchemeMismatch)
 }
 
-// redactor returns a function that puts [REDACTED] in place of every copy of
+// Redactor returns a function that puts [REDACTED] in place of every copy of
 // the header value, and of its part after the first space (the token of
 // "Bearer <token>").
-func redactor(value string) func(string) string {
+func Redactor(value string) func(string) string {
 	_, token, _ := strings.Cut(strings.TrimSpace(value), " ")
 	token = strings.TrimSpace(token)
 	return func(text string) string {

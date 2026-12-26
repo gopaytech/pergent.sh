@@ -108,8 +108,10 @@ func (e *Engine) deleteLostJobs(ctx context.Context, ids []string) (failed []str
 // returned, also when the lease was lost. At a clean shutdown it comes before the
 // lease is released. A start on Substrate goes on
 // after its launch returned, and it must not go on next to another leader. The
-// goroutines that read linked docs end with the context of the term, and EndTerm
-// waits for them: closing their sessions can take 2 seconds.
+// goroutines that look up docs end with the context of the term, and EndTerm
+// waits for them. They end while the loops do: closing their sessions can take 2
+// seconds, and storing their tokens 5 more when the database does not answer.
+// So all of it fits in the 60 seconds that the pod gets to stop.
 //
 // First of all this pod stops doing what is asked for: no loop is left to do it.
 func (e *Engine) EndTerm() {
@@ -140,7 +142,7 @@ func (e *Engine) forgetLastTerm() {
 	e.blockRules, e.blockUnread = nil, nil
 	e.blockMu.Unlock()
 
-	// The runs that wait for a read are due at its deadline, and then read again.
+	// The runs that wait for a lookup are due at its deadline, and then start over.
 	e.knowledgeReads.forget()
 
 	e.warnMu.Lock()
