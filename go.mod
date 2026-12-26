@@ -4,7 +4,7 @@ go 1.24.8
 
 require (
 	github.com/coreos/go-oidc/v3 v3.17.0
-	github.com/gopaytech/pergent v0.17.0
+	github.com/gopaytech/pergent v0.18.0
 	github.com/jackc/pgx/v5 v5.7.6
 	golang.org/x/crypto v0.47.0
 	golang.org/x/oauth2 v0.34.0
