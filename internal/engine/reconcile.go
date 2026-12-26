@@ -50,23 +50,26 @@ func HookURL(publicURL, instance string) string {
 // (checkWebhookState). One repository's failure is
 // logged and the rest continue; the returned error joins them all. At the
 // end, an instance being removed in the dashboard whose projects are all gone
-// is deleted (finishRemovals). When the
-// dashboard's repositories can't be read, nothing is removed. Tokens and keys
-// are never logged.
-// One that came to every repository sets reconciledAt, also when some of them
-// failed: the next try is an hour later. One that stopped early does not: the
-// term ended on the way, or the database did not answer, and then the term often
-// ends a moment later. The next term must do it again.
+// is deleted (finishRemovals). The instances are read again first, as another
+// pod can have changed them. When they or the dashboard's repositories can't be
+// read, nothing is removed. Tokens and keys are never logged.
+// One that came to every repository stores its time (SetReconciled), also when
+// some of them failed: the next try is an hour later. One that stopped early does
+// not: the term ended on the way, or the database did not answer, and then the
+// term often ends a moment later. The next term must do it again.
 func (e *Engine) Reconcile(ctx context.Context) error {
 	whole, err := e.reconcile(ctx, nil)
-	e.finishRemovals(ctx)
 	if whole && !termOver(ctx) {
-		e.reconciledAt = e.now()
+		if err := e.Store.SetReconciled(ctx, e.Setup); err != nil && ctx.Err() == nil {
+			// The next term then reconciles once more.
+			e.log().Warn("couldn't store the time of the full reconcile", "error", e.redact(err.Error()))
+		}
 	}
 	return err
 }
 
-// RepoKey names a repository: its instance and its path (any case).
+// RepoKey names a repository: its instance and its path (any case). Without a
+// Project it stands for every repository of the instance, which is being removed.
 type RepoKey struct{ Instance, Project string }
 
 // ReconcileRepos is Reconcile for the repositories keys names alone: each
@@ -82,7 +85,6 @@ func (e *Engine) ReconcileRepos(ctx context.Context, keys []RepoKey) error {
 		only[keyOf(k.Instance, k.Project)] = true
 	}
 	whole, err := e.reconcile(ctx, only)
-	e.finishRemovals(ctx)
 	if !whole || termOver(ctx) {
 		e.keepSoonKeys(keys)
 	}
@@ -90,9 +92,21 @@ func (e *Engine) ReconcileRepos(ctx context.Context, keys []RepoKey) error {
 }
 
 // reconcile is Reconcile over every repository (only nil) or those in only.
-// whole is false when it stopped before it came to all of them.
+// whole is false when it stopped before it came to all of them. At the end it
+// finishes the removals of instances, unless the instances couldn't be read: an
+// old registry can name one that was removed and added again since, and the
+// removal deletes by name.
 func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bool, err error) {
+	if err := e.loadInstances(ctx); err != nil {
+		// Without a new instance its projects would look left over, and lose
+		// their rows: remove nothing until the instances can be read.
+		return false, fmt.Errorf("reconcile: %w", err)
+	}
+	defer e.finishRemovals(ctx)
 	now := e.now()
+	asked := func(instance, path string) bool {
+		return only == nil || only[keyOf(instance, path)] || only[keyOf(instance, "")]
+	}
 	var errs []error
 	fail := func(err error, args ...any) {
 		e.log().Error("reconcile failed", append(args, "error", e.redact(err.Error()))...)
@@ -103,16 +117,10 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bo
 	if err := e.dropTakenOver(ctx, resolver); err != nil {
 		fail(err)
 	}
-	repos, err := resolver.List(ctx)
+	repos, paused, err := e.readRepos(ctx, resolver)
 	if err != nil {
-		// Without the dashboard's repositories every one of them would
-		// look switched off: remove nothing until they can be read.
-		return false, errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
-	}
-	paused, err := e.pausedRepos(ctx, resolver)
-	if err != nil {
-		// Without them a paused repository would look removed, and lose its
-		// row: remove nothing until they can be read.
+		// Without the dashboard's repositories every one of them would look
+		// removed, and lose its row: remove nothing until they can be read.
 		return false, errors.Join(append(errs, fmt.Errorf("reconcile: %w", err))...)
 	}
 
@@ -123,7 +131,7 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bo
 		if ctx.Err() != nil {
 			return false, errors.Join(append(errs, ctx.Err())...)
 		}
-		if only != nil && !only[keyOf(repo.Instance, repo.Project)] {
+		if !asked(repo.Instance, repo.Project) {
 			continue
 		}
 		wanted[keyOf(repo.Instance, repo.Project)] = true
@@ -156,7 +164,7 @@ func (e *Engine) reconcile(ctx context.Context, only map[repoKey]bool) (whole bo
 		if ctx.Err() != nil {
 			return false, errors.Join(append(errs, ctx.Err())...)
 		}
-		if only != nil && !only[keyOf(p.Instance, p.Path)] {
+		if !asked(p.Instance, p.Path) {
 			continue
 		}
 		if keep(p, wanted, resolved) {
@@ -225,6 +233,41 @@ func keep(p store.Project, wanted map[repoKey]bool, resolved map[repoKey]int64) 
 	}
 	id, ok := resolved[key]
 	return !ok || id == p.ProjectID
+}
+
+// readRepos returns the repositories that are switched on, and those that are
+// paused. None is in both. A repository that is paused or resumed at this moment is
+// always in one of them, or it would look removed, and reconcile would delete its
+// row. So one statement reads both kinds (ListAll). It leaves out the repositories of
+// an instance that is not registered; pausedRepos has their paused ones, which
+// keep their rows. One that changes after its read is handled by its state before
+// the change, and the dashboard asks for its reconcile after each change.
+func (e *Engine) readRepos(ctx context.Context, resolver *settings.Resolver) (on []settings.Effective, paused map[repoKey]bool, err error) {
+	all, err := resolver.ListAll(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	paused, err = e.pausedRepos(ctx, resolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	return switchedOn(all, paused), paused, nil
+}
+
+// switchedOn returns the repositories of all that are switched on, and makes
+// paused agree with all: it adds those that all shows as paused, and drops those
+// that all shows as switched on.
+func switchedOn(all []settings.Effective, paused map[repoKey]bool) []settings.Effective {
+	on := make([]settings.Effective, 0, len(all))
+	for _, repo := range all {
+		if repo.Paused {
+			paused[keyOf(repo.Instance, repo.Project)] = true
+			continue
+		}
+		on = append(on, repo)
+		delete(paused, keyOf(repo.Instance, repo.Project))
+	}
+	return on
 }
 
 // pausedRepos returns the dashboard repositories that are paused, which the

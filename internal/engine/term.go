@@ -114,12 +114,15 @@ func (e *Engine) deleteLostJobs(ctx context.Context, ids []string) (failed []str
 // So all of it fits in the 60 seconds that the pod gets to stop.
 //
 // First of all this pod stops doing what is asked for: no loop is left to do it.
+// Last, it forgets the docs of those lookups: only a pod that leads drops old
+// ones, and another pod can lead for days.
 func (e *Engine) EndTerm() {
 	e.stopLeading()
 	if r, ok := e.Substrate.(startStopper); ok {
 		r.StopStarts()
 	}
 	e.knowledgeReads.running.Wait()
+	e.knowledgeReads.forget()
 }
 
 // termOver says whether the work on ctx is cut off: pergent.sh stops, or the
@@ -132,16 +135,7 @@ func termOver(ctx context.Context) bool { return ctx.Err() != nil || lease.Check
 // What was asked for stays, because the last term may not have come to it: the
 // wake-ups, soonKeys, the rechecks and graphWant. Another leader may have done it
 // since, and to do it twice changes nothing. The CI events are in
-// Postgres, with their failed checks. securitySources stays too: it holds the
-// downloads that run now and how many each scan started, which is limited
-// (securitySourceTries).
-//
-// reconciledAt stays, so that a new term starts reviews at once and not after a
-// request to every repository (Run). What a full reconcile did is on the
-// platforms and in the database, and a new term changes nothing there. This is
-// right only with one replica: with several, another pod may have led since, and
-// this process does not know what that one reconciled. The time must be in
-// Postgres before several replicas are allowed.
+// Postgres, with their failed checks.
 func (e *Engine) forgetLastTerm() {
 	e.uncheckedMu.Lock()
 	e.unchecked = nil
@@ -172,6 +166,7 @@ func (e *Engine) forgetLastTerm() {
 
 	// These have no mutex: only a loop touches them, and no loop runs now.
 	e.ciSweeps, e.actorSwept, e.securityHeld, e.pullETags, e.missedTried = 0, time.Time{}, nil, nil, nil
+	e.settleTried = nil
 
 	if r, ok := e.Substrate.(termForgetter); ok {
 		r.ForgetLastTerm()

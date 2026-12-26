@@ -3,6 +3,8 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -880,7 +882,6 @@ func (e *Engine) endSecurityScan(ctx context.Context, sc store.SecurityScan, sta
 		return
 	}
 	if ok {
-		e.securitySources.forget(sc.ID)
 		e.log().Info("security scan: ended", "scan", sc.ID, "state", status, "reason", reason)
 		e.wakeSecurity()
 	}
@@ -1099,7 +1100,6 @@ func (e *Engine) CompleteSecurityScan(ctx context.Context, id, token string, bod
 		}
 		return security.Unauthorized, nil
 	}
-	e.securitySources.forget(sc.ID)
 	log.Info("security scan: result taken", "status", res.Status, "findings", len(res.Findings),
 		"usage_rows", len(usage))
 	e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopSecurity})
@@ -1140,7 +1140,6 @@ func (e *Engine) failSecurityCaller(ctx context.Context, id, token, reason strin
 	if err != nil || !ok {
 		return err
 	}
-	e.securitySources.forget(sc.ID)
 	e.log().Info("security scan: ended", "scan", sc.ID, "state", store.SecurityFailed, "reason", reason)
 	e.tell(ctx, store.Signal{Kind: store.SignalWake, Loop: store.LoopSecurity})
 	if stopJob && !onActor(sc) {
@@ -1154,10 +1153,13 @@ func (e *Engine) failSecurityCaller(ctx context.Context, id, token, reason strin
 // commit, for its Job (securityCaller says who may). A scan with a cancel
 // asked for is security.Conflict: its Job is being stopped. One download of
 // a scan runs at a time, and a scan gets securitySourceTries of them, done or
-// failed (sourceGate): another one is security.Busy, and the platform is not
-// asked. A platform that does not give it is security.ErrNoSource, wrapping
-// the platform's error (forge.ErrSourceNotFound for one the review bot or App
-// can't read). The caller closes the archive, which ends the download.
+// failed, on all pods together: another one is security.Busy, and the platform
+// is not asked. When the database can't tell, that is an error, and the platform
+// is not asked either. A platform that does not give it is security.ErrNoSource,
+// wrapping the platform's error (forge.ErrSourceNotFound for one the review bot
+// or App can't read). The caller closes the archive, which ends the download.
+// The download is also cut off when this pod learns that it lost its hold. While
+// the database is away it does not learn that, and 2 can run (holdSource).
 func (e *Engine) OpenSecuritySource(ctx context.Context, id, token string) (io.ReadCloser, security.Outcome, error) {
 	sc, outcome, err := e.securityCaller(ctx, id, token)
 	if err != nil || outcome != security.Stored {
@@ -1176,86 +1178,171 @@ func (e *Engine) OpenSecuritySource(ctx context.Context, id, token string) (io.R
 		log.Warn("security scan: no reader of the instance's repositories for the source")
 		return nil, 0, security.ErrNoSource
 	}
-	done, ok := e.securitySources.take(sc.ID)
+	holder, err := sourceHolder()
+	if err != nil {
+		return nil, 0, err
+	}
+	hold := sourceHold
+	keep := func(ctx context.Context) (bool, error) { return e.Store.KeepSecuritySource(ctx, sc.ID, holder, hold) }
+	end := func(ctx context.Context) error { return e.Store.EndSecuritySource(ctx, sc.ID, holder) }
+	ok, err = e.takeSource(ctx, log, func(ctx context.Context) (bool, error) {
+		return e.Store.TakeSecuritySource(ctx, sc.ID, holder, securitySourceTries, hold)
+	}, end)
+	if err != nil {
+		return nil, 0, fmt.Errorf("take the source download: %w", err)
+	}
 	if !ok {
 		log.Warn("security scan: a source download refused: one runs, or the scan used all its tries",
 			"tries", securitySourceTries)
 		return nil, security.Busy, nil
 	}
-	rc, err := r.Archive(ctx, sc.Project, sc.Commit)
+	rc, err := e.openHeld(ctx, log, keep, end, func(ctx context.Context) (io.ReadCloser, error) {
+		return r.Archive(ctx, sc.Project, sc.Commit)
+	})
 	if err != nil {
-		done()
 		log.Warn("security scan: the platform did not give the source", "error", e.redact(err.Error()))
 		return nil, 0, fmt.Errorf("%w: %w", security.ErrNoSource, err)
 	}
 	log.Info("security scan: serving the source", "commit", sc.Commit)
-	return gatedSource{ReadCloser: rc, done: done}, security.Stored, nil
+	return rc, security.Stored, nil
 }
 
 // securitySourceTries is how many source downloads one scan gets: pergent
-// tries at most 3 times, one after another.
+// tries at most 3 times, one after another. Each one is a big, long platform
+// request with the review bot or App, so a Job can't start many.
 const securitySourceTries = 3
 
-// sourceGate lets one source download of a scan run at a time, and a scan
-// start at most securitySourceTries of them. Each one is a big, long platform
-// request with the review bot or App, so a Job can't start many. The zero
-// value is ready. A scan is forgotten when it ends; a restart forgets all
-// (one replica).
-type sourceGate struct {
-	mu    sync.Mutex
-	scans map[string]*sourceTries
-}
+// The times of the hold of a source download. They are variables only so that a
+// test can shorten them.
+var (
+	// sourceHold is how long a download counts as running after the last time
+	// its pod said so. A pod that dies blocks the next try for that long.
+	sourceHold = time.Minute
+	// sourceKeepEvery is how often its pod says so.
+	sourceKeepEvery = 20 * time.Second
+)
 
-// sourceTries is one scan's downloads: whether one runs, and how many started.
-type sourceTries struct {
-	running bool
-	started int
-}
+// sourceKeepTimeout bounds one try to keep the hold, so that a database that
+// does not answer leaves time for the next one.
+const sourceKeepTimeout = 10 * time.Second
 
-// take starts a download of scan id; ok is false while one runs or after
-// securitySourceTries. done ends it; a second call does nothing.
-func (g *sourceGate) take(id string) (done func(), ok bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.scans == nil {
-		g.scans = map[string]*sourceTries{}
+// sourceHolder is a new random name for the holder of a source download.
+func sourceHolder() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("name the source download: %w", err)
 	}
-	st := g.scans[id]
-	if st == nil {
-		st = &sourceTries{}
-		g.scans[id] = st
-	}
-	if st.running || st.started >= securitySourceTries {
-		return nil, false
-	}
-	st.running = true
-	st.started++
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			g.mu.Lock()
-			st.running = false
-			g.mu.Unlock()
-		})
-	}, true
+	return hex.EncodeToString(b), nil
 }
 
-// forget drops scan id, which ended.
-func (g *sourceGate) forget(id string) {
-	g.mu.Lock()
-	delete(g.scans, id)
-	g.mu.Unlock()
+// takeSource takes the hold of a source download with take. After an error, it
+// also ends the hold: Postgres may have stored it and only the answer was lost.
+// Then nobody would keep it or end it, and the next try of the Job would get a
+// 409, which is final for the Job.
+func (e *Engine) takeSource(ctx context.Context, log *slog.Logger, take func(context.Context) (bool, error),
+	end func(context.Context) error) (bool, error) {
+	ok, err := take(ctx)
+	if err != nil {
+		e.endSource(ctx, log, end)
+		return false, err
+	}
+	return ok, nil
 }
 
-// gatedSource is a source archive whose Close ends its download in the gate.
+// endSource ends the hold of a source download with end, also when ctx is over.
+// An error is only logged: the hold ends by itself after sourceHold.
+func (e *Engine) endSource(ctx context.Context, log *slog.Logger, end func(context.Context) error) {
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	if err := end(sctx); err != nil {
+		log.Warn("security scan: couldn't end the hold of the source download, so the next one may have to wait",
+			"error", e.redact(err.Error()))
+	}
+}
+
+// openHeld opens an archive with open and keeps the hold of its download until
+// the archive is closed (holdSource). The hold is kept from before open, because
+// the platform can need longer than one hold for a big archive. When open gives no
+// archive, the hold ends here, also when it panics: net/http recovers the panic,
+// and nothing else would stop the goroutine.
+func (e *Engine) openHeld(ctx context.Context, log *slog.Logger, keep func(context.Context) (bool, error),
+	end func(context.Context) error, open func(context.Context) (io.ReadCloser, error)) (io.ReadCloser, error) {
+	dctx, done := e.holdSource(ctx, log, keep, end)
+	handed := false
+	defer func() {
+		if !handed {
+			done()
+		}
+	}()
+	rc, err := open(dctx)
+	if err != nil {
+		return nil, err
+	}
+	handed = true
+	return &gatedSource{ReadCloser: rc, done: done}, nil
+}
+
+// holdSource keeps the hold of a source download with keep, every
+// sourceKeepEvery, until done is called. download is the context for the archive:
+// it follows ctx, and it ends too when keep says that the hold is lost, because
+// another download may run then. An error of keep does not end it, even when the
+// database is away for longer than one hold and another pod could start a
+// download too. The Job does not try a cut download again, so a cut would fail a
+// healthy scan, and a scan gets no more than securitySourceTries in any case.
+//
+// done stops this, waits for it, and ends the hold with end. It must be called
+// once, also when ctx is over: the hold is kept until then.
+func (e *Engine) holdSource(ctx context.Context, log *slog.Logger, keep func(context.Context) (bool, error),
+	end func(context.Context) error) (download context.Context, done func()) {
+	download, cut := context.WithCancel(ctx)
+	kctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	stopped := make(chan struct{})
+	tick := time.NewTicker(sourceKeepEvery)
+	go func() {
+		defer close(stopped)
+		defer tick.Stop()
+		for {
+			select {
+			case <-kctx.Done():
+				return
+			case <-tick.C:
+			}
+			tctx, cancel := context.WithTimeout(kctx, sourceKeepTimeout)
+			ok, err := keep(tctx)
+			cancel()
+			switch {
+			case kctx.Err() != nil:
+				return // done cut the try off
+			case err != nil:
+				log.Warn("security scan: couldn't keep the hold of the source download", "error", e.redact(err.Error()))
+			case !ok:
+				log.Warn("security scan: the source download lost its hold and is cut off")
+				cut()
+				return
+			}
+		}
+	}()
+	return download, func() {
+		stop()
+		<-stopped
+		cut()
+		e.endSource(ctx, log, end)
+	}
+}
+
+// gatedSource is a source archive whose first Close also ends the hold of its
+// download. A second one does nothing.
 type gatedSource struct {
 	io.ReadCloser
 	done func()
+	once sync.Once
 }
 
-func (s gatedSource) Close() error {
-	err := s.ReadCloser.Close()
-	s.done()
+func (s *gatedSource) Close() (err error) {
+	s.once.Do(func() {
+		defer s.done() // also when the Close of the archive panics
+		err = s.ReadCloser.Close()
+	})
 	return err
 }
 

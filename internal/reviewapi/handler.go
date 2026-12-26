@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/instances"
@@ -20,6 +19,9 @@ import (
 type Store interface {
 	APIKeyByPrefix(ctx context.Context, prefix string) (store.APIKey, store.APIClient, bool, error)
 	TouchAPIKey(ctx context.Context, id int64, now time.Time) error
+	// TakeAPIRequest takes one of the key's requests per hour, counted for all
+	// pods. When ok is false, wait is how long until it has one again.
+	TakeAPIRequest(ctx context.Context, keyID int64, perHour int) (ok bool, wait time.Duration, err error)
 
 	EnqueueAPIReview(ctx context.Context, n store.NewAPIReview) (id string, created bool, err error)
 	APIReview(ctx context.Context, clientID int64, id string) (store.APIReview, bool, error)
@@ -52,11 +54,6 @@ type Handler struct {
 	// Wake nudges the engine's loops. May be nil.
 	Wake func()
 	Log  *slog.Logger
-	// Limiter holds each key to its client's requests per hour. nil means
-	// one of the handler's own.
-	Limiter *Limiter
-
-	limiterOnce sync.Once
 }
 
 func (h *Handler) now() time.Time {
@@ -64,15 +61,6 @@ func (h *Handler) now() time.Time {
 		return h.Now()
 	}
 	return time.Now()
-}
-
-func (h *Handler) limiter() *Limiter {
-	h.limiterOnce.Do(func() {
-		if h.Limiter == nil {
-			h.Limiter = &Limiter{}
-		}
-	})
-	return h.Limiter
 }
 
 func (h *Handler) log() *slog.Logger {
@@ -161,8 +149,15 @@ func (h *Handler) RequireKey(next http.Handler) http.Handler {
 			deny()
 			return
 		}
-		// Before the touch: a key that floods is refused without a write.
-		if ok, wait := h.limiter().Allow(k.ID, c.Limits.RequestsPerHour, now); !ok {
+		// Before the touch: a refused request is not a use of the key. A limit
+		// that can't be read lets nothing through.
+		ok, wait, err := h.Store.TakeAPIRequest(r.Context(), k.ID, c.Limits.RequestsPerHour)
+		if err != nil {
+			h.log().Error("review API: counting a key's request failed", "key_id", k.ID, "err", err)
+			writeInternal(w)
+			return
+		}
+		if !ok {
 			w.Header().Set("Retry-After", retryAfter(wait))
 			writeError(w, http.StatusTooManyRequests, CodeRateLimited, rateLimitedMessage)
 			return

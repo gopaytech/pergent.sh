@@ -143,7 +143,7 @@ A push does not ask the model again when nothing has changed. pergent.sh reads t
 | A push after a lookup that failed or reached the time limit, or after a doc that could not be read again | It asks. |
 | A person: `@<bot> review`, `@<bot> review failed`, **Re-run** or **Start review** | It asks. |
 | pergent.sh itself, such as for a push that no webhook reported, or a full review after an incremental one that could not be merged | The same as a push. |
-| A [backup model](models.md#fallback), or a reviewer of a [multi review](multi-review.md) | It uses the docs that this review has. It never asks. After a restart, or after 1 hour, it reads them again. |
+| A [backup model](models.md#fallback), or a reviewer of a [multi review](multi-review.md) | It uses the docs that this review has. It never asks. After a restart, after 1 hour, or when [another pod leads](high-availability.md), it reads them again. |
 
 - A PRD that someone adds to the ticket later is found only when the model is asked again. Comment `@<bot> review` to ask.
 - A newer push, or closing the MR, stops a lookup that is running.
@@ -173,9 +173,9 @@ A push does not ask the model again when nothing has changed. pergent.sh reads t
 | Header name | Not one that pergent.sh sets itself: `Accept`, `Connection`, `Content-Length`, `Content-Type`, `Host`, `Transfer-Encoding`, `Upgrade` or any `Mcp-` header |
 | Header value | 16 KiB. The token (what follows the first space) needs at least 8 characters, because pergent.sh hides it in every text, and a shorter one would hide normal words |
 | **One team** | 20 sources of its own |
-| **One person** | 1 Connect, Save or Test at a time |
+| **One person** | 1 Connect, Save or Test at a time, on each pod |
 
-**The review waits for the lookup.** It stays in the queue for up to about 2 minutes and holds its slot of `jobs.max_running`. After a restart of pergent.sh it can wait up to about 2 minutes more.
+**The review waits for the lookup.** It stays in the queue for up to about 2 minutes and holds its slot of `jobs.max_running`. After a restart of pergent.sh, or when [another pod starts to lead](high-availability.md), it can wait up to about 2 minutes more.
 
 When the time is over while the model works, the review gets no doc, also when some calls had worked, because the model had not chosen among them. When pergent.sh reads the same docs again and the time is over, the review gets the ones that were read.
 

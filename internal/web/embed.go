@@ -49,7 +49,7 @@ func newNonce() string {
 
 // reserved are the paths other routes of the server own; an unknown path
 // under them is a 404, never the HTML shell.
-var reserved = []string{"/api", "/auth", "/webhooks", "/runs", "/healthz"}
+var reserved = []string{"/api", "/auth", "/webhooks", "/runs", "/healthz", "/readyz"}
 
 // Handler serves the embedded app: files as themselves, and index.html for any
 // other path, so the browser's router can handle it.

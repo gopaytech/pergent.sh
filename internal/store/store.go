@@ -4,9 +4,12 @@ package store
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"embed"
 	"errors"
 	"fmt"
+	"net"
 	"path"
 	"regexp"
 	"sort"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -130,6 +134,73 @@ func connect(ctx context.Context, cfg *pgxpool.Config, schema string) (*Store, e
 
 // Close releases the connection pool.
 func (s *Store) Close() { s.pool.Close() }
+
+// Ping checks that the pool has a connection and that the database answers on
+// it. Its error does not name the user, the host or the database, so it can go
+// to a log.
+func (s *Store) Ping(ctx context.Context) error { return pingError(s.pool.Ping(ctx)) }
+
+// pingError is the cause of a failed ping, without the names and addresses that
+// pgx, net and x509 add to it.
+func pingError(err error) error {
+	var (
+		pg      *pgconn.PgError
+		dns     *net.DNSError
+		op      *net.OpError
+		connect *pgconn.ConnectError
+	)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("store: ping: %w", context.DeadlineExceeded)
+	case errors.As(err, &pg):
+		// The message can name the user.
+		return fmt.Errorf("store: ping: the database refused it: SQLSTATE %s", pg.Code)
+	case errors.As(err, &dns): // before OpError, which can hold one
+		return errors.New("store: ping: " + lookupProblem(dns))
+	case certificateExpired(err):
+		return errors.New("store: ping: the certificate of the database has expired or is not valid yet")
+	case certificateRefused(err):
+		return errors.New("store: ping: the certificate of the database is not trusted")
+	case strings.Contains(err.Error(), "server refused TLS connection"): // pgx has no type for it
+		return errors.New("store: ping: the database refused TLS")
+	case errors.As(err, &op):
+		return fmt.Errorf("store: ping: %s: %w", op.Op, op.Err)
+	case errors.As(err, &connect):
+		return errors.New("store: ping: couldn't connect")
+	}
+	return fmt.Errorf("store: ping: %w", err)
+}
+
+// lookupProblem says why a host name was not found. The text of the error can
+// hold the addresses of the pod and of the DNS server.
+func lookupProblem(err *net.DNSError) string {
+	switch {
+	case err.IsNotFound:
+		return "the host name is not known"
+	case err.IsTimeout:
+		return "the lookup of the host name timed out"
+	}
+	return "the lookup of the host name failed"
+}
+
+func certificateExpired(err error) bool {
+	var invalid x509.CertificateInvalidError
+	return errors.As(err, &invalid) && invalid.Reason == x509.Expired
+}
+
+// certificateRefused says whether the check of the server's certificate failed.
+// With sslmode=verify-ca pgx checks it itself, and gives the x509 error alone.
+func certificateRefused(err error) bool {
+	var (
+		verify  *tls.CertificateVerificationError
+		invalid x509.CertificateInvalidError
+		host    x509.HostnameError
+		unknown x509.UnknownAuthorityError
+	)
+	return errors.As(err, &verify) || errors.As(err, &invalid) || errors.As(err, &host) || errors.As(err, &unknown)
+}
 
 // Now returns the database's clock at the call (clock_timestamp, not the start
 // of a transaction). The runs' created_at comes from this clock, so a time that

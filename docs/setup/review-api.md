@@ -103,7 +103,7 @@ Every `/v1/` answer is sent `Cache-Control: no-store`. Field names are snake_cas
 | 401 | `unauthorized` | The key is missing, unknown, revoked or expired. The body is the same for each. |
 | 404 | `not_found` | A path under `/v1/` that is not a route (the key is checked first). |
 | 429 | `rate_limited` | The key is past its client's **Requests per hour**. Wait the `Retry-After` seconds. |
-| 500 | `internal` | The key could not be checked. Try again. |
+| 500 | `internal` | The key could not be checked, or its request could not be counted. Try again. |
 
 There are ten codes in all: `unauthorized`, `not_found`, `invalid`, `too_large`, `rate_limited`, `budget_used_up`, `cannot_review`, `not_finished`, `idempotency_key_reused` and `internal` (every 5xx). The tables below say when each comes.
 
@@ -455,7 +455,7 @@ An admin sets the limits of each client (the defaults are [above](#what-a-client
 | Limit | Past it |
 | --- | --- |
 | Max request bytes, Max files | The request is `413 too_large`. Packed for the Job, the files may not pass 1000000 bytes either. |
-| Requests per hour | Each key holds this many requests, on any route, and gets them back evenly, not all at the top of the hour (600 an hour is one more every 6 seconds). A new key can use all of them at once. Past it the request is `429 rate_limited`, `too many requests for this key`, with `Retry-After`: the seconds until one more is allowed. Every request with a good key takes one, whatever its route or answer; a request refused with `429` takes none. The count is kept in memory: a restart gives every key a full allowance. |
+| Requests per hour | Each key holds this many requests, on any route, and gets them back evenly, not all at the top of the hour (600 an hour is one more every 6 seconds). A new key can use all of them at once. Past it the request is `429 rate_limited`, `too many requests for this key`, with `Retry-After`: the seconds until one more is allowed. Every request with a good key takes one, whatever its route or answer; a request refused with `429` takes none. The count is in Postgres: it holds for all pods together, and a restart does not reset it. |
 | Max in flight | At most this many of the client's reviews run at once. More wait in the queue, oldest first, and hold up no other client and no merge request. |
 | Monthly token budget | Once the tokens of the reviews asked for this UTC month reach it, `POST /v1/reviews` is `429 budget_used_up`, `this client's monthly token budget is used up`, with `Retry-After` until the next month. A review already queued fails at `starting` with the same reason. A retry with an `Idempotency-Key` used before is still answered. |
 

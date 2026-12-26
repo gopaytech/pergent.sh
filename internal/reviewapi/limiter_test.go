@@ -2,73 +2,25 @@ package reviewapi
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 )
 
-func TestLimiter(t *testing.T) {
-	var l Limiter
-	at := testNow
-	for i := range 3 {
-		if ok, _ := l.Allow(7, 3, at); !ok {
-			t.Fatalf("request %d of 3 refused", i+1)
-		}
-	}
-	ok, wait := l.Allow(7, 3, at)
-	if ok {
-		t.Fatal("the 4th request in the hour was allowed")
-	}
-	if wait < 19*time.Minute || wait > 21*time.Minute {
-		t.Errorf("retry after %v, want about 20 minutes", wait)
-	}
-	// A refusal spends nothing.
-	if ok, again := l.Allow(7, 3, at); ok || again != wait {
-		t.Errorf("a second refusal = %v, %v; want refused after %v", ok, again, wait)
-	}
-
-	// Keys are apart: another key has its own hour.
-	if ok, _ := l.Allow(8, 3, at); !ok {
-		t.Error("another key was refused")
-	}
-
-	at = at.Add(20 * time.Minute)
-	if ok, _ := l.Allow(7, 3, at); !ok {
-		t.Fatal("20 minutes later the next request was refused")
-	}
-	if ok, _ := l.Allow(7, 3, at); ok {
-		t.Error("20 minutes refill one request, not two")
-	}
-
-	// An hour of quiet fills the bucket and no more.
-	at = at.Add(5 * time.Hour)
-	for i := range 3 {
-		if ok, _ := l.Allow(7, 3, at); !ok {
-			t.Fatalf("after a quiet hour, request %d of 3 refused", i+1)
-		}
-	}
-	if ok, _ := l.Allow(7, 3, at); ok {
-		t.Error("a quiet hour filled more than the hour's requests")
-	}
-}
-
-// A limit an admin lowers takes effect on the next request.
-func TestLimiterLimitLowered(t *testing.T) {
-	var l Limiter
-	if ok, _ := l.Allow(7, 600, testNow); !ok {
-		t.Fatal("the first request was refused")
-	}
-	if ok, _ := l.Allow(7, 1, testNow); ok {
-		t.Error("a key at 1 an hour made its second request at once")
-	}
-}
-
 func TestRateLimit429(t *testing.T) {
-	h, fs, key, mux := newHandler(t)
+	_, fs, key, mux := newHandler(t)
 	prefix, _ := ParseKey(key)
 	k := fs.keys[prefix]
 	k.client.Limits.RequestsPerHour = 2
 	fs.keys[prefix] = k
-	h.Limiter = &Limiter{}
+	left := 2
+	fs.take = func() (bool, time.Duration, error) {
+		if left == 0 {
+			return false, 30 * time.Minute, nil
+		}
+		left--
+		return true, 0, nil
+	}
 
 	// Every authenticated route counts, whatever it answers.
 	if rec := call(mux, "GET", "/v1/client", "Bearer "+key); rec.Code != http.StatusOK {
@@ -80,6 +32,9 @@ func TestRateLimit429(t *testing.T) {
 	// A refused key never reaches the limit.
 	if rec := call(mux, "GET", "/v1/client", "Bearer nonsense"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("a bad key: status %d", rec.Code)
+	}
+	if want := [][2]int64{{7, 2}, {7, 2}}; !slices.Equal(fs.taken, want) {
+		t.Errorf("asked the limit for %v, want key 7 at 2 an hour twice", fs.taken)
 	}
 
 	touched := len(fs.touched)

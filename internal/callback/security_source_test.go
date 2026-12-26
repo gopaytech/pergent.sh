@@ -23,6 +23,7 @@ type fakeSources struct {
 	token    string
 	finished bool
 	busy     bool
+	err      error // the engine's own, of its database
 	body     io.Reader
 	closed   bool
 	tooLarge []string
@@ -34,6 +35,8 @@ func (f *fakeSources) OpenSecuritySource(_ context.Context, _, token string) (io
 		return nil, security.Conflict, nil
 	case f.busy:
 		return nil, security.Busy, nil
+	case f.err != nil:
+		return nil, 0, f.err
 	case token != f.token:
 		return nil, security.Unauthorized, nil
 	case f.body == nil:
@@ -90,8 +93,9 @@ func getSource(t *testing.T, h http.Handler, method, token string) (rec *deadlin
 
 // The source route: another method is 405, no or a wrong token 401, a scan
 // that is not running 409, a download while one runs or past the scan's
-// tries 409, a platform that gives no archive 502, and else
-// the archive as it is, application/gzip, past the server's 60 s timeouts.
+// tries 409, a platform that gives no archive 502, a database error 500 with
+// no detail of it, and else the archive as it is, application/gzip, past the
+// server's 60 s timeouts.
 // The log holds neither the token nor a byte of the archive.
 func TestSecuritySourceHandler(t *testing.T) {
 	t.Parallel()
@@ -113,6 +117,8 @@ func TestSecuritySourceHandler(t *testing.T) {
 		{"busy", http.MethodGet, token, &fakeSources{token: token, busy: true, body: strings.NewReader(archive)},
 			http.StatusConflict},
 		{"no archive", http.MethodGet, token, &fakeSources{token: token}, http.StatusBadGateway},
+		{"no database", http.MethodGet, token, &fakeSources{token: token, err: errors.New("database-detail"),
+			body: strings.NewReader(archive)}, http.StatusInternalServerError},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -123,6 +129,9 @@ func TestSecuritySourceHandler(t *testing.T) {
 			}
 			if strings.Contains(rec.Body.String(), "secret-archive") {
 				t.Errorf("a refused request got the archive")
+			}
+			if strings.Contains(rec.Body.String(), "database-detail") {
+				t.Errorf("the answer holds the database's error: %s", rec.Body.String())
 			}
 		})
 	}

@@ -199,24 +199,22 @@ func TestForgetLastTerm(t *testing.T) {
 		e.knowledgeReads.add("run-1", "key", false, now, func() {})
 		note(len(e.missedTried) == 0, "failed missed-push list remembered")
 		e.missedTried = map[repoKey]time.Time{keyOf(testInstance, testProjectPath): now}
+		e.askUnsettled([]RepoKey{{testInstance, testProjectPath}})
+		note(len(e.takeSoonKeys()) == 1, "unsettled repository asked for")
 		return fresh
 	}
 	first := remember()
-	if len(first) != 14 {
+	if len(first) != 15 {
 		t.Fatalf("a new engine did only %q", first)
 	}
 	if again := remember(); len(again) != 0 {
 		t.Fatalf("did again in the same term: %q, so the test proves nothing about them", again)
 	}
 
-	e.reconciledAt = now
 	e.forgetLastTerm()
 
 	if got := remember(); !slices.Equal(got, first) {
 		t.Errorf("the next term did %q; want everything again: %q", got, first)
-	}
-	if !e.reconciledAt.Equal(now) {
-		t.Error("the engine forgot the last full reconcile: the reviews of the next term would wait for a new one")
 	}
 	if got := f.Events("forget"); len(got) != 1 {
 		t.Errorf("the runner was told %d times to forget, want once", len(got))
@@ -236,11 +234,6 @@ func TestForgetLastTermKeepsWhatHTTPAskedFor(t *testing.T) {
 	e.Log = slog.New(slog.DiscardHandler)
 	e.Scans = true
 	e.GraphDir, e.GraphImage, e.ScanImage = t.TempDir(), "graph", "scan"
-	done, ok := e.securitySources.take("scan-1")
-	if !ok {
-		t.Fatal("no source download")
-	}
-	defer done()
 
 	ask := func() {
 		e.Wake()
@@ -288,9 +281,6 @@ func TestForgetLastTermKeepsWhatHTTPAskedFor(t *testing.T) {
 	}
 	if len(e.graphWantCh()) != 1 {
 		t.Errorf("%d graph checks, want 1", len(e.graphWantCh()))
-	}
-	if _, ok := e.securitySources.take("scan-1"); ok {
-		t.Error("a second download of the same source began while one runs")
 	}
 }
 

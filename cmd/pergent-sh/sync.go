@@ -21,10 +21,12 @@ var connectTimeout = 30 * time.Second
 
 // staleUnreachable is the age from which an "unreachable" item of an instance
 // that works here is deleted. A pod that fails on the instance records the item
-// again at every Sync: reloadEvery after the last reload ended, plus up to
-// connectTimeout for the slowest instance of the last Sync and for this try. That
-// is about 2 minutes, so no item of a pod that still runs, still fails and
-// reaches the database gets as old as 3 minutes.
+// again at every Sync, and each reload is followed by one. So the next record
+// comes reloadEvery after the last reload ended, plus the time of that next reload
+// (reloadReadLimit for each read) and up to connectTimeout for the try. The last
+// Sync has ended by then (reloadConnectLimit). That is about 2 minutes, so no item
+// of a pod that still runs, still fails and reaches the database gets as old as 3
+// minutes.
 const staleUnreachable = 3 * time.Minute
 
 // lateItemTimeout is the time a failure gets to be recorded after the limit of
@@ -236,11 +238,14 @@ func (c *connector) takeOut(name string) {
 
 // Sync makes the instances of the dashboard that are in use in this process
 // those in the registry, with the secrets that are stored now: the dashboard of
-// another pod may have changed them. The caller loads the registry first, and
-// never runs two Syncs at the same time. A connected instance with nothing new
-// is left alone, one that failed is tried again, and one being removed stays as
-// it is, for the engine still needs its platform. The config file's instances
-// are never touched.
+// another pod may have changed them. A connected instance with nothing new is left
+// alone, one that failed is tried again, and one being removed stays as it is, for
+// the engine still needs its platform. The config file's instances are never
+// touched.
+//
+// The caller loads the registry first, and never runs two Syncs at the same time.
+// The registry may be loaded again while Sync runs. Sync can miss that change, so
+// the caller runs it once more after every load.
 //
 // An instance that can't be connected is logged and recorded as an "unreachable"
 // item, at every Sync, and the old items of those that work are deleted. The

@@ -1,21 +1,26 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/gopaytech/pergent/graph"
 
 	"github.com/gopaytech/pergent.sh/internal/codegraph"
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/kube"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -530,5 +535,551 @@ func TestGraphWhilePaused(t *testing.T) {
 	env.Engine.checkGraphHead(env.ctx, testInstance, testProjectPath)
 	if n := len(env.GitLab.Requests(http.MethodGet, "/projects/7/repository/commits/main")); n != 0 {
 		t.Errorf("a paused repository's head was read %d times", n)
+	}
+}
+
+// One file is one lock: 2 spellings of a repository have the same file, as they
+// have the same lock, and 2 repositories never do.
+// [no database]
+func TestGraphPath(t *testing.T) {
+	t.Parallel()
+	e := &Engine{GraphDir: "graphs"}
+	if a, b := e.graphPath("main", "acme/widgets"), e.graphPath("main", "Acme/Widgets"); a != b {
+		t.Errorf("2 spellings have 2 files: %s and %s", a, b)
+	}
+	seen := map[string]string{}
+	for _, k := range [][2]string{{"main", "acme/widgets"}, {"main", "acme/gadgets"}, {"other", "acme/widgets"},
+		{"main/acme", "widgets"}, {"main", "acme/widgets/x"}, {"Main", "acme/widgets"}} {
+		path := e.graphPath(k[0], k[1])
+		if other, ok := seen[path]; ok {
+			t.Errorf("%v has the file of %s", k, other)
+		}
+		seen[path] = k[0] + " " + k[1]
+	}
+}
+
+// The lock is asked for right before the new file takes the place of the old
+// one: a pod that was stopped for minutes must not replace a newer file.
+// [no database]
+func TestWriteGraphFileChecksTheLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "graph.json")
+	files := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+	content := func() string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if err := writeGraphFile(path, []byte("old"), func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	gone := errors.New("the connection is dead")
+	err := writeGraphFile(path, []byte("new"), func() error {
+		if n := len(files()); n != 2 {
+			t.Errorf("%d files when the lock is checked, want the old one and the written one", n)
+		}
+		return gone
+	})
+	if !errors.Is(err, errGraphLockLost) || !errors.Is(err, gone) {
+		t.Errorf("writeGraphFile = %v, want that the lock is lost", err)
+	}
+	if got := content(); got != "old" {
+		t.Errorf("the file holds %q, want the old graph", got)
+	}
+	if got := files(); !slices.Equal(got, []string{"graph.json"}) {
+		t.Errorf("files = %v", got)
+	}
+
+	if err := writeGraphFile(path, []byte("new"), func() error { return nil }); err != nil || content() != "new" {
+		t.Errorf("with the lock = %v, %q", err, content())
+	}
+	// A file that can't be written is another failure.
+	err = writeGraphFile(filepath.Join(dir, "none", "graph.json"), []byte("new"), func() error { return nil })
+	if err == nil || errors.Is(err, errGraphLockLost) {
+		t.Errorf("in a folder that is not there = %v", err)
+	}
+}
+
+// Only a file that is not there is missing: a volume that fails for a moment
+// must not build every graph again.
+// [no database]
+func TestGraphFileMissing(t *testing.T) {
+	t.Parallel()
+	e := &Engine{GraphDir: t.TempDir()}
+	if !e.graphFileMissing(testInstance, testProjectPath) {
+		t.Error("no file = there, want missing")
+	}
+	if err := os.WriteFile(e.graphPath(testInstance, testProjectPath), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if e.graphFileMissing(testInstance, testProjectPath) {
+		t.Error("a file = missing, want there")
+	}
+	// The folder is a file, so the read fails in another way.
+	e.GraphDir = e.graphPath(testInstance, testProjectPath)
+	if e.graphFileMissing(testInstance, testProjectPath) {
+		t.Error("a read that fails = missing, want there")
+	}
+}
+
+// waitForGraphLockWaiter returns once a connection waits for the lock of a
+// graph. conn is one to the database of env.
+func waitForGraphLockWaiter(t *testing.T, env *testEnv, conn *pgx.Conn) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var waiting bool
+		if err := conn.QueryRow(env.ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%''graph/''%'
+				AND pid <> pg_backend_pid())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nothing waits for the lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// graphFile is the stored file of acme/widgets, "" for none.
+func graphFile(t *testing.T, env *testEnv) string {
+	t.Helper()
+	b, err := os.ReadFile(env.Engine.graphPath(testInstance, testProjectPath))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// A build that another one replaced while it waited for the lock writes
+// nothing: its graph is the older one.
+func TestCompleteGraphOfAnOldBuild(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	storeTestGraph(t, env, "main", sha('d'))
+	id, token := startedBuild(t, env, "main", sha('e'))
+	body := testGraphFile(t, sha('e'))
+	// Opened first: CompleteGraph does not wait long for the lock.
+	conn, err := pgx.Connect(env.ctx, env.dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(env.ctx)
+	lock, err := env.Store.LockGraph(env.ctx, testInstance, "Acme/Widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+
+	type result struct {
+		out codegraph.Outcome
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := env.Engine.CompleteGraph(env.ctx, id, token, body)
+		done <- result{out, err}
+	}()
+	// It ends before the database is reset, also when the test fails.
+	ended := false
+	defer func() {
+		if !ended {
+			lock.Unlock()
+			<-done
+		}
+	}()
+	waitForGraphLockWaiter(t, env, conn)
+	env.Engine.failGraph(env.ctx, id, codegraph.MsgTimedOut)
+	newID, newToken := startedBuild(t, env, "main", sha('f'))
+	lock.Unlock()
+	r := <-done
+	ended = true
+	if r.err != nil || r.out != codegraph.Stored {
+		t.Fatalf("CompleteGraph = %v, %v; want stored: the Job has nothing to try again", r.out, r.err)
+	}
+	if graphFile(t, env) != string(testGraphFile(t, sha('d'))) {
+		t.Error("the old build wrote its file")
+	}
+	if g, _ := repoGraph(t, env); g.Commit != sha('d') || g.BuildID != newID || g.BuildState != store.GraphBuildRunning {
+		t.Errorf("row = %+v; want the graph from before, and the new build", g)
+	}
+	if out, err := env.Engine.CompleteGraph(env.ctx, newID, newToken, testGraphFile(t, sha('f'))); err != nil || out != codegraph.Stored {
+		t.Fatalf("CompleteGraph of the new build = %v, %v", out, err)
+	}
+	if graphFile(t, env) != string(testGraphFile(t, sha('f'))) {
+		t.Error("the new build did not write its file")
+	}
+}
+
+// Without the lock nothing changes, and the build goes on: the Job posts again.
+func TestCompleteGraphWithoutTheLock(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	storeTestGraph(t, env, "main", sha('d'))
+	id, token := startedBuild(t, env, "main", sha('e'))
+	unchanged := func(when string) {
+		t.Helper()
+		if graphFile(t, env) != string(testGraphFile(t, sha('d'))) {
+			t.Errorf("%s: the file changed", when)
+		}
+		if g, _ := repoGraph(t, env); g.Commit != sha('d') || g.BuildID != id || g.BuildState != store.GraphBuildRunning || g.Error != "" {
+			t.Errorf("%s: row = %+v; want the same graph and build", when, g)
+		}
+	}
+
+	lock, err := env.Store.LockGraph(env.ctx, testInstance, testProjectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	short, cancel := context.WithTimeout(env.ctx, 2*time.Second)
+	defer cancel()
+	if _, err := env.Engine.CompleteGraph(short, id, token, testGraphFile(t, sha('e'))); err == nil {
+		t.Error("CompleteGraph = nil while another pod holds the lock")
+	}
+	unchanged("another pod holds the lock")
+	lock.Unlock()
+
+	gone := errors.New("the connection is dead")
+	if _, err := env.Engine.completeGraphLocked(env.ctx, id, hashToken(token), testGraphFile(t, sha('e')),
+		store.StoredGraph{}, func(context.Context) error { return gone }); !errors.Is(err, gone) {
+		t.Errorf("with a lost lock = %v, want its error", err)
+	}
+	unchanged("the lock is lost")
+
+	if out, err := env.Engine.CompleteGraph(env.ctx, id, token, testGraphFile(t, sha('e'))); err != nil || out != codegraph.Stored {
+		t.Fatalf("the next post = %v, %v", out, err)
+	}
+	if graphFile(t, env) != string(testGraphFile(t, sha('e'))) {
+		t.Error("the next post did not write the file")
+	}
+}
+
+// Without the lock the file can be a newer one, so it stays. The row stays too: it
+// is what the sweep finds the graph by.
+func TestDropGraphWithALostLock(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	storeTestGraph(t, env, "main", sha('d'))
+	env.Engine.dropGraphLocked(env.ctx, testInstance, testProjectPath, func(context.Context) error {
+		return errors.New("the connection is dead")
+	})
+	if graphFile(t, env) == "" {
+		t.Error("the file is gone")
+	}
+	if g, ok := repoGraph(t, env); !ok || g.Commit != sha('d') {
+		t.Errorf("row = %+v, %v; want it as it was", g, ok)
+	}
+}
+
+// What must stop a drop before it deletes anything, with an engine that has no
+// store: it would panic when it went on to the row.
+// [no database]
+func TestDropGraphStopsBeforeTheFile(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (*Engine, string) {
+		e := &Engine{GraphDir: t.TempDir(), Config: &config.Config{}, Log: slog.New(slog.DiscardHandler)}
+		path := e.graphPath(testInstance, testProjectPath)
+		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return e, path
+	}
+	wantFile := func(t *testing.T, path string) {
+		t.Helper()
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the file is gone: %v", err)
+		}
+	}
+	t.Run("the lock is lost", func(t *testing.T) {
+		t.Parallel()
+		e, path := setup(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // the client went away, which says nothing about the lock
+		e.dropGraphLocked(ctx, testInstance, testProjectPath, func(ctx context.Context) error {
+			if ctx.Err() != nil {
+				t.Error("the lock is checked with a context that has ended")
+			}
+			return errors.New("the connection is dead")
+		})
+		wantFile(t, path)
+	})
+	t.Run("the term is over", func(t *testing.T) {
+		t.Parallel()
+		e, path := setup(t)
+		ctx, term, _ := testTerm(t)
+		e.dropGraphLocked(ctx, testInstance, testProjectPath, func(context.Context) error {
+			term.End()
+			return nil
+		})
+		wantFile(t, path)
+	})
+	t.Run("the file can't be deleted", func(t *testing.T) {
+		t.Parallel()
+		e, path := setup(t)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		// A folder with a file in it.
+		if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		e.dropGraphLocked(context.Background(), testInstance, testProjectPath, func(context.Context) error { return nil })
+		wantFile(t, path)
+	})
+}
+
+// A dashboard client that goes away during the drop does not leave a half of the
+// graph behind.
+func TestDropGraphOutlivesItsRequest(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	storeTestGraph(t, env, "main", sha('d'))
+	id, _ := startedBuild(t, env, "main", sha('e'))
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: kube.GraphJobName(id), Namespace: testNamespace}}
+	if _, err := env.Kube.BatchV1().Jobs(testNamespace).Create(env.ctx, job, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := env.Store.LockGraph(env.ctx, testInstance, testProjectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	ctx, cancel := context.WithCancel(env.ctx)
+	defer cancel()
+	env.Engine.dropGraphLocked(ctx, testInstance, testProjectPath, func(ctx context.Context) error {
+		cancel()
+		return lock.Held(ctx)
+	})
+	if graphFile(t, env) != "" {
+		t.Error("the file is still there")
+	}
+	if g, ok := repoGraph(t, env); ok {
+		t.Errorf("the row is still there: %+v", g)
+	}
+	if _, err := env.Kube.BatchV1().Jobs(testNamespace).Get(env.ctx, job.Name, metav1.GetOptions{}); err == nil {
+		t.Error("the build Job is still there")
+	}
+}
+
+// An install that keeps no graphs has no file to lock.
+func TestDropGraphWithoutStorage(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	startedBuild(t, env, "main", sha('d'))
+	env.Engine.GraphDir = ""
+	lock, err := env.Store.LockGraph(env.ctx, testInstance, testProjectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	env.Engine.DropGraph(env.ctx, testInstance, testProjectPath)
+	if g, ok := repoGraph(t, env); ok {
+		t.Errorf("the row is still there: %+v; want a drop that asks for no lock", g)
+	}
+}
+
+// graphRow makes a graph row and a file for project on instance, and gives the
+// path of the file.
+func graphRow(t *testing.T, env *testEnv, instance, project string) string {
+	t.Helper()
+	if ok, err := env.Store.TakeGraphCheck(env.ctx, instance, project, env.Now(), time.Minute); err != nil || !ok {
+		t.Fatalf("TakeGraphCheck(%s, %s) = %v, %v", instance, project, ok, err)
+	}
+	path := env.Engine.graphPath(instance, project)
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// graphIsThere reports whether project on instance has its row and its file. One
+// without the other fails the test.
+func graphIsThere(t *testing.T, env *testEnv, instance, project string) bool {
+	t.Helper()
+	_, row, err := env.Store.RepoGraph(env.ctx, instance, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file := !env.Engine.graphFileMissing(instance, project); file != row {
+		t.Errorf("%s on %s: row %v, file %v; want both or none", project, instance, row, file)
+	}
+	return row
+}
+
+// A graph never outlives its switch: the sweep drops what an earlier drop left.
+// It never drops a graph because it could not read the switch.
+func TestSweepDropsGraphsWithNoSwitch(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	repos := []struct {
+		name, instance, project string
+		row, on, paused, stays  bool
+	}{
+		{"on", testInstance, "acme/on", true, true, false, true},
+		{"paused", testInstance, "acme/paused", true, true, true, true},
+		{"off", testInstance, "acme/off", true, false, false, false},
+		{"paused and off", testInstance, "acme/paused-off", true, false, true, false},
+		{"removed", testInstance, "acme/removed", false, false, false, false},
+		{"on, of an instance this pod does not know yet", "new", "acme/on", true, true, false, true},
+		{"of an instance that was removed", "gone", "acme/removed", false, false, false, false},
+	}
+	for _, r := range repos {
+		if r.row {
+			dashboardRepo(t, env, store.DashboardRepo{Instance: r.instance, Project: r.project, CreatedBy: "alice"})
+			if _, _, err := env.Store.SetDashboardRepoGraph(env.ctx, r.instance, r.project, r.on); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := env.Store.SetDashboardRepoEnabled(env.ctx, r.instance, r.project, !r.paused); err != nil {
+				t.Fatal(err)
+			}
+		}
+		graphRow(t, env, r.instance, r.project)
+	}
+
+	ended, cancel := context.WithCancel(env.ctx)
+	cancel()
+	env.Engine.sweepLeftoverGraphs(ended)
+	for _, r := range repos {
+		if !graphIsThere(t, env, r.instance, r.project) {
+			t.Errorf("%s: dropped by a sweep whose context has ended", r.name)
+		}
+	}
+
+	env.Engine.sweepGraphs(env.ctx)
+	for _, r := range repos {
+		if got := graphIsThere(t, env, r.instance, r.project); got != r.stays {
+			t.Errorf("%s: the graph is there = %v, want %v\n%s", r.name, got, r.stays, env.Logs())
+		}
+	}
+}
+
+// The switch is read again under the lock: one that went on after the sweep listed
+// the graph, and one that can't be read, keep it.
+func TestDropLeftoverGraphReadsTheSwitchAgain(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	graphRow(t, env, testInstance, testProjectPath)
+	dashboardRepo(t, env, store.DashboardRepo{Instance: "new", Project: testProjectPath, CreatedBy: "alice"})
+	if _, _, err := env.Store.SetDashboardRepoGraph(env.ctx, "new", testProjectPath, true); err != nil {
+		t.Fatal(err)
+	}
+	graphRow(t, env, "new", testProjectPath)
+	if on, _, err := env.Engine.graphOn(env.ctx, "new", testProjectPath); err == nil {
+		t.Errorf("graphOn of an instance this pod does not know = %v, nil; want an error", on)
+	}
+	for _, instance := range []string{testInstance, "new"} {
+		env.Engine.dropLeftoverGraph(env.ctx, instance, testProjectPath)
+		if !graphIsThere(t, env, instance, testProjectPath) {
+			t.Errorf("the graph on %s is gone", instance)
+		}
+	}
+}
+
+// A drop that does not get the lock in time is done by a later sweep.
+func TestSweepDropsAGraphThatMissedItsLock(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	storeTestGraph(t, env, "main", sha('d'))
+	if _, _, err := env.Store.SetDashboardRepoGraph(env.ctx, testInstance, testProjectPath, false); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := env.Store.LockGraph(env.ctx, testInstance, testProjectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	short, cancel := context.WithTimeout(env.ctx, time.Second)
+	defer cancel()
+	env.Engine.DropGraph(short, testInstance, testProjectPath)
+	if !graphIsThere(t, env, testInstance, testProjectPath) {
+		t.Fatal("the graph is gone while another pod holds its lock")
+	}
+	if logs := env.Logs(); !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "tries again") {
+		t.Errorf("no warning about the drop:\n%s", logs)
+	}
+	lock.Unlock()
+	env.Engine.sweepGraphs(env.ctx)
+	if graphIsThere(t, env, testInstance, testProjectPath) {
+		t.Errorf("the sweep left the graph\n%s", env.Logs())
+	}
+}
+
+// A row whose file is gone is built again: an install that moves its graphs to
+// another volume starts with an empty one.
+func TestAGraphWithNoFileIsBuiltAgain(t *testing.T) {
+	t.Parallel()
+	env := graphEnv(t, true)
+	serveScanRepo(env, testProjectID, testProjectPath, sha('c'))
+	storeTestGraph(t, env, "main", sha('c'))
+	check := func() store.RepoGraph {
+		t.Helper()
+		env.Engine.checkGraphHead(env.ctx, testInstance, testProjectPath)
+		g, _ := repoGraph(t, env)
+		return g
+	}
+	if g := check(); g.BuildState != store.GraphBuildNone || !g.CheckedAt.Equal(env.Now()) {
+		t.Fatalf("with its file = %+v; want a check and no build", g)
+	}
+
+	if err := os.Remove(env.Engine.graphPath(testInstance, testProjectPath)); err != nil {
+		t.Fatal(err)
+	}
+	if g := check(); g.BuildState != store.GraphBuildNone {
+		t.Fatalf("right after a check = %+v; want no build", g)
+	}
+	env.SetNow(env.Now().Add(graphCheckGap))
+	g := check()
+	if g.BuildState != store.GraphBuildQueued || g.BuildCommit != sha('c') || g.BuildBranch != "main" || g.Commit != sha('c') {
+		t.Fatalf("with no file = %+v; want a build of the same commit", g)
+	}
+
+	// A build that fails each time does not start again before the gap is over.
+	env.Engine.failGraph(env.ctx, g.BuildID, codegraph.MsgFailed)
+	if g := check(); g.BuildState != store.GraphBuildNone {
+		t.Errorf("right after a failed build = %+v; want no build", g)
+	}
+	env.SetNow(env.Now().Add(graphCheckGap))
+	if g := check(); g.BuildState != store.GraphBuildQueued {
+		t.Errorf("a gap later = %+v; want a build", g)
+	}
+
+	// The build stores the file, and all is as before.
+	b, ok, err := env.Store.ClaimGraphBuild(env.ctx, 1, env.Now().Add(time.Hour))
+	if err != nil || !ok {
+		t.Fatalf("ClaimGraphBuild = %v, %v", ok, err)
+	}
+	token, hash, err := mintToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Store.StartGraphJob(env.ctx, b.BuildID, "job", hash, env.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := env.Engine.CompleteGraph(env.ctx, b.BuildID, token, testGraphFile(t, sha('c'))); err != nil || out != codegraph.Stored {
+		t.Fatalf("CompleteGraph = %v, %v", out, err)
+	}
+	env.SetNow(env.Now().Add(graphCheckGap))
+	if g := check(); g.BuildState != store.GraphBuildNone || graphFile(t, env) == "" {
+		t.Errorf("after the build = %+v; want the file and no build", g)
 	}
 }

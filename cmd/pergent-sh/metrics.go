@@ -73,6 +73,24 @@ func metricsSource(st metricsStore, repos repoLister, entries func() []instances
 	}
 }
 
+// podMetrics returns what a scrape of this pod reads: the leader gauge, and on
+// the pod that leads also what source returns. So a sum over the pods counts
+// nothing twice, and the others ask the database for nothing. Only after a lost
+// lease can two pods export them, until the work of the old leader has ended.
+func podMetrics(leads func() bool, source func(context.Context) (metrics.Snapshot, error)) func(context.Context) (metrics.Snapshot, error) {
+	return func(ctx context.Context) (metrics.Snapshot, error) {
+		if !leads() {
+			return metrics.Snapshot{Metrics: []metrics.Metric{metrics.Leader(false)}}, nil
+		}
+		snap, err := source(ctx)
+		if err != nil {
+			return metrics.Snapshot{}, err
+		}
+		snap.Metrics = append(snap.Metrics, metrics.Leader(true))
+		return snap, nil
+	}
+}
+
 // The labels of the model chains' metrics for what they must not name.
 const (
 	labelNoEntry      = "(none)"

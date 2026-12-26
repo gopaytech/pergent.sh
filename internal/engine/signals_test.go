@@ -44,6 +44,7 @@ func asked(e *Engine) []string {
 	for what, n := range map[string]int{
 		"wake engine": len(e.wakeCh()), "wake scans": len(e.scanWakeCh()), "wake security": len(e.securityWakeCh()),
 		"wake ci": len(e.ciCh()), "wake reconcile": len(e.reconcileCh()), "wake recheck": len(e.recheckCh()),
+		"wake settle": len(e.settleCh()),
 	} {
 		if n > 0 {
 			out = append(out, what)
@@ -410,6 +411,26 @@ func TestAPodBetweenTwoTerms(t *testing.T) {
 	wantAsked(t, e, "graphs 1")
 }
 
+// Leads is true from the start of a term to its end. [no database]
+func TestLeads(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	e := signalEngine(t, "a", &now)
+	want := func(when string, leads bool) {
+		t.Helper()
+		if got := e.Leads(); got != leads {
+			t.Errorf("%s: Leads = %v, want %v", when, got, leads)
+		}
+	}
+	want("before a term", false)
+	startTerm(t, e)
+	want("in a term", true)
+	e.EndTerm()
+	want("after the term", false)
+	startTerm(t, e)
+	want("in the next term", true)
+}
+
 // A pod that never leads must not grow. The oldest requests go first.
 // [no database]
 func TestAFollowerRemembersOnlySoMuch(t *testing.T) {
@@ -509,7 +530,7 @@ func TestWakeAll(t *testing.T) {
 	e := signalEngine(t, "a", &now)
 	startTerm(t, e)
 	e.WakeAll()
-	wantAsked(t, e, "wake engine", "wake scans", "wake security", "wake ci")
+	wantAsked(t, e, "wake engine", "wake scans", "wake security", "wake ci", "wake settle")
 }
 
 // hearing makes e hear the signals until the test ends. It returns once the

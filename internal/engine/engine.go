@@ -65,6 +65,14 @@ type Engine struct {
 	// Pod is the name of this process, the same as the holder of its lease. A
 	// signal with this name is one the engine sent and did itself (tell).
 	Pod string
+	// Started is when this process started, by the clock of the database
+	// (store.Now). A term skips the full reconcile only when one finished after
+	// it: before that, a secret in the environment may have been another one.
+	// Zero, as in most tests, means that any time is after it.
+	Started time.Time
+	// Setup names the config file and the image of this pod. A full reconcile
+	// of a pod with another setup does not count for this one.
+	Setup string
 	// Store may be nil in a unit test: then no signal is sent.
 	Store  *store.Store
 	Config *config.Config
@@ -140,6 +148,13 @@ type Engine struct {
 	// checks the published reviews too. Only the engine loop touches it.
 	ciSweeps int
 
+	// ciSpent is the time that the CI reads just before an approval took in this
+	// publish pass, by instance (confirmCI, ciApproveBudget). A run that has less
+	// than the full time because of it loses no try for that (errNoCITime).
+	// PublishOnce empties it before each pass, so a new term has nothing to forget.
+	// Only the publish loop touches it, so it needs no lock.
+	ciSpent map[string]time.Duration
+
 	// ciWake says that a CI event may be due (wakeCI). The events are in
 	// Postgres, so a restart or another pod loses none.
 	ciOnce sync.Once
@@ -159,16 +174,19 @@ type Engine struct {
 	// loop touches it. A new term empties it (forgetLastTerm).
 	missedTried map[repoKey]time.Time
 
-	// reconciledAt is when the last full Reconcile finished in this process.
-	// Only the engine loop touches it. A new term keeps it (forgetLastTerm).
-	reconciledAt time.Time
-
 	reconcileOnce sync.Once
 	reconcileReq  chan struct{}
 	// soonMu guards soonKeys, the repositories ReconcileSoon asked for that
 	// the loop hasn't reconciled yet.
 	soonMu   sync.Mutex
 	soonKeys map[repoKey]RepoKey
+
+	// settleReq says that requests may be lost (askSettle).
+	settleOnce sync.Once
+	settleReq  chan struct{}
+	// settleTried holds when settle last asked for each repository. Only the
+	// engine loop touches it. A new term empties it (forgetLastTerm).
+	settleTried map[repoKey]time.Time
 
 	// unchecked holds the repositories whose required approvals couldn't
 	// be read, so that is logged once (see checkRequiredApprovals).
@@ -213,11 +231,9 @@ type Engine struct {
 	upgradeMu   sync.Mutex
 	upgradeDone bool
 
-	// graphWant holds the head checks WantGraph asked for; graphMu orders
-	// writing a graph's file against deleting it (one replica).
+	// graphWant holds the head checks WantGraph asked for.
 	graphOnce sync.Once
 	graphWant chan RepoKey
-	graphMu   sync.Mutex
 
 	scanWakeOnce sync.Once
 	scanWake     chan struct{}
@@ -228,8 +244,6 @@ type Engine struct {
 	// (holdSecurityScan). Only the security scan loop touches it; a new term
 	// forgets it.
 	securityHeld map[string]time.Time
-	// securitySources holds the running scans' source downloads.
-	securitySources sourceGate
 
 	// rechecks holds the repositories RecheckReadiness asked for that the
 	// scan loop hasn't rechecked yet, recheckDefaults the instances whose
@@ -345,6 +359,14 @@ func (e *Engine) keepSoonKeys(keys []RepoKey) {
 	e.wakeReconcile()
 }
 
+// askedSoon says whether k waits in soonKeys for its reconcile.
+func (e *Engine) askedSoon(k repoKey) bool {
+	e.soonMu.Lock()
+	defer e.soonMu.Unlock()
+	_, ok := e.soonKeys[k]
+	return ok
+}
+
 // takeSoonKeys returns the repositories ReconcileSoon asked for since the
 // last call, and forgets them.
 func (e *Engine) takeSoonKeys() []RepoKey {
@@ -417,6 +439,8 @@ var (
 	// reconcileSoonGap is the least time between two reconciles
 	// ReconcileSoon starts; requests in between are merged into one.
 	reconcileSoonGap = 10 * time.Second
+	// settleInterval is how often the loop looks for lost requests (settle).
+	settleInterval = 5 * time.Minute
 )
 
 // Run runs the loops until ctx is done: release the reviews whose docs are
@@ -432,18 +456,21 @@ var (
 // prunes fates older than a year), and reconcile the repositories
 // ReconcileSoon names (at most
 // once every 10 s: requests within that gap of the last such reconcile make
-// one more when it ends, of all their repositories). They all run in
+// one more when it ends, of all their repositories), and every 5 minutes, or when
+// WakeAll asks for it, look for such requests that were lost (settle). They all run in
 // this one goroutine, one after another, so no two of them ever overlap (a
 // publish and a cleanup of the same merge request least of all). Errors are
 // logged and never stop the loop. Before the first pass, the readiness scans
 // after the upgrade are queued (upgradeScans, with scans on; RunScans runs
 // them), then Reconcile, SweepApprovals and the CI sweep run once, so a run
 // whose CI deadline passed while pergent.sh was down is released by the first
-// pass. A new term in a process that finished a full Reconcile less than an hour
-// ago goes to the first pass without Reconcile, the pruning and the sweep of the
-// fates: the reviews must not wait for them after each lost lease. It does
-// SweepApprovals right after that pass. The next Reconcile then comes when that
-// hour is over. Every term looks for missed pushes once after its first pass.
+// pass. When a full Reconcile finished less than an hour ago, on any pod with the
+// same Setup and after this process Started, a new term goes to the first pass
+// without Reconcile, the pruning and the sweep of the fates: the reviews must not
+// wait for them after each lost lease. Right after that pass it looks for lost
+// requests (settle) and does SweepApprovals. The next Reconcile then comes when
+// that hour is over. Every term looks
+// for missed pushes once after its first pass.
 // Run does not put back the runs that an earlier stop stranded between
 // claim and dispatch: call StartTerm before it.
 // Only the pod that holds the lease calls Run, once per term and next to the
@@ -455,7 +482,11 @@ func (e *Engine) Run(ctx context.Context) {
 	// does it, also one that skips the full reconcile: ReconcileSoon queues such
 	// scans too, and this asks only the database, with a few short queries.
 	e.upgradeScans(ctx)
-	nextReconcile := untilReconcile(e.reconciledAt, e.now())
+	ago, ok, err := e.Store.ReconciledAgo(ctx, e.Setup, e.Started)
+	if err != nil && ctx.Err() == nil {
+		log.Warn("couldn't read the time of the last full reconcile", "error", e.redact(err.Error()))
+	}
+	nextReconcile := untilReconcile(ago, ok)
 	full := nextReconcile == 0
 	if full {
 		nextReconcile = reconcileInterval
@@ -484,6 +515,8 @@ func (e *Engine) Run(ctx context.Context) {
 	defer fate.Stop()
 	reconcile := time.NewTicker(nextReconcile)
 	defer reconcile.Stop()
+	settle := time.NewTicker(settleInterval)
+	defer settle.Stop()
 
 	// Dashboard requests (ReconcileSoon): the last one's start and, while
 	// one waits for the gap to pass, its timer.
@@ -509,6 +542,11 @@ func (e *Engine) Run(ctx context.Context) {
 		// off. After the first pass, which it would only delay.
 		e.sweepFates(ctx)
 	} else {
+		// With terms that end every few minutes, the ticker of settle never comes,
+		// and WakeAll asks for one only after the listener broke. It asks only the
+		// database. The loop below then reconciles what it finds. An instance that
+		// is not connected yet waits for the ticker.
+		e.settle(ctx)
 		// With a term that ends every few minutes, the ticker of the sweep never
 		// comes. A push whose webhook was lost in such an outage would keep an
 		// approval of the old commit for hours. After the pass, so that the
@@ -564,22 +602,21 @@ func (e *Engine) Run(ctx context.Context) {
 			soonTimer, soon = nil, nil
 			lastSoon = time.Now()
 			e.reconcileAsked(ctx)
+		case <-settle.C:
+			e.settle(ctx)
+		case <-e.settleCh():
+			e.settle(ctx)
 		}
 	}
 }
 
-// untilReconcile is how long the next full reconcile can wait at now, when the
-// last one finished at last (zero: none did). 0 means that it is due.
-func untilReconcile(last, now time.Time) time.Duration {
-	// Round(0) leaves the wall clock only. The monotonic one can stand still
-	// while the machine sleeps, and webhooks are missed then.
-	age := now.Round(0).Sub(last.Round(0))
-	if last.IsZero() || age < 0 {
-		// A clock that went back does not tell the age, and it could take more
-		// than an hour to reach last again.
+// untilReconcile is how long the next full reconcile can wait, when the last one
+// that counts finished ago (ok false: none does). 0 means that it is due.
+func untilReconcile(ago time.Duration, ok bool) time.Duration {
+	if !ok {
 		return 0
 	}
-	return max(reconcileInterval-age, 0)
+	return max(reconcileInterval-ago, 0)
 }
 
 // sweepApprovals runs SweepApprovals, logging a failure.

@@ -12,7 +12,7 @@ This starts a second server that answers `GET /metrics` and nothing else. The ma
 
 The chart adds its own `ClusterIP` Service on port 9090, named like the main one plus `-metrics`. A `service.type: LoadBalancer` on the main Service never carries it.
 
-Point Prometheus at `http://<that Service>.<namespace>.svc:9090/metrics`, or set `metrics.serviceMonitor.enabled: true` (needs the Prometheus Operator's CRDs). `metrics.serviceMonitor.interval` is 60s by default, and `metrics.serviceMonitor.labels` adds the labels your Prometheus selects by.
+With one replica, point Prometheus at `http://<that Service>.<namespace>.svc:9090/metrics`, or set `metrics.serviceMonitor.enabled: true` (needs the Prometheus Operator's CRDs). With more, that address is not enough: see [Several pods](#several-pods). `metrics.serviceMonitor.interval` is 60s by default, and `metrics.serviceMonitor.labels` adds the labels your Prometheus selects by.
 
 ## Metrics
 
@@ -33,10 +33,28 @@ Point Prometheus at `http://<that Service>.<namespace>.svc:9090/metrics`, or set
 | `pergent_security_scans_total` | counter | `platform_instance`, `repository`, `status`, `scope` | Security scans that ended. `status` is `complete`, `partial`, `failed` or `(other)`. `scope` is `full` (no categories picked) or `scoped` (some categories picked), or `(other)`. A queued or running scan is not counted. A scan's tokens are in `pergent_tokens_total` with `skill="security-scan"`. |
 | `pergent_security_findings_open` | gauge | `platform_instance`, `repository`, `severity` | Open security findings. `severity` is `critical`, `high`, `medium`, `low` or `(other)`. A dismissed or fixed finding lowers it. Graph it as it is, without `rate()`. |
 | `pergent_missed_pushes_total` | counter | `platform_instance` | Reviews queued by the 10-minute check for a push that no webhook reported. A rise means webhooks are being lost: check the webhook in the platform and the network path to `public_url`. |
+| `pergent_sh_engine_leader` | gauge | none | 1 on the pod that runs the engine (the leader), 0 on the others. Only the leader exports the other metrics. |
 
-Values are read from the database at each scrape, so they survive a restart and include earlier reviews.
+Values are read from the database at each scrape, so they survive a restart and include earlier reviews. Only `pergent_sh_engine_leader` is about the pod itself.
 
 **Dropped attempts.** An attempt dropped for the next entry of its review models is not a review: the attempt after it is. So it is left out of `pergent_reviews_total`, `pergent_reviews_no_result_total` and `pergent_skill_runs_total`, and a fallback never raises the failure rate. Its tokens were spent, so `pergent_tokens_total` keeps them. `pergent_model_fallback_total` counts it.
+
+## Several pods
+
+With [several replicas](high-availability.md), Prometheus must scrape every pod. The address of the Service reaches only one of the pods at each scrape, so use the ServiceMonitor, or a discovery of the pods or the endpoints of the `-metrics` Service (`kubernetes_sd_configs`).
+
+The leader exports everything, and the others export only `pergent_sh_engine_leader`, at 0. Each pod that leads has series of its own, with the same totals from the database. So a plain query can count too much:
+
+- **`increase()` and `rate()`,** when a pod leads, stops leading and leads again. Its series has a gap, and `increase()` ignores the gap. What was counted in the gap is then in the series of both leaders, and a `sum` counts it twice.
+- **`sum`,** after a lost lease. Two pods can export everything until the work of the old leader has ended.
+
+Join the pods with `max` first:
+
+```
+sum by (repository) (increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{repository!="(switched off)"})[1d:1m]))
+```
+
+`without` keeps the labels of the metric, such as `repository` and `model`. Put every label in it that differs between your pods. A label that your Prometheus does not set does no harm. `1m` is the default scrape interval of the chart.
 
 ## Reading the labels
 
@@ -71,6 +89,12 @@ rate(pergent_tokens_total{repository!="(switched off)"}[5m])
 [`docs/grafana/pergent-sh.json`](../grafana/pergent-sh.json) is an example dashboard in seven rows: Overview, Reviews, Tokens, Skills and findings, **API clients** (API reviews by result, API tokens by client, API callbacks by outcome), the row `Model chains` (fallbacks by class, entries skipped now) and **Security scans** (scans by status, open findings by severity, scan tokens by kind). In Grafana, open **Dashboards**, then **New**, then **Import**, and pick your Prometheus data source at the top. The Instance, Repository, Skill and Model filters fill in from the metrics. They do not apply to the API clients row, whose metrics have a `client` label and none of those, or to the `Model chains` row.
 
 Its other panels leave out `(switched off)`. Reviews are rare next to a scrape, so its charts show bars of at least an hour.
+
+Its queries join the pods, so several replicas do not make its totals too high: see [Several pods](#several-pods). They leave out the labels `pod`, `instance`, `node` and `pod_template_hash`. If your Prometheus gives the pods other labels of their own, such as `kubernetes_pod_name`, add them to `without` in every query.
+
+Two installs of pergent.sh in one Prometheus must differ in another label, such as `namespace` or `job`. The ServiceMonitor sets both. If only `instance` differs, the queries take the two installs for pods of one, and the totals are too low.
+
+The queries read one value per minute. With a shorter `metrics.serviceMonitor.interval` they still work.
 
 A series only exists from its first count, so `increase()` can't see the count that created it: the first review of a new repository, skill or model is missing from the charts. Totals on the [Usage](usage.md) page include it.
 

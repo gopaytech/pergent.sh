@@ -19,22 +19,28 @@ func dashboardExprs(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var d struct {
-		Panels []struct {
-			Targets []struct {
-				Expr string `json:"expr"`
-			} `json:"targets"`
-		} `json:"panels"`
+	// A collapsed row holds its panels itself.
+	type panel struct {
+		Targets []struct {
+			Expr string `json:"expr"`
+		} `json:"targets"`
+		Panels []panel `json:"panels"`
 	}
+	var d panel
 	if err := json.Unmarshal(b, &d); err != nil {
 		t.Fatalf("%s: %v", dashboardFile, err)
 	}
 	var out []string
-	for _, p := range d.Panels {
+	var read func(panel)
+	read = func(p panel) {
 		for _, q := range p.Targets {
 			out = append(out, q.Expr)
 		}
+		for _, in := range p.Panels {
+			read(in)
+		}
 	}
+	read(d)
 	if len(out) == 0 {
 		t.Fatal("the dashboard has no queries")
 	}
@@ -77,6 +83,27 @@ func TestDashboardLeavesOutSwitchedOff(t *testing.T) {
 		}
 		if regexp.MustCompile(`pergent_[a-z_]+(\[|\)|\s|$)`).MatchString(expr) {
 			t.Errorf("a metric with no selector: %s", expr)
+		}
+	}
+}
+
+// joined is a selector with its pods joined: each pod that led has series of
+// its own with the same totals. "without" keeps every other label, so two
+// installs in one Prometheus stay apart by their namespace, service or job.
+const joined = `max without \(pod, instance, node, pod_template_hash\) \(pergent_[a-z_]+\{[^}]*\}\)`
+
+// With several pods a total is in the series of each pod that led, so a query
+// that reads the series of the pods apart counts it more than once. Every
+// query joins the pods first, and increase() reads the joined series.
+func TestDashboardJoinsThePods(t *testing.T) {
+	join := regexp.MustCompile(joined)
+	increase := regexp.MustCompile(`increase\(` + joined + `\[\$__(range|interval):1m\]\)`)
+	for _, expr := range dashboardExprs(t) {
+		if rest := join.ReplaceAllString(expr, ""); strings.Contains(rest, "pergent_") {
+			t.Errorf("a query reads the series of each pod apart: %s", expr)
+		}
+		if rest := increase.ReplaceAllString(expr, ""); regexp.MustCompile(`increase|rate\(`).MatchString(rest) {
+			t.Errorf("a query counts before it joins the pods: %s", expr)
 		}
 	}
 }

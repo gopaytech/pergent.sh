@@ -19,6 +19,7 @@ import (
 	"github.com/gopaytech/pergent.sh/internal/github"
 	"github.com/gopaytech/pergent.sh/internal/gitlab"
 	"github.com/gopaytech/pergent.sh/internal/kube"
+	"github.com/gopaytech/pergent.sh/internal/lease"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
@@ -29,10 +30,14 @@ import (
 // for a head check (WantGraph), which never blocks it. The graph loop
 // (RunGraphs), in its own goroutine, reads the default branch head at most
 // every graphCheckGap, queues a build when the stored graph is of another
-// commit, and runs one build Job at a time. The Job posts the graph
-// (CompleteGraph), which is checked, encoded again and kept on the graphs
-// volume, newest only. A review of a change into that branch downloads it
-// (RunGraph) into its Job.
+// commit or its file is gone, and runs one build Job at a time. The Job posts
+// the graph (CompleteGraph), which is checked, encoded again and kept on the
+// graphs volume, newest only. A review of a change into that branch downloads
+// it (RunGraph) into its Job.
+//
+// Any pod can get the post, and all pods write on the same volume. A lock in
+// Postgres (store.LockGraph) orders writing the file of a repository against
+// deleting it.
 
 const (
 	// graphCheckGap is the least time between two reads of a repository's
@@ -49,7 +54,22 @@ const (
 	// graphWantQueue is how many head checks can wait; one more is dropped,
 	// and the next review asks again.
 	graphWantQueue = 256
+	// graphLockWait is how long a pod waits for the lock of a graph file,
+	// with the connect.
+	graphLockWait = 10 * time.Second
+	// graphSweepLockWait is graphLockWait for a sweep, and graphSweepBudget
+	// is when a sweep starts no more drops. The graph loop waits for the
+	// sweep, and the next one goes on with what is left.
+	graphSweepLockWait = 3 * time.Second
+	graphSweepBudget   = 15 * time.Second
 )
+
+// errGraphInstance is the error of a switch that this pod can't judge.
+var errGraphInstance = errors.New("this pod does not know the repository's instance yet")
+
+// errGraphLockLost is the error of a graph file that was not written because
+// the lock was gone.
+var errGraphLockLost = errors.New("the lock of the graph file is gone")
 
 var (
 	// graphPassInterval is how often queued builds are looked for without a
@@ -67,9 +87,23 @@ func (e *Engine) GraphsOn() bool {
 
 // graphPath is the file of instance's repository project: the SHA-256 of the
 // instance and the lower-cased path, so no name from a platform is a path.
+// store.LockGraph makes the path lower case in the same way, so all spellings
+// of a file have one lock.
 func (e *Engine) graphPath(instance, project string) string {
 	h := sha256.Sum256([]byte(instance + "\x00" + strings.ToLower(project)))
 	return filepath.Join(e.GraphDir, hex.EncodeToString(h[:])+".json")
+}
+
+// graphFileMissing reports whether the file of instance's repository project is
+// not there. Any other error of the volume is logged, and is not a missing file:
+// a volume that fails for a moment must not build every graph again.
+func (e *Engine) graphFileMissing(instance, project string) bool {
+	_, err := os.Stat(e.graphPath(instance, project))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		e.log().Info("code graph: couldn't look for the graph file", "instance", instance, "project", project,
+			"error", err.Error())
+	}
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func (e *Engine) graphWantCh() chan RepoKey {
@@ -120,19 +154,33 @@ func (e *Engine) RunGraphs(ctx context.Context) {
 // graphOn reports whether instance's repository project has its Code graph
 // switch on, paused or not (a paused repository keeps its graph), and whether
 // it is paused. A repository that is gone, or comes from the config file, is
-// off.
+// off. A switch that is on, for an instance that this pod has not heard of yet,
+// is an error: "off" would delete its graph.
 func (e *Engine) graphOn(ctx context.Context, instance, project string) (on, paused bool, err error) {
 	eff, ok, err := e.settings().GetAny(ctx, instance, project)
 	if err != nil {
 		return false, false, err
 	}
-	return ok && eff.GraphContext, ok && eff.Paused, nil
+	if ok {
+		return eff.GraphContext, eff.Paused, nil
+	}
+	// The settings say the same for a repository that is gone and for one of
+	// an instance that is not in this pod's registry.
+	row, found, err := e.Store.AnyDashboardRepo(ctx, instance, project)
+	if err != nil {
+		return false, false, err
+	}
+	if found && row.GraphContext {
+		return false, false, errGraphInstance
+	}
+	return false, false, nil
 }
 
 // checkGraphHead reads the default branch head of a repository with the
 // switch on, at most every graphCheckGap, and queues a build when the stored
-// graph is of another commit or there is none. A failure is logged; the next
-// check after the gap tries again.
+// graph is of another commit, there is none, or its file is gone (an install
+// that moves to another volume starts with an empty one). A failure is logged;
+// the next check after the gap tries again.
 func (e *Engine) checkGraphHead(ctx context.Context, instance, project string) {
 	log := e.log().With("instance", instance, "project", project)
 	if on, paused, err := e.graphOn(ctx, instance, project); err != nil || !on || paused {
@@ -158,7 +206,7 @@ func (e *Engine) checkGraphHead(ctx context.Context, instance, project string) {
 		log.Info("code graph: couldn't read the stored graph", "error", e.redact(err.Error()))
 		return
 	}
-	if g.Commit == t.Commit && g.Branch == t.Branch {
+	if g.Commit == t.Commit && g.Branch == t.Branch && !e.graphFileMissing(instance, project) {
 		return
 	}
 	queued, err := e.Store.QueueGraphBuild(ctx, instance, project, t.Branch, t.Commit, e.now())
@@ -318,7 +366,8 @@ func (e *Engine) failGraph(ctx context.Context, id, reason string) {
 	}
 }
 
-// sweepGraphs fails the builds past their deadline, and deletes their Jobs.
+// sweepGraphs fails the builds past their deadline, and deletes their Jobs. Then
+// it drops the graphs that an earlier DropGraph left (sweepLeftoverGraphs).
 func (e *Engine) sweepGraphs(ctx context.Context) {
 	expired, err := e.Store.ExpiredGraphBuilds(ctx, e.now())
 	if err != nil {
@@ -336,6 +385,48 @@ func (e *Engine) sweepGraphs(ctx context.Context) {
 		e.log().Info("code graph: build timed out", "build", g.BuildID, "instance", g.Instance, "project", g.Project)
 		e.failGraph(ctx, g.BuildID, codegraph.MsgTimedOut)
 	}
+	e.sweepLeftoverGraphs(ctx)
+}
+
+// sweepLeftoverGraphs drops the graphs whose switch is off: DropGraph can miss
+// the lock or the database, and nobody calls it again for a repository that is
+// gone. It stops when ctx ends or graphSweepBudget is over.
+func (e *Engine) sweepLeftoverGraphs(ctx context.Context) {
+	budget, cancel := context.WithTimeout(ctx, graphSweepBudget)
+	defer cancel()
+	left, err := e.Store.LeftoverGraphs(budget)
+	if err != nil {
+		if !termOver(ctx) {
+			e.log().Error("code graph: listing the graphs with no switch failed", "error", e.redact(err.Error()))
+		}
+		return
+	}
+	for _, g := range left {
+		if termOver(budget) {
+			return
+		}
+		e.dropLeftoverGraph(budget, g.Instance, g.Project)
+	}
+}
+
+// dropLeftoverGraph is DropGraph for a graph whose switch was off when it was
+// listed. It reads the switch again under the lock, and keeps the graph when the
+// switch is on by then or can't be read.
+func (e *Engine) dropLeftoverGraph(ctx context.Context, instance, project string) {
+	lock, ok := e.lockGraphToDrop(ctx, instance, project, graphSweepLockWait)
+	if !ok {
+		return
+	}
+	defer lock.Unlock()
+	on, _, err := e.graphOn(ctx, instance, project)
+	if err != nil {
+		e.log().Info("code graph: couldn't read the repository's settings, so its graph stays", "instance", instance,
+			"project", project, "error", e.redact(err.Error()))
+		return
+	}
+	if !on {
+		e.dropGraphLocked(ctx, instance, project, lock.Held)
+	}
 }
 
 // CompleteGraph takes what a build Job posted with token: a graph, or a
@@ -343,8 +434,10 @@ func (e *Engine) sweepGraphs(ctx context.Context) {
 // codegraph.Unauthorized and changes nothing. A graph that doesn't decode as
 // pergent-graph/v1, or is of another commit, fails the build; an error is
 // stored in pergent.sh's words (codegraph.Shown). A good graph is encoded
-// again, written to its file (a temp file, then renamed), then recorded. Both
-// are codegraph.Stored: the Job has nothing to try again.
+// again, written to its file (a temp file, then renamed), then recorded. All of
+// these are codegraph.Stored: the Job has nothing to try again. An error leaves
+// the build running, so the Job posts again: also when the lock of the file is
+// not free in time, or is lost before the file is in its place.
 func (e *Engine) CompleteGraph(ctx context.Context, id, token string, body []byte) (codegraph.Outcome, error) {
 	hash := hashToken(token)
 	g, ok, err := e.Store.GraphBuild(ctx, id, hash)
@@ -380,31 +473,66 @@ func (e *Engine) CompleteGraph(ctx context.Context, id, token string, body []byt
 		return codegraph.Stored, nil
 	}
 
-	e.graphMu.Lock()
-	defer e.graphMu.Unlock()
+	// Only now: a post without the token of a build opens no connection.
+	lock, err := e.lockGraph(ctx, g.Instance, g.Project, graphLockWait)
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Unlock()
+	size := store.StoredGraph{SizeBytes: int64(len(out)), Nodes: len(f.Nodes), Edges: len(f.Edges)}
+	return e.completeGraphLocked(ctx, id, hash, out, size, lock.Held)
+}
+
+// lockGraph waits for the lock of the graph file of instance's repository
+// project, for wait at most.
+func (e *Engine) lockGraph(ctx context.Context, instance, project string, wait time.Duration) (*store.GraphLock, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	return e.Store.LockGraph(ctx, instance, project)
+}
+
+// completeGraphLocked stores the graph out of the build id, under the lock of
+// its file. held returns an error when the lock is gone.
+func (e *Engine) completeGraphLocked(ctx context.Context, id string, hash, out []byte, size store.StoredGraph,
+	held func(context.Context) error) (codegraph.Outcome, error) {
+	// The wait for the lock can be long. A build that ended meanwhile, or that
+	// another one replaced, writes nothing: the file can be a newer one.
+	g, ok, err := e.Store.GraphBuild(ctx, id, hash)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		e.log().Info("code graph: the build ended before its graph was stored", "build", id)
+		return codegraph.Stored, nil
+	}
+	log := e.log().With("build", id, "instance", g.Instance, "project", g.Project)
 	// Switched off since the build started (or removed): DropGraph has
 	// run, or will find nothing to delete; nothing is written. A paused
 	// repository keeps its graph, so its build is stored.
 	if on, _, err := e.graphOn(ctx, g.Instance, g.Project); err != nil {
 		return 0, err
 	} else if !on {
-		e.dropGraphLocked(ctx, g.Instance, g.Project)
+		e.dropGraphLocked(ctx, g.Instance, g.Project, held)
 		return codegraph.Stored, nil
 	}
 	// The file goes first: a row that names a commit its file doesn't hold
 	// would never be built again, a file newer than its row is rebuilt by
 	// the next head check.
-	if err := writeGraphFile(e.graphPath(g.Instance, g.Project), out); err != nil {
+	err = writeGraphFile(e.graphPath(g.Instance, g.Project), out, func() error { return held(ctx) })
+	if errors.Is(err, errGraphLockLost) {
+		return 0, err
+	}
+	if err != nil {
 		log.Error("code graph: writing the graph failed", "error", e.redact(err.Error()))
 		e.failGraph(ctx, id, codegraph.MsgStore)
 		return codegraph.Stored, nil
 	}
-	stored, err := e.Store.StoreGraph(ctx, id, hash, store.StoredGraph{SizeBytes: int64(len(out)), Nodes: len(f.Nodes), Edges: len(f.Edges)}, e.now())
+	stored, err := e.Store.StoreGraph(ctx, id, hash, size, e.now())
 	if err != nil {
 		return 0, err
 	}
 	if stored {
-		log.Info("code graph: stored", "commit", f.Commit, "bytes", len(out), "nodes", len(f.Nodes), "edges", len(f.Edges))
+		log.Info("code graph: stored", "commit", g.BuildCommit, "bytes", size.SizeBytes, "nodes", size.Nodes, "edges", size.Edges)
 	}
 	return codegraph.Stored, nil
 }
@@ -428,8 +556,11 @@ func (e *Engine) GraphTooLarge(ctx context.Context, id, token string) error {
 }
 
 // writeGraphFile writes b to path through a temp file in the same folder,
-// so a reader sees the old file or the new one, whole.
-func writeGraphFile(path string, b []byte) error {
+// so a reader sees the old file or the new one, whole. It calls held right
+// before the rename: a pod that was stopped for minutes may have lost the lock,
+// and must not replace a newer file. The error is then errGraphLockLost, and the
+// old file stays.
+func writeGraphFile(path string, b []byte, held func() error) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".graph-*.tmp")
 	if err != nil {
 		return err
@@ -443,6 +574,11 @@ func writeGraphFile(path string, b []byte) error {
 		err = cerr
 	}
 	if err == nil {
+		if herr := held(); herr != nil {
+			err = fmt.Errorf("%w: %w", errGraphLockLost, herr)
+		}
+	}
+	if err == nil {
 		err = os.Rename(name, path)
 	}
 	if err != nil {
@@ -451,31 +587,72 @@ func writeGraphFile(path string, b []byte) error {
 	return err
 }
 
-// DropGraph deletes the graph of instance's repository project: its row, its
-// running build's Job, and its file. The switch going off and the repository
+// DropGraph deletes the graph of instance's repository project: its file, its
+// row, and its running build's Job. The switch going off and the repository
 // being removed call it; pausing does not. It is best effort: a failure is
-// logged.
+// logged, and the row then stays, so that a later sweep drops the graph
+// (sweepLeftoverGraphs).
 func (e *Engine) DropGraph(ctx context.Context, instance, project string) {
-	e.graphMu.Lock()
-	defer e.graphMu.Unlock()
-	e.dropGraphLocked(ctx, instance, project)
+	if e.GraphDir == "" {
+		// This install keeps no files, so there is nothing to lock.
+		e.dropGraphLocked(ctx, instance, project, nil)
+		return
+	}
+	lock, ok := e.lockGraphToDrop(ctx, instance, project, graphLockWait)
+	if !ok {
+		return
+	}
+	defer lock.Unlock()
+	e.dropGraphLocked(ctx, instance, project, lock.Held)
 }
 
-func (e *Engine) dropGraphLocked(ctx context.Context, instance, project string) {
+// lockGraphToDrop is lockGraph for a drop. It logs a lock it did not get, and
+// returns false then.
+func (e *Engine) lockGraphToDrop(ctx context.Context, instance, project string, wait time.Duration) (*store.GraphLock, bool) {
+	lock, err := e.lockGraph(ctx, instance, project, wait)
+	if err != nil {
+		e.log().Warn("code graph: couldn't lock the graph to delete it; the next sweep tries again", "instance", instance,
+			"project", project, "error", e.redact(err.Error()))
+		return nil, false
+	}
+	return lock, true
+}
+
+// dropGraphLocked is DropGraph under the lock of the file. held returns an error
+// when the lock is gone; an install with no GraphDir needs none.
+//
+// The row goes after the file: it is what the sweep finds a graph by. A row
+// without a file does no harm, as reviews then get no graph. The drop goes on
+// when ctx is cancelled, but not when the term of ctx is over.
+func (e *Engine) dropGraphLocked(ctx context.Context, instance, project string, held func(context.Context) error) {
 	log := e.log().With("instance", instance, "project", project)
+	ctx, cancel := settleCtx(ctx)
+	defer cancel()
+	if e.GraphDir != "" {
+		// Without the lock the file can be one that another pod wrote after
+		// the switch went on again.
+		err := held(ctx)
+		if err == nil {
+			// The store checks the term by itself, the volume does not.
+			err = lease.Check(ctx)
+		}
+		if err != nil {
+			log.Warn("code graph: the graph stays, and the next sweep tries again", "error", e.redact(err.Error()))
+			return
+		}
+		if err := os.Remove(e.graphPath(instance, project)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Warn("code graph: couldn't delete the graph file; the next sweep tries again", "error", err.Error())
+			return
+		}
+	}
 	job, found, err := e.Store.DeleteRepoGraph(ctx, instance, project)
 	if err != nil {
-		log.Info("code graph: couldn't delete the graph's row", "error", e.redact(err.Error()))
+		log.Warn("code graph: couldn't delete the graph's row; the next sweep tries again", "error", e.redact(err.Error()))
 		return
 	}
 	if job != "" && e.Launcher != nil {
 		if err := e.Launcher.Delete(ctx, job); err != nil {
 			log.Info("code graph: couldn't delete the build Job", "job", job, "error", e.redact(err.Error()))
-		}
-	}
-	if e.GraphDir != "" {
-		if err := os.Remove(e.graphPath(instance, project)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Info("code graph: couldn't delete the graph file", "error", err.Error())
 		}
 	}
 	if found {

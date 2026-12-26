@@ -631,3 +631,46 @@ func TestSnapshotMissedPushes(t *testing.T) {
 		}
 	}
 }
+
+// Only the leader reads the database for a scrape. The other pods say that they
+// do not lead, and nothing else.
+func TestPodMetrics(t *testing.T) {
+	leads, calls, boom := false, 0, error(nil)
+	page := podMetrics(func() bool { return leads }, func(context.Context) (metrics.Snapshot, error) {
+		calls++
+		s := metrics.New()
+		s.Add(metrics.MissedPushesTotal, 3, metrics.Label{Name: "platform_instance", Value: "main"})
+		return s, boom
+	})
+
+	snap, err := page(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := metricsText(t, snap)
+	if !strings.HasSuffix(text, "\npergent_sh_engine_leader 0\n") || strings.Count(text, "# TYPE") != 1 {
+		t.Errorf("the page of a pod that does not lead =\n%s\nwant only the leader gauge, with 0", text)
+	}
+	if calls != 0 {
+		t.Errorf("a pod that does not lead read the metrics %d times, want 0", calls)
+	}
+
+	leads = true
+	if snap, err = page(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	text = metricsText(t, snap)
+	for _, want := range []string{"\npergent_sh_engine_leader 1\n", "\npergent_missed_pushes_total{platform_instance=\"main\"} 3\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the page of the leader has no %q:\n%s", want, text)
+		}
+	}
+	if got, want := strings.Count(text, "# TYPE"), len(metrics.New().Metrics)+1; got != want {
+		t.Errorf("the page of the leader has %d metrics, want %d", got, want)
+	}
+
+	boom = errors.New("boom")
+	if _, err := page(context.Background()); !errors.Is(err, boom) {
+		t.Errorf("the error of the source = %v, want %v", err, boom)
+	}
+}

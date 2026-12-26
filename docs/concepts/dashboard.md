@@ -36,7 +36,7 @@ The dashboard has a **user area** and an **admin area**, each with its own sign-
        url: https://pergent-dashboard.example.com
    ```
 
-   Routing all of `/` there is fine: webhooks and results on that host still need a valid signature or result token, and `/healthz` only answers `ok`. Without `dashboard.url` pergent.sh doesn't serve the dashboard's routes at all.
+   Routing all of `/` there is fine: webhooks and results on that host still need a valid signature or result token, and the probes tell nothing more than a state: `/healthz` answers `ok`, and `/readyz` answers `ok` or `not ready`. `/readyz` asks the database at most once at a time per pod, so many requests to it do no harm. Without `dashboard.url` pergent.sh doesn't serve the dashboard's routes at all.
 3. [Sign in](#first-sign-in) as `admin` at `/admin/sign-in`, add your instances under **Integrations** ([Instances and secrets in the dashboard](#instances-and-secrets-in-the-dashboard)), and add the people who should get in.
 
 With `dashboard.url` set, pergent.sh starts with no instance at all and waits for one to be added in the dashboard. Signing in with GitLab or GitHub is gone: if a config still names `oauth_client_id_env` and `oauth_client_secret_env` on an instance, nothing reads them and pergent.sh logs a warning for each at start. Everyone but the local admins signs in with OIDC: see [Sign-in](#sign-in).
@@ -82,9 +82,9 @@ kubectl -n pergent-sh exec deploy/pergent-sh -- /pergent-sh admin reset-password
 
 - A wrong username or password always gets the same answer, `wrong username or password` (401), after the same work, so a guess doesn't tell whether the username exists.
 - Five wrong passwords in a row lock that username for 15 minutes. A wrong current password at a password change counts the same.
-- Each client IP may make 20 sign-in or password-change attempts in 5 minutes; further ones get 429 (`too many sign-in attempts, try again later`). The client IP is the **last** `X-Forwarded-For` entry, and the connection's own address when the header is absent. The proxy in front of pergent.sh **must set `X-Forwarded-For`** to the address it saw: when nothing does, a client sends its own header and can change address on every attempt, so the per-IP limit can be bypassed. The per-username lock holds either way. An L7 load balancer in front of that proxy that doesn't forward the client address makes every client share one address, and so one limit of 20 attempts in 5 minutes.
+- Each client IP may make 20 sign-in or password-change attempts in 5 minutes; further ones get 429 (`too many sign-in attempts, try again later`). The attempts are counted for all pods together, in Postgres. pergent.sh stores the IP address of each one, for up to 10 minutes, or a hash when the header holds something that is not an IP address. The client IP is the **last** `X-Forwarded-For` entry, and the connection's own address when the header is absent. The proxy in front of pergent.sh **must set `X-Forwarded-For`** to the address it saw: when nothing does, a client sends its own header and can change address on every attempt, so the per-IP limit can be bypassed. The per-username lock holds either way. An L7 load balancer in front of that proxy that doesn't forward the client address makes every client share one address, and so one limit of 20 attempts in 5 minutes.
 - Anyone who knows a username can keep it locked, with 5 wrong guesses every 15 minutes. `admin` is the one everybody knows. Add a second local admin with an unguessable username and remove `admin`, or restrict `/auth/password` at your proxy to the addresses your admins sign in from.
-- Passwords are checked, argon2id, at most 4 at a time. A sign-in that gets no slot within 5 seconds is answered 503 with the same `too many sign-in attempts, try again later`.
+- Each pod checks at most 4 passwords (argon2id) and counts at most 2 attempts at a time. A sign-in that gets no slot within 5 seconds is answered 503 with the same `too many sign-in attempts, try again later`.
 
 ## Sign-in
 

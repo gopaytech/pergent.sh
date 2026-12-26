@@ -712,7 +712,7 @@ func (s *Store) EnqueueRerun(ctx context.Context, mr MRKey, projectPath, headSHA
 // merge request of the project projectID on instance, starts left out. A run since superseded still counts; a
 // later attempt of a review (EnqueueAttempt) is not one anybody asked for and never counts. The count and
 // the EnqueueRerun after it are not one step, so a cap checked with them is
-// exact for one caller at a time (one engine replica's command step) and
+// exact for one caller at a time (the command step of the pod that leads) and
 // may be overshot by a few by concurrent button presses.
 func (s *Store) CountReruns(ctx context.Context, mr *MRKey, instance string, projectID int64, since time.Time) (int, error) {
 	var iid *int64
@@ -1662,6 +1662,16 @@ func (s *Store) PublishRetry(ctx context.Context, id, errText string, notBefore 
 		return false, err
 	}
 	return RunState(state) == PublishFailed, nil
+}
+
+// PostponePublish puts off the publish of a reported run until notBefore without
+// counting an attempt: nothing failed, the run only has to wait. The next publish
+// decides afresh, so a pending Republish flag is dropped, as in PublishRetry. The
+// error of the last failed publish stays. A run that is not reported any more is
+// left alone and is an error.
+func (s *Store) PostponePublish(ctx context.Context, id string, notBefore time.Time) error {
+	return s.mustUpdate(ctx, id, `UPDATE runs SET not_before = $2, redecide = false
+		WHERE id = $1::uuid AND state = 'reported'`, id, notBefore)
 }
 
 // Republish asks the publisher to decide the merge request's newest

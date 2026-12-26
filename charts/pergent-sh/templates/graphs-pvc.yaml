@@ -1,6 +1,7 @@
 {{- if .Values.graphs.enabled }}
-# The code graphs, one file per repository, newest only. Mounted only on the
-# pergent.sh pod (one replica, Recreate), so ReadWriteOnce is enough.
+# The code graphs, one file per repository, newest only. Every pergent.sh pod
+# mounts them, and no Job does. ReadWriteOnce is enough for one replica; several
+# need ReadWriteMany.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -10,7 +11,7 @@ metadata:
     {{- include "pergent-sh.labels" . | nindent 4 }}
 spec:
   accessModes:
-    - ReadWriteOnce
+    - {{ include "pergent-sh.graphsAccessMode" . }}
   {{- with .Values.graphs.persistence.storageClass }}
   storageClassName: {{ . | quote }}
   {{- end }}

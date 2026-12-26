@@ -207,7 +207,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__range]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -275,7 +275,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_reviews_no_result_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__range]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_no_result_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -343,7 +343,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_reviews_superseded_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__range]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_superseded_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -411,7 +411,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"}[$__range]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -479,7 +479,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",severity=\"blocking\"}[$__range]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",severity=\"blocking\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -547,7 +547,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(pergent_findings_dismissed{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"})",
+          "expr": "sum(max without (pod, instance, node, pod_template_hash) (pergent_findings_dismissed{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"}))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -629,7 +629,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (trigger) (increase(pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__interval]))",
+          "expr": "sum by (trigger) (increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__interval:1m]))",
           "legendFormat": "{{trigger}}",
           "refId": "A",
           "instant": false,
@@ -697,7 +697,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",incremental=\"false\"}[$__interval]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",incremental=\"false\"})[$__interval:1m]))",
           "legendFormat": "Full",
           "refId": "A",
           "instant": false,
@@ -709,7 +709,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",incremental=\"true\"}[$__interval]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",incremental=\"true\"})[$__interval:1m]))",
           "legendFormat": "Incremental",
           "refId": "B",
           "instant": false,
@@ -777,7 +777,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__interval]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__interval:1m]))",
           "legendFormat": "Left a result",
           "refId": "A",
           "instant": false,
@@ -789,7 +789,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_reviews_no_result_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__interval]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_no_result_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__interval:1m]))",
           "legendFormat": "No result",
           "refId": "B",
           "instant": false,
@@ -801,7 +801,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(pergent_reviews_superseded_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__interval]))",
+          "expr": "sum(increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_superseded_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__interval:1m]))",
           "legendFormat": "Superseded",
           "refId": "C",
           "instant": false,
@@ -868,7 +868,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "topk(15, sum by (repository) (increase(pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__range])))",
+          "expr": "topk(15, sum by (repository) (increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__range:1m])))",
           "legendFormat": "{{repository}}",
           "refId": "A",
           "instant": true,
@@ -944,7 +944,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (step) (increase(pergent_reviews_no_result_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__range]))",
+          "expr": "sum by (step) (increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_no_result_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__range:1m]))",
           "legendFormat": "{{step}}",
           "refId": "A",
           "instant": true,
@@ -1020,7 +1020,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (platform_instance) (increase(pergent_missed_pushes_total{platform_instance=~\"$platform_instance\"}[$__range]))",
+          "expr": "sum by (platform_instance) (increase(max without (pod, instance, node, pod_template_hash) (pergent_missed_pushes_total{platform_instance=~\"$platform_instance\"})[$__range:1m]))",
           "legendFormat": "{{platform_instance}}",
           "refId": "A",
           "instant": true,
@@ -1110,7 +1110,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (kind) (increase(pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"}[$__interval]))",
+          "expr": "sum by (kind) (increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"})[$__interval:1m]))",
           "legendFormat": "{{kind}}",
           "refId": "A",
           "instant": false,
@@ -1178,7 +1178,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (model) (increase(pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"}[$__interval]))",
+          "expr": "sum by (model) (increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"})[$__interval:1m]))",
           "legendFormat": "{{model}}",
           "refId": "A",
           "instant": false,
@@ -1246,7 +1246,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (kind) (increase(pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\",kind=~\"cache_read|cache_write|reasoning\"}[$__interval]))",
+          "expr": "sum by (kind) (increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\",kind=~\"cache_read|cache_write|reasoning\"})[$__interval:1m]))",
           "legendFormat": "{{kind}}",
           "refId": "A",
           "instant": false,
@@ -1313,7 +1313,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "topk(15, sum by (repository) (increase(pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"}[$__range])) / sum by (repository) (increase(pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__range])))",
+          "expr": "topk(15, sum by (repository) (increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"})[$__range:1m])) / sum by (repository) (increase(max without (pod, instance, node, pod_template_hash) (pergent_reviews_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__range:1m])))",
           "legendFormat": "{{repository}}",
           "refId": "A",
           "instant": true,
@@ -1389,7 +1389,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "topk(15, sum by (repository) (increase(pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"}[$__range])))",
+          "expr": "topk(15, sum by (repository) (increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"})[$__range:1m])))",
           "legendFormat": "{{repository}}",
           "refId": "A",
           "instant": true,
@@ -1465,7 +1465,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "topk(15, sum by (skill) (increase(pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"}[$__range])))",
+          "expr": "topk(15, sum by (skill) (increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",model=~\"$model\"})[$__range:1m])))",
           "legendFormat": "{{skill}}",
           "refId": "A",
           "instant": true,
@@ -1555,7 +1555,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (verdict) (increase(pergent_skill_runs_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"}[$__interval]))",
+          "expr": "sum by (verdict) (increase(max without (pod, instance, node, pod_template_hash) (pergent_skill_runs_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"})[$__interval:1m]))",
           "legendFormat": "{{verdict}}",
           "refId": "A",
           "instant": false,
@@ -1623,7 +1623,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (severity) (increase(pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"}[$__interval]))",
+          "expr": "sum by (severity) (increase(max without (pod, instance, node, pod_template_hash) (pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"})[$__interval:1m]))",
           "legendFormat": "{{severity}}",
           "refId": "A",
           "instant": false,
@@ -1690,7 +1690,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (skill) (increase(pergent_skill_runs_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"}[$__range]))",
+          "expr": "sum by (skill) (increase(max without (pod, instance, node, pod_template_hash) (pergent_skill_runs_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -1703,7 +1703,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (skill) (increase(pergent_skill_runs_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",verdict=\"failed\"}[$__range]))",
+          "expr": "sum by (skill) (increase(max without (pod, instance, node, pod_template_hash) (pergent_skill_runs_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",verdict=\"failed\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "B",
           "instant": true,
@@ -1716,7 +1716,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (skill) (increase(pergent_skill_runs_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",verdict=\"has_blocking_issues\"}[$__range]))",
+          "expr": "sum by (skill) (increase(max without (pod, instance, node, pod_template_hash) (pergent_skill_runs_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",verdict=\"has_blocking_issues\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "C",
           "instant": true,
@@ -1729,7 +1729,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (skill) (increase(pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",severity=\"blocking\"}[$__range]))",
+          "expr": "sum by (skill) (increase(max without (pod, instance, node, pod_template_hash) (pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",severity=\"blocking\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "D",
           "instant": true,
@@ -1742,7 +1742,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (skill) (increase(pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",severity=\"suggestion\"}[$__range]))",
+          "expr": "sum by (skill) (increase(max without (pod, instance, node, pod_template_hash) (pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\",severity=\"suggestion\"})[$__range:1m]))",
           "legendFormat": "__auto",
           "refId": "E",
           "instant": true,
@@ -1755,7 +1755,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (skill) (pergent_findings_dismissed{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"})",
+          "expr": "sum by (skill) (max without (pod, instance, node, pod_template_hash) (pergent_findings_dismissed{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"}))",
           "legendFormat": "__auto",
           "refId": "F",
           "instant": true,
@@ -1768,7 +1768,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (skill) (pergent_findings_dismissed{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"}) / sum by (skill) (pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"})",
+          "expr": "sum by (skill) (max without (pod, instance, node, pod_template_hash) (pergent_findings_dismissed{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"})) / sum by (skill) (max without (pod, instance, node, pod_template_hash) (pergent_findings_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=~\"$skill\"}))",
           "legendFormat": "__auto",
           "refId": "G",
           "instant": true,
@@ -1907,7 +1907,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (result) (increase(pergent_api_reviews_total{client=~\".+\"}[$__interval]))",
+          "expr": "sum by (result) (increase(max without (pod, instance, node, pod_template_hash) (pergent_api_reviews_total{client=~\".+\"})[$__interval:1m]))",
           "legendFormat": "{{result}}",
           "refId": "A",
           "instant": false,
@@ -1975,7 +1975,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (client) (increase(pergent_api_tokens_total{client=~\".+\"}[$__interval]))",
+          "expr": "sum by (client) (increase(max without (pod, instance, node, pod_template_hash) (pergent_api_tokens_total{client=~\".+\"})[$__interval:1m]))",
           "legendFormat": "{{client}}",
           "refId": "A",
           "instant": false,
@@ -2043,7 +2043,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (outcome) (increase(pergent_api_callbacks_total{client=~\".+\"}[$__interval]))",
+          "expr": "sum by (outcome) (increase(max without (pod, instance, node, pod_template_hash) (pergent_api_callbacks_total{client=~\".+\"})[$__interval:1m]))",
           "legendFormat": "{{outcome}}",
           "refId": "A",
           "instant": false,
@@ -2124,7 +2124,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (class) (increase(pergent_model_fallback_total{class=~\".+\"}[$__interval]))",
+          "expr": "sum by (class) (increase(max without (pod, instance, node, pod_template_hash) (pergent_model_fallback_total{class=~\".+\"})[$__interval:1m]))",
           "legendFormat": "{{class}}",
           "refId": "A",
           "instant": false,
@@ -2191,7 +2191,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(pergent_model_entry_exhausted{model=~\".+\"})",
+          "expr": "sum(max without (pod, instance, node, pod_template_hash) (pergent_model_entry_exhausted{model=~\".+\"}))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -2273,7 +2273,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (status) (increase(pergent_security_scans_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}[$__interval]))",
+          "expr": "sum by (status) (increase(max without (pod, instance, node, pod_template_hash) (pergent_security_scans_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})[$__interval:1m]))",
           "legendFormat": "{{status}}",
           "refId": "A",
           "instant": false,
@@ -2340,7 +2340,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (severity) (pergent_security_findings_open{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"})",
+          "expr": "sum by (severity) (max without (pod, instance, node, pod_template_hash) (pergent_security_findings_open{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\"}))",
           "legendFormat": "{{severity}}",
           "refId": "A",
           "instant": false,
@@ -2408,7 +2408,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (kind) (increase(pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=\"security-scan\"}[$__interval]))",
+          "expr": "sum by (kind) (increase(max without (pod, instance, node, pod_template_hash) (pergent_tokens_total{platform_instance=~\"$platform_instance\",repository=~\"$repository\",repository!=\"(switched off)\",skill=\"security-scan\"})[$__interval:1m]))",
           "legendFormat": "{{kind}}",
           "refId": "A",
           "instant": false,

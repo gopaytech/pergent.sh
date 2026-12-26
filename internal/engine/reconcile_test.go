@@ -2,13 +2,16 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/config"
+	"github.com/gopaytech/pergent.sh/internal/instances"
 	"github.com/gopaytech/pergent.sh/internal/secretbox"
 	"github.com/gopaytech/pergent.sh/internal/store"
 	"github.com/jackc/pgx/v5"
@@ -350,6 +353,189 @@ func TestReconcileForgetsProjectOfRemovedInstance(t *testing.T) {
 	}
 	if _, ok := project(t, env, testProjectID); !ok {
 		t.Errorf("the configured project was removed")
+	}
+}
+
+// storeLab stores the instance "lab" and a repository of it that is switched on
+// and set up, as another pod did. The registry of the engine doesn't know lab.
+func storeLab(t *testing.T, env *testEnv) {
+	t.Helper()
+	if err := env.Store.CreateInstance(env.ctx, store.InstanceRow{Name: "lab", Platform: config.PlatformGitLab, URL: "https://gitlab.lab.example.com"},
+		nil, env.Now()); err != nil {
+		t.Fatal(err)
+	}
+	dashboardRepo(t, env, store.DashboardRepo{Instance: "lab", Project: "acme/gadgets", CreatedBy: "alice"})
+	if err := env.Store.UpsertProject(env.ctx, store.Project{Instance: "lab", ProjectID: 4, Path: "acme/gadgets", HookID: 11}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := env.Engine.Instances.Get("lab"); ok {
+		t.Fatal("the registry knows lab, so the test proves nothing")
+	}
+}
+
+// wantLabProject fails the test unless the project of storeLab is still stored.
+func wantLabProject(t *testing.T, env *testEnv) {
+	t.Helper()
+	if _, ok, err := env.Store.Project(env.ctx, "lab", 4); err != nil || !ok {
+		t.Errorf("the project of lab = %v, %v; want it kept:\n%s", ok, err, env.Logs())
+	}
+}
+
+// A leader that has not heard of a new instance reads it before it looks for
+// projects to remove. It is not connected to it yet, so it can't take anything
+// off that platform either.
+func TestReconcileLoadsTheInstancesFirst(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	serveProject(env, testProjectID, testProjectPath)
+	storeLab(t, env)
+
+	if err := env.Engine.Reconcile(env.ctx); err == nil || !strings.Contains(err.Error(), `no bots for instance "lab"`) {
+		t.Errorf("Reconcile = %v, want that lab isn't connected", err)
+	}
+	wantLabProject(t, env)
+
+	if err := env.Store.DeleteDashboardRepo(env.ctx, "lab", "acme/gadgets"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Engine.Reconcile(env.ctx); err == nil || !strings.Contains(err.Error(), `no bots for instance "lab"`) {
+		t.Errorf("Reconcile after the switch-off = %v, want that lab isn't connected", err)
+	}
+	wantLabProject(t, env)
+}
+
+// Without the instances every project of one that this pod doesn't know would
+// look left over: nothing is removed, no time is stored, and what was asked for
+// stays asked for.
+func TestReconcileRemovesNothingWithoutTheInstances(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	serveProject(env, testProjectID, testProjectPath)
+	storeLab(t, env)
+	execSQL(t, env, "ALTER TABLE instances RENAME TO instances_gone")
+	defer execSQL(t, env, "ALTER TABLE instances_gone RENAME TO instances")
+
+	if err := env.Engine.Reconcile(env.ctx); err == nil || !strings.Contains(err.Error(), "list instances") {
+		t.Errorf("Reconcile = %v, want the failed read of the instances", err)
+	}
+	wantLabProject(t, env)
+	if _, ok, err := env.Store.ReconciledAgo(env.ctx, env.Engine.Setup, env.Engine.Started); err != nil || ok {
+		t.Errorf("ReconciledAgo = %v, %v; want no time stored", ok, err)
+	}
+
+	keys := []RepoKey{{Instance: "lab", Project: "acme/gadgets"}}
+	if err := env.Engine.ReconcileRepos(env.ctx, keys); err == nil {
+		t.Error("ReconcileRepos worked without the instances")
+	}
+	wantLabProject(t, env)
+	if got := env.Engine.takeSoonKeys(); !slices.Equal(got, keys) {
+		t.Errorf("asked for now: %v, want %v", got, keys)
+	}
+	if n := len(env.GitLab.Requests("", "")); n != 0 {
+		t.Errorf("GitLab got %d requests, want none", n)
+	}
+}
+
+// A database that takes the read of the instances and never answers holds the
+// loop up for registryLimit only. Not parallel: it changes a package variable.
+// [no database]
+func TestReconcileRemovesNothingWhenTheInstancesHang(t *testing.T) {
+	if registryLimit != 10*time.Second {
+		t.Errorf("registryLimit = %v, want 10s", registryLimit)
+	}
+	old := registryLimit
+	registryLimit = 200 * time.Millisecond
+	t.Cleanup(func() { registryLimit = old })
+	e, _ := ciEngine()
+	st, statements := hangingStore(t)
+	e.Store, e.Instances = st, instances.New(e.Config, st, nil)
+	ctx, _, cancel := testTerm(t)
+	defer cancel()
+	defer time.AfterFunc(20*time.Second, cancel).Stop() // a missing limit fails the test, and doesn't hang it
+	keys := []RepoKey{{Instance: "lab", Project: "acme/gadgets"}}
+
+	began := time.Now()
+	err := e.ReconcileRepos(ctx, keys)
+
+	if err == nil || !strings.Contains(err.Error(), "list instances") {
+		t.Errorf("ReconcileRepos = %v, want the failed read of the instances", err)
+	}
+	if took := time.Since(began); took < registryLimit || took > 20*registryLimit {
+		t.Errorf("it took %v, want about %v", took, registryLimit)
+	}
+	if n := statements.Load(); n != 1 {
+		t.Errorf("%d statements, want 1: nothing else is tried after the read of the instances", n)
+	}
+	if got := e.takeSoonKeys(); !slices.Equal(got, keys) {
+		t.Errorf("asked for now: %v, want %v", got, keys)
+	}
+}
+
+// bothReconciles are the two callers of reconcile, for the instance lab.
+var bothReconciles = map[string]func(*Engine, context.Context) error{
+	"Reconcile": (*Engine).Reconcile,
+	"ReconcileRepos": func(e *Engine, ctx context.Context) error {
+		return e.ReconcileRepos(ctx, []RepoKey{{Instance: "lab"}})
+	},
+}
+
+// A failed read of the instances leaves an old registry, and no removal is
+// finished by it. [no database]
+func TestNoRemovalFinishesWithoutTheInstances(t *testing.T) {
+	t.Parallel()
+	for name, reconcile := range bothReconciles {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, logs := ciEngine()
+			e.Store = closedStore(t)
+			e.Instances = instances.New(e.Config, e.Store, nil)
+			e.Instances.Put(instances.Instance{Name: "lab", Platform: config.PlatformGitLab, Source: instances.SourceDashboard, Removing: true})
+
+			if err := reconcile(e, context.Background()); err == nil || !strings.Contains(err.Error(), "list instances") {
+				t.Fatalf("%s = %v, want the failed read of the instances", name, err)
+			}
+
+			if strings.Contains(logs.String(), "to finish removing instances") {
+				t.Errorf("the engine went on with the removal of lab:\n%s", logs)
+			}
+		})
+	}
+}
+
+// This pod still remembers that lab is being removed. Another pod finished that,
+// and an operator added lab again. While the instances can't be read, the new lab
+// and its secrets stay.
+func TestAReplacedInstanceOutlivesAFailedLoad(t *testing.T) {
+	t.Parallel()
+	for name, reconcile := range bothReconciles {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t)
+			// An instance with the name of one in the config makes the load
+			// fail, and every other statement still works.
+			for _, instance := range []string{"lab", testInstance} {
+				if err := env.Store.CreateInstance(env.ctx, store.InstanceRow{Name: instance, Platform: config.PlatformGitLab, URL: "https://gitlab.lab.example.com"},
+					map[string][]byte{"review_token": env.Box.Seal([]byte("new-review-token"))}, env.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env.Engine.Instances.Put(instances.Instance{Name: "lab", Platform: config.PlatformGitLab, Source: instances.SourceDashboard, Removing: true})
+			var gone []string
+			env.Engine.OnInstanceRemoved = func(name string) { gone = append(gone, name) }
+
+			if err := reconcile(env.Engine, env.ctx); err == nil || !strings.Contains(err.Error(), "both the config file and the dashboard") {
+				t.Fatalf("%s = %v, want the failed load", name, err)
+			}
+
+			if _, found, err := env.Store.InstanceRow(env.ctx, "lab"); err != nil || !found {
+				t.Errorf("InstanceRow(lab) = %v, %v; want the new instance kept:\n%s", found, err, env.Logs())
+			}
+			if secrets, err := env.Store.InstanceSecrets(env.ctx, "lab"); err != nil || len(secrets) != 1 {
+				t.Errorf("lab has %d secrets, %v; want its one secret kept", len(secrets), err)
+			}
+			if len(gone) != 0 {
+				t.Errorf("taken out of use: %v, want nothing", gone)
+			}
+		})
 	}
 }
 

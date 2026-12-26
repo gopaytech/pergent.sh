@@ -1,11 +1,17 @@
 package engine
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/gopaytech/pergent.sh/internal/readiness"
+	"github.com/gopaytech/pergent.sh/internal/settings"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
 
@@ -187,5 +193,129 @@ func TestRequestScanPausedRepo(t *testing.T) {
 	}
 	if latest, active, err := env.Store.ReadinessScans(env.ctx, testInstance, "acme/gadgets"); err != nil || latest != nil || active != nil {
 		t.Errorf("scans = %v, %v, %v; want none queued", latest, active, err)
+	}
+}
+
+// A repository that changes between the two reads is in one of the two results at
+// least, so it never looks removed. In both, it counts as switched on.
+// [no database]
+func TestSwitchedOn(t *testing.T) {
+	t.Parallel()
+	const other = "acme/gadgets"
+	repo := func(project string, paused bool) settings.Effective {
+		return settings.Effective{Instance: testInstance, Project: project, Paused: paused}
+	}
+	key := func(project string) repoKey { return keyOf(testInstance, project) }
+	for name, tc := range map[string]struct {
+		all        []settings.Effective // the first read
+		paused     []string             // the second read
+		wantOn     []string
+		wantPaused []string
+	}{
+		"no change": {[]settings.Effective{repo(testProjectPath, false), repo(other, true)}, []string{other},
+			[]string{testProjectPath}, []string{other}},
+		"resumed between the reads": {[]settings.Effective{repo(other, true)}, nil, nil, []string{other}},
+		"paused between the reads":  {[]settings.Effective{repo("ACME/Gadgets", false)}, []string{other}, []string{"ACME/Gadgets"}, nil},
+		// The first read leaves it out, and its row must stay.
+		"paused, of an unknown instance": {nil, []string{other}, nil, []string{other}},
+		"nothing":                        {},
+	} {
+		paused := map[repoKey]bool{}
+		for _, project := range tc.paused {
+			paused[key(project)] = true
+		}
+
+		on := switchedOn(tc.all, paused)
+
+		var gotOn []string
+		for _, r := range on {
+			gotOn = append(gotOn, r.Project)
+		}
+		wantPaused := map[repoKey]bool{}
+		for _, project := range tc.wantPaused {
+			wantPaused[key(project)] = true
+		}
+		if !slices.Equal(gotOn, tc.wantOn) || !maps.Equal(paused, wantPaused) {
+			t.Errorf("%s: on %v, paused %v; want %v and %v", name, gotOn, paused, tc.wantOn, wantPaused)
+		}
+	}
+}
+
+// A repository that is resumed or paused while reconcile reads the lists keeps its
+// row and all that hangs on it.
+func TestAChangeDuringTheReadsRemovesNothing(t *testing.T) {
+	t.Parallel()
+	const gadgets = "acme/gadgets"
+	for name, resume := range map[string]bool{"resumed": true, "paused": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			serveProject(env, testProjectID, testProjectPath)
+			serveProject(env, 9, gadgets)
+			env.GitLab.Reply(http.MethodDelete, "/projects/9/hooks/31", http.StatusNoContent, nil)
+			env.GitLab.Reply(http.MethodDelete, "/projects/9/deploy_tokens/42", http.StatusNoContent, nil)
+			dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: gadgets, CreatedBy: "alice"})
+			reconcile(t, env)
+			mr := store.MRKey{Instance: testInstance, ProjectID: 9, IID: 1}
+			if _, err := env.Store.Dismiss(env.ctx, store.Dismissal{MR: mr, Fingerprint: "fp", Severity: "blocking", Reason: "fine", Actor: "maya"}); err != nil {
+				t.Fatal(err)
+			}
+			if resume {
+				pause(t, env, gadgets, false)
+				reconcile(t, env)
+			}
+
+			duringTheReads(t, env, func() { pause(t, env, gadgets, resume) })
+
+			if _, ok := project(t, env, 9); !ok {
+				t.Fatalf("the project row is gone:\n%s", env.Logs())
+			}
+			if ds, err := env.Store.Dismissals(env.ctx, mr); err != nil || len(ds) != 1 {
+				t.Errorf("dismissals = %+v, %v; want the one kept", ds, err)
+			}
+			// The dashboard asks for this one after each change.
+			if err := env.Engine.ReconcileRepos(env.ctx, []RepoKey{{testInstance, gadgets}}); err != nil {
+				t.Fatalf("ReconcileRepos: %v", err)
+			}
+			if p, ok := project(t, env, 9); !ok || (p.HookID != 0) != resume {
+				t.Errorf("project after the next reconcile = %+v, %v; want a webhook: %v", p, ok, resume)
+			}
+		})
+	}
+}
+
+// duringTheReads runs a full reconcile, and change between its two reads of the
+// dashboard's repositories. The first of them is followed by a read of the
+// defaults (settings.Resolver), and a lock on that table holds it up.
+func duringTheReads(t *testing.T, env *testEnv, change func()) {
+	t.Helper()
+	done := make(chan error, 1)
+	fateDB(t, env, func(conn *pgx.Conn) {
+		tx, err := conn.Begin(env.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(env.ctx) //nolint:errcheck // no-op after commit
+		if _, err := tx.Exec(env.ctx, `LOCK TABLE repo_defaults IN ACCESS EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		go func() { done <- env.Engine.Reconcile(env.ctx) }()
+		for deadline, waiting := time.Now().Add(20*time.Second), false; !waiting; time.Sleep(5 * time.Millisecond) {
+			if err := tx.QueryRow(env.ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
+				WHERE relation = 'repo_defaults'::regclass AND NOT granted
+					AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the reconcile did not come to the defaults")
+			}
+		}
+		change()
+		if err := tx.Commit(env.ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := <-done; err != nil {
+		t.Fatalf("Reconcile: %v", err)
 	}
 }

@@ -35,6 +35,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -46,6 +48,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -78,7 +81,14 @@ import (
 
 const (
 	defaultConfigPath = "/etc/pergent-sh/config.yaml"
-	shutdownTimeout   = 20 * time.Second
+	// shutdownTimeout is how long the requests in flight get at a stop, and after
+	// them those of the metrics server.
+	shutdownTimeout = 20 * time.Second
+	// shutdownDelayEnv names the variable with the shutdown delay (shutdownDelay).
+	// With the longest one, a stop takes up to 15 + 20 + 20 = 55 s, and the chart
+	// gives a pod 60 s (terminationGracePeriodSeconds).
+	shutdownDelayEnv = "PERGENT_SH_SHUTDOWN_DELAY"
+	maxShutdownDelay = 15 * time.Second
 	// writeTimeout bounds writing a response. It must leave room above the
 	// longest dashboard request (dashboard.AvailableBudget). A Test of the
 	// knowledge base takes longer and moves its own deadline.
@@ -94,6 +104,9 @@ const (
 	// than commandRetention are deleted.
 	commandPruneEvery = time.Hour
 	commandRetention  = 90 * 24 * time.Hour
+	// loginPruneEvery is how often the password attempts that count no more are
+	// deleted. They hold client addresses, so they don't stay for long.
+	loginPruneEvery = 5 * time.Minute
 	// fetchSweepEvery is how often skill fetches that never ended are failed
 	// and expired ones deleted.
 	fetchSweepEvery = time.Minute
@@ -224,6 +237,17 @@ func warnTimeouts(cfg *config.Config, log *slog.Logger) {
 	}
 }
 
+// setupID names the config file and the image that a pod runs with. Pods that
+// agree on both have the same one (engine.Engine.Setup). The zero byte marks
+// where the config ends.
+func setupID(config []byte, image string) string {
+	h := sha256.New()
+	h.Write(config)
+	h.Write([]byte{0})
+	h.Write([]byte(image))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // serve starts pergent.sh and runs it until ctx is done. Anything wrong with
 // the config, the secrets, the database, or a GitLab token or GitHub App or
 // token of an instance in the config stops it before it serves; secrets are
@@ -235,6 +259,10 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		return err
 	}
 	warnTimeouts(cfg, log)
+	configFile, err := os.ReadFile(configPath)
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
 
 	dbURL, err := requireEnv("DATABASE_URL")
 	if err != nil {
@@ -247,6 +275,10 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	box, err := secretbox.New(key)
 	if err != nil {
 		return fmt.Errorf("PERGENT_SH_SECRET_KEY: %w", err)
+	}
+	delay, err := shutdownDelay()
+	if err != nil {
+		return err
 	}
 	// The config's llm: block must have its key; an LLM set in the dashboard
 	// is read from the database below.
@@ -326,10 +358,19 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	mcpClient := mcp.NewClient(version())
 	// And one for the requests to the models that look up docs.
 	models := toolcall.NewClient()
+	// draining ends the long requests of the dashboard when the server shuts down.
+	draining, drain := context.WithCancel(context.WithoutCancel(ctx))
+	defer drain()
 	// The name tells the engine its own signals from those of the other pods.
 	pod := holderName()
+	started, err := st.Now(ctx)
+	if err != nil {
+		return fmt.Errorf("read the clock of the database: %w", err)
+	}
 	eng := &engine.Engine{
 		Pod:            pod,
+		Started:        started,
+		Setup:          setupID(configFile, os.Getenv("PERGENT_SH_IMAGE")),
 		Store:          st,
 		Config:         cfg,
 		Instances:      reg,
@@ -388,9 +429,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 			Launcher: launcher, Namespace: cfg.Jobs.Namespace, GitImage: cfg.Jobs.Image, Image: os.Getenv("PERGENT_SH_IMAGE")}
 		fetchResults = fetcher
 		// The review API is on with the dashboard: its clients are made there.
-		// Its requests per hour are counted in memory, once for the process
-		// (one replica).
-		api = &reviewapi.Handler{Store: st, Box: box, Models: reg, Wake: front.Wake, Log: log, Limiter: &reviewapi.Limiter{}}
+		api = &reviewapi.Handler{Store: st, Box: box, Models: reg, Wake: front.Wake, Log: log}
 	}
 	dash, err := newDashboard(dashboard.Options{
 		Config: cfg, Instances: reg, Connector: conn, Store: st, SecretKey: key, Log: log,
@@ -404,7 +443,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		// Connect, Test and Save of a knowledge source.
 		MCP: mcpClient,
 		// A Test also asks a model.
-		Models: models, Stopping: ctx,
+		Models: models, Stopping: draining,
 		// The Substrate switch in Global settings asks this what stops it.
 		// Nothing is checked at startup.
 		SubstrateProblems: substrateChecks.problems,
@@ -444,6 +483,9 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 		SkillFetches: fetchResults, ReadinessScans: scanResults, Graphs: graphs, ReviewAPI: api, Log: log,
 		SecurityScans: secResults, SecuritySources: secSources, SecuritySourceLimit: cfg.Security.MaxSourceBytes,
 		Actors: substrateRunner,
+		// On the normal pool: a pod that gets no connection of it can't serve
+		// requests either.
+		Ready: st.Ping,
 	})
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -475,10 +517,14 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	loops = append(loops, func(ctx context.Context) { every(ctx, commandPruneEvery, pruneCmds) })
 	pruneHooks := pruneDeliveries(st.PruneDeliveries, time.Now, log)
 	loops = append(loops, func(ctx context.Context) { every(ctx, commandPruneEvery, pruneHooks) })
+	// Also with no dashboard: it can have been on before.
+	pruneLogins := pruneLoginAttempts(st.PruneLoginAttempts, log)
+	loops = append(loops, func(ctx context.Context) { every(ctx, loginPruneEvery, pruneLogins) })
 	// What the other pods store and ask for. The first reload comes when the pod
 	// listens: a change can come between connectAll and then.
 	follow := &podSync{listen: st.Listen, hear: eng.Hear, wakeAll: eng.WakeAll,
-		reload: newReloader(reg, dash, conn, log).run, every: reloadEvery, retry: listenRetry, log: log}
+		reload: newReloader(reg, dash, log).run, connect: newConnecter(reg, conn, log).run,
+		every: reloadEvery, retry: listenRetry, log: log}
 	loops = append(loops, follow.run)
 	// Results stored before usage was recorded are read here, after the
 	// server listens: parsing each (up to 10 MB) must never hold up startup.
@@ -509,7 +555,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	if metricsLn != nil {
 		log.Info("serving metrics", "listen", cfg.MetricsListen)
 		source := metricsSource(st, &settings.Resolver{Config: cfg, Store: st, Instances: reg}, reg.AllModels)
-		loops = append(loops, serveMetrics(metricsLn, metricsHandler(source, log), log))
+		loops = append(loops, serveMetrics(metricsLn, metricsHandler(podMetrics(eng.Leads, source), log), log))
 	}
 	if dash != nil {
 		prune := pruneSessions(dash.Auth.PruneSessions, time.Now, log)
@@ -521,7 +567,7 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	elector := &lease.Elector{Store: leaseStore, Holder: pod, Log: log}
 	lead := leadWith(eng, leaderLoops...)
 	elect := func(ctx context.Context) { elector.Run(ctx, lead) }
-	return serveUntilDone(ctx, ln, handler, elect, together(loops...), log)
+	return serveUntilDone(ctx, ln, handler, elect, together(loops...), delay, drain, log)
 }
 
 // version is the version Go recorded in this binary, which an MCP server sees.
@@ -619,6 +665,22 @@ func pruneDeliveries(prune func(context.Context, time.Time) (int, error), now fu
 	}
 }
 
+// pruneLoginAttempts returns a pass that deletes the password attempts that
+// count no more (prune is store.Store.PruneLoginAttempts, on the clock of
+// Postgres). It only touches the database; a failure is logged and tried again
+// next time.
+func pruneLoginAttempts(prune func(context.Context, time.Duration) (int, error), log *slog.Logger) func(context.Context) {
+	return func(ctx context.Context) {
+		n, err := prune(ctx, dashboard.LoginWindow)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			log.Warn("couldn't prune the password attempts", "error", err.Error())
+		case n > 0:
+			log.Info("pruned the password attempts", "attempts", n)
+		}
+	}
+}
+
 // pruneAudit returns a pass that deletes the audit entries older than
 // auditRetention (prune is store.Store.PruneAudit). It only touches the
 // database; a failure is logged and tried again next time.
@@ -665,15 +727,27 @@ func together(loops ...func(context.Context)) func(context.Context) {
 
 // serveUntilDone serves handler on ln and runs elect and loops next to it until
 // ctx is done or the server fails. Then elect, the election with the engine in
-// it, is stopped at once, while the server shuts down (20 s for requests in
-// flight): the sooner the lease is released, the sooner the next pod leads. A
-// result received during the shutdown is stored, and the next leader publishes
-// it. The loops, which need no lease, are stopped after the requests. It
-// returns when elect and the loops have returned, so the lease is released
-// before the process exits.
-func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, elect, loops func(context.Context), log *slog.Logger) error {
+// it, is stopped at once: the sooner the lease is released, the sooner the next
+// pod leads. Next to that, the server goes on for delay, because the nodes still
+// send requests here until they know that this pod stops. There is no delay when
+// the server failed, and it ends when the server fails in it. Then drain ends the
+// requests that can take minutes, not before: until then new ones still come. And
+// the server shuts down (20 s for requests in flight). A result received until then is
+// stored, and the next leader publishes it. The loops, which need no lease, are
+// stopped after the requests. It returns when elect and the loops have returned,
+// so the lease is released before the process exits.
+func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, elect, loops func(context.Context), delay time.Duration, drain func(), log *slog.Logger) error {
+	// From the stop on, each answer asks the client to close its connection, so it
+	// opens the next one to another pod. SetKeepAlivesEnabled(false) would also cut
+	// the idle connections at once, and lose a request that is on its way on one.
+	var stopping atomic.Bool
 	srv := &http.Server{
-		Handler:           handler,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if stopping.Load() {
+				w.Header().Set("Connection", "close")
+			}
+			handler.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      writeTimeout,
@@ -682,7 +756,8 @@ func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
-	electCtx, stopElection := context.WithCancel(ctx)
+	// Not a child of ctx: stopping must be set before the election stops.
+	electCtx, stopElection := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopElection()
 	electionDone := make(chan struct{})
 	go func() {
@@ -704,7 +779,16 @@ func serveUntilDone(ctx context.Context, ln net.Listener, handler http.Handler, 
 	case err := <-served:
 		serveErr = fmt.Errorf("http server: %w", err)
 	}
+	stopping.Store(true)
 	stopElection()
+	if serveErr == nil && delay > 0 {
+		select {
+		case <-time.After(delay):
+		case err := <-served:
+			serveErr = fmt.Errorf("http server: %w", err)
+		}
+	}
+	drain()
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
@@ -829,6 +913,20 @@ func endStaleSSOSessions(ctx context.Context, end func(context.Context) (int, er
 		log.Info("ended sign-in sessions the sign-in settings no longer allow", "sessions", n)
 	}
 	return nil
+}
+
+// shutdownDelay reads how long the server goes on after the signal to stop
+// (serveUntilDone). Unset or empty is 0.
+func shutdownDelay() (time.Duration, error) {
+	v := os.Getenv(shutdownDelayEnv)
+	if v == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 || d > maxShutdownDelay {
+		return 0, fmt.Errorf("environment variable %s must be a duration from 0s to %s, such as 5s", shutdownDelayEnv, maxShutdownDelay)
+	}
+	return d, nil
 }
 
 // requireEnv reads an environment variable that must be set and not empty.

@@ -43,7 +43,8 @@ func (e *Engine) Hear(sig store.Signal) {
 }
 
 // WakeAll wakes the engine, scan, security and CI loops when this pod leads: the
-// signals sent while it did not listen are lost. The first passes of a new
+// signals sent while it did not listen are lost. The engine loop also looks for
+// the reconciles that were asked for meanwhile (settle). The first passes of a new
 // leader look at everything, so a pod that does not lead needs none of it.
 func (e *Engine) WakeAll() {
 	e.signalMu.Lock()
@@ -55,6 +56,7 @@ func (e *Engine) WakeAll() {
 	e.wakeScans()
 	e.wakeSecurity()
 	e.wakeCI()
+	e.askSettle()
 }
 
 // tell does what sigs ask for at once when this pod leads, and sends them to the
@@ -138,6 +140,15 @@ func (e *Engine) stopLeading() {
 	e.signalMu.Lock()
 	defer e.signalMu.Unlock()
 	e.leads = false
+}
+
+// Leads says whether this pod is in a term, from StartTerm to EndTerm. A pod that
+// lost the lease says so until its work has ended, so two pods can say it at the
+// same time. It never waits for long, because nothing blocks under signalMu.
+func (e *Engine) Leads() bool {
+	e.signalMu.Lock()
+	defer e.signalMu.Unlock()
+	return e.leads
 }
 
 // do hands sig to its loop in this process. The caller holds signalMu, so nothing

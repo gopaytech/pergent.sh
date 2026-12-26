@@ -7,13 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gopaytech/pergent.sh/internal/callback"
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/forge"
 	"github.com/gopaytech/pergent.sh/internal/security"
 	"github.com/gopaytech/pergent.sh/internal/store"
@@ -736,69 +740,403 @@ func TestOpenSecuritySource(t *testing.T) {
 	})
 }
 
-// One source download of a scan runs at a time, and a scan gets at most
-// securitySourceTries of them, done or failed: pergent tries at most 3
-// times, one after another. done counts once. Each scan has its own count,
-// and a scan that ended is forgotten.
-func TestSecuritySourceGate(t *testing.T) {
-	t.Parallel()
-	var g sourceGate
-	done, ok := g.take("s1")
-	if !ok {
-		t.Fatal("first take refused")
-	}
-	if _, ok := g.take("s1"); ok {
-		t.Error("a second take while one runs was allowed")
-	}
-	other, ok := g.take("s2")
-	if !ok {
-		t.Error("another scan's take was refused")
-	}
-	other()
-	done()
-	done() // a second done frees nothing more
-	second, ok := g.take("s1")
-	if !ok {
-		t.Fatal("take after the first ended refused")
-	}
-	if _, ok := g.take("s1"); ok {
-		t.Error("a take while the second runs was allowed")
-	}
-	second()
-	third, ok := g.take("s1")
-	if !ok {
-		t.Fatal("third take refused")
-	}
-	third()
-	if _, ok := g.take("s1"); ok {
-		t.Errorf("a take after %d downloads was allowed", securitySourceTries)
-	}
-	g.forget("s1")
-	if again, ok := g.take("s1"); !ok {
-		t.Error("take after forget refused")
-	} else {
-		again()
-	}
-	third() // a done after forget changes nothing
-	if g.scans["s2"] == nil || g.scans["s2"].running || g.scans["s2"].started != 1 {
-		t.Errorf("s2 = %+v; want one download, none running", g.scans["s2"])
-	}
+// sourceTimes changes the times of a hold for a test, which must not run in
+// parallel.
+func sourceTimes(t *testing.T, hold, every time.Duration) {
+	t.Helper()
+	oldHold, oldEvery := sourceHold, sourceKeepEvery
+	t.Cleanup(func() { sourceHold, sourceKeepEvery = oldHold, oldEvery })
+	sourceHold, sourceKeepEvery = hold, every
+}
 
-	// The archive's Close ends the download.
-	var h sourceGate
-	end, _ := h.take("s3")
-	rc := gatedSource{ReadCloser: io.NopCloser(strings.NewReader("x")), done: end}
-	if _, ok := h.take("s3"); ok {
-		t.Error("a take while the archive is open was allowed")
+// within fails the test when ch gives nothing for a long time.
+func within[T any](t *testing.T, ch <-chan T, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("waited 30 s for %s", what)
+	}
+}
+
+// closeNote is an archive that notes its Close.
+type closeNote struct {
+	io.Reader
+	close func() error
+}
+
+func (c closeNote) Close() error { return c.close() }
+
+// The hold is kept until Close, also when the request ended before, and when the
+// database fails. Close closes the archive, waits for the goroutine and ends
+// the hold, once. [no database]
+func TestSourceDownloadHoldLastsUntilClose(t *testing.T) {
+	sourceTimes(t, time.Minute, time.Millisecond)
+	var logs lockedWriter
+	e := &Engine{Config: &config.Config{}, Log: slog.New(slog.NewTextHandler(&logs, nil))}
+	req, endRequest := context.WithCancel(context.Background())
+	defer endRequest()
+
+	var (
+		steps   []string // written by the goroutine, then by Close, which waits for it
+		n       int
+		kept    = make(chan struct{})
+		blocked = make(chan struct{})
+	)
+	keep := func(ctx context.Context) (bool, error) {
+		if left, ok := ctxLeft(ctx); !ok || left > sourceHold/2 {
+			t.Errorf("a keep has %v left (a limit: %v); want a limit well under the hold", left, ok)
+		}
+		switch n++; {
+		case n == 1:
+			return false, errors.New("database down")
+		case n < 5:
+			kept <- struct{}{}
+			return true, nil
+		case n == 5:
+			close(blocked)
+		}
+		// A database that does not answer. On a machine that stops for longer than
+		// sourceKeepTimeout the try ends by itself, and another one comes here.
+		<-ctx.Done()
+		if ctx.Err() == context.Canceled {
+			steps = append(steps, "keep cut off")
+		}
+		return false, ctx.Err()
+	}
+	end := func(ctx context.Context) error {
+		if _, ok := ctxLeft(ctx); ctx.Err() != nil || !ok {
+			t.Errorf("the end of the hold runs with context error %v, a limit: %v; want none, and a limit", ctx.Err(), ok)
+		}
+		steps = append(steps, "hold ended")
+		return errors.New("the end failed")
+	}
+	download, done := e.holdSource(req, e.log(), keep, end)
+	closeErr := errors.New("close failed")
+	rc := &gatedSource{done: done, ReadCloser: closeNote{strings.NewReader("x"), func() error {
+		if download.Err() == nil {
+			t.Error("the request ended, and the context of the archive did not")
+		}
+		return closeErr
+	}}}
+
+	within(t, kept, "a keep after one that failed")
+	if err := download.Err(); err != nil {
+		t.Errorf("a database error ended the download: %v", err)
+	}
+	endRequest()
+	within(t, kept, "a keep after the request ended")
+	within(t, kept, "one more keep after the request ended")
+	within(t, blocked, "the keep that blocks")
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		if err := rc.Close(); err != closeErr {
+			t.Errorf("Close = %v; want the error of the archive", err)
+		}
+		if err := rc.Close(); err != nil {
+			t.Errorf("a second Close = %v; want nil", err)
+		}
+	}()
+	within(t, closed, "Close")
+	// Close cut the keep off, and did not wait until its limit.
+	if want := []string{"keep cut off", "hold ended"}; !slices.Equal(steps, want) {
+		t.Errorf("Close did %q; want %q", steps, want)
+	}
+	timedOut := strings.Count(logs.String(), context.DeadlineExceeded.Error())
+	for text, want := range map[string]int{"database down": 1, "the end failed": 1, "level=WARN": 2 + timedOut, context.Canceled.Error(): 0} {
+		if got := strings.Count(logs.String(), text); got != want {
+			t.Errorf("%q is %d times in the log; want %d:\n%s", text, got, want, logs.String())
+		}
+	}
+}
+
+// ctxLeft is the time that ctx still has; ok is false when it has no limit.
+func ctxLeft(ctx context.Context) (left time.Duration, ok bool) {
+	d, ok := ctx.Deadline()
+	return time.Until(d), ok
+}
+
+// A lost hold ends the download, not only its goroutine, and is logged once.
+// [no database]
+func TestSourceDownloadLostHoldCutsIt(t *testing.T) {
+	sourceTimes(t, time.Minute, time.Millisecond)
+	var logs lockedWriter
+	e := &Engine{}
+	log := slog.New(slog.NewTextHandler(&logs, nil)).With("scan", "scan-1")
+	keeps, ends := 0, 0
+	download, done := e.holdSource(context.Background(), log,
+		func(context.Context) (bool, error) { keeps++; return false, nil },
+		func(context.Context) error { ends++; return nil })
+
+	within(t, download.Done(), "the end of the download")
+	time.Sleep(20 * time.Millisecond) // time for a second keep, which must not come
+	done()
+
+	if keeps != 1 || ends != 1 {
+		t.Errorf("%d keeps and %d ends; want 1 and 1", keeps, ends)
+	}
+	if got := logs.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "scan=scan-1") {
+		t.Errorf("the log = %q; want one warning with the scan's id", got)
+	}
+}
+
+// Without a lost hold, the context of the archive ends at Close. [no database]
+func TestSourceDownloadContextEndsAtClose(t *testing.T) {
+	t.Parallel()
+	e := &Engine{}
+	download, done := e.holdSource(context.Background(), e.log(),
+		func(context.Context) (bool, error) { return true, nil },
+		func(context.Context) error { return nil })
+	rc := &gatedSource{done: done, ReadCloser: closeNote{strings.NewReader("x"), func() error {
+		if err := download.Err(); err != nil {
+			t.Errorf("the context of the archive ended before the archive was closed: %v", err)
+		}
+		return nil
+	}}}
+	if err := rc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if download.Err() == nil {
+		t.Error("the context of the archive is still open after Close")
+	}
+}
+
+// panicOf runs f and returns what it panicked with, nil when it did not.
+func panicOf(f func()) (p any) {
+	defer func() { p = recover() }()
+	f()
+	return nil
+}
+
+// A panic while the platform is asked goes on to the caller, which has no archive
+// to close. The goroutine stops and the hold ends all the same. [no database]
+func TestSourceDownloadPanicEndsTheHold(t *testing.T) {
+	sourceTimes(t, time.Minute, time.Millisecond)
+	e := &Engine{Config: &config.Config{}}
+	var keeps, ends atomic.Int32
+	first := make(chan struct{})
+	var archive context.Context
+
+	p := panicOf(func() {
+		_, _ = e.openHeld(context.Background(), e.log(),
+			func(context.Context) (bool, error) {
+				if keeps.Add(1) == 1 {
+					close(first)
+				}
+				return true, nil
+			},
+			func(context.Context) error { ends.Add(1); return nil },
+			func(ctx context.Context) (io.ReadCloser, error) {
+				archive = ctx
+				within(t, first, "the first keep")
+				panic("archive panic")
+			})
+	})
+
+	if p != "archive panic" {
+		t.Errorf("the caller got the panic %v; want the one of the archive", p)
+	}
+	if ends.Load() != 1 || archive.Err() == nil {
+		t.Errorf("the hold ended %d times, the context of the archive: %v; want once, and ended", ends.Load(), archive.Err())
+	}
+	before := keeps.Load()
+	time.Sleep(50 * time.Millisecond)
+	if after := keeps.Load(); after != before {
+		t.Errorf("%d more keeps after the panic; want the goroutine gone", after-before)
+	}
+}
+
+// A panic in the Close of the archive ends the hold too, once. [no database]
+func TestSourceDownloadClosePanicEndsTheHold(t *testing.T) {
+	t.Parallel()
+	var steps []string
+	rc := &gatedSource{
+		ReadCloser: closeNote{strings.NewReader("x"), func() error { steps = append(steps, "archive closed"); panic("close panic") }},
+		done:       func() { steps = append(steps, "hold ended") },
+	}
+	if p := panicOf(func() { _ = rc.Close() }); p != "close panic" {
+		t.Errorf("the caller got the panic %v; want the one of the archive", p)
+	}
+	if err := rc.Close(); err != nil {
+		t.Errorf("a second Close = %v; want nil", err)
+	}
+	if want := []string{"archive closed", "hold ended"}; !slices.Equal(steps, want) {
+		t.Errorf("Close did %q; want %q", steps, want)
+	}
+}
+
+// Postgres can store a take whose answer is lost. Its hold is ended, also when the
+// request is over, so that the next try of the Job is not refused. A take that
+// was refused ends nothing. [no database]
+func TestSourceDownloadTakeWithALostAnswer(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("connection reset")
+	for _, c := range []struct {
+		name               string
+		ok                 bool
+		takeErr, endErr    error
+		wantEnds, wantWarn int
+	}{
+		{"the answer is lost", false, lost, nil, 1, 0},
+		{"and the end fails too", false, lost, errors.New("database down"), 1, 1},
+		{"taken", true, nil, nil, 0, 0},
+		{"refused", false, nil, nil, 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var logs lockedWriter
+			e := &Engine{Config: &config.Config{}}
+			req, endRequest := context.WithCancel(context.Background())
+			defer endRequest()
+			ends := 0
+			ok, err := e.takeSource(req, slog.New(slog.NewTextHandler(&logs, nil)),
+				func(context.Context) (bool, error) { endRequest(); return c.ok, c.takeErr },
+				func(ctx context.Context) error {
+					ends++
+					if _, limit := ctxLeft(ctx); ctx.Err() != nil || !limit {
+						t.Errorf("the end runs with context error %v, a limit: %v; want none, and a limit", ctx.Err(), limit)
+					}
+					return c.endErr
+				})
+			if ok != c.ok || err != c.takeErr {
+				t.Errorf("takeSource = %v, %v; want %v, %v", ok, err, c.ok, c.takeErr)
+			}
+			if n := strings.Count(logs.String(), "level=WARN"); ends != c.wantEnds || n != c.wantWarn {
+				t.Errorf("%d ends and %d warnings; want %d and %d\n%s", ends, n, c.wantEnds, c.wantWarn, logs.String())
+			}
+		})
+	}
+}
+
+// After a panic of the platform's client the next download of the scan works.
+func TestSourceDownloadAfterAPanic(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t)
+	broken := true
+	env.Engine.Archives = func(string) (forge.ArchiveReader, bool) {
+		return archiveFunc(func(context.Context, string, string) (io.ReadCloser, error) {
+			if broken {
+				panic("archive panic")
+			}
+			return io.NopCloser(strings.NewReader("archive")), nil
+		}), true
+	}
+	sc, token := secRunning(t, env)
+	if p := panicOf(func() { _, _, _ = env.Engine.OpenSecuritySource(env.ctx, sc.ID, token) }); p != "archive panic" {
+		t.Fatalf("the caller got the panic %v; want the one of the archive", p)
+	}
+	broken = false
+	rc, out, err := env.Engine.OpenSecuritySource(env.ctx, sc.ID, token)
+	if err != nil || out != security.Stored {
+		t.Fatalf("after the panic = %v, %v; want Stored\n%s", out, err, env.Logs())
+	}
+	_ = rc.Close()
+}
+
+// A download that takes longer than one hold keeps every other one out, on any
+// pod and also after its request ended. After Close the next one works.
+func TestSourceDownloadIsKept(t *testing.T) {
+	// 20 keeps in one hold: a slow machine can miss many of them.
+	sourceTimes(t, 2*time.Second, 100*time.Millisecond)
+	env := newSecurityEnv(t)
+	other := env.newEngine(env.Engine.Config, env.Engine.Launcher)
+	var archive context.Context
+	archives := func(string) (forge.ArchiveReader, bool) {
+		return archiveFunc(func(ctx context.Context, _, _ string) (io.ReadCloser, error) {
+			archive = ctx
+			return io.NopCloser(strings.NewReader("archive")), nil
+		}), true
+	}
+	env.Engine.Archives, other.Archives = archives, archives
+	sc, token := secRunning(t, env)
+
+	req, endRequest := context.WithCancel(env.ctx)
+	defer endRequest()
+	rc, out, err := env.Engine.OpenSecuritySource(req, sc.ID, token)
+	if err != nil || out != security.Stored {
+		t.Fatalf("OpenSecuritySource = %v, %v; want Stored\n%s", out, err, env.Logs())
+	}
+	defer rc.Close()
+	if err := archive.Err(); err != nil {
+		t.Errorf("the context of the archive ended when OpenSecuritySource returned: %v", err)
+	}
+	endRequest()
+	for start := time.Now(); time.Since(start) < 3*time.Second; time.Sleep(100 * time.Millisecond) {
+		if _, out, err := other.OpenSecuritySource(env.ctx, sc.ID, token); err != nil || out != security.Busy {
+			t.Fatalf("a second download after %v = %v, %v; want Busy\n%s", time.Since(start), out, err, env.Logs())
+		}
 	}
 	if err := rc.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if end, ok := h.take("s3"); !ok {
-		t.Error("take after Close refused")
-	} else {
-		end()
+	next, out, err := other.OpenSecuritySource(env.ctx, sc.ID, token)
+	if err != nil || out != security.Stored {
+		t.Fatalf("after Close = %v, %v; want Stored\n%s", out, err, env.Logs())
 	}
+	if err := next.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+// When another pod has the hold, this download ends, and its Close leaves the
+// hold of the other one alone.
+func TestSourceDownloadStopsWhenItsHoldIsLost(t *testing.T) {
+	sourceTimes(t, time.Minute, 50*time.Millisecond)
+	env := newSecurityEnv(t)
+	var archive context.Context
+	env.Engine.Archives = func(string) (forge.ArchiveReader, bool) {
+		return archiveFunc(func(ctx context.Context, _, _ string) (io.ReadCloser, error) {
+			archive = ctx
+			return io.NopCloser(strings.NewReader("archive")), nil
+		}), true
+	}
+	sc, token := secRunning(t, env)
+	rc, out, err := env.Engine.OpenSecuritySource(env.ctx, sc.ID, token)
+	if err != nil || out != security.Stored {
+		t.Fatalf("OpenSecuritySource = %v, %v; want Stored\n%s", out, err, env.Logs())
+	}
+	defer rc.Close()
+
+	execSQL(t, env, `UPDATE security_scans SET source_holder = 'another pod', source_until = clock_timestamp() + interval '1 hour'`)
+	within(t, archive.Done(), "the end of the download")
+	if err := rc.Close(); err != nil {
+		t.Error(err)
+	}
+
+	if !querySQL(t, env, `SELECT source_holder = 'another pod' AND source_until > clock_timestamp() FROM security_scans`) {
+		t.Error("the Close of the lost download changed the hold of the other pod")
+	}
+	if n := strings.Count(env.Logs(), "lost its hold"); n != 1 {
+		t.Errorf("the lost hold is %d times in the log; want once\n%s", n, env.Logs())
+	}
+}
+
+// When the tries can't be counted, the download is refused with an error that is
+// not the platform's, and the platform is not asked.
+func TestSourceDownloadNeedsTheDatabase(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t)
+	asked := 0
+	env.Engine.Archives = func(string) (forge.ArchiveReader, bool) {
+		return archiveFunc(func(context.Context, string, string) (io.ReadCloser, error) {
+			asked++
+			return io.NopCloser(strings.NewReader("archive")), nil
+		}), true
+	}
+	sc, token := secRunning(t, env)
+	execSQL(t, env, `ALTER TABLE security_scans RENAME COLUMN source_tries TO source_tries_gone`)
+	rc, _, err := env.Engine.OpenSecuritySource(env.ctx, sc.ID, token)
+	execSQL(t, env, `ALTER TABLE security_scans RENAME COLUMN source_tries_gone TO source_tries`)
+	if rc != nil || err == nil || errors.Is(err, security.ErrNoSource) || asked != 0 {
+		t.Fatalf("with no count = archive %v, error %v, the platform asked %d times; want an error of our own and no request",
+			rc != nil, err, asked)
+	}
+	rc, out, err := env.Engine.OpenSecuritySource(env.ctx, sc.ID, token)
+	if err != nil || out != security.Stored {
+		t.Fatalf("when the database works again = %v, %v; want Stored", out, err)
+	}
+	_ = rc.Close()
 }
 
 // The engine keeps one download of a scan's source at a time, and 3 in all,
@@ -809,9 +1147,11 @@ func TestOpenSecuritySourceOnceAtATime(t *testing.T) {
 	env := newSecurityEnv(t)
 	asked := 0
 	fail := true
+	var archive context.Context
 	env.Engine.Archives = func(string) (forge.ArchiveReader, bool) {
-		return archiveFunc(func(context.Context, string, string) (io.ReadCloser, error) {
+		return archiveFunc(func(ctx context.Context, _, _ string) (io.ReadCloser, error) {
 			asked++
+			archive = ctx
 			if fail {
 				return nil, errors.New("platform down")
 			}
@@ -821,6 +1161,9 @@ func TestOpenSecuritySourceOnceAtATime(t *testing.T) {
 	sc, token := secRunning(t, env)
 	if _, _, err := env.Engine.OpenSecuritySource(env.ctx, sc.ID, token); !errors.Is(err, security.ErrNoSource) {
 		t.Fatalf("first try = %v; want ErrNoSource", err)
+	}
+	if archive.Err() == nil {
+		t.Error("the context of an archive that the platform refused is still open")
 	}
 	fail = false
 	rc, out, err := env.Engine.OpenSecuritySource(env.ctx, sc.ID, token)

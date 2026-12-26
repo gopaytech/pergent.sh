@@ -618,7 +618,9 @@ func TestMissedPushUntrustedAuthor(t *testing.T) {
 func TestRunSweepsMissedPushesEveryTerm(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	env.Engine.reconciledAt = env.Now() // a full reconcile a moment ago
+	if err := env.Store.SetReconciled(env.ctx, env.Engine.Setup); err != nil { // a full reconcile a moment ago
+		t.Fatal(err)
+	}
 	serveMissed(env, testProjectID)
 	head := sha('a')
 	queueReview(env, 1, head)

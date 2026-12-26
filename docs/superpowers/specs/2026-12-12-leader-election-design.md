@@ -163,7 +163,7 @@ Step 2 needs no time limit and no generation column. The new term has claimed no
 
 - The 5-minute safety net in `WatchOnce` stays as it is.
 - `RecoverLegacyPanels` and then the usage backfills run at the start of a term, in that order, as today.
-- The first term of a process reconciles every repository before its first pass, as a start does today. That can take minutes. A later term of the same process skips it when the last full reconcile finished less than an hour ago, so a lost lease does not hold up the reviews. It skips the pruning of the review logs and the fate sweep too. It does the approval sweep right after its first pass: when terms end every few minutes, the 5-minute timer of the sweep never comes, and an approval of an old commit could stay. The next full reconcile comes when that hour is over. The time of the last one is in the memory of the process, which is right only while one replica runs.
+- A term reconciles every repository before its first pass, as a start does today. That can take minutes, and the reviews wait for it. It skips this only when a full reconcile finished less than an hour ago, on any pod with the same config file and image, and after this process started. So a lost lease rarely holds up the reviews. A term that skips it also skips the pruning of the review logs and the fate sweep. It does the approval sweep right after its first pass: when terms end every few minutes, the 5-minute timer of the sweep never comes, and an approval of an old commit could stay. The next full reconcile comes when that hour is over. The time of the last one is in Postgres, in the table `last_reconcile`.
 - A comment command the old leader had claimed is taken again after 5 minutes (`commandLease`), as after a restart today.
 - A readiness scan, security scan or graph build that was recorded but not launched fails after its launch deadline, as after a restart today. The owner can run it again.
 
@@ -209,7 +209,7 @@ Each limit moves to Postgres, so N pods do not give N times the allowance.
 
 | Limit | New |
 | --- | --- |
-| Password attempts per IP (20 in 5 minutes) | Table `login_attempts (ip, at)`. Count and insert run under an advisory transaction lock per IP, so parallel attempts cannot all pass. A refused attempt is not counted, as today |
+| Password attempts per IP (20 in 5 minutes) | Table `login_attempts (client, at)`. `client` is the IP address, or a hash of what the header held when that is not an address. Count and insert run under an advisory transaction lock per IP, so parallel attempts cannot all pass. A refused attempt is not counted, as today |
 | Review API requests per hour per key | Table `api_rate_limits (key_id, full_at)`: the time the key's allowance is full again. One upsert decides, and a refusal still says how long to wait |
 | Security source downloads per scan (1 at a time, 3 in all) | On `security_scans`: `source_tries`, `source_holder`, `source_until`. `source_until` is 1 minute ahead and is moved on while the download runs. Only its holder clears it. A pod that dies blocks the next try for at most 1 minute |
 
@@ -224,7 +224,8 @@ Each limit moves to Postgres, so N pods do not give N times the allowance.
 - On SIGTERM, the leader cancels its loops at once, at the same time as the HTTP drain. Today they run up to 20 s more.
 - The lease is renewed until every leader loop and every actor start has returned. Only then is it released. So the work that settles a half-done step still passes the checks.
 - HTTP keeps the 20 s drain. A result that arrives then is stored, and the next leader publishes it.
-- The chart sets `terminationGracePeriodSeconds: 60`. The longest step is the 30 s cleanup of a failed launch, followed by a 10 s settle.
+- With several replicas, a pod that stops serves on for 5 s before the drain (`PERGENT_SH_SHUTDOWN_DELAY`, 15 s at most), because the nodes still send requests to it. The lease does not wait for that.
+- The chart sets `terminationGracePeriodSeconds: 60`. The longest step is the 30 s cleanup of a failed launch, followed by a 10 s settle. Next to that, the server takes at most 15 s for the delay, 20 s for the drain and 20 s for the metrics server.
 
 ## Health and metrics
 
@@ -314,6 +315,16 @@ Each step has its own plan. They ship in two releases:
 
 - **First release:** step 1, at one replica. The missed-push sweep and longer retries for a Job that sends its result ship with it. Each of those two has its own design. The retries are in the pergent CLI, so they also need a pergent release and a new default Job image.
 - **Second release:** steps 2 and 3. Before it ships, run 2 replicas on a test cluster, kill the leader at bad moments (a launch, a publish, a running scan), and check that no review is lost or posted twice.
+
+What the plan of step 3 decided on its own:
+
+- The time of the last full reconcile has its own table. A migration of `engine_lease` could block the renews of the leader.
+- `settle`: every 5 minutes, when its listener is back, and after the first pass of a term that skips the full reconcile, the leader compares the settings with the stored projects, and reconciles the repositories whose request was lost.
+- Password attempts have no limit of addresses any more. Each pod counts 2 at a time, so a flood can't take the database pool.
+- The CI reads before the approvals of one instance share 30 seconds in a publish pass. A review that finds no time for its read loses no try.
+- A sweep of the leader drops the graphs whose switch is off, each minute. So a delete that failed is tried again.
+- The requests to `/readyz` share one check, because anyone can send them.
+- From Kubernetes 1.27 on, the budget has `unhealthyPodEvictionPolicy: AlwaysAllow`. In an outage of Postgres no pod is ready, and the budget would block every node drain.
 
 The missed-push sweep is a separate change with its own design. It queues a review for an open change whose push no webhook reported. It runs on the leader like the other sweeps.
 

@@ -549,7 +549,7 @@ func TestSignOutShowsNoRestart(t *testing.T) {
 	j := newJWTHarness(t, nil)
 	tok := "Bearer " + j.token(nil)
 	for _, p := range []string{"/signed-out", "/signed-out/", "/signed-out?x=1", "/assets/index-abc.js", "/favicon.svg", "/webhooks/gitlab/main",
-		"/runs/1/result", "/healthz", "/auth/oidc/login", "/api/overview", "/api/anything", "/skill-fetches/1/result"} {
+		"/runs/1/result", "/healthz", "/readyz", "/auth/oidc/login", "/api/overview", "/api/anything", "/skill-fetches/1/result"} {
 		before := j.pageHits.Load()
 		rec := j.serve(j.pages, jwtRequest("GET", p, tok))
 		if cookie(rec, SessionCookieName) != nil {
@@ -572,7 +572,7 @@ func TestIsPagePath(t *testing.T) {
 		"/": true, "/repos": true, "/repos/acme/widgets.io": true, "/admin": true, "/signin": true, "/sign-in": true,
 		"/signed-out": false, "/signed-out/": false, "/assets/index-abc.js": false, "/favicon.svg": false, "/index.html": false,
 		"/api": false, "/api/me": false, "/auth/oidc/login": false, "/webhooks/gitlab/x": false, "/runs/1/result": false,
-		"/healthz": false, "/skill-fetches/1/result": false, "/readiness-scans/1/result": false, "/security-scans/1/source": false,
+		"/healthz": false, "/readyz": false, "/skill-fetches/1/result": false, "/readiness-scans/1/result": false, "/security-scans/1/source": false,
 		"/security-scans": true, "/security-scans/x/result": false,
 		"/a/../signed-out": false, "//signed-out": false, "/./signed-out": false, "/Signed-Out": false,
 		"/SIGNED-OUT/": false, "/admin/sign-in": false, "/admin/sign-in/": false, "/Admin/Sign-In": false,

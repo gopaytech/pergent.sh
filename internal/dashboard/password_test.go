@@ -2,14 +2,17 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -361,7 +364,11 @@ func TestPasswordGuessing(t *testing.T) {
 		t.Errorf("the limited IP behind a proxy = %d, want 429", rec.Code)
 	}
 
+	// The lock is on the pod's clock, the attempts are on the one of Postgres.
 	e.clock.advance(15 * time.Minute)
+	if _, err := e.db.Exec(ctx, `UPDATE login_attempts SET at = at - interval '5 minutes'`); err != nil {
+		t.Fatal(err)
+	}
 	c := e.signInPassword("ops", "ops-password-123")
 	if code, m := e.me(c); code != 200 || m.Username != "ops" {
 		t.Errorf("/api/me after the lock = %d %+v", code, m)
@@ -390,31 +397,283 @@ func TestClientIP(t *testing.T) {
 	}
 }
 
-func TestLimiter(t *testing.T) {
-	l := newLimiter()
-	t0 := time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
-	for i := range 20 {
-		if !l.allow("a", t0.Add(time.Duration(i)*time.Second)) {
-			t.Fatalf("attempt %d refused", i+1)
+func TestLimitKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.7":           "203.0.113.7",
+		"::ffff:203.0.113.7":    "203.0.113.7",
+		"2001:DB8::1":           "2001:db8::1",
+		"2001:db8:0:0:0:0:0:1":  "2001:db8::1",
+		"fe80::1%eth0":          "fe80::1",
+		"::ffff:203.0.113.7%x1": "203.0.113.7",
+		// A zone can be any text: it must not give a new key, or be stored.
+		"2001:db8::1%" + strings.Repeat("z", 10000): "2001:db8::1",
+	} {
+		if got := limitKey(in); got != want {
+			t.Errorf("limitKey(%.40q) = %.80q, want %q", in, got, want)
 		}
 	}
-	if l.allow("a", t0.Add(30*time.Second)) {
-		t.Error("attempt 21 allowed")
+	hashed := regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	seen := map[string]bool{}
+	for _, in := range []string{"unknown", "", "203.0.113.7:443", "\x00\xff", strings.Repeat("a", 10000)} {
+		got := limitKey(in)
+		if !hashed.MatchString(got) {
+			t.Errorf("limitKey(%.40q) = %.80q, want sha256: and 64 hex digits", in, got)
+		}
+		if got != limitKey(in) || seen[got] {
+			t.Errorf("limitKey(%.40q) = %q, want the same key each time and another one for other text", in, got)
+		}
+		seen[got] = true
 	}
-	if !l.allow("b", t0.Add(30*time.Second)) {
-		t.Error("another IP refused")
+}
+
+// attemptRequests are the two requests that count as a password attempt, from
+// the client in X-Forwarded-For, with the answer each gives when the limit can't
+// be read.
+func attemptRequests(client string) map[string]struct {
+	serve   func(a *Auth) http.HandlerFunc
+	req     *http.Request
+	failure string
+} {
+	signIn := httptest.NewRequest("POST", "/auth/password", strings.NewReader(`{"username":"ops","password":"ops-password-123"}`))
+	signIn.AddCookie(&http.Cookie{Name: loginCSRFCookieName, Value: "token"})
+	signIn.Header.Set(CSRFHeader, "token")
+	change := httptest.NewRequest("POST", "/auth/password/change", strings.NewReader(`{"current":"ops-password-123","new":"new-password-456"}`))
+	change = change.WithContext(context.WithValue(change.Context(), sessionKey{}, Session{AccountID: 1, Kind: store.AccountPassword}))
+	signIn.Header.Set("X-Forwarded-For", client)
+	change.Header.Set("X-Forwarded-For", client)
+	return map[string]struct {
+		serve   func(a *Auth) http.HandlerFunc
+		req     *http.Request
+		failure string
+	}{
+		"sign-in": {func(a *Auth) http.HandlerFunc { return a.passwordSignIn }, signIn, `{"error":"sign-in failed, please try again"}`},
+		"change":  {func(a *Auth) http.HandlerFunc { return a.changePassword }, change, `{"error":"could not change the password"}`},
 	}
-	// The first attempt leaves the window 5 minutes later.
-	if !l.allow("a", t0.Add(5*time.Minute+time.Second)) {
-		t.Error("an attempt after the oldest left the window was refused")
+}
+
+// authWithoutStore is an Auth as New makes it, with no store: what goes on after
+// the limit panics. Checking a password fails the test.
+func authWithoutStore(t *testing.T, logs *lockedBuffer) *Auth {
+	t.Helper()
+	a, err := newAuth(Options{SecretKey: testKey(t), Now: time.Now, Log: slog.New(slog.NewTextHandler(logs, nil))}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Old IPs are dropped.
-	l.allow("c", t0.Add(time.Hour))
-	l.mu.Lock()
-	n := len(l.hits)
-	l.mu.Unlock()
-	if n != 1 {
-		t.Errorf("limiter holds %d IPs an hour later, want 1", n)
+	a.verify = func(string, string) bool { t.Error("the password was checked"); return true }
+	return a
+}
+
+// A limit that can't be read, or that is reached, ends the request before
+// anything else is done: this Auth has no store, so any later step panics.
+func TestSignInRefusesWhenTheLimitCantBeRead(t *testing.T) {
+	client := strings.Repeat("not-an-address", 100)
+	for _, limit := range []struct {
+		name string
+		err  error
+	}{{"can't be read", errors.New("database down")}, {"is reached", nil}} {
+		for name, tc := range attemptRequests(client) {
+			t.Run(name+", the limit "+limit.name, func(t *testing.T) {
+				logs := &lockedBuffer{}
+				asked := 0
+				a := authWithoutStore(t, logs)
+				a.attempt = func(_ context.Context, key string, n int, window time.Duration) (bool, error) {
+					asked++
+					if key != limitKey(client) || n != 20 || window != 5*time.Minute {
+						t.Errorf("attempt(%.80q, %d, %v), want the key of the client, 20 and 5m", key, n, window)
+					}
+					return false, limit.err
+				}
+				rec := httptest.NewRecorder()
+				tc.serve(a)(rec, tc.req)
+				code, want := http.StatusTooManyRequests, tooManyAttemptsBody
+				if limit.err != nil {
+					code, want = http.StatusInternalServerError, tc.failure
+				}
+				if rec.Code != code || body(rec) != want {
+					t.Errorf("answer = %d %s, want %d %s", rec.Code, rec.Body, code, want)
+				}
+				if asked != 1 {
+					t.Errorf("the limit was asked %d times, want 1", asked)
+				}
+				if got := strings.Contains(logs.String(), "database down"); got != (limit.err != nil) {
+					t.Errorf("the log names the failure: %v; logs: %s", got, logs)
+				}
+				if strings.Contains(logs.String(), "not-an-address") || strings.Contains(logs.String(), limitKey(client)) {
+					t.Errorf("the log holds the client: %s", logs)
+				}
+			})
+		}
+	}
+}
+
+// However many sign-ins and changes come at once, 2 of them at most use the
+// database to count, so they never take the whole pool. The others get a 503.
+func TestAttemptSlots(t *testing.T) {
+	logs := &lockedBuffer{}
+	a := authWithoutStore(t, logs)
+	a.slotWait = 50 * time.Millisecond
+	var inside, most atomic.Int32
+	entered, release := make(chan struct{}, 20), make(chan struct{})
+	a.attempt = func(context.Context, string, int, time.Duration) (bool, error) {
+		n := inside.Add(1)
+		defer inside.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		entered <- struct{}{}
+		<-release
+		return false, nil
+	}
+	answers := make(chan *httptest.ResponseRecorder, 20)
+	for range 10 {
+		for _, tc := range attemptRequests("203.0.113.7") {
+			go func() {
+				rec := httptest.NewRecorder()
+				tc.serve(a)(rec, tc.req)
+				answers <- rec
+			}()
+		}
+	}
+	answer := func(code int) {
+		t.Helper()
+		select {
+		case rec := <-answers:
+			if rec.Code != code || body(rec) != tooManyAttemptsBody {
+				t.Errorf("answer = %d %s, want %d %s", rec.Code, rec.Body, code, tooManyAttemptsBody)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no answer; want %d", code)
+		}
+	}
+	for range 18 {
+		answer(http.StatusServiceUnavailable)
+	}
+	close(release)
+	for range 2 {
+		answer(http.StatusTooManyRequests)
+	}
+	if len(entered) != 2 || most.Load() != 2 {
+		t.Errorf("%d attempts were counted, %d at once; want 2 and 2", len(entered), most.Load())
+	}
+	if logs.String() != "" {
+		t.Errorf("the refusals were logged: %s", logs)
+	}
+
+	// The slots are free again, also right after an attempt that is allowed:
+	// the password check must not hold one.
+	a.attempt = func(context.Context, string, int, time.Duration) (bool, error) { return true, nil }
+	for name, tc := range attemptRequests("203.0.113.7") {
+		rec := httptest.NewRecorder()
+		if !a.allowAttempt(rec, tc.req, name, "failed") || rec.Body.Len() != 0 {
+			t.Errorf("%s after the release = %d %s, want it allowed", name, rec.Code, rec.Body)
+		}
+		if n := len(a.attemptSlots); n != 0 {
+			t.Errorf("%s holds %d slots after the count", name, n)
+		}
+	}
+}
+
+// A count that panics gives its slot back. The HTTP server goes on after a panic,
+// and with every slot gone no password sign-in would work until a restart.
+func TestAttemptSlotOutlivesAPanic(t *testing.T) {
+	a := authWithoutStore(t, &lockedBuffer{})
+	a.attempt = func(context.Context, string, int, time.Duration) (bool, error) { panic("the store is broken") }
+	for name, tc := range attemptRequests("203.0.113.7") {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: the panic did not reach the HTTP server", name)
+				}
+			}()
+			a.allowAttempt(httptest.NewRecorder(), tc.req, name, "failed")
+		}()
+		if n := len(a.attemptSlots); n != 0 {
+			t.Errorf("%s holds %d slots after the panic", name, n)
+		}
+	}
+}
+
+// The slot is free before the answer is written: a client that reads slowly must
+// not hold one.
+func TestAttemptSlotIsFreeBeforeTheAnswer(t *testing.T) {
+	for name, count := range map[string]func() (bool, error){
+		"refused": func() (bool, error) { return false, nil },
+		"failed":  func() (bool, error) { return false, errors.New("database down") },
+	} {
+		a := authWithoutStore(t, &lockedBuffer{})
+		a.attempt = func(context.Context, string, int, time.Duration) (bool, error) { return count() }
+		for request, tc := range attemptRequests("203.0.113.7") {
+			held := -1
+			a.allowAttempt(writeHook{httptest.NewRecorder(), func() { held = len(a.attemptSlots) }}, tc.req, request, "failed")
+			if held != 0 {
+				t.Errorf("%s, %s: %d slots held at the answer, want 0 (-1 is no answer)", request, name, held)
+			}
+		}
+	}
+}
+
+// writeHook calls before each time that a part of the answer is written.
+type writeHook struct {
+	http.ResponseWriter
+	before func()
+}
+
+func (w writeHook) WriteHeader(code int) { w.before(); w.ResponseWriter.WriteHeader(code) }
+
+// A client that goes away does not cancel the count: pgx would close the
+// connection. So the count has a time limit of its own.
+func TestAttemptContext(t *testing.T) {
+	for name, tc := range attemptRequests("203.0.113.7") {
+		t.Run(name, func(t *testing.T) {
+			a := authWithoutStore(t, &lockedBuffer{})
+			reqCtx, cancel := context.WithCancel(tc.req.Context())
+			defer cancel()
+			asked := false
+			a.attempt = func(ctx context.Context, _ string, _ int, _ time.Duration) (bool, error) {
+				asked = true
+				cancel()
+				if err := ctx.Err(); err != nil {
+					t.Errorf("the count ended with the request: %v", err)
+				}
+				if until, ok := ctx.Deadline(); !ok || time.Until(until) > 5*time.Second {
+					t.Errorf("the deadline = %v, %v; want one within 5 s", until, ok)
+				}
+				return false, nil
+			}
+			tc.serve(a)(httptest.NewRecorder(), tc.req.WithContext(reqCtx))
+			if !asked {
+				t.Error("the attempt was not counted")
+			}
+		})
+	}
+}
+
+// With the real store: a sign-in and a change while only the attempts can't be read.
+func TestSignInRefusesWithoutTheAttempts(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.addPasswordAccount("ops", "ops-password-123", false)
+	c := e.signInPassword("ops", "ops-password-123")
+	verifies := 0
+	e.d.Auth.verify = func(string, string) bool { verifies++; return true }
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := e.db.Exec(ctx, `ALTER TABLE `+from+` RENAME TO `+to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("login_attempts", "login_attempts_gone")
+	t.Cleanup(func() { rename("login_attempts_gone", "login_attempts") })
+
+	rec := e.passwordSignIn("ops", "ops-password-123", "")
+	if rec.Code != http.StatusInternalServerError || body(rec) != `{"error":"sign-in failed, please try again"}` || cookie(rec, SessionCookieName) != nil {
+		t.Errorf("sign-in = %d %s, want 500 and no session", rec.Code, rec.Body)
+	}
+	if rec := e.changePassword(c, "ops-password-123", "new-password-456"); rec.Code != http.StatusInternalServerError ||
+		body(rec) != `{"error":"could not change the password"}` {
+		t.Errorf("change = %d %s, want 500", rec.Code, rec.Body)
+	}
+	if verifies != 0 {
+		t.Errorf("the password was checked %d times", verifies)
 	}
 }
 
@@ -462,36 +721,6 @@ func TestWrongPasswordAnsweredBeforeRecorded(t *testing.T) {
 	}
 	if got := e.audits(); len(got) != 1 || got[0] != "ops (password) sign_in_failed" {
 		t.Errorf("audit = %q; want the failure", got)
-	}
-}
-
-// Past the cap the limiter refuses IPs it doesn't know, rather than grow;
-// the IPs it holds keep their counts, and room comes back as old ones leave
-// the window.
-func TestLimiterCap(t *testing.T) {
-	l := newLimiter()
-	l.maxIPs = 3
-	t0 := time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
-	for _, ip := range []string{"a", "b", "c"} {
-		if !l.allow(ip, t0) {
-			t.Fatalf("%s refused below the cap", ip)
-		}
-	}
-	if l.allow("d", t0.Add(time.Second)) {
-		t.Error("a new IP was allowed past the cap")
-	}
-	if !l.allow("a", t0.Add(time.Second)) {
-		t.Error("a known IP was refused at the cap")
-	}
-	l.mu.Lock()
-	n := len(l.hits)
-	l.mu.Unlock()
-	if n != 3 {
-		t.Errorf("limiter holds %d IPs, want 3", n)
-	}
-	// The window passes: the old IPs are dropped and "d" fits.
-	if !l.allow("d", t0.Add(limitWindow+time.Second)) {
-		t.Error("a new IP was refused after the old ones left the window")
 	}
 }
 

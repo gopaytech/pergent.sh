@@ -868,6 +868,97 @@ func TestPublishApprovesWhenCIStillPasses(t *testing.T) {
 	}
 }
 
+// The time that the CI reads took in the last publish pass does not count in the
+// next one.
+func TestPublishStartsWithAllItsCITime(t *testing.T) {
+	t.Parallel()
+	env := ciEnv(t)
+	head := sha('a')
+	id := reportPassed(t, env, head)
+	serveCI(env, head, "success", "success")
+	env.Engine.ciSpent = map[string]time.Duration{testInstance: ciApproveBudget}
+
+	publish(t, env)
+
+	if r := env.Run(id); r.State != store.Published || !r.Approved {
+		t.Errorf("run = %s, approved %v; want published and approved\n%s", r.State, r.Approved, env.Logs())
+	}
+	if n := ciReads(env); n != 1 {
+		t.Errorf("CI was read %d times, want 1", n)
+	}
+}
+
+// The CI read of the oldest review hangs in each pass and takes all the time of
+// its instance. It loses its tries and backs off. The healthy reviews behind it
+// lose none, and they are approved in a pass without it.
+//
+// Not parallel: it changes ciApproveBudget.
+func TestPublishAHangingCIReadCostsTheOthersNoTry(t *testing.T) {
+	env := ciEnv(t)
+	shortApproveBudget(t, 3*time.Second)
+	hangs := sha('a')
+	serveCI(env, hangs, "success", "success")
+	env.GitLab.Handle(http.MethodGet, "/projects/7/pipelines", func(w http.ResponseWriter, r *http.Request) {
+		head := r.URL.Query().Get("sha")
+		if head == hangs {
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `[{"id":1,"sha":%q,"ref":"feature","status":"success"}]`, head)
+	})
+	heads := []string{hangs, sha('c'), sha('d'), sha('e')} // the oldest first
+	var ids []string
+	for i, head := range heads {
+		iid := int64(3 + i)
+		servePublish(env, iid, head)
+		env.GitLab.Reply(http.MethodGet, mrPath(iid)+"/pipelines", http.StatusOK, `[]`)
+		id := env.Report(iid, head, resultFor(t, head, reviewed("no_blocking_issues", "a.go")))
+		if err := env.Store.SetRunCI(env.ctx, id, []store.CIJobResult{{Name: "test", Result: "passed", Read: "log", Size: 30, Blocks: true}}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		env.SetNow(env.Now().Add(time.Second))
+	}
+
+	left := 0
+	for pass := range 10 {
+		publish(t, env)
+		left = 0
+		for _, id := range ids[1:] {
+			r := env.Run(id)
+			if r.Attempts != 0 {
+				t.Fatalf("pass %d: a healthy review lost %d tries\n%s", pass+1, r.Attempts, env.Logs())
+			}
+			if r.State == store.Published && r.Approved {
+				continue
+			}
+			left++
+			if r.State != store.Reported || !r.NotBefore.Equal(env.Now().Add(publishBackoffBase)) {
+				t.Fatalf("pass %d: a healthy review is %s, approved %v, due %v; want approved, or reported and due in %v\n%s",
+					pass+1, r.State, r.Approved, r.NotBefore, publishBackoffBase, env.Logs())
+			}
+		}
+		if pass == 0 && left != 3 {
+			t.Errorf("%d healthy reviews wait after the first pass, want 3: the read that hangs took no time from them", left)
+		}
+		if left == 0 {
+			break
+		}
+		env.SetNow(env.Now().Add(publishBackoffBase))
+	}
+	if left != 0 {
+		t.Errorf("%d healthy reviews still wait\n%s", left, env.Logs())
+	}
+	if r := env.Run(ids[0]); r.State != store.Reported || r.Attempts < 2 {
+		t.Errorf("the review whose read hangs is %s after %d tries, want reported after at least 2", r.State, r.Attempts)
+	}
+	wantNoApproval(t, env, 3)
+	if !strings.Contains(env.Logs(), errNoCITime.Error()) {
+		t.Errorf("the log does not say why the others wait:\n%s", env.Logs())
+	}
+}
+
 // CI can't be read just before the approval: nothing is posted, and the publish
 // is tried again. It approves once the platform answers.
 func TestPublishWaitsForCIItCannotRead(t *testing.T) {

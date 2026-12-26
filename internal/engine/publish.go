@@ -70,7 +70,9 @@ func publishBackoff(attempts int) time.Duration {
 // clean review of the merge request's current head, the approve bot's
 // approval, for which its CI jobs are read once more (confirmCI). An API review
 // posts nothing: publishAPI stores its v1 result. A GitLab or store error puts
-// the run back with backoff (the store gives up after the 10th attempt). One
+// the run back with backoff (the store gives up after the 10th attempt). A run
+// that waits only because other reviews of its instance used the time for the CI
+// reads (errNoCITime) is put off for publishBackoffBase and loses no attempt. One
 // run's trouble never stops the others; the returned error is a failure to list
 // the runs.
 func (e *Engine) PublishOnce(ctx context.Context) error {
@@ -83,6 +85,8 @@ func (e *Engine) PublishOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("publish: list reported runs: %w", err)
 	}
+	// The CI reads of this pass have all their time (confirmCI).
+	e.ciSpent = nil
 	for _, run := range runs {
 		log := e.log().With("run", run.ID, "instance", run.MR.Instance, "project", run.ProjectPath,
 			"mr", run.MR.IID, "head", run.HeadSHA)
@@ -108,6 +112,10 @@ func (e *Engine) PublishOnce(ctx context.Context) error {
 			// reported and due, and no attempt is counted.
 			log.Info("publish interrupted; the run will be published later", "error", text)
 			return nil
+		}
+		if errors.Is(err, errNoCITime) {
+			e.postponePublish(ctx, run, text, log)
+			continue
 		}
 		e.retryPublish(ctx, run, text, log)
 	}
@@ -1007,7 +1015,28 @@ func (e *Engine) retryPublish(ctx context.Context, run store.Run, text string, l
 		log.Warn("couldn't publish the review; will retry", "attempt", run.Attempts+1, "retry_at", notBefore, "error", text)
 		return
 	}
-	if r, ok, rerr := e.Store.Run(sctx, run.ID); rerr == nil && ok && r.State != store.Reported {
+	e.publishNotPutBack(sctx, run, err, text, log)
+}
+
+// postponePublish puts off the publish of a run that did not fail: it is tried
+// again after publishBackoffBase, with the attempts it has. It is never due at
+// once: many such runs would fill each pass (publishBatch) and hold up the other
+// instances.
+func (e *Engine) postponePublish(ctx context.Context, run store.Run, text string, log *slog.Logger) {
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	notBefore := e.now().Add(publishBackoffBase)
+	if err := e.Store.PostponePublish(sctx, run.ID, notBefore); err != nil {
+		e.publishNotPutBack(sctx, run, err, text, log)
+		return
+	}
+	log.Info("the review waits for a later publish pass; no try is counted", "retry_at", notBefore, "reason", text)
+}
+
+// publishNotPutBack logs that the store didn't take back a run that wasn't
+// published (err), because of text. A run superseded meanwhile is no error.
+func (e *Engine) publishNotPutBack(ctx context.Context, run store.Run, err error, text string, log *slog.Logger) {
+	if r, ok, rerr := e.Store.Run(ctx, run.ID); rerr == nil && ok && r.State != store.Reported {
 		log.Info("run changed while it was published; not retrying", "state", r.State, "error", text)
 		return
 	}

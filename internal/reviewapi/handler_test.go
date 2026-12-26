@@ -24,6 +24,10 @@ type fakeStore struct {
 	touched  []int64
 	touchErr error
 	lookErr  error
+	// take answers TakeAPIRequest; nil lets every request through. taken holds
+	// the key and the limit of each call.
+	take  func() (bool, time.Duration, error)
+	taken [][2]int64
 
 	// The review API's side. library holds the skills that exist, reviews the
 	// API reviews by ID, enqueued every request that made one.
@@ -63,6 +67,14 @@ func (f *fakeStore) APIKeyByPrefix(_ context.Context, prefix string) (store.APIK
 func (f *fakeStore) TouchAPIKey(_ context.Context, id int64, _ time.Time) error {
 	f.touched = append(f.touched, id)
 	return f.touchErr
+}
+
+func (f *fakeStore) TakeAPIRequest(_ context.Context, keyID int64, perHour int) (bool, time.Duration, error) {
+	f.taken = append(f.taken, [2]int64{keyID, int64(perHour)})
+	if f.take == nil {
+		return true, 0, nil
+	}
+	return f.take()
 }
 
 func (f *fakeStore) APITokensSince(_ context.Context, clientID int64, since time.Time) (int64, error) {
@@ -286,6 +298,21 @@ func TestRequireKeyStoreFailureIs500Internal(t *testing.T) {
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control %q, want no-store", got)
+	}
+}
+
+// A limit that can't be read lets no request through.
+func TestRequireKeyRateLimitFailureIs500Internal(t *testing.T) {
+	h, fs, key, mux := newHandler(t)
+	h.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	fs.take = func() (bool, time.Duration, error) { return false, 0, errors.New("database down") }
+	rec := post(mux, key, goodBody)
+	wantError(t, rec, http.StatusInternalServerError, CodeInternal, "internal error")
+	if got := rec.Header().Get("Retry-After"); got != "" {
+		t.Errorf("Retry-After %q, want none", got)
+	}
+	if len(fs.enqueued) != 0 || len(fs.touched) != 0 {
+		t.Errorf("%d reviews queued and %d uses recorded, want none", len(fs.enqueued), len(fs.touched))
 	}
 }
 
