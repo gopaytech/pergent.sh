@@ -367,6 +367,9 @@ type LLM struct {
 	// MaxOutput is the most tokens one reply may need, thinking included
 	// (0: not set).
 	MaxOutput TokenCount `yaml:"max_output"`
+	// Compaction lets pergent summarize a full context and continue, instead
+	// of failing.
+	Compaction bool `yaml:"compaction"`
 }
 
 // Token counts for ContextWindow and MaxOutput.

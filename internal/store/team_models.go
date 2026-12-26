@@ -16,24 +16,25 @@ var ErrNameTaken = errors.New("store: an entry with this name exists")
 // sealed with PERGENT_SH_SECRET_KEY; nil when none is set. It runs only for a
 // repository its team owns. ContextWindow and MaxOutput are token counts; 0
 // is not set (stored as NULL). NoKey marks an entry that needs no key; its
-// APIKeySealed is nil.
+// APIKeySealed is nil. Compaction lets the model summarize a full context and
+// continue.
 type TeamModel struct {
 	ID                             string
 	TeamID                         int64
 	Name, Provider, Model, BaseURL string
 	APIKeySealed                   []byte
-	NoKey                          bool
+	NoKey, Compaction              bool
 	ContextWindow, MaxOutput       int
 	CreatedAt, UpdatedAt           time.Time
 }
 
 const teamModelColumns = `id, team_id, name, provider, model, base_url, api_key_sealed,
-	COALESCE(context_window, 0), COALESCE(max_output, 0), created_at, updated_at, no_key`
+	COALESCE(context_window, 0), COALESCE(max_output, 0), created_at, updated_at, no_key, compaction`
 
 func scanTeamModel(row pgx.Row) (TeamModel, error) {
 	var m TeamModel
 	err := row.Scan(&m.ID, &m.TeamID, &m.Name, &m.Provider, &m.Model, &m.BaseURL, &m.APIKeySealed,
-		&m.ContextWindow, &m.MaxOutput, &m.CreatedAt, &m.UpdatedAt, &m.NoKey)
+		&m.ContextWindow, &m.MaxOutput, &m.CreatedAt, &m.UpdatedAt, &m.NoKey, &m.Compaction)
 	return m, err
 }
 
@@ -64,9 +65,9 @@ func (s *Store) CreateTeamModel(ctx context.Context, m TeamModel, at time.Time) 
 		m.APIKeySealed = nil
 	}
 	out, err := scanTeamModel(s.pool.QueryRow(ctx, `INSERT INTO team_models (team_id, name, provider, model, base_url, api_key_sealed,
-			context_window, max_output, created_at, updated_at, no_key)
-		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, 0), NULLIF($8, 0), $9, $9, $10) RETURNING `+teamModelColumns,
-		m.TeamID, m.Name, m.Provider, m.Model, m.BaseURL, m.APIKeySealed, m.ContextWindow, m.MaxOutput, at, m.NoKey))
+			context_window, max_output, created_at, updated_at, no_key, compaction)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, 0), NULLIF($8, 0), $9, $9, $10, $11) RETURNING `+teamModelColumns,
+		m.TeamID, m.Name, m.Provider, m.Model, m.BaseURL, m.APIKeySealed, m.ContextWindow, m.MaxOutput, at, m.NoKey, m.Compaction))
 	if isUniqueViolation(err) {
 		return TeamModel{}, ErrNameTaken
 	}
@@ -124,6 +125,14 @@ func (s *Store) updateTeamModel(ctx context.Context, teamID int64, id string, na
 func (s *Store) SetTeamModelWindow(ctx context.Context, teamID int64, id string, contextWindow, maxOutput int, at time.Time) (found bool, err error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE team_models SET context_window = NULLIF($3, 0), max_output = NULLIF($4, 0), updated_at = $5
 		WHERE team_id = $1 AND id = $2`, teamID, id, contextWindow, maxOutput, at)
+	return tag.RowsAffected() > 0, err
+}
+
+// SetTeamModelCompaction turns compaction of an entry of teamID on or off.
+// found is false when the team has no such entry.
+func (s *Store) SetTeamModelCompaction(ctx context.Context, teamID int64, id string, on bool, at time.Time) (found bool, err error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE team_models SET compaction = $3, updated_at = $4
+		WHERE team_id = $1 AND id = $2`, teamID, id, on, at)
 	return tag.RowsAffected() > 0, err
 }
 

@@ -2340,3 +2340,25 @@ func TestSignInProvidersProblems(t *testing.T) {
 		t.Errorf("Load with providers: [] = %v", err)
 	}
 }
+
+// compaction is a key of the main entry and of each fallback. It needs no
+// context window.
+func TestLLMCompactionKey(t *testing.T) {
+	body := minimalYAML + "dashboard:\n  url: https://pergent.example.com\n"
+	main := "llm:\n  provider: anthropic\n  model: claude-sonnet-4\n"
+	fallbacks := "  fallbacks:\n    - {provider: o, model: a, api_key_env: K, compaction: true}\n    - {provider: o, model: b, api_key_env: K}\n"
+
+	cfg, err := Load(writeConfig(t, body+main+"  compaction: true\n"+fallbacks))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.LLM.Compaction || len(cfg.LLMFallbacks) != 2 || !cfg.LLMFallbacks[0].Compaction || cfg.LLMFallbacks[1].Compaction {
+		t.Errorf("LLM = %+v, LLMFallbacks = %+v", cfg.LLM, cfg.LLMFallbacks)
+	}
+	if cfg, err = Load(writeConfig(t, body+main)); err != nil || cfg.LLM.Compaction {
+		t.Fatalf("Load without the key = %+v, %v", cfg, err)
+	}
+	if _, err := Load(writeConfig(t, body+main+"  compaction: \"maybe\"\n")); err == nil || !strings.Contains(err.Error(), "into bool") {
+		t.Errorf("Load with compaction maybe = %v; want a bool error", err)
+	}
+}
