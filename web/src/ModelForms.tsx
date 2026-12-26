@@ -192,12 +192,13 @@ export function sameBaseURL(a: string, b: string): boolean {
 
 // AddModelForm adds an entry with a POST to path: its name, provider, model,
 // base URL, context window, max output, compaction tick and key, and with
-// teamsMayUse, the admins' switch that lets team chains use it. onAdded gets the new entry's name. With onCancel, the form
-// sits inside the caller's Models card, opened by its Add model button,
-// with a Cancel beside Add model; without, it is a card of its own. Test
-// sends the provider, model, base URL and key typed to testPath, and adds
-// nothing. Ticked as needing no API key, the form has no key field, needs a
-// base URL, and sends noKey in place of the key.
+// teamsMayUse, the admins' switch that lets team chains use it. onAdded gets
+// the new entry's name. With onCancel, the form sits inside the caller's
+// Models card, opened by its Add model button, with a Cancel beside Add
+// model; without, it is a card of its own. Test sends the provider, model,
+// base URL and key typed to testPath, and adds nothing. Ticked as needing no
+// API key, the form has no key field, needs a base URL, and sends noKey in
+// place of the key.
 export function AddModelForm<T extends { name: string }>({
   path,
   testPath,
@@ -489,15 +490,15 @@ export type EditableModel = {
   noKey: boolean;
 };
 
-// EditModelForm changes an entry's name, its base URL, its context window and
-// max output and its compaction tick (each sent only when it changed) and,
-// when typed, its key, with a PUT to path. The provider and model never
-// change: another one is a new entry. Test sends the entry's id, the base URL and a typed key to
-// testPath. The stored key never goes to a new base URL: with a changed one,
-// Test and Save send nothing until the key is typed again. Ticked as needing
-// no API key, the form hides the key and needs a base URL; Save then sends
-// noKey, which deletes a stored key. Unticked on an entry with no key, Save
-// needs a key typed.
+// EditModelForm changes an entry's name, its base URL, its context window
+// and max output and its compaction tick (each sent only when it changed)
+// and, when typed, its key, with a PUT to path. The provider and model never
+// change: another one is a new entry. Test sends the entry's id, the base
+// URL and a typed key to testPath. The stored key never goes to a new base
+// URL: with a changed one, Test and Save send nothing until the key is typed
+// again. Ticked as needing no API key, the form hides the key and needs a
+// base URL; Save then sends noKey, which deletes a stored key. Unticked on
+// an entry with no key, Save needs a key typed.
 export function EditModelForm({
   m,
   path,

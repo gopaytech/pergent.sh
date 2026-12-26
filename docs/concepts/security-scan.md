@@ -234,7 +234,7 @@ Scan rows and findings, with their history, are kept for good. The raw SARIF and
 
 A scan's tokens count like a review's: in the [Usage](usage.md) pages (skill `security-scan`), in the [monthly token quota](token-quota.md), and in the model and team limits. A scan is **never counted as a review**: it is not in the review counts, the review lists or the review metrics.
 
-**The token budget.** There is no setting for it. When a scan starts, pergent.sh works out the tokens left under each quota and limit that applies, and gives the smallest number to the Job. When the scan reaches it, pergent stops the model and sends what it has, as a partial scan with the reason `token budget reached`. A scan can pass the budget by the tokens of one 30-second check. An admin's start goes past the quotas, as for a review.
+**The token budget.** There is no setting for it. When a scan starts, pergent.sh works out the tokens left under each quota and limit that applies, and gives the smallest number to the Job. When the scan reaches it, pergent stops the model and sends what it has, as a partial scan with the reason `token budget reached`. A scan can pass the budget by the tokens of one 30-second check. With [compaction](models.md#compact-when-the-context-is-full) on, it can also pass it by the tokens of its summaries. An admin's start goes past the quotas, as for a review.
 
 **The model.** A scan uses the first usable entry of its scan models when it starts. If that model fails during the scan, pergent.sh does not start it again on the next entry. The scan ends partial or failed, and a person starts it again. Which list a scan uses is in [Security scan models](#security-scan-models).
 
