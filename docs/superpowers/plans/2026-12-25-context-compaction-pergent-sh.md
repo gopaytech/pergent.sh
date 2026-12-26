@@ -21,7 +21,7 @@
 - The entry is never refused because Context window or Max output is empty.
 - Checkbox label: `Compact when the context is full`.
 - Help text: `The model writes a summary and continues, instead of failing. Turn this on for a model with a small context window. If opencode does not know this model, also set Context window and Max output.`
-- Migrations only add. The next free number is `0070`; check `origin/main` again before the PR.
+- Migrations only add. The number is `0073`: an open branch uses `0071` and `0072`, and the runner skips a number that was applied before. A gap is fine. Check `origin/main` and the open branches again before the PR.
 - Run only the named tests locally. Start no container and no database: tests that need Postgres run in CI.
 - Commit with `git commit -s`. Push, PR and release only when the owner says so. Never merge.
 - The repo is public: easy English, no em dashes, no employer or internal names. Never write "chosen" in UI text.
@@ -39,7 +39,7 @@
 ### Task 1: Store the setting, and the image check
 
 **Files:**
-- Create: `internal/store/migrations/0070_compaction.sql`, `internal/store/compaction_test.go`, `internal/config/compaction.go`, `internal/config/compaction_test.go`
+- Create: `internal/store/migrations/0073_compaction.sql`, `internal/store/compaction_test.go`, `internal/config/compaction.go`, `internal/config/compaction_test.go`
 - Modify: `internal/store/models.go`, `internal/store/team_models.go`, `internal/config/config.go`, `internal/instances/instances.go`
 - Test: `internal/config/config_test.go`, `internal/instances/instances_test.go`
 - Docs: `docs/reference/configuration.md`
@@ -194,7 +194,7 @@ Do this only after the pergent release exists.
 - [ ] **Step 4: Write the `docs/upgrading.md` entry** under `Unreleased`:
   - what the checkbox does, and that it is off by default;
   - the pergent version it needs in `jobs.image` and `jobs.security_image`;
-  - migration `0070` only adds, so a rollback is safe;
+  - migration `0073` only adds, so a rollback is safe;
   - **`llm.compaction` in the config file breaks a rollback:** the previous release refuses unknown keys, so remove it first.
 - [ ] **Step 5: Run** `go test ./internal/config ./internal/kube -count=1`, `go vet ./...`, the prose check on the changed docs, and the name scan. Expected: PASS, and the scan prints nothing.
 - [ ] **Step 6: Commit** `feat: default to the pergent release that compacts`
