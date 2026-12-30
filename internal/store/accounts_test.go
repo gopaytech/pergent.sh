@@ -799,33 +799,15 @@ func TestInviteSSOAccount(t *testing.T) {
 	}
 }
 
-// Only data that Postgres refuses gives a code. Any other error can go away
-// when the same data is sent again.
-func TestRefusedDataCode(t *testing.T) {
+func TestSQLState(t *testing.T) {
 	t.Parallel()
-	pg := func(code string) error {
-		return fmt.Errorf("finish: %w", &pgconn.PgError{Severity: "ERROR", Code: code, Message: "text of the data"})
-	}
-	for _, c := range []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"half of a character in jsonb", pg("22P02"), "22P02"},
-		{"a number that is too big", pg("22003"), "22003"},
-		{"over a limit", pg("54000"), "54000"},
-		{"nested too deep", pg("54001"), "54001"},
-		{"unique violation", pg("23505"), ""},
-		{"no such table", pg("42P01"), ""},
-		{"deadlock", pg("40P01"), ""},
-		{"disk full", pg("53100"), ""},
-		{"shutdown", pg("57P01"), ""},
-		{"no code", pg(""), ""},
-		{"not from Postgres", context.DeadlineExceeded, ""},
-		{"none", nil, ""},
-	} {
-		if got := RefusedDataCode(c.err); got != c.want {
-			t.Errorf("%s: code = %q; want %q", c.name, got, c.want)
+	pg := fmt.Errorf("finish: %w", &pgconn.PgError{Severity: "ERROR", Code: "22P02", Message: "not valid"})
+	for want, err := range map[string]error{"22P02": pg, "": context.DeadlineExceeded} {
+		if got := SQLState(err); got != want {
+			t.Errorf("SQLState(%v) = %q; want %q", err, got, want)
 		}
+	}
+	if got := SQLState(nil); got != "" {
+		t.Errorf("SQLState(nil) = %q; want none", got)
 	}
 }

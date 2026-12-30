@@ -126,12 +126,12 @@ func isForeignKeyViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
-// RefusedDataCode returns the SQLSTATE of err when PostgreSQL refused the data
-// itself: class 22 (the data is not valid) or 54 (it is over a limit). Sending
-// the same data again gives the same error. It is "" for any other error.
-func RefusedDataCode(err error) string {
+// SQLState returns the SQLSTATE of an error from PostgreSQL, and "" for any
+// other error. It can go to a log when the text of the error can't: that one
+// may quote the data.
+func SQLState(err error) string {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "54")) {
+	if errors.As(err, &pgErr) {
 		return pgErr.Code
 	}
 	return ""

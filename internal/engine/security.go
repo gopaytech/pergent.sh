@@ -876,9 +876,10 @@ func (e *Engine) failSecurityScan(ctx context.Context, sc store.SecurityScan, re
 // endSecurityScan ends a running scan that sent no result. With an update
 // (lastSecurityUpdate) the scan is partial and keeps what the update has, and
 // the reason says so, unless it is reasonSecurityCancelled. Without one it ends
-// with status and reason: no finding, no state, and no tokens recorded. So does
-// a scan whose update Postgres refuses as a result: it would refuse it each
-// time. After any other error the scan still runs, and the sweep tries again.
+// with status and reason: no finding, no state, and no tokens recorded. An end
+// with the update that fails is tried once more, and then the scan ends without
+// it, whatever the error was. When the update can't be read, or that last end
+// fails too, the scan still runs, and the sweep tries again.
 func (e *Engine) endSecurityScan(ctx context.Context, sc store.SecurityScan, status, reason string) {
 	log := e.log().With("scan", sc.ID)
 	res, updated, err := e.lastSecurityUpdate(ctx, sc)
@@ -895,18 +896,20 @@ func (e *Engine) endSecurityScan(ctx context.Context, sc store.SecurityScan, sta
 	default:
 		res.Reason = reason + "; " + reasonSecurityUpdate
 	}
-	// Each try has its own time: a big update can use most of it.
-	finish := func() (bool, error) {
+	// Each try has its own time: a big update can use all of it.
+	finish := func(res store.SecurityResult) (bool, error) {
 		sctx, cancel := settleCtx(ctx)
 		defer cancel()
 		return e.Store.FinishSecurityScan(sctx, sc.ID, nil, res, e.now())
 	}
-	ok, err := finish()
-	if code := store.RefusedDataCode(err); updated && code != "" {
-		// Only the code is logged: the error can quote the update.
-		log.Warn("security scan: the last update can't be stored as a result", "sqlstate", code)
-		res, updated = plain, false
-		ok, err = finish()
+	ok, err := finish(res)
+	for try := 1; updated && err != nil; try++ {
+		// Only the code is logged: the text of the error can quote the update.
+		log.Warn("security scan: ending the scan with its last update failed", "try", try, "sqlstate", store.SQLState(err))
+		if try == 2 {
+			res, updated = plain, false
+		}
+		ok, err = finish(res)
 	}
 	if err != nil {
 		log.Error("security scan: recording the end failed", "error", e.redact(err.Error()))

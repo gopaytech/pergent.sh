@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -80,6 +81,11 @@ func TestSecurityUpdateCheck(t *testing.T) {
 			e.Categories = []string{"crypto-secrets", "injection"}
 		}), ""},
 		{"a cancel was asked for", cancelled, secUpdateBody(t, sha('c'), nil), ""},
+		{"coverage up to the limit", full, secUpdateBody(t, sha('c'), func(e *security.Envelope) {
+			e.Coverage = &security.Coverage{Done: math.MaxInt32, Planned: math.MaxInt32}
+		}), ""},
+		{"coverage over the limit", full, bytes.Replace(secUpdateBody(t, sha('c'), nil), []byte(`"planned":3`),
+			[]byte(`"planned":2147483648`), 1), msgUpdateUnreadable},
 		{"status complete", full, secBody(t, sha('c'), nil), msgUpdateStatus},
 		{"status failed", full, secUpdateBody(t, sha('c'), func(e *security.Envelope) { e.Status = "failed" }), msgUpdateStatus},
 		{"another commit", full, secUpdateBody(t, sha('d'), nil), msgUpdateCommit},
@@ -651,70 +657,129 @@ func TestSecurityEndBigUpdate(t *testing.T) {
 	}
 }
 
-// An update that can't be read again, or that Postgres refuses as a result,
-// does not keep the scan running: it ends as with no update.
+// An update that can't be read again, or that can't be stored as a result, does
+// not keep the scan running: it ends as with no update.
 func TestSecurityEndUnusableUpdate(t *testing.T) {
 	t.Parallel()
 	// Half of a character: json takes it, and jsonb refuses it.
-	surrogate := `{"version":"2.1.0","runs":[{"results":[{"message":{"text":"half \ud800"}}]}]}`
-	const refused = "the last update can't be stored as a result"
+	surrogate := secRawBody(t, `{"version":"2.1.0","runs":[{"results":[{"message":{"text":"SQL half \ud800"}}]}]}`)
+	// Each count is good, and the sum for the model is below 0.
+	overflow := secUpdateBody(t, sha('c'), func(e *security.Envelope) {
+		m := security.ModelUsage{Provider: "acme", Model: "big", Tokens: security.Tokens{Input: math.MaxInt64}}
+		e.Usage.Models = []security.ModelUsage{m, m}
+	})
+	const (
+		unread   = "the last update can't be used"
+		unstored = "ending the scan with its last update failed"
+		tooLong  = "the scan took longer than its timeout"
+	)
 	timedOut := func(_ *testing.T, env *testEnv, sc store.SecurityScan) { secPassDeadline(env, sc) }
 	for _, c := range []struct {
 		name          string
-		sarif         string
+		sent          []byte
 		replace       string // stored in place of the update that was sent
 		end           func(t *testing.T, env *testEnv, sc store.SecurityScan)
 		state, reason string
-		log           string
+		log, sqlstate string // the sqlstate is a prefix
+		times         int    // of log
 	}{
-		{"half of a character", surrogate, "", timedOut, store.SecurityFailed, "the scan took longer than its timeout", refused},
-		{"half of a character, cancelled", surrogate, "", secCancelUnanswered, store.SecurityPartial, "cancelled", refused},
-		{"not an envelope", `{"version":"2.1.0","runs":[]}`, `{"kind":"half"}`, timedOut, store.SecurityFailed,
-			"the scan took longer than its timeout", "the last update can't be used"},
+		{"half of a character", surrogate, "", timedOut, store.SecurityFailed, tooLong, unstored, "22", 2},
+		{"half of a character, cancelled", surrogate, "", secCancelUnanswered, store.SecurityPartial, "cancelled", unstored, "22", 2},
+		{"tokens that overflow", overflow, "", timedOut, store.SecurityFailed, tooLong, unstored, "23514", 2},
+		{"not an envelope", secUpdateBody(t, sha('c'), nil), `{"kind":"SQL half"}`, timedOut, store.SecurityFailed, tooLong,
+			unread, "", 1},
+		{"coverage over the limit", secUpdateBody(t, sha('c'), nil), `{"kind":"security","status":"partial","commit":"` + sha('c') +
+			`","usage":{"source":"stats"},"coverage":{"done":1,"planned":5000000000}}`, timedOut, store.SecurityFailed, tooLong,
+			unread, "", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			env := newSecurityEnv(t)
 			sc, token := secRunning(t, env)
-			secSendUpdate(t, env, sc, token, secRawBody(t, c.sarif))
+			secSendUpdate(t, env, sc, token, c.sent)
 			if c.replace != "" {
 				execSQL(t, env, `UPDATE security_scan_updates SET envelope = '`+c.replace+`'`)
 			}
 			c.end(t, env, sc)
 			secNothingKept(t, env, secEnded(t, env, sc.ID, c.state, c.reason))
-			if logs := env.Logs(); !strings.Contains(logs, c.log) || !strings.Contains(logs, "update=false") ||
-				strings.Contains(logs, "half") {
-				t.Errorf("logs = %s; want %q, and no text of the update", logs, c.log)
+			logs := env.Logs()
+			if strings.Count(logs, c.log) != c.times || !strings.Contains(logs, "update=false") || strings.Contains(logs, "SQL") {
+				t.Errorf("logs = %s; want %q %d times, and no text of the update", logs, c.log, c.times)
+			}
+			if c.sqlstate != "" && strings.Count(logs, "sqlstate="+c.sqlstate) != c.times {
+				t.Errorf("logs = %s; want the sqlstate %s %d times", logs, c.sqlstate, c.times)
 			}
 		})
 	}
 }
 
-// When the update can't be read, or the end can't be stored for a reason that
-// is not the update, the scan runs on with its update, and the next sweep ends
-// it.
+// secFailEnds makes the next n ends of a scan fail in the database. A sequence
+// counts them, because a rollback does not undo it.
+func secFailEnds(t *testing.T, env *testEnv, n int) {
+	t.Helper()
+	execSQL(t, env, `CREATE SEQUENCE scan_ends`)
+	execSQL(t, env, fmt.Sprintf(`CREATE FUNCTION fail_scan_end() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF nextval('scan_ends') <= %d THEN RAISE EXCEPTION 'text of the error'; END IF;
+			RETURN NEW;
+		END $$`, n))
+	execSQL(t, env, `CREATE TRIGGER fail_scan_end BEFORE UPDATE ON security_scans FOR EACH ROW
+		WHEN (OLD.state = 'running' AND NEW.state <> 'running') EXECUTE FUNCTION fail_scan_end()`)
+}
+
+// An end with the update that fails is tried once more, and then the scan ends
+// without it. When that fails too, the scan runs on with its update, and the
+// next sweep ends it.
 func TestSecurityEndTriesAgain(t *testing.T) {
 	t.Parallel()
-	for _, table := range []string{"security_scan_updates", "security_findings"} {
-		t.Run(table, func(t *testing.T) {
+	for _, c := range []struct {
+		fails   int
+		running bool // after the first sweep
+		found   int
+	}{
+		{fails: 1, found: 1},
+		{fails: 2, found: 0},
+		{fails: 3, running: true, found: 1},
+	} {
+		t.Run(fmt.Sprintf("%d fail", c.fails), func(t *testing.T) {
 			t.Parallel()
 			env := newSecurityEnv(t)
 			sc, token := secRunning(t, env)
 			secSendUpdate(t, env, sc, token, secUpdateBody(t, sha('c'), nil))
-			secCancel(t, env, sc)
-			env.SetNow(env.Now().Add(securityCancelGrace + time.Second))
-
-			execSQL(t, env, "ALTER TABLE "+table+" RENAME TO gone")
-			secSweep(env)
-			execSQL(t, env, "ALTER TABLE gone RENAME TO "+table)
-			if got := secScan(t, env, sc.ID); got.State != store.SecurityRunning {
-				t.Fatalf("scan = %s %q; want it running\n%s", got.State, got.Reason, env.Logs())
+			secFailEnds(t, env, c.fails)
+			secCancelUnanswered(t, env, sc)
+			if got := secScan(t, env, sc.ID); (got.State == store.SecurityRunning) != c.running {
+				t.Fatalf("scan = %s %q; want it running %v\n%s", got.State, got.Reason, c.running, env.Logs())
+			}
+			// Only an end without the update logs the text of its error.
+			if logs := env.Logs(); strings.Count(logs, "sqlstate=P0001") != min(c.fails, 2) ||
+				strings.Contains(logs, "text of the error") != c.running {
+				t.Errorf("logs = %s; want the code of each failed try with the update, not its text", logs)
 			}
 			secSweep(env)
-			if got := secEnded(t, env, sc.ID, store.SecurityPartial, "cancelled"); got.NewCount != 1 {
-				t.Errorf("new = %d; want the finding of the update", got.NewCount)
+			if got := secEnded(t, env, sc.ID, store.SecurityPartial, "cancelled"); got.NewCount != c.found {
+				t.Errorf("new = %d; want %d", got.NewCount, c.found)
 			}
 		})
+	}
+}
+
+// When the update can't be read, the scan runs on, and the next sweep ends it
+// with the update.
+func TestSecurityEndReadsAgain(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t)
+	sc, token := secRunning(t, env)
+	secSendUpdate(t, env, sc, token, secUpdateBody(t, sha('c'), nil))
+	execSQL(t, env, "ALTER TABLE security_scan_updates RENAME TO gone")
+	secCancelUnanswered(t, env, sc)
+	execSQL(t, env, "ALTER TABLE gone RENAME TO security_scan_updates")
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityRunning {
+		t.Fatalf("scan = %s %q; want it running\n%s", got.State, got.Reason, env.Logs())
+	}
+	secSweep(env)
+	if got := secEnded(t, env, sc.ID, store.SecurityPartial, "cancelled"); got.NewCount != 1 {
+		t.Errorf("new = %d; want the finding of the update", got.NewCount)
 	}
 }
 
