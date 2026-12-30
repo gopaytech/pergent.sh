@@ -39,16 +39,18 @@ func (s *Store) PutSecurityUpdate(ctx context.Context, id string, hash, envelope
 	return tag.RowsAffected() == 1, nil
 }
 
-// SecurityUpdate returns the update of a scan that is still running. A claimed
-// scan with no token yet has none: a row there is from an earlier run of the
-// scan, left by a release that does not delete it.
+// SecurityUpdate returns the update of a scan that is still running. A release
+// that does not know the table can leave the row of an earlier run of the scan,
+// so 2 more conditions keep that row out: the scan has its token, and the row
+// is not older than started_at, which every claim sets.
 func (s *Store) SecurityUpdate(ctx context.Context, id string) (u SecurityUpdate, ok bool, err error) {
 	if !fetchID.MatchString(id) {
 		return SecurityUpdate{}, false, nil
 	}
 	err = s.pool.QueryRow(ctx, `SELECT u.received_at, u.envelope FROM security_scan_updates u
 		JOIN security_scans sc ON sc.id = u.scan_id
-		WHERE u.scan_id = $1::uuid AND sc.state = 'running' AND sc.token_hash IS NOT NULL`, id).
+		WHERE u.scan_id = $1::uuid AND sc.state = 'running' AND sc.token_hash IS NOT NULL
+			AND u.received_at >= sc.started_at`, id).
 		Scan(&u.ReceivedAt, &u.Envelope)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SecurityUpdate{}, false, nil
@@ -60,8 +62,9 @@ func (s *Store) SecurityUpdate(ctx context.Context, id string) (u SecurityUpdate
 }
 
 // deleteSecurityUpdate drops the update of the scan id, in the transaction
-// that changes the scan. That transaction holds the scan's row already, so no
-// update is stored after it.
+// that changes the scan. That transaction holds the scan's row already, so an
+// update with the old token waits for it and is then refused. After the start
+// of a Job, the new token can store one again.
 func deleteSecurityUpdate(ctx context.Context, tx pgx.Tx, id string) error {
 	_, err := tx.Exec(ctx, `DELETE FROM security_scan_updates WHERE scan_id = $1::uuid`, id)
 	return err

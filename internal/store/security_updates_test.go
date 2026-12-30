@@ -17,12 +17,12 @@ func updateRows(t *testing.T, s *Store, id string) int {
 	return n
 }
 
-// insertUpdate puts a row there with plain SQL, as a release that does not
-// know the table leaves one.
-func insertUpdate(t *testing.T, s *Store, id string) {
+// insertUpdate puts a row received at there with plain SQL, as a release that
+// does not know the table leaves one.
+func insertUpdate(t *testing.T, s *Store, id string, at time.Time) {
 	t.Helper()
 	if _, err := s.pool.Exec(ctx, `INSERT INTO security_scan_updates (scan_id, received_at, envelope)
-		VALUES ($1::uuid, $2, '{}')`, id, t0); err != nil {
+		VALUES ($1::uuid, $2, '{}')`, id, at); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -160,7 +160,7 @@ func TestSecurityUpdateDeleted(t *testing.T) {
 	t.Run("start of a Job", func(t *testing.T) {
 		r := newSecRepo(s, "acme/start")
 		sc := r.start(t)
-		insertUpdate(t, s, sc.ID)
+		insertUpdate(t, s, sc.ID, r.now())
 		if err := s.StartSecurityJob(ctx, sc.ID, SecurityJobStart{Runner: RunnerKubernetes, JobName: "pergent-security-1",
 			TokenHash: hash("new"), Deadline: t0.Add(time.Hour)}); err != nil {
 			t.Fatalf("StartSecurityJob: %v", err)
@@ -218,15 +218,16 @@ func TestSecurityUpdateDuringFinish(t *testing.T) {
 }
 
 // A release that does not know the table can leave a row behind. It does not
-// show for an ended scan, nor for a claimed one that has no token yet.
-func TestSecurityUpdateOfAnEndedScan(t *testing.T) {
+// show for an ended scan, for a claimed one that has no token yet, nor for a
+// later run of the scan.
+func TestSecurityUpdateLeftBehind(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 
 	t.Run("ended", func(t *testing.T) {
 		r := newSecRepo(s, "acme/ended")
 		sc := r.start(t)
-		insertUpdate(t, s, sc.ID)
+		insertUpdate(t, s, sc.ID, r.now())
 		if _, err := s.pool.Exec(ctx, `UPDATE security_scans SET state = 'failed' WHERE id = $1::uuid`, sc.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +239,17 @@ func TestSecurityUpdateOfAnEndedScan(t *testing.T) {
 		if claimed, ok, err := s.ClaimSecurityScan(ctx, 10, t0, t0.Add(time.Hour)); err != nil || !ok || claimed.ID != sc.ID {
 			t.Fatalf("claim = %s, %v, %v; want %s", claimed.ID, ok, err, sc.ID)
 		}
-		insertUpdate(t, s, sc.ID)
+		insertUpdate(t, s, sc.ID, t0)
 		wantNoUpdate(t, s, sc.ID)
+	})
+
+	t.Run("older than the start of this run", func(t *testing.T) {
+		r := newSecRepo(s, "acme/again")
+		sc := r.start(t)
+		insertUpdate(t, s, sc.ID, r.now().Add(-time.Second))
+		wantNoUpdate(t, s, sc.ID)
+		// An update of this run replaces it, also one sent at the start.
+		putUpdate(t, s, sc.ID, r.token(), `{"n": 1}`, r.now())
+		wantUpdate(t, s, sc.ID, `{"n": 1}`, r.now())
 	})
 }
