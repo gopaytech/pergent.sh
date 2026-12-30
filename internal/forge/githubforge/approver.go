@@ -261,9 +261,11 @@ func (a *Approver) call(ctx context.Context, repoID int64, fn func(c *github.Cli
 // GitHub takes a second approval of the same commit, so the bot's reviews are
 // read too, and nothing is posted when it already approves sha (a publish that
 // was cut short after its approval). When they can't be read it approves: a
-// second approval does no harm, a missing one does.
+// second approval does no harm, a missing one does. They are read before the
+// pull request, so the head check stays right before the approval.
 func (a *Approver) Approve(ctx context.Context, repoID, number int64, sha string) error {
 	return a.call(ctx, repoID, func(c *github.Client, r Repo) error {
+		approved, lerr := a.approves(ctx, c, r, number, sha)
 		pr, err := c.PullRequest(ctx, r.Owner, r.Name, number)
 		if err != nil {
 			return mapErr(err)
@@ -271,7 +273,7 @@ func (a *Approver) Approve(ctx context.Context, repoID, number int64, sha string
 		if pr.Head.SHA != sha {
 			return fmt.Errorf("github: pull request head is %s, not %s: %w", pr.Head.SHA, sha, forge.ErrHeadMoved)
 		}
-		if approved, err := a.approves(ctx, c, r, number, sha); err == nil && approved {
+		if lerr == nil && approved {
 			return nil
 		}
 		_, err = c.CreateReview(ctx, r.Owner, r.Name, number, sha, "APPROVE")

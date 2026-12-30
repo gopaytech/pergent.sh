@@ -524,6 +524,31 @@ func TestApproveHeadMoved(t *testing.T) {
 	}
 }
 
+// A push that lands while the bot's reviews are read is still seen: the head is
+// the last thing read before the approval.
+func TestApproveHeadMovesWhileReviewsAreRead(t *testing.T) {
+	for name := range approvers(t, newFake(t)) {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			a := approvers(t, f)[name]
+			f.reply("GET", prPath, 200, pr("open", false, false)) // head is sha('a')
+			f.reply("POST", prPath+"/reviews", 200, map[string]any{"id": 5})
+			f.handle("GET", prPath+"/reviews", func(w http.ResponseWriter, r *http.Request) {
+				moved := pr("open", false, false)
+				moved["head"].(map[string]any)["sha"] = sha('c')
+				f.reply("GET", prPath, 200, moved)
+				reply(200, reviews())(w, r)
+			})
+			if err := a.Approve(ctx, repoID, 3, sha('a')); !errors.Is(err, forge.ErrHeadMoved) {
+				t.Fatalf("Approve = %v; want forge.ErrHeadMoved", err)
+			}
+			if n := len(f.requests("POST", prPath+"/reviews")); n != 0 {
+				t.Errorf("%d reviews posted for a moved head", n)
+			}
+		})
+	}
+}
+
 func reviews(list ...map[string]any) []map[string]any { return list }
 
 func review(id int64, user int64, state, commit string) map[string]any {

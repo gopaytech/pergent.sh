@@ -1136,8 +1136,8 @@ func TestPublishGitHubApproverSeesHeadMoved(t *testing.T) {
 	if n := len(gh.Requests(http.MethodPost, ghPRPath(3)+"/reviews")); n != 0 {
 		t.Errorf("%d reviews posted, want none", n)
 	}
-	if n := len(gh.Requests(http.MethodGet, ghPRPath(3)+"/reviews")); n != 0 {
-		t.Errorf("reviews listed %d times; a moved head isn't a refusal to fall back from", n)
+	if n := len(gh.Requests(http.MethodGet, ghPRPath(3)+"/reviews")); n != 1 {
+		t.Errorf("reviews listed %d times, want 1 before the head check; a moved head isn't a refusal to fall back from", n)
 	}
 	if run := onlyCheckRun(t, gh); run["conclusion"] != "success" {
 		t.Errorf("check run = %v", run)
