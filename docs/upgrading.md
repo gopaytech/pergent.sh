@@ -12,6 +12,7 @@
 - **Import the example Grafana dashboard again before you run several replicas.** Its queries now join the pods. The old ones can count a review twice when a pod leads a second time. See [Grafana dashboard](concepts/metrics.md#grafana-dashboard).
 - **A code graph whose file is gone is built again,** after the next review of its repository. A graph that could not be deleted when its switch went off is deleted later.
 - **A review whose CI read before the approval gets no time waits, and loses no try.** The reads of one instance share 30 seconds in a pass, so a slow GitLab or GitHub holds up the other reviews less. See [The gate](concepts/ci-jobs.md#the-gate).
+- **On GitHub, a pod that stops right after an approval no longer leads to a second one for the same commit.** pergent.sh reads the bot's reviews before it approves, which is one more GitHub request per approval.
 - **Storing or deleting a code graph opens one more database connection** for that moment. It comes on top of `pool_max_conns` in `DATABASE_URL`.
 - **A running security scan can show its findings early.** They are on the scan's page, in the card **Early results**. The model decides if and when it sends them. A scan that ends without a result now keeps the last ones, and is partial. There is nothing to set. See [The Security tab](concepts/security-scan.md#the-security-tab).
 - **Early results need pergent `v0.19.0` or newer in `jobs.security_image`.** The new default works. With an older image, scans work as before.

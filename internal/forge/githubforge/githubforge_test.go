@@ -470,6 +470,43 @@ func TestApprove(t *testing.T) {
 	}
 }
 
+// GitHub takes a second approval of the same commit, so a publish that was cut
+// short after its approval must find that one instead of adding another.
+func TestApproveOncePerCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		list []map[string]any // nil: the reviews can't be read
+		want int
+	}{
+		{"already approves this head", reviews(review(1, approveBotID, "APPROVED", sha('a'))), 0},
+		{"approved, then commented", reviews(review(1, approveBotID, "APPROVED", sha('a')), review(2, approveBotID, "COMMENTED", sha('a'))), 0},
+		{"its approval was dismissed", reviews(review(1, approveBotID, "DISMISSED", sha('a'))), 1},
+		{"approved another head", reviews(review(1, approveBotID, "APPROVED", sha('9'))), 1},
+		{"someone else approved", reviews(review(1, 77, "APPROVED", sha('a'))), 1},
+		{"the reviews can't be read", nil, 1},
+	} {
+		for name := range approvers(t, newFake(t)) {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				f := newFake(t)
+				a := approvers(t, f)[name]
+				f.reply("GET", prPath, 200, pr("open", false, false))
+				f.reply("POST", prPath+"/reviews", 200, map[string]any{"id": 5})
+				if tc.list != nil {
+					f.reply("GET", prPath+"/reviews", 200, tc.list)
+				} else {
+					f.reply("GET", prPath+"/reviews", 403, map[string]any{"message": "Forbidden"})
+				}
+				if err := a.Approve(ctx, repoID, 3, sha('a')); err != nil {
+					t.Fatal(err)
+				}
+				if n := len(f.requests("POST", prPath+"/reviews")); n != tc.want {
+					t.Errorf("%d reviews posted, want %d", n, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestApproveHeadMoved(t *testing.T) {
 	for name := range approvers(t, newFake(t)) {
 		t.Run(name, func(t *testing.T) {
@@ -479,6 +516,31 @@ func TestApproveHeadMoved(t *testing.T) {
 			err := a.Approve(ctx, repoID, 3, sha('c'))
 			if !errors.Is(err, forge.ErrHeadMoved) {
 				t.Fatalf("Approve of an old head = %v; want forge.ErrHeadMoved", err)
+			}
+			if n := len(f.requests("POST", prPath+"/reviews")); n != 0 {
+				t.Errorf("%d reviews posted for a moved head", n)
+			}
+		})
+	}
+}
+
+// A push that lands while the bot's reviews are read is still seen: the head is
+// the last thing read before the approval.
+func TestApproveHeadMovesWhileReviewsAreRead(t *testing.T) {
+	for name := range approvers(t, newFake(t)) {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			a := approvers(t, f)[name]
+			f.reply("GET", prPath, 200, pr("open", false, false)) // head is sha('a')
+			f.reply("POST", prPath+"/reviews", 200, map[string]any{"id": 5})
+			f.handle("GET", prPath+"/reviews", func(w http.ResponseWriter, r *http.Request) {
+				moved := pr("open", false, false)
+				moved["head"].(map[string]any)["sha"] = sha('c')
+				f.reply("GET", prPath, 200, moved)
+				reply(200, reviews())(w, r)
+			})
+			if err := a.Approve(ctx, repoID, 3, sha('a')); !errors.Is(err, forge.ErrHeadMoved) {
+				t.Fatalf("Approve = %v; want forge.ErrHeadMoved", err)
 			}
 			if n := len(f.requests("POST", prPath+"/reviews")); n != 0 {
 				t.Errorf("%d reviews posted for a moved head", n)

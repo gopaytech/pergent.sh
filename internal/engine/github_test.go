@@ -1014,9 +1014,34 @@ func TestPublishGitHubReviewAppApproverUnavailable(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Final review
 
-// GitHub refuses the approval (422: a second approval of the same commit
-// after a publish that was cut short), but the approve App's latest review
-// already approves the head: the run is published, not retried.
+// A pod that stopped right after its approval, before the run was marked
+// published: the next publish finds the approval on GitHub and posts no second
+// one.
+func TestPublishGitHubApprovesOnce(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	gh := addGitHub(t, env, true)
+	head := sha('a')
+	id := ghReport(t, env, 3, head, resultFor(t, head, reviewed("no_blocking_issues", "a.go")))
+	servePublishGitHub(gh, 3, head)
+	gh.Reply(http.MethodGet, ghPRPath(3)+"/reviews", http.StatusOK, []map[string]any{
+		{"id": 41, "user": map[string]any{"id": ghApproveBot}, "state": "APPROVED", "commit_id": head},
+	})
+
+	publish(t, env)
+
+	wantPublished(t, env, id)
+	if n := len(gh.Requests(http.MethodPost, ghPRPath(3)+"/reviews")); n != 0 {
+		t.Errorf("%d approvals posted, want none", n)
+	}
+	if a := approvals(t, env); len(a) != 1 || a[0].MR != ghKey(3) || a[0].ApprovedSHA != head {
+		t.Errorf("approvals = %+v; want the head recorded", a)
+	}
+}
+
+// GitHub refuses the approval (422), and the approve App's latest review
+// approves the head by then, though the list read just before didn't show it:
+// the run is published, not retried.
 func TestPublishGitHubApproveRefusedButAlreadyApproved(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -1025,9 +1050,12 @@ func TestPublishGitHubApproveRefusedButAlreadyApproved(t *testing.T) {
 	id := ghReport(t, env, 3, head, resultFor(t, head, reviewed("no_blocking_issues", "a.go")))
 	servePublishGitHub(gh, 3, head)
 	gh.Reply(http.MethodPost, ghPRPath(3)+"/reviews", http.StatusUnprocessableEntity, map[string]string{"message": "Unprocessable Entity"})
-	gh.Reply(http.MethodGet, ghPRPath(3)+"/reviews", http.StatusOK, []map[string]any{
-		{"id": 40, "user": map[string]any{"id": int64(31)}, "state": "COMMENTED", "commit_id": head},
-		{"id": 41, "user": map[string]any{"id": ghApproveBot}, "state": "APPROVED", "commit_id": head},
+	gh.Handle(http.MethodGet, ghPRPath(3)+"/reviews", func(w http.ResponseWriter, _ *http.Request) {
+		list := []map[string]any{{"id": 40, "user": map[string]any{"id": int64(31)}, "state": "COMMENTED", "commit_id": head}}
+		if len(gh.Requests(http.MethodPost, ghPRPath(3)+"/reviews")) > 0 {
+			list = append(list, map[string]any{"id": 41, "user": map[string]any{"id": ghApproveBot}, "state": "APPROVED", "commit_id": head})
+		}
+		writeJSON(w, http.StatusOK, list)
 	})
 
 	publish(t, env)
@@ -1040,8 +1068,8 @@ func TestPublishGitHubApproveRefusedButAlreadyApproved(t *testing.T) {
 		t.Errorf("%d approvals posted, want 1", n)
 	}
 	lists := gh.Requests(http.MethodGet, ghPRPath(3)+"/reviews")
-	if len(lists) != 1 || lists[0].Token != ghApproveToken {
-		t.Errorf("review lists = %+v; want one by the approve App", lists)
+	if len(lists) != 2 || lists[0].Token != ghApproveToken || lists[1].Token != ghApproveToken {
+		t.Errorf("review lists = %+v; want 2 by the approve App, before and after the refusal", lists)
 	}
 	if a := approvals(t, env); len(a) != 1 || a[0].MR != ghKey(3) || a[0].ApprovedSHA != head {
 		t.Errorf("approvals = %+v; want the head recorded", a)
@@ -1108,8 +1136,8 @@ func TestPublishGitHubApproverSeesHeadMoved(t *testing.T) {
 	if n := len(gh.Requests(http.MethodPost, ghPRPath(3)+"/reviews")); n != 0 {
 		t.Errorf("%d reviews posted, want none", n)
 	}
-	if n := len(gh.Requests(http.MethodGet, ghPRPath(3)+"/reviews")); n != 0 {
-		t.Errorf("reviews listed %d times; a moved head isn't a refusal to fall back from", n)
+	if n := len(gh.Requests(http.MethodGet, ghPRPath(3)+"/reviews")); n != 1 {
+		t.Errorf("reviews listed %d times, want 1 before the head check; a moved head isn't a refusal to fall back from", n)
 	}
 	if run := onlyCheckRun(t, gh); run["conclusion"] != "success" {
 		t.Errorf("check run = %v", run)
