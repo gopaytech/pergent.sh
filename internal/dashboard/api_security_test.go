@@ -1175,7 +1175,9 @@ func TestSecurityScanDetailEarly(t *testing.T) {
 	e.withSecurity()
 	e.dashboardRepo("main", "acme/gadgets", nil)
 	viewer := e.signInOn(store.RoleViewer)
-	stranger := e.sessionFor(e.sso("dave@example.com")) // in no team
+	dave, erin := e.sso("dave@example.com"), e.sso("erin@example.com") // dave is on no team
+	e.team("widgets", viewerMembers(erin), store.TeamRepo{Instance: "gh", Project: "acme/widgets"})
+	noTeam, otherTeam := e.sessionFor(dave), e.sessionFor(erin)
 	sc, err := e.st.QueueSecurityScan(ctx, store.SecurityScanRequest{Instance: "main", Project: "acme/gadgets",
 		ProjectID: testID("acme/gadgets"), Branch: "main", Commit: securityCommit, StartedBy: "carol", TimeoutSeconds: 3600},
 		e.clock.now())
@@ -1233,7 +1235,8 @@ func TestSecurityScanDetailEarly(t *testing.T) {
 	if d := getJSON[SecurityScanDetailView](e, viewer, url); len(d.New) != 0 || d.Scan.NewCount != 0 {
 		t.Errorf("new = %+v, count %d; want none while the scan runs", d.New, d.Scan.NewCount)
 	}
-	wantCode(t, e.get(stranger, url), "GET by a user in no team", http.StatusNotFound)
+	wantWaiting(t, e.get(noTeam, url), "GET by a user on no team")
+	wantCode(t, e.get(otherTeam, url), "GET by a user on another team", http.StatusNotFound)
 
 	put([]byte(`{"kind": "text-of-the-update"}`))
 	wantNone("an update that can't be read")
