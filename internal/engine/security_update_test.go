@@ -595,17 +595,19 @@ func TestSecurityEndFixesNothing(t *testing.T) {
 	}
 }
 
-// A Continue of a scan that died with its last update gets the findings of the
-// scans before it too, back to a complete one, so a complete scan does not mark
-// them fixed by mistake.
+// A Continue of a scan that died with its last update, or of a scoped one, gets
+// the findings of the scans before it too, back to a complete full one, so a
+// complete scan does not mark them fixed by mistake.
 func TestSecurityContinueChain(t *testing.T) {
 	t.Parallel()
-	// next launches a Continue of the scan from and returns it with its token.
-	next := func(t *testing.T, env *testEnv, from store.SecurityScan) (store.SecurityScan, string) {
+	// next launches a Continue of the scan from, a full one with no categories,
+	// and returns it with its token.
+	next := func(t *testing.T, env *testEnv, from store.SecurityScan, categories ...string) (store.SecurityScan, string) {
 		t.Helper()
 		sc, err := env.Store.QueueSecurityScan(env.ctx, store.SecurityScanRequest{
 			Instance: testInstance, Project: testProjectPath, ProjectID: testProjectID, Branch: "main", Commit: sha('c'),
 			StartedBy: "maya", TimeoutSeconds: 3600, Mode: store.SecurityModeContinue, ContinuedFrom: from.ID,
+			Categories: categories,
 		}, env.Now())
 		if err != nil {
 			t.Fatalf("QueueSecurityScan: %v", err)
@@ -618,14 +620,20 @@ func TestSecurityContinueChain(t *testing.T) {
 		return got, string(secSecret(t, env, sc.ID).Data["result-token"])
 	}
 	// found makes an envelope with the findings fps, in the SARIF and in the
-	// state, and a ledger of its own.
+	// state, and a ledger of its own. fp-y is of web-auth, the others are of
+	// injection.
 	found := func(t *testing.T, ledger string, fps ...string) func(e *security.Envelope) {
 		t.Helper()
 		return func(e *security.Envelope) {
 			var hits []map[string]any
 			var records []string
 			for _, fp := range fps {
-				hits = append(hits, secHit(fp, "the finding "+fp))
+				hit := secHit(fp, "the finding "+fp)
+				hit["ruleId"] = "ATTACK-CLASSES.md#Injection"
+				if fp == "fp-y" {
+					hit["ruleId"] = "WEB-PROTOCOL-AND-AUTH.md#Session"
+				}
+				hits = append(hits, hit)
 				records = append(records, `{"fingerprint":"`+fp+`"}`)
 			}
 			e.SARIF = secSARIF(t, hits...)
@@ -658,6 +666,26 @@ func TestSecurityContinueChain(t *testing.T) {
 			t.Errorf("prior = %+v, note %q; want a Continue with the base's ledger and no note", p, sc.ContinueNote)
 		}
 	}
+	// open checks that the findings are fp-x and fp-y, both open.
+	open := func(t *testing.T, env *testEnv, when string) {
+		t.Helper()
+		states := map[string]string{}
+		for _, f := range secFindings(t, env) {
+			states[f.Fingerprint] = f.State
+		}
+		if want := map[string]string{"fp-x": "open", "fp-y": "open"}; !reflect.DeepEqual(states, want) {
+			t.Errorf("findings after %s = %v; want %v", when, states, want)
+		}
+	}
+	// ends completes the full scan sc with fp-x and fp-y, which stay open.
+	ends := func(t *testing.T, env *testEnv, sc store.SecurityScan, token string) {
+		t.Helper()
+		sc = complete(t, env, sc, token, secBody(t, sha('c'), found(t, `{"of":"C"}`, "fp-x", "fp-y")))
+		if sc.State != store.SecurityComplete || len(sc.Categories) != 0 || sc.FixedCount != 0 {
+			t.Errorf("scan C = %s %q, categories %v, fixed %d; want complete, full, 0", sc.State, sc.Reason, sc.Categories, sc.FixedCount)
+		}
+		open(t, env, "scan C")
+	}
 
 	t.Run("after a partial scan", func(t *testing.T) {
 		t.Parallel()
@@ -673,19 +701,33 @@ func TestSecurityContinueChain(t *testing.T) {
 
 		c, token := next(t, env, b)
 		prior(t, env, c, "fp-y", "fp-x")
-		c = complete(t, env, c, token, secBody(t, sha('c'), found(t, `{"of":"C"}`, "fp-x", "fp-y")))
-		if c.State != store.SecurityComplete || c.FixedCount != 0 {
-			t.Errorf("scan C = %s %q, fixed %d; want complete, 0", c.State, c.Reason, c.FixedCount)
-		}
-		states := map[string]string{}
-		for _, f := range secFindings(t, env) {
-			states[f.Fingerprint] = f.State
-		}
-		if want := map[string]string{"fp-x": "open", "fp-y": "open"}; !reflect.DeepEqual(states, want) {
-			t.Errorf("findings = %v; want %v", states, want)
-		}
+		ends(t, env, c, token)
 	})
-	t.Run("stops at a complete scan", func(t *testing.T) {
+	t.Run("through a complete scoped scan", func(t *testing.T) {
+		t.Parallel()
+		env := newSecurityEnv(t)
+		scopeOn(env)
+		a, token := secRunning(t, env)
+		a = complete(t, env, a, token, secUpdateBody(t, sha('c'), found(t, `{"of":"A"}`, "fp-x")))
+		if a.State != store.SecurityPartial {
+			t.Fatalf("scan A = %s %q; want partial", a.State, a.Reason)
+		}
+		// It does not look at the category of fp-x, so that one stays open.
+		b, token := next(t, env, a, "web-auth")
+		b = complete(t, env, b, token, secBody(t, sha('c'), func(e *security.Envelope) {
+			found(t, `{"of":"B"}`, "fp-y")(e)
+			e.Categories = []string{"web-auth"}
+		}))
+		if b.State != store.SecurityComplete || len(b.Categories) != 1 || b.FixedCount != 0 {
+			t.Fatalf("scan B = %s %q, categories %v, fixed %d; want complete, scoped, 0", b.State, b.Reason, b.Categories, b.FixedCount)
+		}
+		open(t, env, "scan B")
+
+		c, token := next(t, env, b)
+		prior(t, env, c, "fp-y", "fp-x")
+		ends(t, env, c, token)
+	})
+	t.Run("stops at a complete full scan", func(t *testing.T) {
 		t.Parallel()
 		env := newSecurityEnv(t)
 		scopeOn(env)
@@ -694,8 +736,8 @@ func TestSecurityContinueChain(t *testing.T) {
 		// It does not list fp-old, so that one is fixed.
 		a, token := next(t, env, old)
 		a = complete(t, env, a, token, secBody(t, sha('c'), found(t, `{"of":"A"}`, "fp-x")))
-		if a.State != store.SecurityComplete || a.FixedCount != 1 {
-			t.Fatalf("scan A = %s %q, fixed %d; want complete, 1", a.State, a.Reason, a.FixedCount)
+		if a.State != store.SecurityComplete || len(a.Categories) != 0 || a.FixedCount != 1 {
+			t.Fatalf("scan A = %s %q, categories %v, fixed %d; want complete, full, 1", a.State, a.Reason, a.Categories, a.FixedCount)
 		}
 		b, token := next(t, env, a)
 		b = dies(t, env, b, token)

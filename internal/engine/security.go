@@ -839,12 +839,13 @@ func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) (prio
 }
 
 // earlierSecurityStates are the states of the scans that sc continued from,
-// nearest first: a scan that died with its last update may not list what they
-// found. It stops at a complete scan, and before one that is gone or keeps no
-// state. A complete sc has none.
+// nearest first: a scan that died with its last update, or a scoped one, may
+// not list what they found. It stops at a complete full scan, and before one
+// that is gone or keeps no state. A complete scoped scan does not stop it: it
+// leaves the findings of other categories open. A complete full sc has none.
 func (e *Engine) earlierSecurityStates(ctx context.Context, sc store.SecurityScan) ([]map[string]string, error) {
 	var states []map[string]string
-	for sc.State != store.SecurityComplete && sc.ContinuedFrom != "" {
+	for sc.ContinuedFrom != "" && (sc.State != store.SecurityComplete || len(sc.Categories) > 0) {
 		from, err := e.Store.SecurityScan(ctx, sc.ContinuedFrom)
 		switch {
 		case errors.Is(err, store.ErrSecurityScanNotFound):
