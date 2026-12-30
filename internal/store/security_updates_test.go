@@ -101,6 +101,20 @@ func TestPutSecurityUpdate(t *testing.T) {
 	wantNoUpdate(t, s, "not-a-uuid")
 }
 
+// The clock of the pod that takes an update can be behind the clock of the one
+// that claimed the scan. The update is kept, with started_at as its time.
+func TestPutSecurityUpdateClockBehind(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	r := newSecRepo(s, "acme/api")
+	sc := r.start(t) // started_at is r.now()
+	putUpdate(t, s, sc.ID, r.token(), `{"n": 1}`, r.now().Add(-2*time.Second))
+	wantUpdate(t, s, sc.ID, `{"n": 1}`, r.now())
+	// Also when it replaces one.
+	putUpdate(t, s, sc.ID, r.token(), `{"n": 2}`, r.now().Add(-time.Second))
+	wantUpdate(t, s, sc.ID, `{"n": 2}`, r.now())
+}
+
 // An update does not spend the scan's token: the result still posts with it.
 func TestSecurityUpdateKeepsTheToken(t *testing.T) {
 	t.Parallel()

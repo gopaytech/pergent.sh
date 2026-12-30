@@ -16,13 +16,16 @@ type SecurityUpdate struct {
 
 // putSecurityUpdateSQL locks the running scan $1 with the token $2 and stores
 // its update. The lock makes it wait for a finish that runs, and then find the
-// scan ended: without it an update could be stored after the scan ended.
+// scan ended: without it an update could be stored after the scan ended. The
+// token proves the run, so an update from a pod whose clock is behind the one
+// that claimed the scan gets started_at as its time: SecurityUpdate never
+// returns an older one, and the Job does not send the same update again.
 const putSecurityUpdateSQL = `WITH scan AS (
-		SELECT id FROM security_scans WHERE id = $1::uuid AND state = 'running' AND token_hash = $2::bytea
+		SELECT id, started_at FROM security_scans WHERE id = $1::uuid AND state = 'running' AND token_hash = $2::bytea
 		FOR UPDATE
 	)
 	INSERT INTO security_scan_updates (scan_id, received_at, envelope)
-	SELECT id, $3::timestamptz, $4::json FROM scan
+	SELECT id, GREATEST($3::timestamptz, started_at), $4::json FROM scan
 	ON CONFLICT (scan_id) DO UPDATE SET received_at = EXCLUDED.received_at, envelope = EXCLUDED.envelope`
 
 // PutSecurityUpdate replaces the update of a running scan. ok is false, and

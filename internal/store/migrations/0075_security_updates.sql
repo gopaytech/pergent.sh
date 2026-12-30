@@ -2,8 +2,9 @@
 -- findings before the result. The row goes when the scan ends or goes back to
 -- the queue.
 --
--- envelope is json and not jsonb, so the bytes stay as the Job sent them and
--- jsonb's limits do not apply when it is stored.
+-- envelope is json and not jsonb, so the bytes stay as pergent.sh stored them.
+-- jsonb writes the text in its own way (it adds spaces), so a big envelope
+-- could pass the size check when it is taken and fail it when it is read.
 --
 -- It only adds. The previous release does not read the table.
 CREATE TABLE security_scan_updates (
