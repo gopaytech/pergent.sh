@@ -290,7 +290,8 @@ func (s *Store) ClaimSecurityScan(ctx context.Context, limit int, now, deadline 
 // the same transaction, the entry on the scan's hidden run, as SetRunEntry
 // and SetRunModel write them on a review's run. Any other scan, a running
 // scan someone asked to cancel, and any scan while the security scan switch is
-// off, is ErrSecurityScanNotFound: such a scan never gets a Job.
+// off, is ErrSecurityScanNotFound: such a scan never gets a Job. An update
+// left from an earlier run of the scan is deleted with it.
 func (s *Store) StartSecurityJob(ctx context.Context, id string, j SecurityJobStart) error {
 	if !fetchID.MatchString(id) {
 		return ErrSecurityScanNotFound
@@ -316,6 +317,9 @@ func (s *Store) StartSecurityJob(ctx context.Context, id string, j SecurityJobSt
 	if err != nil {
 		return err
 	}
+	if err := deleteSecurityUpdate(ctx, tx, id); err != nil {
+		return err
+	}
 	e := j.Entry
 	tag, err := tx.Exec(ctx, `UPDATE runs SET provider = $2, model = $3, model_source = $4, model_entry_id = $5,
 			model_entry_name = $6, model_team_id = NULLIF($7::bigint, 0), chain_position = $8, chain_length = $9,
@@ -335,12 +339,12 @@ func (s *Store) StartSecurityJob(ctx context.Context, id string, j SecurityJobSt
 // never claimed: it is queued again with its place (queued_at), and what
 // ClaimSecurityScan and StartSecurityJob set is cleared (start time,
 // deadline, Job name, token hash, entry, provider, model, token budget,
-// note and runner, and the entry on the scan's hidden run). A scan has no
-// attempt count, so none is used up. It changes a scan that is still running
-// only, and only when nobody asked to cancel it: a finished, a queued, an
-// unknown and a cancel-requested scan are left as they are, and that is not an
-// error (the sweep ends a cancel-requested scan). A malformed id is
-// ErrSecurityScanNotFound.
+// note and runner, and the entry on the scan's hidden run), and its update is
+// deleted. A scan has no attempt count, so none is used up. It changes a scan
+// that is still running only, and only when nobody asked to cancel it: a
+// finished, a queued, an unknown and a cancel-requested scan are left as they
+// are, and that is not an error (the sweep ends a cancel-requested scan). A
+// malformed id is ErrSecurityScanNotFound.
 func (s *Store) UnclaimSecurityScan(ctx context.Context, id string) error {
 	if !fetchID.MatchString(id) {
 		return ErrSecurityScanNotFound
@@ -361,6 +365,9 @@ func (s *Store) UnclaimSecurityScan(ctx context.Context, id string) error {
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if err := deleteSecurityUpdate(ctx, tx, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE runs SET provider = NULL, model = NULL, model_source = NULL, model_entry_id = NULL,
