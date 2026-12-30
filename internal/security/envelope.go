@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -24,6 +25,7 @@ const (
 	MaxFindings       = 5000
 	MaxDismissedBytes = 256 << 10
 	MaxCompactions    = 10000
+	MaxCoverage       = math.MaxInt32 // the columns are integer
 	ReviewInputLimit  = 32 << 10
 
 	DefaultMaxSteps         = 600
@@ -140,8 +142,8 @@ func ParseEnvelope(body []byte) (Envelope, error) {
 	if err := checkUsage(env.Usage); err != nil {
 		return Envelope{}, err
 	}
-	if c := env.Coverage; c != nil && (c.Done < 0 || c.Planned < 0) {
-		return Envelope{}, errors.New("coverage must not be negative")
+	if c := env.Coverage; c != nil && (min(c.Done, c.Planned) < 0 || max(c.Done, c.Planned) > MaxCoverage) {
+		return Envelope{}, fmt.Errorf("coverage must be from 0 to %d", MaxCoverage)
 	}
 	if c := env.Compaction; c != nil && (c.Count < 0 || c.Count > MaxCompactions) {
 		return Envelope{}, fmt.Errorf("compaction.count must be from 0 to %d", MaxCompactions)

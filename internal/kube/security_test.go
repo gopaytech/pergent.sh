@@ -31,6 +31,7 @@ func testSecurityParams() SecurityJobParams {
 		Commit:    "0123456789abcdef0123456789abcdef01234567",
 		SourceURL: "http://pergent-sh.pergent-sh.svc:8080/security-scans/" + testSecurityID + "/source",
 		ResultURL: "http://pergent-sh.pergent-sh.svc:8080/security-scans/" + testSecurityID + "/result",
+		UpdateURL: "http://pergent-sh.pergent-sh.svc:8080/security-scans/" + testSecurityID + "/update",
 		LLM:       config.LLM{Provider: "anthropic", Model: "claude-sonnet-4"},
 		Timeout:   90 * time.Minute,
 		Deadline:  100 * time.Minute,
@@ -401,6 +402,28 @@ func TestSecurityJobCompaction(t *testing.T) {
 				checkCompactionEnv(t, ic.Env, false)
 			}
 		})
+	}
+}
+
+// Every image gets the update URL: an old pergent ignores the variable.
+func TestSecurityUpdateURL(t *testing.T) {
+	t.Parallel()
+	for _, tag := range []string{"v0.1.2", "v0.15.0", "v0.16.0"} {
+		p := testSecurityParams()
+		p.Image = "example.com/pergent-security:" + tag
+		c := BuildSecurityJob(p).Spec.Template.Spec.Containers[0]
+		if got := envByName(c)["PERGENT_SCAN_UPDATE_URL"].Value; got != p.UpdateURL {
+			t.Errorf("%s: PERGENT_SCAN_UPDATE_URL = %q, want %q", tag, got, p.UpdateURL)
+		}
+		for _, a := range c.Args {
+			if strings.Contains(a, "/update") {
+				t.Errorf("%s: argument %q holds the update URL", tag, a)
+			}
+		}
+		p.UpdateURL = ""
+		if e, ok := envByName(BuildSecurityJob(p).Spec.Template.Spec.Containers[0])["PERGENT_SCAN_UPDATE_URL"]; ok {
+			t.Errorf("%s: PERGENT_SCAN_UPDATE_URL = %q with no URL; want none", tag, e.Value)
+		}
 	}
 }
 

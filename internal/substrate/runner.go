@@ -276,6 +276,11 @@ func (r *Runner) LaunchSecurity(ctx context.Context, p kube.SecurityJobParams, l
 	if p.ResultURL, err = swapBase("result URL", p.ResultURL, r.CallbackURL, set.CallbackURL); err != nil {
 		return kube.Refused(err)
 	}
+	if p.UpdateURL != "" {
+		if p.UpdateURL, err = swapBase("update URL", p.UpdateURL, r.CallbackURL, set.CallbackURL); err != nil {
+			return kube.Refused(err)
+		}
+	}
 	rules, err := EgressRules(EgressInput{
 		CallbackURL: set.CallbackURL, ClusterDomain: r.ClusterDomain, Namespace: r.Namespace, SecretName: kube.SecretName(p.Name),
 		Provider: p.LLM.Provider, BaseURL: p.LLM.BaseURL, RunsModel: true, NoModelKey: llmKey == "",

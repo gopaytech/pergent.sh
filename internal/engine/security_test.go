@@ -455,6 +455,10 @@ func TestSecurityLaunchJob(t *testing.T) {
 			t.Errorf("args %v; want %s", c.Args, want)
 		}
 	}
+	wantUpdate := testCallbackURL + "/security-scans/" + sc.ID + "/update"
+	if v, _ := secEnvOf(j, "PERGENT_SCAN_UPDATE_URL"); v != wantUpdate {
+		t.Errorf("PERGENT_SCAN_UPDATE_URL = %q, want %q", v, wantUpdate)
+	}
 	secret := secSecret(t, env, sc.ID)
 	if got := string(secret.Data["llm-api-key"]); got != testLLMKey {
 		t.Errorf("the Job's key = %q", got)

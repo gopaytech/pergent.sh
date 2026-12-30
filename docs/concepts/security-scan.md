@@ -53,7 +53,7 @@ A scan runs shell commands and sub-agents, so its pod can read its own environme
 
 **Remaining risk.** DNS queries through a recursive resolver can still carry data out in the names they ask for. And a prompt injection in the scanned code can make the model post **its own result** for the scan, such as "no findings", using the result token it reads from its environment. That is accepted: the token is tied to that one scan, pergent.sh takes one result per scan, and the next scan finds the problems again.
 
-pergent.sh withholds every text of a result that holds a secret it knows: the finding texts, the reason, the state and the SARIF.
+pergent.sh withholds every text of a result or an [early result](#the-security-tab) that holds a secret it knows: the finding texts, the reason, the state and the SARIF.
 
 ## Findings
 
@@ -124,11 +124,11 @@ Every scan has a mode. **Fresh** scans from the start. **Continue** builds on an
 | The prior file holds | That scan's state, the findings of the last complete full scan, and the dismissed findings. No `continue` key. | The dismissed findings, the base scan's state, its skill commit and `changed_files`. |
 | Needs | Nothing. | A base scan, and a scan image of v0.15.0 or newer. |
 
-A Continue may build on a scan that was itself a Continue, with no limit on how many times you continue. Each run's state holds everything before it. Both modes can have categories.
+A Continue may build on a scan that was itself a Continue, with no limit on how many times you continue. The prior file also gets the findings of the scans before the base scan (see **The merge** below). Both modes can have categories.
 
 **The merge.** A partial scan writes to `findings.json` only the findings it finished checking, so it may not list a finding the last complete scan had. A scoped scan may list only the findings of its categories. A later scan with no fingerprint for a finding would mark it fixed and open a copy. To stop this, the findings of earlier scans are merged into the prior `findings.json`, matched by fingerprint:
 
-- **Continue.** The base scan's findings, then every finding of the last complete scan that is not there yet, then every finding of the last complete **full** scan that is not there yet.
+- **Continue.** The base scan's findings, then every finding of the scans before it that is not there yet, then every finding of the last complete scan that is not there yet, then every finding of the last complete **full** scan that is not there yet. The scans before it are the scan that the base scan continued from, the scan that one continued from, and so on. A base scan that is a complete full scan has none. pergent.sh stops at a complete full scan, or before a scan that no longer keeps its state. It leaves out one whose `findings.json` is not a JSON list.
 - **Fresh.** The last complete scan's findings, then every finding of the last complete **full** scan that is not there yet. That full scan looked at every category, so it has the fingerprints of the categories a later scoped scan did not cover. When its `findings.json` is not a JSON list, the Fresh prior has the last complete scan's state only.
 
 **`changed_files`.** This is the list of paths that differ between the base scan's commit and the new commit, from the platform's compare (both sides of a rename). The code archive has no git history, so this list is the only way the scan can know that a file did not change. The scan skips a covered unit only when none of its reviewed paths is a changed file or a folder that holds one, and no changed file is a new file in its area. With the same commit the list is empty. A successful compare that lists no file also gives an empty list: nothing changed. The list is **unknown** when the platform cannot compare the 2 commits, the compare fails, the list may be partial, or the base commit is not an ancestor. The scan then keeps the state and skips nothing.
@@ -180,6 +180,15 @@ The filters of the findings list (state, severity, rule and the search text) sta
 - The note, as plain text, when a Continue did not run as asked ([the 4 notes](#fresh-and-continue)).
 
 When the model [continued from a summary](models.md#compact-when-the-context-is-full), one more line says how many times. It also says when pergent could not check.
+
+**Early results.** A scan can run for hours. While it runs, its Job can send the findings it has so far. The scan's page then shows them in the card **Early results**, above the log. The card says when the last update came, and shows the severity, the title, the file and the line of each finding. Click a title to read the description. The page asks again every 10 seconds.
+
+- The model decides if and when it sends findings, so there may be none. Without an update there is no card. An update with no finding shows `No findings so far.`
+- An early finding can still change or go away. pergent.sh keeps only the newest update, and deletes it when the scan ends.
+- The card shows at most 1000 findings, the most severe first.
+- Early findings are not in the findings list, the counts or the reviews, and nobody can dismiss them yet.
+- When the scan ends, the card goes away, and **New findings** shows what the scan added. When its Job sent no result, the scan keeps the findings of its last update. A result that is over 12 MiB or can't be used fails the scan, and the last update is dropped ([Why a scan ends partial or failed](#why-a-scan-ends-partial-or-failed)).
+- It needs pergent v0.19.0 or newer in `jobs.security_image`. There is no setting. With an older image a scan works as before, and shows no early results.
 
 **Download result** downloads the stored SARIF file of the scan.
 
@@ -276,7 +285,7 @@ Everyone who can see the level can read its list. To clear a list, press **Clear
 
 ## Cancel
 
-A maintainer or an admin can press **Cancel** on the tab for a queued or running scan. The tab asks to confirm first. A queued scan ends now. A running scan shows `Cancelling.` until it ends. On Kubernetes it gets a stop signal and sends what it has. On Substrate pergent.sh stops it and it sends nothing, so its findings are lost. That usually takes less than a minute, and longer while pergent.sh starts other scans, one after another. In both cases it ends partial with the reason `cancelled`. A scan whose repository is switched off is cancelled too.
+A maintainer or an admin can press **Cancel** on the tab for a queued or running scan. The tab asks to confirm first. A queued scan ends now. A running scan shows `Cancelling.` until it ends. On Kubernetes it gets a stop signal and sends what it has. On Substrate pergent.sh stops it and it sends nothing more, so it keeps only its last [early results](#the-security-tab). Without them its findings are lost. That usually takes less than a minute, and longer while pergent.sh starts other scans, one after another. In both cases it ends partial with the reason `cancelled`. A scan whose repository is switched off is cancelled too.
 
 ## Settings
 
@@ -324,6 +333,8 @@ The scan page shows the reason.
 | partial | `token budget reached`. |
 | partial | A step limit or the scan timeout stopped the model. |
 | partial | `more than 5000 findings: the first 5000 are kept`. |
+| partial | `<why>; the findings are from the last update`: the Job sent no result, for example because the scan took longer than its timeout or ran out of memory. It keeps its last [early results](#the-security-tab). Without early results the scan is failed, and the reason is only `<why>`. |
+| partial | `<why>; the findings are from an earlier update`: here the Job did send a result, but the report of the model was missing or not valid at the end. So pergent sent the last good version that it saw during the scan. |
 | failed | `No usable model in the security scan models of <this repository, team <name> or the admin settings>. Check their keys and limits.` It names the list that was used. When the review models were used, it names those. |
 | failed | `security scans need a scan image (jobs.security_image)`. |
 | failed | `couldn't start the scan Job; see the pergent.sh log`. |
@@ -337,8 +348,10 @@ The scan page shows the reason.
 | failed | `the scan to continue from no longer keeps its state; start the scan again`. |
 | failed | `Categories and Continue are off: <why>`: the scan image is older than v0.15.0. |
 
-A partial scan whose Job sent a result keeps its findings and its tokens, and fixes nothing. A scan that failed before its Job ran, or that ended with no result (a timeout, a launch failure, a source over the size limit, a body over 12 MiB), has no tokens. So has a scan whose Job sent a body that is not a valid envelope. When the envelope can be read but its SARIF or a finding cannot be used, the scan fails, keeps the tokens its Job reported, and keeps no findings. pergent.sh stores a result and its tokens in one step. When that step fails, the scan keeps running and the Job gets a 5xx, so pergent sends the result again.
+A partial scan whose Job sent a result keeps its findings and its tokens, and fixes nothing. The same is true for a scan that ended with its last update, but its tokens are only the ones up to that update. When a cancelled scan sent no result, it keeps its last update too, and its reason is only `cancelled`.
+
+A scan that failed before its Job ran, or that ended with no result and no update (a timeout, a launch failure), has no tokens. So has a scan with a source over the size limit or a body over 12 MiB, and a scan whose Job sent a body that is not a valid envelope. A result that is over 12 MiB or can't be used always fails the scan, and its last update is dropped. When the envelope can be read but its SARIF or a finding cannot be used, the scan fails, keeps the tokens its Job reported, and keeps no findings. pergent.sh stores a result and its tokens in one step. When that step fails, the scan keeps running and the Job gets a 5xx, so pergent sends the result again.
 
 ## Routes and metrics
 
-The Job's routes are `GET /security-scans/{id}/source` and `POST /security-scans/{id}/result`: see [HTTP routes](../reference/http-routes.md). The metrics are `pergent_security_scans_total` (with a `scope` label, `full` or `scoped`) and `pergent_security_findings_open`: see [Metrics](metrics.md). The isolation of the Job is in [What a Job can and cannot see](job-isolation.md).
+The Job's routes are `GET /security-scans/{id}/source`, `POST /security-scans/{id}/update` and `POST /security-scans/{id}/result`: see [HTTP routes](../reference/http-routes.md). The metrics are `pergent_security_scans_total` (with a `scope` label, `full` or `scoped`) and `pergent_security_findings_open`: see [Metrics](metrics.md). The isolation of the Job is in [What a Job can and cannot see](job-isolation.md).

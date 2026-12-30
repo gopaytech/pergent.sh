@@ -57,10 +57,10 @@ type Deps struct {
 	// (the engine). Nil, when the dashboard is off: no scan runs, and the
 	// route is absent.
 	ReadinessScans callback.ScanResults
-	// SecurityScans takes a security scan Job's result, and SecuritySources
-	// serves the Job its source, at most SecuritySourceLimit bytes
-	// (security.max_source_bytes): the engine. Nil, when the dashboard is
-	// off: no scan runs, and the routes are absent.
+	// SecurityScans takes a security scan Job's updates and result, and
+	// SecuritySources serves the Job its source, at most SecuritySourceLimit
+	// bytes (security.max_source_bytes): the engine. Nil, when the dashboard
+	// is off: no scan runs, and the routes are absent.
 	SecurityScans       callback.SecurityResults
 	SecuritySources     callback.SecuritySources
 	SecuritySourceLimit int64
@@ -99,7 +99,8 @@ type Deps struct {
 //     SkillFetches is set;
 //   - POST /readiness-scans/{id}/result: what a readiness scan Job found,
 //     when ReadinessScans is set;
-//   - POST /security-scans/{id}/result: a security scan Job's result, when
+//   - POST /security-scans/{id}/result: a security scan Job's result, and POST
+//     /security-scans/{id}/update: the findings it has so far, when
 //     SecurityScans is set, and GET /security-scans/{id}/source: the source
 //     the Job scans, when SecuritySources is set (each answers another
 //     method 405);
@@ -151,6 +152,7 @@ func Routes(d Deps) *http.ServeMux {
 	// the dashboard's app behind "/".
 	if d.SecurityScans != nil {
 		mux.Handle("/security-scans/{id}/result", &callback.SecurityHandler{Scans: d.SecurityScans, Log: d.Log})
+		mux.Handle("/security-scans/{id}/update", &callback.SecurityUpdateHandler{Scans: d.SecurityScans, Log: d.Log})
 	}
 	if d.SecuritySources != nil {
 		mux.Handle("/security-scans/{id}/source", &callback.SecuritySourceHandler{

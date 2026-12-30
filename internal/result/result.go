@@ -29,7 +29,7 @@ const LeftOutNotePrefix = "Left out because of past dismissals:"
 // The notes pergent writes in a skill's notes about its context: how often it
 // was full, and that a session could not be read. Both are matched whole. The
 // texts are pergent's, from compactionNotes in internal/review/usage.go of
-// pergent v0.18.0: check them there when pergent is upgraded.
+// pergent v0.19.0: check them there when pergent is upgraded.
 var contextFullNote = regexp.MustCompile(`^The context was full (1 time|([2-9]|[1-9][0-9]+) times), so the model continued from a summary\.$`)
 
 const contextUnreadNote = "pergent could not check if the context was compacted."

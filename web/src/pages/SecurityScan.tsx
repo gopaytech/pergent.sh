@@ -1,14 +1,26 @@
+import { useState } from "react";
+
 import { useQuery } from "@tanstack/react-query";
+import { ChevronRight } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
 
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
-import { Card, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardAction, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
 
-import { api, paths, type SecurityCompactionView, type SecurityFindingRowView, type SecurityScanDetailView } from "../api";
+import {
+  api,
+  paths,
+  type SecurityCompactionView,
+  type SecurityEarlyFindingView,
+  type SecurityEarlyView,
+  type SecurityFindingRowView,
+  type SecurityScanDetailView,
+} from "../api";
 import { categoriesText } from "../securityCategories";
-import { ErrorBox, Loading, Pill, duration } from "../ui";
+import { Ago, ErrorBox, Loading, Pill, duration } from "../ui";
 import { SeverityPill } from "./SecurityFindings";
 import { scanHref, scanStateTone } from "./SecurityScans";
 import { TokenTable } from "./usageParts";
@@ -30,9 +42,10 @@ function compactionText(c: SecurityCompactionView | null): string {
 }
 
 // SecurityScan is a scan's page (?tab=security&scan=<id>): its state and
-// reason, coverage, usage, the log, the findings it added and fixed, and the
-// SARIF download. The reason and the log are the server's and the model's
-// text and are shown as plain text. The SARIF is a plain link to the API
+// reason, coverage, usage, its early results while it runs, the log, the
+// findings it added and fixed, and the SARIF download. The reason, the log and
+// the early results are the server's and the model's text and are shown as
+// plain text. The SARIF is a plain link to the API
 // route, never inlined: a scan whose SARIF was dropped (hasSarif false) shows
 // no link.
 export default function SecurityScan({ instance, project, id }: { instance: string; project: string; id: string }) {
@@ -46,6 +59,9 @@ export default function SecurityScan({ instance, project, id }: { instance: stri
     queryKey: ["security-scan", instance, project, id],
     queryFn: () => api.get<SecurityScanDetailView>(paths.apiRepoSecurityScan(instance, project, id)),
     refetchInterval: (q) => (q.state.data?.scan.state === "queued" || q.state.data?.scan.state === "running" ? pollMs : false),
+    // Draw the page at each answer, also when nothing in it changed: the time
+    // of the early results moves on.
+    notifyOnChangeProps: "all",
   });
   const back = (
     <Link className="text-muted-foreground mb-3 inline-block text-sm hover:underline" to={`${paths.repo(instance, project)}?${list.toString()}`}>
@@ -60,7 +76,7 @@ export default function SecurityScan({ instance, project, id }: { instance: stri
         <ErrorBox error={scan.error} onRetry={() => void scan.refetch()} />
       </>
     );
-  const { scan: s, log, new: added, fixed } = scan.data;
+  const { scan: s, log, new: added, fixed, early } = scan.data;
   const [tone, label] = scanStateTone[s.state];
   const compaction = compactionText(s.compaction);
   // A finding's page drops scan and keeps the list filters.
@@ -108,6 +124,7 @@ export default function SecurityScan({ instance, project, id }: { instance: stri
           </div>
         )}
       </Card>
+      {early && <EarlyResults early={early} />}
       <Card role="region" aria-label="Log" className={cardClass}>
         <CardHeader className={headClass}>
           <CardTitle>Log</CardTitle>
@@ -116,6 +133,90 @@ export default function SecurityScan({ instance, project, id }: { instance: stri
       </Card>
       <Rows label="New findings" rows={added} href={findingHref} />
       <Rows label="Fixed findings" rows={fixed} href={findingHref} />
+    </>
+  );
+}
+
+// EarlyResults is what a running scan found so far.
+function EarlyResults({ early }: { early: SecurityEarlyView }) {
+  return (
+    <Card role="region" aria-label="Early results" className={cardClass}>
+      <CardHeader className={headClass}>
+        <CardTitle>Early results</CardTitle>
+        <CardAction className="text-muted-foreground text-sm">
+          Updated <Ago t={early.updatedAt} />
+        </CardAction>
+      </CardHeader>
+      <div className={lineClass + " text-muted-foreground"}>The scan is still running. This list can change until it ends.</div>
+      {early.findings.length === 0 ? (
+        <div className="text-muted-foreground px-4 py-3 text-sm">No findings so far.</div>
+      ) : (
+        <Table>
+          <TableBody>
+            {withKeys(early.findings).map(([key, f]) => (
+              <EarlyRow key={key} finding={f} />
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </Card>
+  );
+}
+
+// withKeys gives each finding a key that stays the same when the list grows or
+// changes order, so an open row stays open: its place and title, which do not
+// change with its severity. The number at the end tells findings with the same
+// ones apart.
+function withKeys(findings: SecurityEarlyFindingView[]): [string, SecurityEarlyFindingView][] {
+  const seen = new Map<string, number>();
+  return findings.map((f) => {
+    const id = JSON.stringify([f.file, f.startLine, f.title]);
+    const n = seen.get(id) ?? 0;
+    seen.set(id, n + 1);
+    return [`${id} ${n}`, f];
+  });
+}
+
+// EarlyRow is one early finding. Its title opens the description under it.
+function EarlyRow({ finding: f }: { finding: SecurityEarlyFindingView }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <TableRow className={cn(open && "border-b-0")}>
+        <TableCell>
+          <SeverityPill severity={f.severity} />
+        </TableCell>
+        <TableCell className="whitespace-normal">
+          <button
+            type="button"
+            className="text-foreground focus-visible:ring-ring/50 cursor-pointer rounded-sm text-left outline-none hover:underline focus-visible:ring-[3px]"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            <ChevronRight
+              className={cn("text-muted-foreground mr-1 inline size-4 align-text-bottom transition-transform", open && "rotate-90")}
+              aria-hidden="true"
+            />
+            {f.title}
+          </button>
+          {f.needsValidation && (
+            <Badge variant="outline" className="text-muted-foreground ml-2">
+              Needs validation
+            </Badge>
+          )}
+        </TableCell>
+        <TableCell className="break-all whitespace-normal">
+          {f.file}
+          {f.startLine > 0 ? `:${f.startLine}` : ""}
+        </TableCell>
+      </TableRow>
+      {open && (
+        <TableRow>
+          <TableCell colSpan={3} className="pt-0 wrap-anywhere whitespace-pre-wrap">
+            {f.description}
+          </TableCell>
+        </TableRow>
+      )}
     </>
   );
 }

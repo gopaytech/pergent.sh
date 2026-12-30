@@ -63,6 +63,8 @@ type SecurityJobParams struct {
 	// Categories are the category keys the scan is scoped to. Empty means a
 	// full scan. They reach pergent only when its image reads them.
 	Categories []string
+	// UpdateURL takes the findings a scan has so far. Empty means no updates.
+	UpdateURL string
 }
 
 // categoriesEnv is PERGENT_SCAN_CATEGORIES: the keys joined by "," in contract
@@ -118,8 +120,8 @@ func securityLockedDown() *corev1.SecurityContext {
 	return sc
 }
 
-// callbackHost is the host of the result URL. The source and the result both
-// go to pergent.sh, so it is never sent through the proxy.
+// callbackHost is the host of the result URL. The source, the updates and the
+// result all go to pergent.sh, so it is never sent through the proxy.
 func callbackHost(resultURL string) string {
 	if u, err := url.Parse(resultURL); err == nil {
 		return u.Hostname()

@@ -324,8 +324,8 @@ func jsonParam(v map[string]string) (*string, error) {
 // usage. Otherwise, in this order:
 //  1. The scan ends with the status, reason, usage source, coverage, skill,
 //     state, SARIF and compactions; its token is spent. A result's ContinueNote replaces
-//     the scan's note, and "" keeps it. Its usage rows are stored
-//     (insertScanUsage).
+//     the scan's note, and "" keeps it. Its update (PutSecurityUpdate) is
+//     deleted. Its usage rows are stored (insertScanUsage).
 //  2. Each finding is recorded by its fingerprint (see upsertFindingSQL); a
 //     fingerprint sent twice counts once, as first sent. NewCount counts the
 //     new and the reopened ones.
@@ -395,6 +395,9 @@ func (s *Store) FinishSecurityScan(ctx context.Context, id string, hash []byte, 
 		id, res.Status, cutText(res.Reason), cutText(res.UsageSource), res.CoverageDone, res.CoveragePlanned,
 		skillName, skillCommit, state, sarif, now, cutText(res.ContinueNote),
 		res.Compactions, res.CompactionUnread); err != nil {
+		return false, err
+	}
+	if err := deleteSecurityUpdate(ctx, tx, id); err != nil {
 		return false, err
 	}
 	if err := insertScanUsage(ctx, tx, id, res.Usage); err != nil {

@@ -396,6 +396,10 @@ func securityEnv(p SecurityJobParams) []corev1.EnvVar {
 		// volume that has a size limit.
 		corev1.EnvVar{Name: "TMPDIR", Value: "/work"},
 	)
+	// A variable, not a flag: an old pergent ignores it.
+	if p.UpdateURL != "" {
+		env = append(env, corev1.EnvVar{Name: "PERGENT_SCAN_UPDATE_URL", Value: p.UpdateURL})
+	}
 	if p.TokenBudget != nil {
 		env = append(env, corev1.EnvVar{Name: "PERGENT_TOKEN_BUDGET", Value: strconv.FormatInt(*p.TokenBudget, 10)})
 	}

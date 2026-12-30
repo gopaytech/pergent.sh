@@ -266,6 +266,9 @@ func TestSecurityActorSpecNoProxy(t *testing.T) {
 	if want := []ActorMount{{Path: "/in/prior.json", Object: "files", Key: "prior"}}; !slices.Equal(spec.Mounts, want) {
 		t.Errorf("mounts = %+v, want %+v", spec.Mounts, want)
 	}
+	if got := spec.Env["PERGENT_SCAN_UPDATE_URL"]; got != p.UpdateURL {
+		t.Errorf("PERGENT_SCAN_UPDATE_URL = %q, want %q", got, p.UpdateURL)
+	}
 	p.Prior = nil
 	if m := SecurityActorSpec(p).Mounts; len(m) != 0 {
 		t.Errorf("a scan with no prior file mounts %+v", m)

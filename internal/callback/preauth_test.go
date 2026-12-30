@@ -71,6 +71,9 @@ type preauthRoute struct {
 	limit   int64
 	body    string // a body the live token gets okCode for
 	okCode  int
+	// goesOn is set for a route where a body over the limit does not fail the
+	// Job.
+	goesOn bool
 	// open returns the handler, with its token pre-check failing with
 	// authErr, and how often the step that takes the body was reached and
 	// how often the Job was failed for a body over the limit (always 0 for
@@ -117,6 +120,15 @@ func preauthRoutes() []preauthRoute {
 			open: func(authErr error) (http.Handler, func() int, func() int) {
 				f := &fakeSecurityResults{token: "good", authErr: authErr}
 				return &SecurityHandler{Scans: f, Log: quiet}, func() int { return f.calls }, func() int { return len(f.tooLarge) }
+			},
+		},
+		{
+			name: "security scan update", pattern: "/security-scans/{id}/update", path: "/security-scans/s1/update",
+			limit: security.MaxBodyBytes, body: `{"kind":"security"}`, okCode: http.StatusNoContent, goesOn: true,
+			open: func(authErr error) (http.Handler, func() int, func() int) {
+				f := &fakeSecurityResults{token: "good", authErr: authErr, updateOutcome: security.Stored}
+				return &SecurityUpdateHandler{Scans: f, Log: quiet}, func() int { return len(f.updates) },
+					func() int { return len(f.tooLarge) }
 			},
 		},
 		{
@@ -197,8 +209,12 @@ func TestResultRoutesCheckTheTokenBeforeTheBody(t *testing.T) {
 			if code != http.StatusRequestEntityTooLarge || read != 0 || reached() != 0 {
 				t.Errorf("length over the limit = %d, %d bytes read; want 413 with nothing read", code, read)
 			}
-			if rt.okCode == http.StatusNoContent && tooLarge() != 1 {
-				t.Errorf("length over the limit failed the Job %d times; want once", tooLarge())
+			want := 0
+			if rt.okCode == http.StatusNoContent && !rt.goesOn {
+				want = 1
+			}
+			if tooLarge() != want {
+				t.Errorf("length over the limit failed the Job %d times; want %d", tooLarge(), want)
 			}
 
 			h, reached, _ = rt.open(nil)

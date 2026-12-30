@@ -31,12 +31,12 @@ import (
 
 const (
 	defaultListen = ":8080"
-	defaultImage  = "ghcr.io/gopaytech/pergent:v0.18.0@sha256:8745ebdc2bc6bc8be16935a2175709d2f9240cf14945126b4af4bc6c4ed6e6d1"
+	defaultImage  = "ghcr.io/gopaytech/pergent:v0.19.0@sha256:92b02b08205e73b23c6126d4318bd20760fffae5f2d1c7444c852a43df4a7321"
 	// Both defaults carry the digest of the released multi-arch index: a run
 	// on Substrate needs it.
 	// defaultSecurityImage is released with pergent: its tag is always the
 	// tag of defaultImage (a test pins this).
-	defaultSecurityImage = "ghcr.io/gopaytech/pergent-security:v0.18.0@sha256:23ef9b826fce08fe10e4903f74a4b42afc78ee8fd3257cc4f2236bd6fe75fa1d"
+	defaultSecurityImage = "ghcr.io/gopaytech/pergent-security:v0.19.0@sha256:bac6e2869886ba39bee378d74d8c62822e91e314bd1f4f3a6d828801434f9e25"
 	// Defaults and limits of the security: block.
 	defaultSecurityMaxRunning     = 1
 	maxSecurityMaxRunning         = 20

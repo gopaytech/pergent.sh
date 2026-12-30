@@ -127,6 +127,67 @@ func TestWithholdSecurity(t *testing.T) {
 	})
 }
 
+// An object that repeats a key can hide a secret: the check decodes the SARIF,
+// where the last value of a key stays, and the bytes still have the others.
+// None of them is kept, in a result or in an update.
+func TestWithholdSecurityRepeatedKey(t *testing.T) {
+	t.Parallel()
+	const key = "sk-held-llm-key-0123456789"
+	secrets := []string{key}
+	sc := store.SecurityScan{ID: "s1", Commit: sha('c'), Provider: "acme", Model: "big"}
+	hit := func(message string) string {
+		return `{"version":"2.1.0","runs":[{"results":[{"ruleId":"injection",` + message + `}]}]}`
+	}
+
+	for _, c := range []struct{ name, sarif, title string }{
+		{"a text", hit(`"message":{"text":"` + key + `","text":"clean"}`), "clean"},
+		{"an object", hit(`"message":{"text":"` + key + `"},"message":{}`), ""},
+		{"written with an escape", hit(`"message":{"te\u0078t":"` + key + `","text":"clean"}`), "clean"},
+		{"deep in a list", hit(`"message":{"text":"clean"},"x":[1,[{"a":[{"k":"` + key + `","k":[]}]}]]`), "clean"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			check := func(t *testing.T, body []byte) {
+				t.Helper()
+				res, _, in := securityResultOf(sc, body, secrets)
+				if in.unusable != "" || len(res.Findings) != 1 || res.Findings[0].Title != c.title {
+					t.Errorf("findings = %+v, unusable %q; want one with the title %q", res.Findings, in.unusable, c.title)
+				}
+				if strings.Contains(string(res.SARIF), key) {
+					t.Errorf("the SARIF holds the key: %s", res.SARIF)
+				}
+			}
+			body := secRawBody(t, c.sarif)
+			check(t, body)
+			stored, _, why := securityUpdateOf(sc, body, secrets)
+			if why != "" || strings.Contains(string(stored), key) {
+				t.Fatalf("stored = %s, why %q; want it taken without the key", stored, why)
+			}
+			check(t, stored)
+		})
+	}
+
+	// With no secret at all, only a SARIF with a repeated key changes.
+	for _, c := range []struct{ name, sarif, want string }{
+		{"repeated", `{"b": 1, "a": 2, "b": 3}`, `{"a":2,"b":3}`},
+		{"one key in many objects", `{"b": [{"a": 1}, {"a": 1}], "a": {"a": "<"}}`, ""},
+		{"text that looks like a key", `{"b": "\"a\": {\\", "a": ": \":", "": ":"}`, ""},
+		{"keys that differ in case", `{"a": 1, "A": 1}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			want := c.want
+			if want == "" {
+				want = c.sarif
+			}
+			env := security.Envelope{SARIF: json.RawMessage(c.sarif)}
+			if n := withholdSecurity(&env, secrets); n != 0 || string(env.SARIF) != want {
+				t.Errorf("withheld %d, SARIF %s; want 0, %s", n, env.SARIF, want)
+			}
+		})
+	}
+}
+
 func TestSecurityResultOf(t *testing.T) {
 	t.Parallel()
 	const key = "sk-held-llm-key-0123456789"

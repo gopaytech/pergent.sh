@@ -3,13 +3,13 @@ package security
 import "errors"
 
 // Outcome is what became of a scan Job's call to pergent.sh: its posted
-// result, or its source download. The engine returns it and the callback
-// answers by it.
+// result or update, or its source download. The engine returns it and the
+// callback answers by it.
 type Outcome int
 
 const (
 	// Stored: the result was taken (also one that could not be used: the
-	// scan then failed), or the source is served.
+	// scan then failed), the update was stored, or the source is served.
 	Stored Outcome = iota + 1
 	// Conflict: the scan is not running.
 	Conflict
@@ -18,6 +18,9 @@ const (
 	// Busy: a download of the scan's source is running, or the scan used
 	// all its downloads.
 	Busy
+	// Invalid: the update can't be used. The scan goes on, with the last
+	// good update.
+	Invalid
 )
 
 // ErrNoSource is the error of a source download the platform did not give:

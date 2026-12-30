@@ -126,6 +126,17 @@ func isForeignKeyViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
+// SQLState returns the SQLSTATE of an error from PostgreSQL, and "" for any
+// other error. It can go to a log when the text of the error can't: that one
+// may quote the data.
+func SQLState(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	return ""
+}
+
 // CreatePasswordAccount stores a password account; hash is the argon2id
 // hash of its password and must not be empty. A username taken ignoring case
 // is ErrExists.

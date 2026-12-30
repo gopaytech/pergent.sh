@@ -44,7 +44,7 @@ func TestLoadValid(t *testing.T) {
 	if cfg.CallbackURL != cfg.PublicURL {
 		t.Errorf("CallbackURL = %q, want PublicURL %q", cfg.CallbackURL, cfg.PublicURL)
 	}
-	if cfg.Jobs.Image != "ghcr.io/gopaytech/pergent:v0.18.0@sha256:8745ebdc2bc6bc8be16935a2175709d2f9240cf14945126b4af4bc6c4ed6e6d1" {
+	if cfg.Jobs.Image != "ghcr.io/gopaytech/pergent:v0.19.0@sha256:92b02b08205e73b23c6126d4318bd20760fffae5f2d1c7444c852a43df4a7321" {
 		t.Errorf("Jobs.Image = %q", cfg.Jobs.Image)
 	}
 	if cfg.Jobs.MaxRunning != 5 {

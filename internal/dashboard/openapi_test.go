@@ -1121,6 +1121,10 @@ var openAPISchemas = map[string]schemaType{
 	"RepoKnowledgeTestInput":   inputSchema(RepoKnowledgeTestInput{}),
 	"RunKnowledgeView":         outputSchema(RunKnowledgeView{}),
 	"RunKnowledgeCallView":     outputSchema(RunKnowledgeCallView{}),
+
+	// The early results of a running security scan.
+	"SecurityEarlyView":        outputSchema(SecurityEarlyView{}),
+	"SecurityEarlyFindingView": outputSchema(SecurityEarlyFindingView{}),
 }
 
 // Schemas with no Go type to compare with: the error body, and the request
@@ -1553,6 +1557,7 @@ func TestOpenAPIEnumsMatchCode(t *testing.T) {
 		{"SecurityStartRequest", "mode", scanModes},
 		{"SecurityFindingRowView", "category", append(slices.Clone(category.Keys), category.Other)},
 		{"SecurityFindingRowView", "severity", severities},
+		{"SecurityEarlyFindingView", "severity", severities},
 		{"SecurityFindingRowView", "state", findingStates},
 		{"SecurityEventView", "kind", findingEvents},
 		{"SecurityDismissalView", "reason", store.SecurityDismissReasons},

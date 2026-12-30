@@ -37,7 +37,8 @@ import (
 // (CompleteSecurityScan). A scan never falls back to
 // another entry: a failed scan is started again by a person. The sweep ends
 // the scans whose Job failed, went or ran too long, and the cancelled ones
-// that never posted. A scan that ends with no result records no tokens.
+// that never posted. A scan that ends with no result keeps its last update
+// (UpdateSecurityScan); with none it records no tokens.
 
 const (
 	// securityCancelGrace is how long a scan whose Job got SIGTERM (a cancel,
@@ -656,10 +657,12 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		e.failSecurityScan(ctx, sc, msgSecurityStart)
 		return
 	}
+	// As stored: when the launch fails, the tokens of an update count on them.
+	sc.Provider, sc.Model = dec.Entry.LLM.Provider, dec.Entry.LLM.Model
 	base := strings.TrimRight(e.Config.CallbackURL, "/") + "/security-scans/" + sc.ID
 	p := kube.SecurityJobParams{
 		Name: name, ScanID: sc.ID, Image: e.SecurityImage, Commit: sc.Commit,
-		SourceURL: base + "/source", ResultURL: base + "/result",
+		SourceURL: base + "/source", ResultURL: base + "/result", UpdateURL: base + "/update",
 		LLM: dec.Entry.LLM, Timeout: timeout, Deadline: jobDeadline,
 		MaxSteps: sc.MaxSteps, SubagentMaxSteps: sc.SubagentMaxSteps, TokenBudget: sc.TokenBudget,
 		Proxy: e.Config.Security.Proxy, Prior: prior,
@@ -778,9 +781,10 @@ var errContinueLost = errors.New("the scan to continue from keeps no state")
 // last complete full scan added (security.FreshState), and the dismissed
 // findings (security.BuildPrior); nil when there are neither. A Continue's is
 // security.BuildContinuePrior's, from the base scan's state and skill commit,
-// the states of the last complete scan and the last complete full scan, the
-// dismissed findings and the files changed since the base's commit; a base
-// that is gone or keeps no state is errContinueLost.
+// the states of the scans before the base (earlierSecurityStates), of the last
+// complete scan and of the last complete full scan, the dismissed findings and
+// the files changed since the base's commit; a base that is gone or keeps no
+// state is errContinueLost.
 func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) (prior []byte, note string, err error) {
 	last, _, err := e.Store.LastCompleteSecurityState(ctx, sc.Instance, sc.Project)
 	if err != nil {
@@ -824,10 +828,41 @@ func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) (prio
 	case !found:
 		return nil, "", errContinueLost
 	}
+	earlier, err := e.earlierSecurityStates(ctx, base)
+	if err != nil {
+		return nil, "", err
+	}
 	return security.BuildContinuePrior(security.ContinueInput{
-		Base: state, LastComplete: last, LastFull: lastFull, SkillCommit: base.SkillCommit,
+		Base: state, Earlier: earlier, LastComplete: last, LastFull: lastFull, SkillCommit: base.SkillCommit,
 		Changed: e.changedSince(ctx, sc, base.Commit), Dismissed: dismissed,
 	})
+}
+
+// earlierSecurityStates are the states of the scans that sc continued from,
+// nearest first: a scan that died with its last update, or a scoped one, may
+// not list what they found. It stops at a complete full scan, and before one
+// that is gone or keeps no state. A complete scoped scan does not stop it: it
+// leaves the findings of other categories open. A complete full sc has none.
+func (e *Engine) earlierSecurityStates(ctx context.Context, sc store.SecurityScan) ([]map[string]string, error) {
+	var states []map[string]string
+	for sc.ContinuedFrom != "" && (sc.State != store.SecurityComplete || len(sc.Categories) > 0) {
+		from, err := e.Store.SecurityScan(ctx, sc.ContinuedFrom)
+		switch {
+		case errors.Is(err, store.ErrSecurityScanNotFound):
+			return states, nil
+		case err != nil:
+			return nil, err
+		}
+		state, found, err := e.Store.SecurityScanState(ctx, from.ID)
+		switch {
+		case err != nil:
+			return nil, err
+		case !found:
+			return states, nil
+		}
+		states, sc = append(states, state), from
+	}
+	return states, nil
 }
 
 // changedSince lists the files changed from commit from to the scan's commit,
@@ -865,24 +900,55 @@ func (e *Engine) changedSince(ctx context.Context, sc store.SecurityScan, from s
 }
 
 // failSecurityScan ends a running scan as failed with reason, from the
-// pergent.sh side.
+// pergent.sh side. With an update it is partial (endSecurityScan).
 func (e *Engine) failSecurityScan(ctx context.Context, sc store.SecurityScan, reason string) {
 	e.endSecurityScan(ctx, sc, store.SecurityFailed, reason)
 }
 
-// endSecurityScan ends a running scan with status and reason and no result:
-// no finding, no state, and no tokens recorded.
+// endSecurityScan ends a running scan that sent no result. With an update
+// (lastSecurityUpdate) the scan is partial and keeps what the update has, and
+// the reason says so, unless it is reasonSecurityCancelled. Without one it ends
+// with status and reason: no finding, no state, and no tokens recorded. An end
+// with the update that fails is tried once more, and then the scan ends without
+// it, whatever the error was. When the update can't be read, or that last end
+// fails too, the scan still runs, and the sweep tries again.
 func (e *Engine) endSecurityScan(ctx context.Context, sc store.SecurityScan, status, reason string) {
-	sctx, cancel := settleCtx(ctx)
-	defer cancel()
-	ok, err := e.Store.FinishSecurityScan(sctx, sc.ID, nil,
-		store.SecurityResult{Status: status, Reason: reason, Commit: sc.Commit}, e.now())
+	log := e.log().With("scan", sc.ID)
+	res, updated, err := e.lastSecurityUpdate(ctx, sc)
 	if err != nil {
-		e.log().Error("security scan: recording the end failed", "scan", sc.ID, "error", e.redact(err.Error()))
+		log.Error("security scan: reading the last update failed", "error", e.redact(err.Error()))
+		return
+	}
+	plain := store.SecurityResult{Status: status, Reason: reason, Commit: sc.Commit}
+	switch {
+	case !updated:
+		res = plain
+	case reason == reasonSecurityCancelled:
+		res.Reason = reason
+	default:
+		res.Reason = reason + "; " + reasonSecurityUpdate
+	}
+	// Each try has its own time: a big update can use all of it.
+	finish := func(res store.SecurityResult) (bool, error) {
+		sctx, cancel := settleCtx(ctx)
+		defer cancel()
+		return e.Store.FinishSecurityScan(sctx, sc.ID, nil, res, e.now())
+	}
+	ok, err := finish(res)
+	for try := 1; updated && err != nil; try++ {
+		// Only the code is logged: the text of the error can quote the update.
+		log.Warn("security scan: ending the scan with its last update failed", "try", try, "sqlstate", store.SQLState(err))
+		if try == 2 {
+			res, updated = plain, false
+		}
+		ok, err = finish(res)
+	}
+	if err != nil {
+		log.Error("security scan: recording the end failed", "error", e.redact(err.Error()))
 		return
 	}
 	if ok {
-		e.log().Info("security scan: ended", "scan", sc.ID, "state", status, "reason", reason)
+		log.Info("security scan: ended", "state", res.Status, "reason", res.Reason, "update", updated)
 		e.wakeSecurity()
 	}
 }
@@ -917,6 +983,7 @@ func (e *Engine) sweepSecurityScans(ctx context.Context) {
 // kube.SecurityFailure's reason, once the Job has had securityCancelGrace to
 // post after its SIGTERM (a missing Job counts as gone only once the launch had
 // time to create it); a scan past its deadline with no post fails as too slow.
+// A scan that would fail is partial when it sent an update (endSecurityScan).
 // The Job of a scan ended past its deadline, or after a cancel, is deleted after
 // its log is taken. Lost scans are not started again: a person starts a new one.
 func (e *Engine) sweepSecurityScan(ctx context.Context, sc store.SecurityScan, now time.Time) {
@@ -1473,7 +1540,9 @@ func securityReason(s string, secrets []string) string {
 // encoded again (a key that becomes one already there is dropped). A state
 // file whose name or text holds one is dropped. A SARIF over
 // security.MaxSARIFBytes is left: it is refused whole. It returns how many
-// texts and files it withheld; with none, env is as it was.
+// texts and files it withheld; with none, env is as it was, but for a SARIF
+// in which an object repeats a key. That one is encoded again too: only the
+// last value of the key was checked, and the bytes have the others.
 func withholdSecurity(env *security.Envelope, secrets []string) int {
 	n := 0
 	text := func(s string) string {
@@ -1508,7 +1577,7 @@ func withholdSecurity(env *security.Envelope, secrets []string) int {
 	}
 	before := n
 	doc = withholdJSON(doc, text)
-	if n == before {
+	if n == before && countMembers(doc) == countKeys(env.SARIF) {
 		return n
 	}
 	var out bytes.Buffer
@@ -1520,6 +1589,41 @@ func withholdSecurity(env *security.Envelope, secrets []string) int {
 		return n
 	}
 	env.SARIF = bytes.TrimRight(out.Bytes(), "\n")
+	return n
+}
+
+// countKeys counts the keys of all objects in raw, which is valid JSON, a
+// repeated one each time: outside a string, a colon only follows a key.
+func countKeys(raw []byte) int {
+	n, inString := 0, false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case c == '"':
+			inString = !inString
+		case c == '\\' && inString:
+			i++ // the escaped character may be a quote
+		case c == ':' && !inString:
+			n++
+		}
+	}
+	return n
+}
+
+// countMembers counts the keys of all objects in a decoded JSON value. It is
+// less than countKeys of the bytes when an object there repeats a key.
+func countMembers(v any) int {
+	n := 0
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			n += countMembers(e)
+		}
+	case map[string]any:
+		n = len(x)
+		for _, e := range x {
+			n += countMembers(e)
+		}
+	}
 	return n
 }
 

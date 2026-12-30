@@ -1,8 +1,8 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { SecurityScanDetailView, SecurityScanView } from "../api";
+import type { SecurityEarlyFindingView, SecurityScanDetailView, SecurityScanView } from "../api";
 import { fakeApi } from "../test/fakeApi";
 import {
   repoDetail,
@@ -12,6 +12,7 @@ import {
   securityFindingOpen,
   securityScanComplete,
   securityScanPartial,
+  securityScanRunning,
   securityScanScoped,
   securityView,
   ssoAdmin,
@@ -20,6 +21,7 @@ import {
 import { renderApp } from "../test/render";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -208,5 +210,149 @@ describe("SecurityScan", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("link", { name: "1" }));
     expect(await screen.findByRole("heading", { name: "Scan 1" })).toBeInTheDocument();
+  });
+});
+
+describe("Early results", () => {
+  const injection: SecurityEarlyFindingView = {
+    severity: "high",
+    title: "SQL injection in the search filter",
+    file: "internal/search/query.go",
+    startLine: 88,
+    description: "The filter joins <b>the text</b> into the SQL.",
+    needsValidation: true,
+  };
+  const session: SecurityEarlyFindingView = {
+    severity: "medium",
+    title: "Session stays valid after a logout",
+    file: "internal/auth/session.go",
+    startLine: 41,
+    description: "The logout does not end the session.",
+    needsValidation: false,
+  };
+  const early = (...findings: SecurityEarlyFindingView[]) => ({ updatedAt: "2026-11-20T09:05:00Z", findings });
+  const running = (extra: Partial<SecurityScanDetailView>) => detail(securityScanRunning, { log: "", new: [], fixed: [], ...extra });
+  const runningPage = page(securityScanRunning.id);
+  const card = () => screen.findByRole("region", { name: "Early results" });
+  // What the page gets the next time it asks: change body, then ask again.
+  const changing = (first: SecurityScanDetailView) => {
+    const answer = { body: first };
+    fakeApi({ ...routes(first), [`GET ${sec}/scans/${first.scan.id}`]: () => answer });
+    const { client } = renderApp(runningPage);
+    const ask = (next: SecurityScanDetailView) => {
+      answer.body = next;
+      return act(() => client.refetchQueries({ queryKey: ["security-scan"] }));
+    };
+    return ask;
+  };
+
+  it("shows the findings so far above the log", async () => {
+    fakeApi(routes(running({ early: early(injection, session) })));
+    renderApp(runningPage);
+    const region = await card();
+    expect(within(region).getByRole("heading", { name: "Early results" })).toBeInTheDocument();
+    expect(within(region).getByText(/^Updated/)).toHaveTextContent(/^Updated .+ ago$/);
+    expect(within(region).getByText("The scan is still running. This list can change until it ends.")).toBeInTheDocument();
+    const [first, second, ...more] = within(region).getAllByRole("row");
+    expect(more).toHaveLength(0);
+    expect(within(first).getByText("High")).toBeInTheDocument();
+    expect(within(first).getByRole("button", { name: injection.title })).toHaveAttribute("aria-expanded", "false");
+    expect(within(first).getByText("Needs validation")).toBeInTheDocument();
+    expect(within(first).getByText("internal/search/query.go:88")).toBeInTheDocument();
+    expect(within(second).getByText("Medium")).toBeInTheDocument();
+    expect(within(second).queryByText("Needs validation")).not.toBeInTheDocument();
+    expect(within(region).queryByText("No findings so far.")).not.toBeInTheDocument();
+    const log = screen.getByRole("region", { name: "Log" });
+    expect(region.compareDocumentPosition(log) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("opens and closes a description, as plain text", async () => {
+    fakeApi(routes(running({ early: early(injection, session) })));
+    renderApp(runningPage);
+    const region = await card();
+    const user = userEvent.setup();
+    const button = within(region).getByRole("button", { name: injection.title });
+    expect(within(region).queryByText(injection.description)).not.toBeInTheDocument();
+    await user.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(within(region).getByText(injection.description)).toBeInTheDocument();
+    expect(region.querySelector("b")).toBeNull();
+    expect(within(region).queryByText(session.description)).not.toBeInTheDocument();
+    await user.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(within(region).queryByText(injection.description)).not.toBeInTheDocument();
+  });
+
+  it("shows a finding with no line or no file as the findings list does", async () => {
+    fakeApi(routes(running({ early: early({ ...injection, startLine: 0 }, { ...session, file: "", startLine: 0 }) })));
+    renderApp(runningPage);
+    const [first, second] = within(await card()).getAllByRole("row");
+    expect(within(first).getAllByRole("cell")[2]).toHaveTextContent(/^internal\/search\/query\.go$/);
+    expect(within(second).getAllByRole("cell")[2]).toHaveTextContent(/^$/);
+  });
+
+  it("says when there are no findings so far", async () => {
+    fakeApi(routes(running({ early: early() })));
+    renderApp(runningPage);
+    const region = await card();
+    expect(within(region).getByText("No findings so far.")).toBeInTheDocument();
+    expect(within(region).getByText("The scan is still running. This list can change until it ends.")).toBeInTheDocument();
+    expect(within(region).queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  // An older pod answers without the field.
+  it.each([
+    ["is null", { early: null }],
+    ["is missing", {}],
+  ])("shows no card when early %s", async (_, extra) => {
+    fakeApi(routes(running(extra)));
+    renderApp(runningPage);
+    await screen.findByRole("heading", { name: "Scan 4" });
+    expect(screen.queryByText("Early results")).not.toBeInTheDocument();
+  });
+
+  it("keeps an open row open when the list changes", async () => {
+    const ask = changing(running({ early: early(injection, session) }));
+    const user = userEvent.setup();
+    await user.click(within(await card()).getByRole("button", { name: session.title }));
+    // It is more severe now, so it moves to the top, and a new finding is under it.
+    const added = { ...injection, severity: "critical" as const, title: "A key in the image", description: "The key is in a layer." };
+    await ask(running({ early: early({ ...session, severity: "critical" }, added, injection) }));
+    const region = await card();
+    expect(await within(region).findByRole("button", { name: added.title })).toHaveAttribute("aria-expanded", "false");
+    expect(within(region).getByRole("button", { name: session.title })).toHaveAttribute("aria-expanded", "true");
+    expect(within(region).getByRole("button", { name: injection.title })).toHaveAttribute("aria-expanded", "false");
+    expect(within(region).getByText(session.description)).toBeInTheDocument();
+  });
+
+  it("shows 2 findings with the same title and place", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    fakeApi(routes(running({ early: early(injection, { ...injection, description: "The sort order too." }) })));
+    renderApp(runningPage);
+    const region = await card();
+    const [, second] = within(region).getAllByRole("button", { name: injection.title });
+    await userEvent.setup().click(second);
+    expect(within(region).getByText("The sort order too.")).toBeInTheDocument();
+    expect(within(region).queryByText(injection.description)).not.toBeInTheDocument();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("moves the time on when the same update comes again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-20T09:07:00Z"));
+    const same = running({ early: early(injection) });
+    const ask = changing(same);
+    expect(within(await card()).getByText(/^Updated/)).toHaveTextContent("Updated 2 min ago");
+    vi.setSystemTime(new Date("2026-11-20T09:12:00Z"));
+    await ask(same);
+    await waitFor(() => expect(screen.getByText(/^Updated/)).toHaveTextContent("Updated 7 min ago"));
+  });
+
+  it("goes away when the scan ends", async () => {
+    const ask = changing(running({ early: early(injection) }));
+    await card();
+    await ask(detail({ ...securityScanComplete, id: securityScanRunning.id }, { early: null }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Early results" })).not.toBeInTheDocument());
+    expect(within(screen.getByRole("region", { name: "New findings" })).getByRole("link", { name: /SQL built from a request value/ })).toBeInTheDocument();
   });
 });

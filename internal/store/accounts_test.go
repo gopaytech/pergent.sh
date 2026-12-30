@@ -1,12 +1,16 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func mustPassword(t *testing.T, s *Store, username string) Account {
@@ -792,5 +796,18 @@ func TestInviteSSOAccount(t *testing.T) {
 	}
 	if _, _, err := s.InviteSSOAccount(ctx, "not-an-email", t0); err == nil {
 		t.Fatal("InviteSSOAccount(not-an-email) = nil; want an error")
+	}
+}
+
+func TestSQLState(t *testing.T) {
+	t.Parallel()
+	pg := fmt.Errorf("finish: %w", &pgconn.PgError{Severity: "ERROR", Code: "22P02", Message: "not valid"})
+	for want, err := range map[string]error{"22P02": pg, "": context.DeadlineExceeded} {
+		if got := SQLState(err); got != want {
+			t.Errorf("SQLState(%v) = %q; want %q", err, got, want)
+		}
+	}
+	if got := SQLState(nil); got != "" {
+		t.Errorf("SQLState(nil) = %q; want none", got)
 	}
 }

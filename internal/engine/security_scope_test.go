@@ -256,6 +256,22 @@ func scopePriorOf(t *testing.T, env *testEnv, id string) scopePrior {
 	return scopePrior{State: f.State, Continue: f.Continue, HasKey: has}
 }
 
+// fingerprints are those of the findings in the prior file, in its order.
+func (p scopePrior) fingerprints(t *testing.T) []string {
+	t.Helper()
+	var records []struct {
+		Fingerprint string `json:"fingerprint"`
+	}
+	if err := json.Unmarshal([]byte(p.State["findings.json"]), &records); err != nil {
+		t.Fatalf("findings.json %q: %v", p.State["findings.json"], err)
+	}
+	var fps []string
+	for _, r := range records {
+		fps = append(fps, r.Fingerprint)
+	}
+	return fps
+}
+
 // The prior file of a Continue scan: the base scan's state with the last
 // complete scan's findings merged in, the base's skill commit, and the files
 // changed since the base's commit. A compare that fails, may be partial, or
@@ -383,17 +399,7 @@ func TestSecurityContinuePrior(t *testing.T) {
 				t.Fatalf("no Job\n%s", env.Logs())
 			}
 			p := scopePriorOf(t, env, sc.ID)
-			var records []struct {
-				Fingerprint string `json:"fingerprint"`
-			}
-			if err := json.Unmarshal([]byte(p.State["findings.json"]), &records); err != nil {
-				t.Fatalf("findings.json %q: %v", p.State["findings.json"], err)
-			}
-			var fps []string
-			for _, r := range records {
-				fps = append(fps, r.Fingerprint)
-			}
-			if !slices.Equal(fps, []string{"fp-b", "fp-a"}) {
+			if fps := p.fingerprints(t); !slices.Equal(fps, []string{"fp-b", "fp-a"}) {
 				t.Errorf("findings = %v; want the base's, then the last complete scan's missing ones", fps)
 			}
 			if p.State["coverage-ledger.json"] != `{"units":"partial"}` {

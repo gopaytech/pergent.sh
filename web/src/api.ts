@@ -716,12 +716,29 @@ export type SecurityFindingRowView = {
 
 // SecurityScanDetailView is GET .../security/scans/{id}. log is the redacted
 // tail of the Job's log ("" when none was kept); new and fixed hold at most
-// 1000 findings each.
+// 1000 findings each. early is null unless the scan runs and sent an update;
+// a pod of an older release leaves it out.
 export type SecurityScanDetailView = {
   scan: SecurityScanView;
   log: string;
   new: SecurityFindingRowView[];
   fixed: SecurityFindingRowView[];
+  early?: SecurityEarlyView | null;
+};
+
+// SecurityEarlyView is what a running scan found so far, at most 1000
+// findings, and when its newest update came.
+export type SecurityEarlyView = { updatedAt: string; findings: SecurityEarlyFindingView[] };
+
+// SecurityEarlyFindingView is one finding of an update. It has no id, because
+// it is not in the findings list yet.
+export type SecurityEarlyFindingView = {
+  severity: Severity;
+  title: string;
+  file: string;
+  startLine: number;
+  description: string;
+  needsValidation: boolean;
 };
 
 // SecurityFindingsView is GET .../security/findings. truncated: more than 1000

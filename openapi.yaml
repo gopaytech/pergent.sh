@@ -22,7 +22,7 @@ info:
     | Group | Caller | Authentication |
     | --- | --- | --- |
     | `/webhooks/...` | GitLab, GitHub | `X-Gitlab-Token` header, `X-Hub-Signature-256` signature |
-    | `/runs/{id}/result`, `/runs/{id}/graph`, `/skill-fetches/{id}/result`, `/readiness-scans/{id}/result`, `/security-scans/{id}/result`, `/security-scans/{id}/source`, `/graphs/{id}/result` | Jobs pergent.sh started | one-time bearer token per Job |
+    | `/runs/{id}/result`, `/runs/{id}/graph`, `/skill-fetches/{id}/result`, `/readiness-scans/{id}/result`, `/security-scans/{id}/result`, `/security-scans/{id}/update`, `/security-scans/{id}/source`, `/graphs/{id}/result` | Jobs pergent.sh started | one-time bearer token per Job |
     | `/actors/{name}/bundle`, `/actors/{name}/status` | `pergent actor-run` in a run on Substrate | bearer token per actor |
     | `/v1/...` | systems that ask for reviews (the review API) | `Authorization: Bearer <key>`, a client key an admin made |
     | `/auth/...` | the dashboard in a browser | none, or the sign-in cookies |
@@ -32,7 +32,7 @@ info:
 
     **Conditional routes.** `/auth/`, `/api/` and `/v1/` exist only when
     `dashboard.url` is set. `/skill-fetches/{id}/result`,
-    `/readiness-scans/{id}/result` and the two `/security-scans/` routes
+    `/readiness-scans/{id}/result` and the three `/security-scans/` routes
     exist only then too. `/graphs/{id}/result`
     and `/runs/{id}/graph` exist only when the install also keeps code graphs
     (`graphs.enabled` in the chart). Without them the path is 404.
@@ -545,6 +545,61 @@ paths:
               schema: {type: string}
         '413':
           description: The body is over 12 MiB.
+          content:
+            text/plain:
+              schema: {type: string}
+        '500': {$ref: '#/components/responses/PlainTextError'}
+  /security-scans/{id}/update:
+    post:
+      operationId: postSecurityScanUpdate
+      tags: [Job callbacks]
+      summary: Deliver the findings a running security scan has so far
+      description: |
+        Posted by a security scan Job while the scan runs, as often as it has
+        something new, with the scan's bearer token (not spent). The body is
+        the envelope of a result with the status `partial`. pergent.sh keeps
+        only the newest update: it does not end the scan and does not change
+        the findings list, the counts or the usage. Only registered when the
+        dashboard is on; else 404. Another method is 405. The token is
+        checked before a byte of the body is read: a missing, wrong or spent
+        token is 401, so an update after the scan ended is 401 too. An update
+        that is refused (409, 413 or 422) does not end the scan, and the last
+        good update stays while the scan runs. Every text that holds a secret
+        pergent.sh knows is withheld before it is stored.
+      x-pergent-access: none
+      security:
+        - securityScanToken: []
+      parameters:
+        - $ref: '#/components/parameters/SecurityScanId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/security.Envelope'}
+      responses:
+        '204':
+          description: Stored.
+        '400': {$ref: '#/components/responses/PlainTextError'}
+        '401':
+          description: The bearer token is missing, is not this scan's, or is spent (the scan has ended).
+          content:
+            text/plain:
+              schema: {type: string}
+        '409':
+          description: The scan ended while the update was read or stored.
+          content:
+            text/plain:
+              schema: {type: string}
+        '413':
+          description: The body is over 12 MiB.
+          content:
+            text/plain:
+              schema: {type: string}
+        '422':
+          description: |
+            The update can't be used: it can't be read, its status is not
+            `partial`, its commit or its categories are not the scan's, or
+            its findings can't be stored.
           content:
             text/plain:
               schema: {type: string}
@@ -3028,8 +3083,8 @@ paths:
       summary: A security scan
       description: |
         For anyone who can see the repository. The scan, its Job's log, and
-        the findings it found new and those it fixed. A scan of another
-        repository is 404.
+        the findings it found new and those it fixed. A running scan can have
+        early results. A scan of another repository is 404.
       x-pergent-access: session
       x-pergent-pattern: GET /api/repositories/{instance}/{rest...}
       security:
@@ -3089,8 +3144,10 @@ paths:
       summary: Cancel a security scan
       description: |
         For maintainers and admins of the repository (403 otherwise). A queued
-        scan ends now, partial, reason `cancelled`. A running scan's Job gets
-        a stop signal and sends what it has, so it ends partial, `cancelled`.
+        scan ends now, partial, reason `cancelled`. A running scan ends
+        partial, `cancelled`, a little later. On Kubernetes its Job gets a stop
+        signal and sends what it has. On Substrate the scan is stopped and
+        keeps only its last early results.
         409, with the scan, when it has ended. The body is not read. Audited
         as `security_scan_cancelled` (`scan=<n>`).
       x-pergent-access: session
@@ -7595,7 +7652,7 @@ components:
     securityScanToken:
       type: http
       scheme: bearer
-      description: The security scan Job's one-time token. It opens this scan's source and result routes only, while the scan runs.
+      description: The security scan Job's one-time token. It opens this scan's source, update and result routes only, while the scan runs.
     graphBuildToken:
       type: http
       scheme: bearer
@@ -11605,7 +11662,7 @@ components:
     SecurityScanDetailView:
       description: A scan's page.
       type: object
-      required: [scan, log, new, fixed]
+      required: [scan, log, new, fixed, early]
       properties:
         scan: {$ref: '#/components/schemas/SecurityScanView'}
         log:
@@ -11621,6 +11678,44 @@ components:
           maxItems: 1000
           description: The findings the scan fixed.
           items: {$ref: '#/components/schemas/SecurityFindingRowView'}
+        early:
+          oneOf:
+          - $ref: '#/components/schemas/SecurityEarlyView'
+          - type: 'null'
+          description: What a running scan found so far; null when the scan does not run or sent no update.
+    SecurityEarlyView:
+      description: The newest update of a running scan. The list can change until the scan ends.
+      type: object
+      required: [updatedAt, findings]
+      properties:
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the update came.
+        findings:
+          type: array
+          maxItems: 1000
+          description: The findings so far, by severity, file and line.
+          items: {$ref: '#/components/schemas/SecurityEarlyFindingView'}
+    SecurityEarlyFindingView:
+      description: One finding of an update. It has no id, because it is not in the findings list yet. Its texts are the model's, text only.
+      type: object
+      required: [severity, title, file, startLine, description, needsValidation]
+      properties:
+        severity:
+          type: string
+          enum: [critical, high, medium, low]
+        title: {type: string}
+        file:
+          type: string
+          description: '"" when the scan gave none.'
+        startLine:
+          type: integer
+          description: 0 when the scan gave none.
+        description: {type: string}
+        needsValidation:
+          type: boolean
+          description: The skill asks a person to check it (the Needs validation label).
     SecurityFindingRowView:
       description: One finding in a list. Its texts are the model's, text only.
       type: object
@@ -11761,7 +11856,7 @@ components:
           - type: 'null'
           description: The active scan when one is queued or running, or the scan that has ended; left out otherwise.
     security.Envelope:
-      description: The body a security scan Job posts when the scan ends. Unknown fields are ignored.
+      description: The body a security scan Job posts when the scan ends, and as an update while it runs. Unknown fields are ignored.
       type: object
       properties:
         kind: {type: string, description: '`security`.'}

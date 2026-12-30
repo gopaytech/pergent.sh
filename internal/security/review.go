@@ -201,21 +201,24 @@ func FreshState(last, lastFull map[string]string) (state map[string]string, ok b
 
 // ContinueInput is what BuildContinuePrior needs. LastComplete is nil when
 // there is no complete scan, and LastFull when there is no complete full
-// scan. Changed is nil when the changed files are unknown, and empty for the
-// same commit.
+// scan. Earlier are the states of the scans the base scan continued from,
+// nearest first. Changed is nil when the changed files are unknown, and empty
+// for the same commit.
 type ContinueInput struct {
 	Base, LastComplete, LastFull map[string]string
+	Earlier                      []map[string]string
 	SkillCommit                  string
 	Changed                      []string
 	Dismissed                    []store.SecurityFinding
 }
 
 // BuildContinuePrior makes the prior file of a Continue scan. Its state is the
-// base scan's state, with the findings of the last complete scan and then of
-// the last complete full scan added: a partial or scoped scan may not list
-// findings an earlier scan had, and the scan must not mark those fixed. When
-// the file is too big, or the findings can't be read, it gives the Fresh
-// prior and the note says so.
+// base scan's state, with the findings of the earlier scans, then of the last
+// complete scan and then of the last complete full scan added: a partial or
+// scoped scan may not list findings an earlier scan had, and the scan must not
+// mark those fixed. When the file is too big, or the findings can't be read,
+// it gives the Fresh prior and the note says so. Findings of an earlier scan
+// that can't be read are left out instead.
 func BuildContinuePrior(in ContinueInput) ([]byte, string, error) {
 	fresh := func(note string) ([]byte, string, error) {
 		state, _ := FreshState(in.LastComplete, in.LastFull)
@@ -225,7 +228,14 @@ func BuildContinuePrior(in ContinueInput) ([]byte, string, error) {
 		b, err := BuildPrior(state, in.Dismissed)
 		return b, note, err
 	}
-	merged, present, ok, _ := mergeFindings(in.Base, in.LastComplete, in.LastFull)
+	var extras []map[string]string
+	for _, e := range in.Earlier {
+		if _, _, ok := findingRecords(e); ok {
+			extras = append(extras, e)
+		}
+	}
+	extras = append(extras, in.LastComplete, in.LastFull)
+	merged, present, ok, _ := mergeFindings(in.Base, extras...)
 	if !ok {
 		return fresh(NoteFindingsUnreadable)
 	}
@@ -265,23 +275,11 @@ func BuildContinuePrior(in ContinueInput) ([]byte, string, error) {
 // has the file; ok is false when a file is not a JSON array; added is the
 // number of records added.
 func mergeFindings(primary map[string]string, extras ...map[string]string) (merged string, present, ok bool, added int) {
-	read := func(state map[string]string) ([]json.RawMessage, bool) {
-		text, has := state["findings.json"]
-		if !has {
-			return []json.RawMessage{}, true
-		}
-		present = true
-		var l []json.RawMessage
-		if err := json.Unmarshal([]byte(text), &l); err != nil || l == nil {
-			return nil, false
-		}
-		return l, true
-	}
-	out, ok := read(primary)
+	out, present, ok := findingRecords(primary)
 	lists := make([][]json.RawMessage, 0, len(extras))
 	for _, e := range extras {
-		l, okE := read(e)
-		ok = ok && okE
+		l, has, okE := findingRecords(e)
+		present, ok = present || has, ok && okE
 		lists = append(lists, l)
 	}
 	if !present {
@@ -311,6 +309,20 @@ func mergeFindings(primary map[string]string, extras ...map[string]string) (merg
 	// Join the bytes by hand: encoding would compact each record.
 	text := append(append([]byte{'['}, bytes.Join(rawBytes(out), []byte{','})...), ']')
 	return string(text), true, true, added
+}
+
+// findingRecords reads the records of a state's findings.json. has is false
+// when the state does not have the file, and ok is false when the file is not a
+// JSON array.
+func findingRecords(state map[string]string) (l []json.RawMessage, has, ok bool) {
+	text, has := state["findings.json"]
+	if !has {
+		return nil, false, true
+	}
+	if err := json.Unmarshal([]byte(text), &l); err != nil || l == nil {
+		return nil, true, false
+	}
+	return l, true, true
 }
 
 func rawBytes(l []json.RawMessage) [][]byte {
