@@ -87,7 +87,7 @@ func TestSecurityUpdateCheck(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			stored, why := securityUpdateOf(c.sc, c.body, []string{key})
+			stored, _, why := securityUpdateOf(c.sc, c.body, []string{key})
 			if why != c.why || (stored != nil) != (c.why == "") {
 				t.Errorf("why = %q, %d bytes to store; want %q", why, len(stored), c.why)
 			}
@@ -103,13 +103,16 @@ func TestSecurityUpdateWithholds(t *testing.T) {
 	sc := store.SecurityScan{ID: "s1", Commit: sha('c'), Provider: "acme", Model: "big"}
 	// A reason is shown as one line, and only then does it hold the key.
 	broken := strings.Replace(key, " ", "\n", 1)
-	stored, why := securityUpdateOf(sc, secUpdateBody(t, sha('c'), func(e *security.Envelope) {
+	stored, withheld, why := securityUpdateOf(sc, secUpdateBody(t, sha('c'), func(e *security.Envelope) {
 		e.Reason, e.ContinueIgnored = "stopped "+broken, "no state for "+key
 		e.State = map[string]string{"findings.json": "[]", "notes.md": "key " + key}
 		e.SARIF = secSARIF(t, secHit("fp1", "SQL built from "+key), secHit("fp2", "a clean title"))
 	}), []string{key})
 	if why != "" {
 		t.Fatalf("why = %q; want the update taken", why)
+	}
+	if withheld != 2 {
+		t.Errorf("withheld %d; want 2 (state file, message)", withheld)
 	}
 	if strings.Contains(string(stored), "0123456789") {
 		t.Errorf("stored holds the key: %s", stored)
@@ -140,7 +143,7 @@ func TestSecurityUpdateRoundTrip(t *testing.T) {
 	scoped.Categories = []string{"injection"}
 	same := func(t *testing.T, sc store.SecurityScan, body []byte) []byte {
 		t.Helper()
-		stored, why := securityUpdateOf(sc, body, nil)
+		stored, _, why := securityUpdateOf(sc, body, nil)
 		if why != "" {
 			t.Fatalf("why = %q; want the update taken", why)
 		}
@@ -149,7 +152,7 @@ func TestSecurityUpdateRoundTrip(t *testing.T) {
 		if in.unusable != "" || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotUsage, wantUsage) {
 			t.Errorf("read again = %+v, usage %+v, unusable %q; want %+v, usage %+v", got, gotUsage, in.unusable, want, wantUsage)
 		}
-		again, why := securityUpdateOf(sc, stored, nil)
+		again, _, why := securityUpdateOf(sc, stored, nil)
 		if why != "" || !bytes.Equal(again, stored) {
 			t.Errorf("the stored bytes change when they are taken again (why %q)", why)
 		}
@@ -242,6 +245,9 @@ func TestUpdateSecurityScan(t *testing.T) {
 	kept(t, "the first title")
 	send(t, token, secUpdateBody(t, sha('c'), titled("sent with "+token)), security.Stored)
 	kept(t, security.Withheld)
+	if logs := env.Logs(); strings.Count(logs, "texts that held a secret were withheld") != 1 || !strings.Contains(logs, "count=1") {
+		t.Errorf("logs = %s; want one line, for the one text withheld", logs)
+	}
 
 	send(t, token, secUpdateBody(t, sha('d'), titled("of another commit")), security.Invalid)
 	send(t, token, secBody(t, sha('c'), titled("complete")), security.Invalid)

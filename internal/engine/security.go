@@ -1473,7 +1473,9 @@ func securityReason(s string, secrets []string) string {
 // encoded again (a key that becomes one already there is dropped). A state
 // file whose name or text holds one is dropped. A SARIF over
 // security.MaxSARIFBytes is left: it is refused whole. It returns how many
-// texts and files it withheld; with none, env is as it was.
+// texts and files it withheld; with none, env is as it was, but for a SARIF
+// in which an object repeats a key. That one is encoded again too: only the
+// last value of the key was checked, and the bytes have the others.
 func withholdSecurity(env *security.Envelope, secrets []string) int {
 	n := 0
 	text := func(s string) string {
@@ -1508,7 +1510,7 @@ func withholdSecurity(env *security.Envelope, secrets []string) int {
 	}
 	before := n
 	doc = withholdJSON(doc, text)
-	if n == before {
+	if n == before && countMembers(doc) == countKeys(env.SARIF) {
 		return n
 	}
 	var out bytes.Buffer
@@ -1520,6 +1522,41 @@ func withholdSecurity(env *security.Envelope, secrets []string) int {
 		return n
 	}
 	env.SARIF = bytes.TrimRight(out.Bytes(), "\n")
+	return n
+}
+
+// countKeys counts the keys of all objects in raw, which is valid JSON, a
+// repeated one each time: outside a string, a colon only follows a key.
+func countKeys(raw []byte) int {
+	n, inString := 0, false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case c == '"':
+			inString = !inString
+		case c == '\\' && inString:
+			i++ // the escaped character may be a quote
+		case c == ':' && !inString:
+			n++
+		}
+	}
+	return n
+}
+
+// countMembers counts the keys of all objects in a decoded JSON value. It is
+// less than countKeys of the bytes when an object there repeats a key.
+func countMembers(v any) int {
+	n := 0
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			n += countMembers(e)
+		}
+	case map[string]any:
+		n = len(x)
+		for _, e := range x {
+			n += countMembers(e)
+		}
+	}
 	return n
 }
 

@@ -39,7 +39,11 @@ func (e *Engine) UpdateSecurityScan(ctx context.Context, id, token string, body 
 	if err != nil {
 		return 0, err
 	}
-	stored, why := securityUpdateOf(sc, body, append(secrets, token))
+	stored, withheld, why := securityUpdateOf(sc, body, append(secrets, token))
+	if withheld > 0 {
+		e.log().Warn("security scan: texts that held a secret were withheld", "scan", sc.ID,
+			"instance", sc.Instance, "project", sc.Project, "count", withheld)
+	}
 	if why != "" {
 		e.log().Warn("security scan: the Job sent an update pergent.sh can't use", "scan", sc.ID,
 			"instance", sc.Instance, "project", sc.Project, "why", why)
@@ -68,24 +72,24 @@ func (e *Engine) UpdateSecurityScan(ctx context.Context, id, token string, body 
 // securityUpdateOf is the envelope to store for the update body of the
 // running scan sc, or why it can't be used (one of the msgUpdate texts, never
 // text of the body). Every text that holds one of secrets is withheld: what
-// reads the stored bytes later does not have the scan's token. The bytes are
-// read as a result before they are returned, so securityResultOf can read
-// them again when the scan ends.
-func securityUpdateOf(sc store.SecurityScan, body []byte, secrets []string) (stored []byte, why string) {
+// reads the stored bytes later does not have the scan's token. withheld is how
+// many (withholdSecurity). The bytes are read as a result before they are
+// returned, so securityResultOf can read them again when the scan ends.
+func securityUpdateOf(sc store.SecurityScan, body []byte, secrets []string) (stored []byte, withheld int, why string) {
 	env, err := security.ParseEnvelope(body)
 	switch {
 	case err != nil, !utf8.Valid(body): // Postgres refuses bytes that are not UTF-8
-		return nil, msgUpdateUnreadable
+		return nil, 0, msgUpdateUnreadable
 	case env.Status != store.SecurityPartial:
-		return nil, msgUpdateStatus
+		return nil, 0, msgUpdateStatus
 	case env.Commit != sc.Commit:
-		return nil, msgUpdateCommit
+		return nil, 0, msgUpdateCommit
 	case len(env.SARIF) > security.MaxSARIFBytes:
 		// withholdSecurity leaves a SARIF this big as it is, and without its
 		// spaces it could be under the limit when it is read below.
-		return nil, msgUpdateSARIFLarge
+		return nil, 0, msgUpdateSARIFLarge
 	}
-	withholdSecurity(&env, secrets)
+	withheld = withholdSecurity(&env, secrets)
 	// As a result shows them: a secret can be whole only in the one line.
 	env.Reason = securityReason(env.Reason, secrets)
 	env.ContinueIgnored = securityReason(env.ContinueIgnored, secrets)
@@ -94,16 +98,16 @@ func securityUpdateOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false) // each <, > and & would take 6 bytes
 	if err := enc.Encode(env); err != nil {
-		return nil, msgUpdateUnreadable
+		return nil, withheld, msgUpdateUnreadable
 	}
 	stored = bytes.TrimRight(out.Bytes(), "\n")
 	res, _, in := securityResultOf(sc, stored, secrets)
 	switch {
 	case in.unusable != "":
-		return nil, msgUpdateUnusable
+		return nil, withheld, msgUpdateUnusable
 	case res.Status == store.SecurityFailed:
 		// Only this check fails a partial envelope that can be read.
-		return nil, msgUpdateCategories
+		return nil, withheld, msgUpdateCategories
 	}
-	return stored, ""
+	return stored, withheld, ""
 }
