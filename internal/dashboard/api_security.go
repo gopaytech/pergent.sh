@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,6 +33,9 @@ const (
 	// securityScansShown is how many scans the Scans list shows, newest
 	// first.
 	securityScansShown = 100
+	// maxEarlyFindings is how many early results a scan's page shows, as many
+	// as the findings list.
+	maxEarlyFindings = 1000
 	// maxSecurityComment is the longest dismiss comment, in characters.
 	maxSecurityComment = 1000
 	// maxSecurityFilter is the longest rule and q of the findings list, in
@@ -61,6 +65,9 @@ const (
 // securityScanStates are the states the list across repositories filters by.
 var securityScanStates = map[string]bool{store.SecurityQueued: true, store.SecurityRunning: true,
 	store.SecurityComplete: true, store.SecurityPartial: true, store.SecurityFailed: true}
+
+// securitySeverities are the severities of a finding, most severe first.
+var securitySeverities = []string{store.SeverityCritical, store.SeverityHigh, store.SeverityMedium, store.SeverityLow}
 
 // securityPath is one route under .../security: Kind is "" (the tab),
 // "findings", "scans", "settings" or "chain"; ID is a finding's number or a
@@ -428,8 +435,7 @@ func (d *Dashboard) securityFindings(w http.ResponseWriter, r *http.Request, rep
 	case f.State != "" && !slices.Contains([]string{store.FindingOpen, store.FindingDismissed, store.FindingFixed}, f.State):
 		writeError(w, http.StatusBadRequest, msgBadSecurityState)
 		return
-	case f.Severity != "" && !slices.Contains([]string{store.SeverityCritical, store.SeverityHigh, store.SeverityMedium,
-		store.SeverityLow}, f.Severity):
+	case f.Severity != "" && !slices.Contains(securitySeverities, f.Severity):
 		writeError(w, http.StatusBadRequest, msgBadSecuritySeverity)
 		return
 	case f.Category != "" && f.Category != category.Other && !slices.Contains(category.Keys, f.Category):
@@ -752,7 +758,59 @@ func (d *Dashboard) securityScanDetail(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	writeJSON(w, http.StatusOK, SecurityScanDetailView{Scan: securityScanView(sc, usage), Log: log,
-		New: securityFindingRows(found), Fixed: securityFindingRows(fixed)})
+		New: securityFindingRows(found), Fixed: securityFindingRows(fixed), Early: d.securityEarly(ctx, sc)})
+}
+
+// securityEarly is the early results of sc, or nil when it does not run or has
+// no update. An update that can't be read is nil too, and is logged: the page
+// must still open. The errors are not logged, because they can quote the
+// update.
+func (d *Dashboard) securityEarly(ctx context.Context, sc store.SecurityScan) *SecurityEarlyView {
+	if sc.State != store.SecurityRunning {
+		return nil
+	}
+	u, ok, err := d.Store.SecurityUpdate(ctx, sc.ID)
+	if err != nil {
+		d.Log.Error("dashboard: loading the update of a running scan failed", "scan", sc.ID, "sqlstate", store.SQLState(err))
+		return nil
+	}
+	if !ok {
+		return nil
+	}
+	v, err := securityEarlyView(u)
+	if err != nil {
+		d.Log.Warn("dashboard: the update of a running scan can't be read", "scan", sc.ID)
+		return nil
+	}
+	return v
+}
+
+// securityEarlyView is u as the API shows it: its findings in the order of the
+// findings list (the store's findingOrder), at most maxEarlyFindings.
+func securityEarlyView(u store.SecurityUpdate) (*SecurityEarlyView, error) {
+	env, err := security.ParseEnvelope(u.Envelope)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := security.ReadSARIF(env.SARIF)
+	if err != nil {
+		return nil, err
+	}
+	list := parsed.Findings
+	slices.SortStableFunc(list, func(a, b store.SecurityFindingInput) int {
+		return cmp.Or(
+			cmp.Compare(slices.Index(securitySeverities, a.Severity), slices.Index(securitySeverities, b.Severity)),
+			cmp.Compare(a.File, b.File),
+			cmp.Compare(a.StartLine, b.StartLine),
+		)
+	})
+	list = list[:min(len(list), maxEarlyFindings)]
+	v := &SecurityEarlyView{UpdatedAt: u.ReceivedAt.UTC(), Findings: make([]SecurityEarlyFindingView, 0, len(list))}
+	for _, f := range list {
+		v.Findings = append(v.Findings, SecurityEarlyFindingView{Severity: f.Severity, Title: f.Title, File: f.File,
+			StartLine: f.StartLine, Description: f.Description, NeedsValidation: f.NeedsValidation})
+	}
+	return v, nil
 }
 
 // --- GET .../security/scans/{id}/sarif ---

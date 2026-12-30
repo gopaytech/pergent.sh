@@ -2519,11 +2519,33 @@ type SecurityScanListView struct {
 // SecurityScanDetailView is GET .../security/scans/{id}: the scan, the
 // redacted tail of its Job's log ("" when none was kept), and the findings it
 // found new (or again, after a fix) and those it fixed, at most 1000 each.
+// Early is null unless the scan runs and sent an update.
 type SecurityScanDetailView struct {
 	Scan  SecurityScanView         `json:"scan"`
 	Log   string                   `json:"log"`
 	New   []SecurityFindingRowView `json:"new"`
 	Fixed []SecurityFindingRowView `json:"fixed"`
+	Early *SecurityEarlyView       `json:"early"`
+}
+
+// SecurityEarlyView is what a running scan found so far: when its newest
+// update came, and the findings in it, by severity, file and line, at most
+// 1000.
+type SecurityEarlyView struct {
+	UpdatedAt time.Time                  `json:"updatedAt"`
+	Findings  []SecurityEarlyFindingView `json:"findings"`
+}
+
+// SecurityEarlyFindingView is one finding of an update. It has no ID, because
+// it is not in the findings list yet. File is "" and StartLine 0 when the scan
+// gave none.
+type SecurityEarlyFindingView struct {
+	Severity        string `json:"severity"`
+	Title           string `json:"title"`
+	File            string `json:"file"`
+	StartLine       int    `json:"startLine"`
+	Description     string `json:"description"`
+	NeedsValidation bool   `json:"needsValidation"`
 }
 
 // SecurityFindingRowView is one finding in a list. State is open, dismissed

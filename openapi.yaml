@@ -3083,8 +3083,8 @@ paths:
       summary: A security scan
       description: |
         For anyone who can see the repository. The scan, its Job's log, and
-        the findings it found new and those it fixed. A scan of another
-        repository is 404.
+        the findings it found new and those it fixed. A running scan can have
+        early results. A scan of another repository is 404.
       x-pergent-access: session
       x-pergent-pattern: GET /api/repositories/{instance}/{rest...}
       security:
@@ -11660,7 +11660,7 @@ components:
     SecurityScanDetailView:
       description: A scan's page.
       type: object
-      required: [scan, log, new, fixed]
+      required: [scan, log, new, fixed, early]
       properties:
         scan: {$ref: '#/components/schemas/SecurityScanView'}
         log:
@@ -11676,6 +11676,44 @@ components:
           maxItems: 1000
           description: The findings the scan fixed.
           items: {$ref: '#/components/schemas/SecurityFindingRowView'}
+        early:
+          oneOf:
+          - $ref: '#/components/schemas/SecurityEarlyView'
+          - type: 'null'
+          description: What a running scan found so far; null when the scan does not run or sent no update.
+    SecurityEarlyView:
+      description: The newest update of a running scan. The list can change until the scan ends.
+      type: object
+      required: [updatedAt, findings]
+      properties:
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the update came.
+        findings:
+          type: array
+          maxItems: 1000
+          description: The findings so far, by severity, file and line.
+          items: {$ref: '#/components/schemas/SecurityEarlyFindingView'}
+    SecurityEarlyFindingView:
+      description: One finding of an update. It has no id, because it is not in the findings list yet. Its texts are the model's, text only.
+      type: object
+      required: [severity, title, file, startLine, description, needsValidation]
+      properties:
+        severity:
+          type: string
+          enum: [critical, high, medium, low]
+        title: {type: string}
+        file:
+          type: string
+          description: '"" when the scan gave none.'
+        startLine:
+          type: integer
+          description: 0 when the scan gave none.
+        description: {type: string}
+        needsValidation:
+          type: boolean
+          description: The skill asks a person to check it (the Needs validation label).
     SecurityFindingRowView:
       description: One finding in a list. Its texts are the model's, text only.
       type: object

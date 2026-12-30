@@ -1061,3 +1061,207 @@ func TestSecurityScanViewCompaction(t *testing.T) {
 		})
 	}
 }
+
+// earlyResult is one result of an update's SARIF.
+func earlyResult(severity, title, file string, line int, description string, needsValidation bool) map[string]any {
+	return map[string]any{"ruleId": "injection", "message": map[string]any{"text": title},
+		"locations": []any{map[string]any{"physicalLocation": map[string]any{
+			"artifactLocation": map[string]any{"uri": file}, "region": map[string]any{"startLine": line}}}},
+		"partialFingerprints": map[string]any{"id": title + file + strconv.Itoa(line)},
+		"properties":          map[string]any{"severity": severity, "description": description, "needs_validation": needsValidation}}
+}
+
+// earlyEnvelope is an update with results, as a running scan sends it.
+func earlyEnvelope(t *testing.T, results ...map[string]any) []byte {
+	t.Helper()
+	if results == nil {
+		results = []map[string]any{}
+	}
+	b, err := json.Marshal(map[string]any{"kind": "security", "status": "partial", "commit": securityCommit,
+		"usage": map[string]any{"source": "stats"},
+		"sarif": map[string]any{"version": "2.1.0", "runs": []any{map[string]any{"results": results}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// The early results are in the order of the findings list, at most 1000 of
+// them, and [] for none. A text that is not an envelope is an error. No
+// database: the view is made from the stored update.
+func TestSecurityEarlyView(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 10, 31, 16, 0, 0, 0, time.FixedZone("WIB", 7*3600))
+	view := func(t *testing.T, envelope []byte) *SecurityEarlyView {
+		t.Helper()
+		v, err := securityEarlyView(store.SecurityUpdate{ReceivedAt: at, Envelope: envelope})
+		if err != nil || v == nil {
+			t.Fatalf("securityEarlyView = %+v, %v; want a view", v, err)
+		}
+		return v
+	}
+
+	t.Run("order", func(t *testing.T) {
+		v := view(t, earlyEnvelope(t,
+			earlyResult("low", "low", "a.go", 1, "", false),
+			earlyResult("high", "high b 1", "b.go", 1, "", false),
+			earlyResult("high", "high a 20", "a.go", 20, "", false),
+			earlyResult("medium", "medium", "a.go", 1, "", false),
+			earlyResult("high", "high a 3", "a.go", 3, "It joins\nthe text.", true),
+			earlyResult("high", "high no file", "/etc/passwd", 0, "", false),
+			earlyResult("critical", "critical", "z.go", 9, "", false)))
+		if !v.UpdatedAt.Equal(at) || v.UpdatedAt.Location() != time.UTC {
+			t.Errorf("updatedAt = %v; want %v in UTC", v.UpdatedAt, at)
+		}
+		var got []string
+		for _, f := range v.Findings {
+			got = append(got, f.Title)
+		}
+		if want := []string{"critical", "high no file", "high a 3", "high a 20", "high b 1", "medium", "low"}; !slices.Equal(got, want) {
+			t.Fatalf("order = %q; want %q", got, want)
+		}
+		if want := (SecurityEarlyFindingView{Severity: "high", Title: "high a 3", File: "a.go", StartLine: 3,
+			Description: "It joins\nthe text.", NeedsValidation: true}); v.Findings[2] != want {
+			t.Errorf("finding = %+v; want %+v", v.Findings[2], want)
+		}
+		if f := v.Findings[1]; f.File != "" || f.StartLine != 0 {
+			t.Errorf("a finding with no file = %+v", f)
+		}
+	})
+
+	t.Run("at most 1000", func(t *testing.T) {
+		results := make([]map[string]any, 0, 1001)
+		for i := range 1000 {
+			results = append(results, earlyResult("low", "low", "a.go", i+1, "", false))
+		}
+		// The last one is the most severe: the cut is after the sort.
+		results = append(results, earlyResult("critical", "critical", "z.go", 1, "", false))
+		v := view(t, earlyEnvelope(t, results...))
+		if len(v.Findings) != 1000 || v.Findings[0].Title != "critical" || v.Findings[999].StartLine != 999 {
+			t.Errorf("%d findings, first %+v; want 1000 with the critical one first", len(v.Findings), v.Findings[0])
+		}
+	})
+
+	t.Run("none", func(t *testing.T) {
+		b, err := json.Marshal(view(t, earlyEnvelope(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `{"updatedAt":"2026-10-31T09:00:00Z","findings":[]}`; string(b) != want {
+			t.Errorf("view = %s; want %s", b, want)
+		}
+	})
+
+	for name, envelope := range map[string]string{
+		"not JSON":        `scan output`,
+		"not an envelope": `{"kind": "review"}`,
+		"a bad SARIF": `{"kind": "security", "status": "partial", "commit": "` + securityCommit +
+			`", "usage": {"source": "stats"}, "sarif": {"version": "1.0.0"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if v, err := securityEarlyView(store.SecurityUpdate{ReceivedAt: at, Envelope: []byte(envelope)}); err == nil || v != nil {
+				t.Errorf("securityEarlyView = %+v, %v; want an error", v, err)
+			}
+		})
+	}
+}
+
+// A scan's page has its early results only while it runs and after an update.
+// An update that can't be read, or a store that fails, gives none: the page
+// still opens, and the log says so without the update's text.
+func TestSecurityScanDetailEarly(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.withSecurity()
+	e.dashboardRepo("main", "acme/gadgets", nil)
+	viewer := e.signInOn(store.RoleViewer)
+	stranger := e.sessionFor(e.sso("dave@example.com")) // in no team
+	sc, err := e.st.QueueSecurityScan(ctx, store.SecurityScanRequest{Instance: "main", Project: "acme/gadgets",
+		ProjectID: testID("acme/gadgets"), Branch: "main", Commit: securityCommit, StartedBy: "carol", TimeoutSeconds: 3600},
+		e.clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := securityURL("acme/gadgets", "/scans/"+sc.ID)
+	early := func(when string) *SecurityEarlyView {
+		t.Helper()
+		body := getJSON[map[string]json.RawMessage](e, viewer, url)
+		raw, ok := body["early"]
+		if !ok {
+			t.Fatalf("%s: the scan has no early field: %s", when, body)
+		}
+		var v *SecurityEarlyView
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatalf("%s: early = %s: %v", when, raw, err)
+		}
+		return v
+	}
+	wantNone := func(when string) {
+		t.Helper()
+		if v := early(when); v != nil {
+			t.Errorf("%s: early = %+v; want null", when, v)
+		}
+	}
+
+	wantNone("queued")
+	if claimed, ok, err := e.st.ClaimSecurityScan(ctx, 5, e.clock.now(), e.clock.now().Add(time.Hour)); err != nil || !ok || claimed.ID != sc.ID {
+		t.Fatalf("ClaimSecurityScan = %+v, %v, %v; want scan %s", claimed, ok, err, sc.ID)
+	}
+	token := []byte("token-hash")
+	if err := e.st.StartSecurityJob(ctx, sc.ID, store.SecurityJobStart{Runner: store.RunnerKubernetes, JobName: "pergent-security-1",
+		TokenHash: token, Deadline: e.clock.now().Add(time.Hour), Entry: store.RunEntry{Name: "Qwen", Position: 1, Length: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	wantNone("before an update")
+
+	put := func(envelope []byte) {
+		t.Helper()
+		e.clock.advance(time.Minute)
+		if ok, err := e.st.PutSecurityUpdate(ctx, sc.ID, token, envelope, e.clock.now()); err != nil || !ok {
+			t.Fatalf("PutSecurityUpdate = %v, %v", ok, err)
+		}
+	}
+	put(earlyEnvelope(t, earlyResult("low", "Old lock file", "go.sum", 0, "It is old.", false),
+		earlyResult("high", "SQL injection", "db/query.go", 88, "It joins the text.", true)))
+	want := []SecurityEarlyFindingView{
+		{Severity: "high", Title: "SQL injection", File: "db/query.go", StartLine: 88, Description: "It joins the text.", NeedsValidation: true},
+		{Severity: "low", Title: "Old lock file", File: "go.sum", Description: "It is old."},
+	}
+	if v := early("after an update"); v == nil || !v.UpdatedAt.Equal(e.clock.now()) || !slices.Equal(v.Findings, want) {
+		t.Errorf("early = %+v; want %+v at %v", v, want, e.clock.now())
+	}
+	if d := getJSON[SecurityScanDetailView](e, viewer, url); len(d.New) != 0 || d.Scan.NewCount != 0 {
+		t.Errorf("new = %+v, count %d; want none while the scan runs", d.New, d.Scan.NewCount)
+	}
+	wantCode(t, e.get(stranger, url), "GET by a user in no team", http.StatusNotFound)
+
+	put([]byte(`{"kind": "text-of-the-update"}`))
+	wantNone("an update that can't be read")
+	put([]byte(`{"kind": "security", "status": "partial", "commit": "` + securityCommit +
+		`", "usage": {"source": "stats"}, "sarif": {"version": "text-of-the-update"}}`))
+	wantNone("a SARIF that can't be read")
+	if n := strings.Count(e.logs.String(), "the update of a running scan can't be read"); n != 2 {
+		t.Errorf("the log has %d lines about it; want 2:\n%s", n, e.logs)
+	}
+	if strings.Contains(e.logs.String(), "text-of-the-update") {
+		t.Errorf("the log quotes the update:\n%s", e.logs)
+	}
+
+	put(earlyEnvelope(t))
+	if v := early("no findings"); v == nil || v.Findings == nil || len(v.Findings) != 0 {
+		t.Errorf("early = %+v; want an empty list", v)
+	}
+	e.exec(`ALTER TABLE security_scan_updates RENAME TO security_scan_updates_gone`)
+	wantNone("a store that fails")
+	if !strings.Contains(e.logs.String(), "sqlstate=42P01") {
+		t.Errorf("the log has no SQLSTATE of the failed read:\n%s", e.logs)
+	}
+	e.exec(`ALTER TABLE security_scan_updates_gone RENAME TO security_scan_updates`)
+
+	res := securityResult("fp1")
+	res.Commit = securityCommit
+	if ok, err := e.st.FinishSecurityScan(ctx, sc.ID, token, res, e.clock.now()); err != nil || !ok {
+		t.Fatalf("FinishSecurityScan = %v, %v", ok, err)
+	}
+	wantNone("ended")
+}
