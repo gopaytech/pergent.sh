@@ -1830,6 +1830,10 @@
                   "value": "/work"
                 },
                 {
+                  "name": "PERGENT_SCAN_UPDATE_URL",
+                  "value": "http://pergent-sh.pergent-sh.svc:8080/security-scans/9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c/update"
+                },
+                {
                   "name": "PERGENT_TOKEN_BUDGET",
                   "value": "2000000"
                 },
@@ -1999,6 +2003,10 @@
                 {
                   "name": "TMPDIR",
                   "value": "/work"
+                },
+                {
+                  "name": "PERGENT_SCAN_UPDATE_URL",
+                  "value": "http://pergent-sh.pergent-sh.svc:8080/security-scans/9b1e7c20-4d3a-4f8b-a5c6-0e2d1f3a4b5c/update"
                 }
               ],
               "resources": {},

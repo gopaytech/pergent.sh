@@ -662,7 +662,7 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 	base := strings.TrimRight(e.Config.CallbackURL, "/") + "/security-scans/" + sc.ID
 	p := kube.SecurityJobParams{
 		Name: name, ScanID: sc.ID, Image: e.SecurityImage, Commit: sc.Commit,
-		SourceURL: base + "/source", ResultURL: base + "/result",
+		SourceURL: base + "/source", ResultURL: base + "/result", UpdateURL: base + "/update",
 		LLM: dec.Entry.LLM, Timeout: timeout, Deadline: jobDeadline,
 		MaxSteps: sc.MaxSteps, SubagentMaxSteps: sc.SubagentMaxSteps, TokenBudget: sc.TokenBudget,
 		Proxy: e.Config.Security.Proxy, Prior: prior,

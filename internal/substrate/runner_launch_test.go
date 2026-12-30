@@ -429,6 +429,7 @@ func scanParams() kube.SecurityJobParams {
 		Name: kube.SecurityJobName(id), ScanID: id, Image: runImage, Commit: strings.Repeat("c", 40),
 		SourceURL: configBase + "/security-scans/" + id + "/source",
 		ResultURL: configBase + "/security-scans/" + id + "/result",
+		UpdateURL: configBase + "/security-scans/" + id + "/update",
 		LLM:       config.LLM{Provider: "openai", Model: "gpt-5", BaseURL: "https://llm.example.com/v1"},
 		Timeout:   90 * time.Minute, Deadline: 100 * time.Minute,
 		Proxy: "http://user:proxy-password@proxy.example.com:3128", Prior: []byte(`{"version":1}`),
@@ -531,6 +532,8 @@ func TestLaunchBundle(t *testing.T) {
 	keylessReview, keylessJudge, keylessScan := reviewParams(), judgeParams(), scanParams()
 	keylessReview.LLM.BaseURL, keylessJudge.LLM.BaseURL, keylessScan.LLM.BaseURL = keylessURL, keylessURL, keylessURL
 	keyless := kube.Secrets{GitToken: runSecrets.GitToken, ResultToken: runSecrets.ResultToken}
+	noUpdate := scanParams()
+	noUpdate.UpdateURL = ""
 	for name, c := range map[string]struct {
 		launch   func(*launchEnv) (string, error)
 		files    int // mounts read from the files Secret
@@ -551,6 +554,9 @@ func TestLaunchBundle(t *testing.T) {
 		"keyless scan": {func(e *launchEnv) (string, error) {
 			return keylessScan.Name, e.LaunchSecurity(t.Context(), keylessScan, "", "result-token-value")
 		}, 1, "2026-12-13T11:40:00Z", []string{"result-token"}, "llm.example.com"},
+		"scan with no update URL": {func(e *launchEnv) (string, error) {
+			return noUpdate.Name, e.LaunchSecurity(t.Context(), noUpdate, "llm-key-value", "result-token-value")
+		}, 1, "2026-12-13T11:40:00Z", []string{"llm-api-key", "result-token"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -581,6 +587,17 @@ func TestLaunchBundle(t *testing.T) {
 			}
 			if !slices.ContainsFunc(spec.Args, func(a string) bool { return strings.HasPrefix(a, "--result-url="+substrateBase+"/") }) {
 				t.Errorf("args = %v", spec.Args)
+			}
+			if spec.Args[0] == "scan" {
+				want := substrateBase + "/security-scans/" + scanParams().ScanID + "/update"
+				got, ok := spec.Env["PERGENT_SCAN_UPDATE_URL"]
+				if name == "scan with no update URL" {
+					if ok {
+						t.Errorf("PERGENT_SCAN_UPDATE_URL = %q; want none", got)
+					}
+				} else if got != want {
+					t.Errorf("PERGENT_SCAN_UPDATE_URL = %q, want %q", got, want)
+				}
 			}
 			for _, d := range spec.Downloads {
 				if !strings.HasPrefix(d.URL, substrateBase+"/runs/") {
@@ -1303,6 +1320,7 @@ func TestLaunchRefused(t *testing.T) {
 		"scan, not pinned":   {scan(func(_ *launchEnv, p *kube.SecurityJobParams) { p.Image = "ghcr.io/example/pergent-security:v0.16.0" }), "jobs.security_image needs a sha256 digest"},
 		"scan, short commit": {scan(func(_ *launchEnv, p *kube.SecurityJobParams) { p.Commit = "abc" }), "full commit SHA"},
 		"scan, other source": {scan(func(_ *launchEnv, p *kube.SecurityJobParams) { p.SourceURL = "https://a.example/source" }), "source URL"},
+		"scan, other update": {scan(func(_ *launchEnv, p *kube.SecurityJobParams) { p.UpdateURL = "https://a.example/update" }), "update URL"},
 		"own namespace":      {review(func(e *launchEnv, _ *kube.JobParams) { e.OwnNamespace = jobsNamespace }), SameNamespace(jobsNamespace, jobsNamespace)},
 		"scan, own namespace": {scan(func(e *launchEnv, _ *kube.SecurityJobParams) { e.OwnNamespace = jobsNamespace }),
 			"jobs.namespace is the namespace pergent.sh runs in. Run Jobs in their own namespace."},
