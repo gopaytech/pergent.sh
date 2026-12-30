@@ -104,7 +104,7 @@ function Summary({ v, instance, project, paused, queryKey }: { v: SecurityView; 
     onSettled: refresh,
   });
   const ask = (scan: SecurityScanView) => {
-    if (window.confirm(`Cancel scan ${scan.number}? Its findings so far are kept.`)) cancel.mutate(scan.id);
+    if (window.confirm(`Cancel scan ${scan.number}? The findings it has sent so far are kept.`)) cancel.mutate(scan.id);
   };
   const { running, last, counts } = v;
   return (

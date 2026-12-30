@@ -3144,8 +3144,10 @@ paths:
       summary: Cancel a security scan
       description: |
         For maintainers and admins of the repository (403 otherwise). A queued
-        scan ends now, partial, reason `cancelled`. A running scan's Job gets
-        a stop signal and sends what it has, so it ends partial, `cancelled`.
+        scan ends now, partial, reason `cancelled`. A running scan ends
+        partial, `cancelled`, a little later. On Kubernetes its Job gets a stop
+        signal and sends what it has. On Substrate the scan is stopped and
+        keeps only its last early results.
         409, with the scan, when it has ended. The body is not read. Audited
         as `security_scan_cancelled` (`scan=<n>`).
       x-pergent-access: session

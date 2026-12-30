@@ -187,7 +187,7 @@ When the model [continued from a summary](models.md#compact-when-the-context-is-
 - An early finding can still change or go away. pergent.sh keeps only the newest update, and deletes it when the scan ends.
 - The card shows at most 1000 findings, the most severe first.
 - Early findings are not in the findings list, the counts or the reviews, and nobody can dismiss them yet.
-- When the scan ends, the card goes away, and **New findings** shows what the scan added. A scan that ends without a result keeps the findings of its last update ([Why a scan ends partial or failed](#why-a-scan-ends-partial-or-failed)).
+- When the scan ends, the card goes away, and **New findings** shows what the scan added. When its Job sent no result, the scan keeps the findings of its last update. A result that is over 12 MiB or can't be used fails the scan, and the last update is dropped ([Why a scan ends partial or failed](#why-a-scan-ends-partial-or-failed)).
 - It needs pergent v0.19.0 or newer in `jobs.security_image`. There is no setting. With an older image a scan works as before, and shows no early results.
 
 **Download result** downloads the stored SARIF file of the scan.
@@ -333,7 +333,8 @@ The scan page shows the reason.
 | partial | `token budget reached`. |
 | partial | A step limit or the scan timeout stopped the model. |
 | partial | `more than 5000 findings: the first 5000 are kept`. |
-| partial | `<why>; the findings are from the last update`: the scan ended without a result, for example because it took longer than its timeout or ran out of memory. It keeps its last [early results](#the-security-tab). Without early results the scan is failed, and the reason is only `<why>`. |
+| partial | `<why>; the findings are from the last update`: the Job sent no result, for example because the scan took longer than its timeout or ran out of memory. It keeps its last [early results](#the-security-tab). Without early results the scan is failed, and the reason is only `<why>`. |
+| partial | `<why>; the findings are from an earlier update`: here the Job did send a result, but the report of the model was missing or not valid at the end. So pergent sent the last good version that it saw during the scan. |
 | failed | `No usable model in the security scan models of <this repository, team <name> or the admin settings>. Check their keys and limits.` It names the list that was used. When the review models were used, it names those. |
 | failed | `security scans need a scan image (jobs.security_image)`. |
 | failed | `couldn't start the scan Job; see the pergent.sh log`. |
@@ -349,7 +350,7 @@ The scan page shows the reason.
 
 A partial scan whose Job sent a result keeps its findings and its tokens, and fixes nothing. The same is true for a scan that ended with its last update, but its tokens are only the ones up to that update. When a cancelled scan sent no result, it keeps its last update too, and its reason is only `cancelled`.
 
-A scan that failed before its Job ran, or that ended with no result and no update (a timeout, a launch failure), has no tokens. So has a scan with a source over the size limit or a body over 12 MiB, and a scan whose Job sent a body that is not a valid envelope. A result that pergent.sh can't use always fails the scan, and its last update is dropped. When the envelope can be read but its SARIF or a finding cannot be used, the scan fails, keeps the tokens its Job reported, and keeps no findings. pergent.sh stores a result and its tokens in one step. When that step fails, the scan keeps running and the Job gets a 5xx, so pergent sends the result again.
+A scan that failed before its Job ran, or that ended with no result and no update (a timeout, a launch failure), has no tokens. So has a scan with a source over the size limit or a body over 12 MiB, and a scan whose Job sent a body that is not a valid envelope. A result that is over 12 MiB or can't be used always fails the scan, and its last update is dropped. When the envelope can be read but its SARIF or a finding cannot be used, the scan fails, keeps the tokens its Job reported, and keeps no findings. pergent.sh stores a result and its tokens in one step. When that step fails, the scan keeps running and the Job gets a 5xx, so pergent sends the result again.
 
 ## Routes and metrics
 
