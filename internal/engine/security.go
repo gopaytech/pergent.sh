@@ -781,9 +781,10 @@ var errContinueLost = errors.New("the scan to continue from keeps no state")
 // last complete full scan added (security.FreshState), and the dismissed
 // findings (security.BuildPrior); nil when there are neither. A Continue's is
 // security.BuildContinuePrior's, from the base scan's state and skill commit,
-// the states of the last complete scan and the last complete full scan, the
-// dismissed findings and the files changed since the base's commit; a base
-// that is gone or keeps no state is errContinueLost.
+// the states of the scans before the base (earlierSecurityStates), of the last
+// complete scan and of the last complete full scan, the dismissed findings and
+// the files changed since the base's commit; a base that is gone or keeps no
+// state is errContinueLost.
 func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) (prior []byte, note string, err error) {
 	last, _, err := e.Store.LastCompleteSecurityState(ctx, sc.Instance, sc.Project)
 	if err != nil {
@@ -827,10 +828,40 @@ func (e *Engine) securityPrior(ctx context.Context, sc store.SecurityScan) (prio
 	case !found:
 		return nil, "", errContinueLost
 	}
+	earlier, err := e.earlierSecurityStates(ctx, base)
+	if err != nil {
+		return nil, "", err
+	}
 	return security.BuildContinuePrior(security.ContinueInput{
-		Base: state, LastComplete: last, LastFull: lastFull, SkillCommit: base.SkillCommit,
+		Base: state, Earlier: earlier, LastComplete: last, LastFull: lastFull, SkillCommit: base.SkillCommit,
 		Changed: e.changedSince(ctx, sc, base.Commit), Dismissed: dismissed,
 	})
+}
+
+// earlierSecurityStates are the states of the scans that sc continued from,
+// nearest first: a scan that died with its last update may not list what they
+// found. It stops at a complete scan, and before one that is gone or keeps no
+// state. A complete sc has none.
+func (e *Engine) earlierSecurityStates(ctx context.Context, sc store.SecurityScan) ([]map[string]string, error) {
+	var states []map[string]string
+	for sc.State != store.SecurityComplete && sc.ContinuedFrom != "" {
+		from, err := e.Store.SecurityScan(ctx, sc.ContinuedFrom)
+		switch {
+		case errors.Is(err, store.ErrSecurityScanNotFound):
+			return states, nil
+		case err != nil:
+			return nil, err
+		}
+		state, found, err := e.Store.SecurityScanState(ctx, from.ID)
+		switch {
+		case err != nil:
+			return nil, err
+		case !found:
+			return states, nil
+		}
+		states, sc = append(states, state), from
+	}
+	return states, nil
 }
 
 // changedSince lists the files changed from commit from to the scan's commit,

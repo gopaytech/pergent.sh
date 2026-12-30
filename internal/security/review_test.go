@@ -343,6 +343,53 @@ func TestBuildContinuePrior(t *testing.T) {
 			t.Fatalf("findings = %s", p.State["findings.json"])
 		}
 	})
+	t.Run("earlier partial scans", func(t *testing.T) {
+		t.Parallel()
+		b, note, err := BuildContinuePrior(ContinueInput{
+			Base: map[string]string{"findings.json": `[{"fingerprint":"y"}]`, "coverage-ledger.json": `{"of":"B"}`},
+			Earlier: []map[string]string{
+				{"findings.json": `[{"fingerprint":"y","from":"near"},{"fingerprint":"x","from":"near"}]`,
+					"coverage-ledger.json": `{"of":"A"}`, "plan.md": "A"},
+				{"coverage-ledger.json": `{"of":"no findings"}`},
+				{"findings.json": `[{"fingerprint":"x","from":"far"},{"fingerprint":"w","from":"far"}]`},
+			},
+			LastComplete: map[string]string{"findings.json": `[{"fingerprint":"w","from":"complete"},{"fingerprint":"v"}]`},
+			SkillCommit:  "abc", Changed: []string{},
+		})
+		if err != nil || note != "" {
+			t.Fatalf("err = %v, note = %q", err, note)
+		}
+		p, _ := read(t, b)
+		want := `[{"fingerprint":"y"},{"fingerprint":"x","from":"near"},{"fingerprint":"w","from":"far"},{"fingerprint":"v"}]`
+		if got := p.State["findings.json"]; got != want {
+			t.Errorf("findings = %s; want %s", got, want)
+		}
+		if len(p.State) != 2 || p.State["coverage-ledger.json"] != `{"of":"B"}` {
+			t.Errorf("state = %v; want only the base's files", p.State)
+		}
+	})
+	t.Run("earlier unreadable", func(t *testing.T) {
+		t.Parallel()
+		for _, bad := range []string{`{}`, `null`, `[{"fingerprint":`, ``} {
+			in := ContinueInput{
+				Base: base,
+				Earlier: []map[string]string{{"findings.json": bad},
+					{"findings.json": `[{"fingerprint":"x"}]`}},
+				SkillCommit: "abc", Changed: []string{},
+			}
+			for _, want := range []string{"", NoteChangedUnknown} {
+				b, note, err := BuildContinuePrior(in)
+				if err != nil || note != want {
+					t.Fatalf("%q: err = %v, note = %q; want %q", bad, err, note, want)
+				}
+				p, _ := read(t, b)
+				if got := p.State["findings.json"]; p.Continue == nil || got != `[{"fingerprint":"a"},{"fingerprint":"x"}]` {
+					t.Errorf("%q: prior = %s", bad, b)
+				}
+				in.Changed = nil
+			}
+		}
+	})
 	t.Run("full anchor", func(t *testing.T) {
 		t.Parallel()
 		b, note, err := BuildContinuePrior(ContinueInput{
