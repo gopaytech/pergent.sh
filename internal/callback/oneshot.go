@@ -13,13 +13,17 @@ const (
 	oneShotStored oneShotOutcome = iota + 1
 	oneShotConflict
 	oneShotUnauthorized
+	// oneShotInvalid: the body can't be used, and the Job goes on. Only a
+	// security scan's update gives it.
+	oneShotInvalid
 )
 
 // oneShot is a result callback of a Job that posts once with a one-time bearer
-// token (a skill fetch, a readiness scan, a security scan, a graph build): the
-// handlers differ only in what they record, so the method check, the bearer,
-// the token check before the body, the body limit and the mapping of the
-// outcome to a status live here.
+// token (a skill fetch, a readiness scan, a security scan, a graph build), or
+// the update of a security scan, which does not spend the token: the handlers
+// differ only in what they record, so the method check, the bearer, the token
+// check before the body, the body limit and the mapping of the outcome to a
+// status live here.
 type oneShot struct {
 	// noun and idKey only name the Job in the log ("skill fetch", "fetch").
 	noun, idKey string
@@ -31,7 +35,8 @@ type oneShot struct {
 	authorize func(ctx context.Context, id, token string) (bool, error)
 	// complete records the body when token is the Job's.
 	complete func(ctx context.Context, id, token string, body []byte) (oneShotOutcome, error)
-	// tooLarge ends the Job at once, when token is the Job's.
+	// tooLarge ends the Job at once, when token is the Job's. For an update
+	// it does nothing.
 	tooLarge func(ctx context.Context, id, token string) error
 	log      *slog.Logger
 }
@@ -39,8 +44,8 @@ type oneShot struct {
 // serve answers 405 for a method but POST, 401 for a missing bearer or one
 // authorize refuses (before a byte of the body is read, so a refusal never
 // tells whether the Job ended), 413 for a body over the limit (after
-// tooLarge), 500 (with no error text) for an error, then 204, 409 or 401 by
-// the outcome. Neither the token nor the body is ever logged.
+// tooLarge), 500 (with no error text) for an error, then 204, 409, 422 or 401
+// by the outcome. Neither the token nor the body is ever logged.
 func (o oneShot) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -86,6 +91,8 @@ func (o oneShot) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case oneShotConflict:
 		http.Error(w, "result already received", http.StatusConflict)
+	case oneShotInvalid:
+		http.Error(w, "the update can't be used", http.StatusUnprocessableEntity)
 	default:
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	}

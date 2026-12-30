@@ -108,7 +108,7 @@ The chart creates a Service (`pergent-sh.pergent-sh.svc:8080` for the install ab
 | `/runs/` | the review Jobs (result callback) | nowhere: the chart points `callback_url` at its Service. Only a `callback_url` you set to a public host needs it there. |
 | `/skill-fetches/` | the skill fetch Jobs (result callback, only with the dashboard on) | as for `/runs/`. |
 | `/readiness-scans/` | the readiness scan Jobs (result callback, only with the dashboard on) | as for `/runs/`. |
-| `/security-scans/` | the security scan Jobs (source download and result callback, only with the dashboard on) | as for `/runs/`. |
+| `/security-scans/` | the security scan Jobs (source download, updates and result callback, only with the dashboard on) | as for `/runs/`. |
 | `/actors/` | the actors of runs on [Substrate](../concepts/substrate.md) (their work and status) | as for `/runs/`. |
 | `/graphs/` | the [code graph](../concepts/code-graph.md) build Jobs (result callback, only with `graphs.enabled`) | as for `/runs/`. |
 | `/`, `/api/`, `/auth/` | people, in the [dashboard](../concepts/dashboard.md) | `dashboard.url`'s host, over https. It can be internal-only. |
