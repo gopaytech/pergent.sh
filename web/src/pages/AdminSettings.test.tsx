@@ -73,11 +73,14 @@ async function openAddModel() {
   return within(card).getByRole("form", { name: "Add a model" });
 }
 
+// Scans are on, and how many run at the same time follows the config file.
+const scansOn = { enabled: true, maxRunning: 1, maxRunningSet: false, configMaxRunning: 1 };
+
 const routes = (me = ssoAdmin) => ({
   "GET /api/me": { body: me },
   "GET /api/admin/defaults": { body: defaults },
   "GET /api/admin/comment-footer": { body: commentFooter },
-  "GET /api/admin/security-scans": { body: { enabled: true } },
+  "GET /api/admin/security-scans": { body: scansOn },
   "GET /api/admin/substrate": { body: substrateOff },
   "GET /api/skills": { body: librarySkills },
   "GET /api/rule-sets": { body: ruleSets },
@@ -174,7 +177,7 @@ describe("AdminSettings security scan", () => {
   });
 
   it("admin: turning the switch off asks, then saves", async () => {
-    const fake = fakeApi({ ...routes(), "PUT /api/admin/security-scans": { body: { enabled: false } } });
+    const fake = fakeApi({ ...routes(), "PUT /api/admin/security-scans": { body: { ...scansOn, enabled: false } } });
     const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
     await openSettings();
     await userEvent.click(await scanSwitch());
@@ -203,8 +206,8 @@ describe("AdminSettings security scan", () => {
   it("admin: turning the switch on saves with no question", async () => {
     const fake = fakeApi({
       ...routes(),
-      "GET /api/admin/security-scans": { body: { enabled: false } },
-      "PUT /api/admin/security-scans": { body: { enabled: true } },
+      "GET /api/admin/security-scans": { body: { ...scansOn, enabled: false } },
+      "PUT /api/admin/security-scans": { body: scansOn },
     });
     const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
     await openSettings();
@@ -217,6 +220,33 @@ describe("AdminSettings security scan", () => {
     expect(await within(await scanCard()).findByRole("status")).toHaveTextContent("Scans are on.");
     expect(await scanSwitch()).toBeChecked();
     ask.mockRestore();
+  });
+
+  const limitPath = "/api/admin/security-scans/limit";
+  const scanLimit = async () => within(await scanCard()).findByRole("combobox", { name: "Scans at the same time" });
+
+  it("admin: a number of scans saves at once, and can follow the config file again", async () => {
+    const fake = fakeApi({ ...routes(), [`PUT ${limitPath}`]: { body: { ...scansOn, maxRunning: 2, maxRunningSet: true } } });
+    await openSettings();
+    const select = await scanLimit();
+    expect(select).toHaveValue("1");
+    expect(within(select).getAllByRole("option")).toHaveLength(20);
+    expect(rowOf(select)).toHaveTextContent("config file");
+    await userEvent.selectOptions(select, "2");
+    await vi.waitFor(() => expect(select).toHaveValue("2"));
+    expect(await within(rowOf(select)).findByRole("status")).toHaveTextContent("Saved.");
+    expect(rowOf(select)).toHaveTextContent("The config file says 1.");
+    await userEvent.click(within(rowOf(select)).getByRole("button", { name: "Use config file value for Scans at the same time" }));
+    await vi.waitFor(() => expect(fake.find("PUT", limitPath)).toHaveLength(2));
+    expect(fake.find("PUT", limitPath).map((c) => c.body)).toEqual([{ maxRunning: 2 }, { maxRunning: null }]);
+  });
+
+  it("shows why the server refused the number of scans, and keeps it as it was", async () => {
+    fakeApi({ ...routes(), [`PUT ${limitPath}`]: { status: 400, body: { error: "the number could not be saved" } } });
+    await openSettings();
+    await userEvent.selectOptions(await scanLimit(), "5");
+    expect(await within(await scanCard()).findByText("the number could not be saved")).toBeInTheDocument();
+    expect(await scanLimit()).toHaveValue("1");
   });
 
   it("shows why the server refused the switch, and keeps it as it was", async () => {

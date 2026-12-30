@@ -1250,9 +1250,10 @@ export type SecretView = { set: boolean; updatedAt: string | null };
 // is what an admin set; "" means default is used.
 export type CommentFooterView = { note: string; default: string };
 
-// SecurityScansSwitchView says whether security scans can start. Off means
-// no repository can start one.
-export type SecurityScansSwitchView = { enabled: boolean };
+// SecurityScansSwitchView says whether security scans can start (off means no
+// repository can start one) and how many run at the same time. maxRunningSet
+// is false while maxRunning follows configMaxRunning, the config file's value.
+export type SecurityScansSwitchView = { enabled: boolean; maxRunning: number; maxRunningSet: boolean; configMaxRunning: number };
 
 // DefaultsView is the settings a repository switched on in the browser gets
 // when it sets none (jobMemory "" is none).

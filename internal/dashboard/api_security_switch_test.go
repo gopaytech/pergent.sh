@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/gopaytech/pergent.sh/internal/config"
 	"github.com/gopaytech/pergent.sh/internal/security"
 	"github.com/gopaytech/pergent.sh/internal/store"
 )
@@ -66,5 +67,42 @@ func TestSecurityScansSwitchAPI(t *testing.T) {
 	}
 	if v := getJSON[SecurityScansSwitchView](e, admin, path); !v.Enabled {
 		t.Errorf("after refusals: %+v", v)
+	}
+}
+
+func TestSecurityScansLimitAPI(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *config.Config) { c.Security.MaxRunning = 2 })
+	admin, user := e.sessionFor(e.ssoAdmin("boss@example.com")), e.sessionFor(e.sso("waiting@example.com"))
+	const get, put = "/api/admin/security-scans", "/api/admin/security-scans/limit"
+
+	wantCode(t, e.send(user, "PUT", put, `{"maxRunning":4}`), "user PUT", http.StatusNotFound)
+	unset := SecurityScansSwitchView{Enabled: true, MaxRunning: 2, ConfigMaxRunning: 2}
+	if v := getJSON[SecurityScansSwitchView](e, admin, get); v != unset {
+		t.Errorf("unset = %+v, want %+v", v, unset)
+	}
+
+	set := SecurityScansSwitchView{Enabled: true, MaxRunning: 4, MaxRunningSet: true, ConfigMaxRunning: 2}
+	for _, name := range []string{"set", "the same value again"} {
+		if v := decode[SecurityScansSwitchView](t, e.send(admin, "PUT", put, `{"maxRunning":4}`), name, http.StatusOK); v != set {
+			t.Errorf("%s = %+v, want %+v", name, v, set)
+		}
+	}
+	for _, body := range []string{`{}`, `{"maxRunning":0}`, `{"maxRunning":21}`, `{"maxRunning":1.5}`, `{"maxRunning":"2"}`} {
+		wantCode(t, e.send(admin, "PUT", put, body), body, http.StatusBadRequest)
+	}
+	if v := getJSON[SecurityScansSwitchView](e, admin, get); v != set {
+		t.Errorf("after refusals = %+v, want %+v", v, set)
+	}
+	if v := decode[SecurityScansSwitchView](t, e.send(admin, "PUT", put, `{"maxRunning":null}`), "null", http.StatusOK); v != unset {
+		t.Errorf("after null = %+v, want %+v", v, unset)
+	}
+
+	got := map[string]int{}
+	for _, a := range e.auditOf("security_scans_limit") {
+		got[a.Detail]++
+	}
+	if len(got) != 2 || got["from=config to=4"] != 1 || got["from=4 to=config"] != 1 {
+		t.Errorf("audit = %v, want one entry for each change", got)
 	}
 }

@@ -442,14 +442,21 @@ func (e *Engine) securityWakeCh() chan struct{} {
 }
 
 // launchSecurityScans claims queued scans and starts them, one after
-// another, while fewer than security.max_running run. A claimed scan has
+// another, while fewer than securityMaxRunning run. A claimed scan has
 // until its Job exists to get one, or the sweep fails it. A scan that found no
 // free Substrate worker, or a Substrate that does not answer, is held back for
 // a while (holdSecurityScan), so the scans behind it start.
 func (e *Engine) launchSecurityScans(ctx context.Context) {
 	for ctx.Err() == nil {
+		limit, err := e.securityMaxRunning(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				e.log().Error("security scan: reading how many scans may run failed", "error", e.redact(err.Error()))
+			}
+			return
+		}
 		now := e.now()
-		sc, ok, err := e.Store.ClaimSecurityScan(ctx, e.Config.Security.MaxRunning, now,
+		sc, ok, err := e.Store.ClaimSecurityScan(ctx, limit, now,
 			now.Add(securityLaunchTimeout+time.Minute), e.heldSecurityScans(now)...)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -462,6 +469,16 @@ func (e *Engine) launchSecurityScans(ctx context.Context) {
 		}
 		e.startSecurityScan(ctx, sc)
 	}
+}
+
+// securityMaxRunning is how many scans may run at the same time: the number an
+// admin set, else security.max_running.
+func (e *Engine) securityMaxRunning(ctx context.Context) (int, error) {
+	n, err := e.Store.SecurityMaxRunning(ctx)
+	if err != nil || n > 0 {
+		return n, err
+	}
+	return e.Config.Security.MaxRunning, nil
 }
 
 // holdSecurityScan keeps the scan id from being claimed before until.

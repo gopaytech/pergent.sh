@@ -97,6 +97,7 @@ func (d *Dashboard) operatorRoutes(mux *http.ServeMux) {
 	d.adminRoute(mux, "PUT /api/admin/comment-footer", d.putCommentFooter)
 	d.adminRoute(mux, "GET /api/admin/security-scans", d.getSecurityScansSwitch)
 	d.adminRoute(mux, "PUT /api/admin/security-scans", d.putSecurityScansSwitch)
+	d.adminRoute(mux, "PUT /api/admin/security-scans/limit", d.putSecurityScansLimit)
 	d.adminRoute(mux, "GET /api/admin/knowledge", d.globalKnowledge(d.listKnowledge))
 	d.adminRoute(mux, "POST /api/admin/knowledge", d.globalKnowledge(d.saveKnowledge))
 	d.adminRoute(mux, "PUT /api/admin/knowledge/{id}", d.globalKnowledge(d.saveKnowledge))

@@ -44,7 +44,7 @@ const pages = [
       "GET /api/me": { body: ssoAdmin },
       "GET /api/admin/defaults": { body: defaults },
       "GET /api/admin/comment-footer": { body: commentFooter },
-      "GET /api/admin/security-scans": { body: { enabled: true } },
+      "GET /api/admin/security-scans": { body: { enabled: true, maxRunning: 1, maxRunningSet: false, configMaxRunning: 1 } },
       "GET /api/admin/substrate": { body: substrateOff },
       "GET /api/skills": { body: librarySkills },
       "GET /api/rule-sets": { body: ruleSets },

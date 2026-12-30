@@ -1221,3 +1221,33 @@ func TestSecurityLaunchFailsOnSubstrate(t *testing.T) {
 		t.Errorf("log = %s; want the text", env.Logs())
 	}
 }
+
+// The number an admin set counts instead of security.max_running, from the next
+// pass on. A lower one stops no running scan.
+func TestSecurityMaxRunningFromSettings(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t) // security.max_running is 1
+	ids := []string{secQueue(t, env, testProjectPath, testProjectID, 0).ID}
+	// A repository has one active scan at most.
+	for i, project := range []string{"acme/gadgets", "acme/tools", "acme/docs"} {
+		dashboardRepo(t, env, store.DashboardRepo{Instance: testInstance, Project: project, CreatedBy: "alice"})
+		ids = append(ids, secQueue(t, env, project, int64(8+i), time.Duration(i+1)*time.Second).ID)
+	}
+	running := func() (n int) {
+		for _, id := range ids {
+			if secScan(t, env, id).State == store.SecurityRunning {
+				n++
+			}
+		}
+		return n
+	}
+	for _, step := range []struct{ set, want int }{{0, 1}, {3, 3}, {2, 3}} {
+		if _, err := env.Store.SetSecurityMaxRunning(env.ctx, step.set, env.Now()); err != nil {
+			t.Fatal(err)
+		}
+		secLaunch(env)
+		if got := running(); got != step.want {
+			t.Errorf("with the setting %d: %d scans run, want %d\n%s", step.set, got, step.want, env.Logs())
+		}
+	}
+}
