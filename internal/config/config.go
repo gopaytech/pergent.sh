@@ -39,7 +39,7 @@ const (
 	defaultSecurityImage = "ghcr.io/gopaytech/pergent-security:v0.18.0@sha256:23ef9b826fce08fe10e4903f74a4b42afc78ee8fd3257cc4f2236bd6fe75fa1d"
 	// Defaults and limits of the security: block.
 	defaultSecurityMaxRunning     = 1
-	maxSecurityMaxRunning         = 20
+	MaxSecurityMaxRunning         = 20 // also of the number an admin sets on Global settings
 	defaultSecurityMaxSourceBytes = int64(500 << 20)
 	minSecurityMaxSourceBytes     = int64(1 << 20)
 	maxSecurityMaxSourceBytes     = int64(500 << 20) // pergent refuses an archive over 500 MiB
@@ -467,7 +467,8 @@ func windowErrors(prefix string, cw, mo int) []error {
 
 // Security is the security: block: how security scans run.
 type Security struct {
-	// MaxRunning is the most scan Jobs running at once, from 1 to 20.
+	// MaxRunning is the most scan Jobs running at once, from 1 to 20, until
+	// an admin sets another number on Global settings.
 	MaxRunning int
 	// Proxy is the egress proxy URL the scan Jobs use; empty means none.
 	Proxy string
@@ -1648,8 +1649,8 @@ func PanelImage(image string) (ok bool, reason string) {
 // check returns the problems of the security: block.
 func (s Security) check() []error {
 	var errs []error
-	if s.MaxRunning < 1 || s.MaxRunning > maxSecurityMaxRunning {
-		errs = append(errs, fmt.Errorf("security.max_running must be from 1 to %d, got %d", maxSecurityMaxRunning, s.MaxRunning))
+	if s.MaxRunning < 1 || s.MaxRunning > MaxSecurityMaxRunning {
+		errs = append(errs, fmt.Errorf("security.max_running must be from 1 to %d, got %d", MaxSecurityMaxRunning, s.MaxRunning))
 	}
 	if s.MaxSourceBytes < minSecurityMaxSourceBytes || s.MaxSourceBytes > maxSecurityMaxSourceBytes {
 		errs = append(errs, fmt.Errorf("security.max_source_bytes must be from %d (1 MiB) to %d (500 MiB), got %d",

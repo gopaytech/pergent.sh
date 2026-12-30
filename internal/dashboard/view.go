@@ -1016,9 +1016,15 @@ type AdminSettingsView struct {
 	LLM      LLMView      `json:"llm"`
 }
 
-// SecurityScansSwitchView is whether security scans may start.
+// SecurityScansSwitchView is whether security scans may start, and how many
+// may run at the same time. MaxRunning is the number in use. MaxRunningSet is
+// true when an admin set it here; otherwise it follows ConfigMaxRunning,
+// security.max_running of the config file.
 type SecurityScansSwitchView struct {
-	Enabled bool `json:"enabled"`
+	Enabled          bool `json:"enabled"`
+	MaxRunning       int  `json:"maxRunning"`
+	MaxRunningSet    bool `json:"maxRunningSet"`
+	ConfigMaxRunning int  `json:"configMaxRunning"`
 }
 
 // SubstrateView is GET and PUT /api/admin/substrate (admins only): the Substrate

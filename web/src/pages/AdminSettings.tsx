@@ -507,7 +507,7 @@ function SubstrateForm({ v }: { v: SubstrateView }) {
 const scansKey = ["admin-security-scans"];
 
 // GlobalScan is the global Security scan card: the switch that lets scans
-// start, then the scan models.
+// start, how many run at the same time, then the scan models.
 function GlobalScan() {
   const scans = useQuery({ queryKey: scansKey, queryFn: () => api.get<SecurityScansSwitchView>("/api/admin/security-scans") });
   return (
@@ -524,7 +524,12 @@ function GlobalScan() {
               <ErrorBox error={scans.error} onRetry={() => void scans.refetch()} />
             </div>
           )}
-          {scans.isSuccess && <ScanSwitch v={scans.data} />}
+          {scans.isSuccess && (
+            <>
+              <ScanSwitch v={scans.data} />
+              <ScanLimit v={scans.data} />
+            </>
+          )}
         </>
       }
     />
@@ -568,6 +573,58 @@ function ScanSwitch({ v }: { v: SecurityScansSwitchView }) {
           )}
         </div>
       </div>
+      {save.isError && (
+        <div className="px-4 pb-3">
+          <ErrorBox error={save.error} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The most scans an admin can let run at the same time, as the server checks.
+const maxScans = 20;
+const scanLimitName = "Scans at the same time";
+
+// ScanLimit is the Scans at the same time row. Like the switch, a choice saves
+// at once. null goes back to the config file's value.
+function ScanLimit({ v }: { v: SecurityScansSwitchView }) {
+  const client = useQueryClient();
+  const write = useWrite();
+  const [note, setNote] = useState("");
+  const save = useMutation({
+    mutationFn: (next: number | null) => write<SecurityScansSwitchView>("PUT", "/api/admin/security-scans/limit", { maxRunning: next }),
+    onMutate: () => setNote(""),
+    onSuccess: (saved) => {
+      client.setQueryData(scansKey, saved);
+      setNote("Saved.");
+    },
+  });
+  // While a save runs, the select shows the value it sends.
+  const shown = save.isPending && save.variables !== undefined ? (save.variables ?? v.configMaxRunning) : v.maxRunning;
+  return (
+    <div className="border-b">
+      <Setting
+        name={scanLimitName}
+        here={v.maxRunningSet}
+        help="How many repositories can be scanned at once. The rest wait in the queue. Each scan needs its own CPU and memory in the cluster."
+        says={
+          v.maxRunningSet && <ConfigSays field={scanLimitName} shown={String(v.configMaxRunning)} disabled={save.isPending} onUse={() => save.mutate(null)} />
+        }
+      >
+        <NativeSelect aria-label={scanLimitName} value={String(shown)} disabled={save.isPending} onChange={(e) => save.mutate(Number(e.target.value))}>
+          {Array.from({ length: maxScans }, (_, i) => String(i + 1)).map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </NativeSelect>
+        {note && (
+          <span className="text-muted-foreground text-sm" role="status">
+            {note}
+          </span>
+        )}
+      </Setting>
       {save.isError && (
         <div className="px-4 pb-3">
           <ErrorBox error={save.error} />

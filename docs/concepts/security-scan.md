@@ -291,7 +291,15 @@ The **Security scan** card on the repository's **Settings** tab holds the scan m
 
 An admin's **Remove** of the repository drops these settings and its own scan models, so a repository added again starts from the defaults. Its scans and findings stay.
 
-Instance level: `security.max_running` (default 1, up to 20) keeps scans from taking the Job slots reviews need. See the [config reference](../reference/configuration.md).
+## Scans at the same time
+
+One scan runs at a time until you change it, and the next one waits in the queue. An admin sets the number, 1 to 20, in the row **Scans at the same time** of the **Security scan** card on the admin **Global settings** page. It saves when you pick a value.
+
+- Queued scans start within about 10 seconds when there is room. A lower number stops no running scan.
+- One repository has one scan at a time, so a higher number helps when you scan several repositories.
+- Each scan needs its own CPU and memory in the cluster, and all of them use the rate limit of the model at the same time.
+- Until an admin sets a number, `security.max_running` of the [config file](../reference/configuration.md) counts (default 1). **Use config file value** goes back to it.
+- Each change is in the audit log as `security_scans_limit`, with the old and the new number.
 
 ## The switch for all scans
 

@@ -7014,14 +7014,14 @@ paths:
     get:
       operationId: getSecurityScansSwitch
       tags: [Instances and settings]
-      summary: Whether security scans may start
+      summary: Whether security scans may start, and how many run at the same time
       description: Admins only.
       x-pergent-access: admin
       security:
         - sessionCookie: []
       responses:
         '200':
-          description: The switch.
+          description: The switch and the limit.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/SecurityScansSwitchView'}
@@ -7046,6 +7046,36 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/PutSecurityScansSwitchRequest'}
+      responses:
+        '200':
+          description: Saved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SecurityScansSwitchView'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/admin/security-scans/limit:
+    put:
+      operationId: putSecurityScansLimit
+      tags: [Instances and settings]
+      summary: Set how many security scans run at the same time
+      description: |
+        Admins only. It counts instead of `security.max_running` of the
+        config file, until it is set to null. Queued scans start within
+        about 10 seconds when there is room. A lower number stops no running
+        scan. A change is in the audit log as `security_scans_limit`. Setting
+        the value it already has changes nothing.
+      x-pergent-access: admin
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PutSecurityScansLimitRequest'}
       responses:
         '200':
           description: Saved.
@@ -8909,6 +8939,16 @@ components:
         enabled:
           type: boolean
           description: false turns security scans off for every repository.
+    PutSecurityScansLimitRequest:
+      type: object
+      required: [maxRunning]
+      additionalProperties: false
+      properties:
+        maxRunning:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 20
+          description: How many security scans may run at the same time. Null follows the config file.
     DefaultsRequest:
       type: object
       description: |
@@ -9276,12 +9316,21 @@ components:
           description: The built-in text.
     SecurityScansSwitchView:
       type: object
-      required: [enabled]
+      required: [enabled, maxRunning, maxRunningSet, configMaxRunning]
       additionalProperties: false
       properties:
         enabled:
           type: boolean
           description: Whether security scans may start.
+        maxRunning:
+          type: integer
+          description: How many security scans may run at the same time now.
+        maxRunningSet:
+          type: boolean
+          description: Whether an admin set maxRunning here. false when it follows the config file.
+        configMaxRunning:
+          type: integer
+          description: "`security.max_running` of the config file, or its default."
     SubstrateView:
       description: The Substrate card of Global settings, as stored.
       type: object

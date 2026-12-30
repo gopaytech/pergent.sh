@@ -1171,6 +1171,7 @@ var openAPIUntypedSchemas = map[string]string{
 	"PutSignInRequest":              "putSignInBody, decoded in Dashboard.putSignIn",
 	"PutCommentFooterRequest":       "struct in Dashboard.putCommentFooter",
 	"PutSecurityScansSwitchRequest": "struct in Dashboard.putSecurityScansSwitch",
+	"PutSecurityScansLimitRequest":  "struct in Dashboard.putSecurityScansLimit",
 	"PutSubstrateRequest":           "struct in Dashboard.putSubstrate",
 	"TestSignInRequest":             "struct in Dashboard.signInTest",
 	"TestModelRequest":              "struct in formTarget",
