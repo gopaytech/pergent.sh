@@ -257,6 +257,11 @@ func (a *Approver) call(ctx context.Context, repoID int64, fn func(c *github.Cli
 // Approve approves pull request number at sha with an APPROVE review on that
 // commit. GitHub doesn't check the head itself, so the pull request is read
 // first: a head that is no longer sha is forge.ErrHeadMoved.
+//
+// GitHub takes a second approval of the same commit, so the bot's reviews are
+// read too, and nothing is posted when it already approves sha (a publish that
+// was cut short after its approval). When they can't be read it approves: a
+// second approval does no harm, a missing one does.
 func (a *Approver) Approve(ctx context.Context, repoID, number int64, sha string) error {
 	return a.call(ctx, repoID, func(c *github.Client, r Repo) error {
 		pr, err := c.PullRequest(ctx, r.Owner, r.Name, number)
@@ -265,6 +270,9 @@ func (a *Approver) Approve(ctx context.Context, repoID, number int64, sha string
 		}
 		if pr.Head.SHA != sha {
 			return fmt.Errorf("github: pull request head is %s, not %s: %w", pr.Head.SHA, sha, forge.ErrHeadMoved)
+		}
+		if approved, err := a.approves(ctx, c, r, number, sha); err == nil && approved {
+			return nil
 		}
 		_, err = c.CreateReview(ctx, r.Owner, r.Name, number, sha, "APPROVE")
 		return mapErr(err)
@@ -324,28 +332,37 @@ func (a *Approver) Unapprove(ctx context.Context, repoID, number int64) error {
 func (a *Approver) Bot() forge.Identity { return forge.Identity{ID: a.bot, Username: a.login} }
 
 // HasApproved reports whether the bot's latest review of the pull request is
-// an approval of sha. A COMMENTED review doesn't count as a review here: with
-// approve_with_review_app the App's own inline threads are posted as one, and
-// it would hide the approval before it. Without a known bot user it is false,
-// and GitHub isn't asked.
+// an approval of sha. Without a known bot user it is false, and GitHub isn't
+// asked.
 func (a *Approver) HasApproved(ctx context.Context, repoID, number int64, sha string) (bool, error) {
 	if a.bot == 0 {
 		return false, nil
 	}
 	var approved bool
 	err := a.call(ctx, repoID, func(c *github.Client, r Repo) error {
-		reviews, err := c.ListReviews(ctx, r.Owner, r.Name, number)
-		if err != nil {
-			return mapErr(err)
-		}
-		var latest *github.Review
-		for i := range reviews {
-			if reviews[i].User.ID == a.bot && reviews[i].State != "COMMENTED" {
-				latest = &reviews[i]
-			}
-		}
-		approved = latest != nil && latest.State == "APPROVED" && latest.CommitID == sha
-		return nil
+		var err error
+		approved, err = a.approves(ctx, c, r, number, sha)
+		return err
 	})
 	return approved, err
+}
+
+// approves is HasApproved with a client at hand. A COMMENTED review doesn't
+// count as a review here: with approve_with_review_app the App's own inline
+// threads are posted as one, and it would hide the approval before it.
+func (a *Approver) approves(ctx context.Context, c *github.Client, r Repo, number int64, sha string) (bool, error) {
+	if a.bot == 0 {
+		return false, nil
+	}
+	reviews, err := c.ListReviews(ctx, r.Owner, r.Name, number)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	var latest *github.Review
+	for i := range reviews {
+		if reviews[i].User.ID == a.bot && reviews[i].State != "COMMENTED" {
+			latest = &reviews[i]
+		}
+	}
+	return latest != nil && latest.State == "APPROVED" && latest.CommitID == sha, nil
 }
