@@ -37,7 +37,8 @@ import (
 // (CompleteSecurityScan). A scan never falls back to
 // another entry: a failed scan is started again by a person. The sweep ends
 // the scans whose Job failed, went or ran too long, and the cancelled ones
-// that never posted. A scan that ends with no result records no tokens.
+// that never posted. A scan that ends with no result keeps its last update
+// (UpdateSecurityScan); with none it records no tokens.
 
 const (
 	// securityCancelGrace is how long a scan whose Job got SIGTERM (a cancel,
@@ -656,6 +657,8 @@ func (e *Engine) startSecurityScan(ctx context.Context, sc store.SecurityScan) {
 		e.failSecurityScan(ctx, sc, msgSecurityStart)
 		return
 	}
+	// As stored: when the launch fails, the tokens of an update count on them.
+	sc.Provider, sc.Model = dec.Entry.LLM.Provider, dec.Entry.LLM.Model
 	base := strings.TrimRight(e.Config.CallbackURL, "/") + "/security-scans/" + sc.ID
 	p := kube.SecurityJobParams{
 		Name: name, ScanID: sc.ID, Image: e.SecurityImage, Commit: sc.Commit,
@@ -865,24 +868,52 @@ func (e *Engine) changedSince(ctx context.Context, sc store.SecurityScan, from s
 }
 
 // failSecurityScan ends a running scan as failed with reason, from the
-// pergent.sh side.
+// pergent.sh side. With an update it is partial (endSecurityScan).
 func (e *Engine) failSecurityScan(ctx context.Context, sc store.SecurityScan, reason string) {
 	e.endSecurityScan(ctx, sc, store.SecurityFailed, reason)
 }
 
-// endSecurityScan ends a running scan with status and reason and no result:
-// no finding, no state, and no tokens recorded.
+// endSecurityScan ends a running scan that sent no result. With an update
+// (lastSecurityUpdate) the scan is partial and keeps what the update has, and
+// the reason says so, unless it is reasonSecurityCancelled. Without one it ends
+// with status and reason: no finding, no state, and no tokens recorded. So does
+// a scan whose update Postgres refuses as a result: it would refuse it each
+// time. After any other error the scan still runs, and the sweep tries again.
 func (e *Engine) endSecurityScan(ctx context.Context, sc store.SecurityScan, status, reason string) {
-	sctx, cancel := settleCtx(ctx)
-	defer cancel()
-	ok, err := e.Store.FinishSecurityScan(sctx, sc.ID, nil,
-		store.SecurityResult{Status: status, Reason: reason, Commit: sc.Commit}, e.now())
+	log := e.log().With("scan", sc.ID)
+	res, updated, err := e.lastSecurityUpdate(ctx, sc)
 	if err != nil {
-		e.log().Error("security scan: recording the end failed", "scan", sc.ID, "error", e.redact(err.Error()))
+		log.Error("security scan: reading the last update failed", "error", e.redact(err.Error()))
+		return
+	}
+	plain := store.SecurityResult{Status: status, Reason: reason, Commit: sc.Commit}
+	switch {
+	case !updated:
+		res = plain
+	case reason == reasonSecurityCancelled:
+		res.Reason = reason
+	default:
+		res.Reason = reason + "; " + reasonSecurityUpdate
+	}
+	// Each try has its own time: a big update can use most of it.
+	finish := func() (bool, error) {
+		sctx, cancel := settleCtx(ctx)
+		defer cancel()
+		return e.Store.FinishSecurityScan(sctx, sc.ID, nil, res, e.now())
+	}
+	ok, err := finish()
+	if code := store.RefusedDataCode(err); updated && code != "" {
+		// Only the code is logged: the error can quote the update.
+		log.Warn("security scan: the last update can't be stored as a result", "sqlstate", code)
+		res, updated = plain, false
+		ok, err = finish()
+	}
+	if err != nil {
+		log.Error("security scan: recording the end failed", "error", e.redact(err.Error()))
 		return
 	}
 	if ok {
-		e.log().Info("security scan: ended", "scan", sc.ID, "state", status, "reason", reason)
+		log.Info("security scan: ended", "state", res.Status, "reason", res.Reason, "update", updated)
 		e.wakeSecurity()
 	}
 }
@@ -917,6 +948,7 @@ func (e *Engine) sweepSecurityScans(ctx context.Context) {
 // kube.SecurityFailure's reason, once the Job has had securityCancelGrace to
 // post after its SIGTERM (a missing Job counts as gone only once the launch had
 // time to create it); a scan past its deadline with no post fails as too slow.
+// A scan that would fail is partial when it sent an update (endSecurityScan).
 // The Job of a scan ended past its deadline, or after a cancel, is deleted after
 // its log is taken. Lost scans are not started again: a person starts a new one.
 func (e *Engine) sweepSecurityScan(ctx context.Context, sc store.SecurityScan, now time.Time) {

@@ -126,6 +126,17 @@ func isForeignKeyViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
+// RefusedDataCode returns the SQLSTATE of err when PostgreSQL refused the data
+// itself: class 22 (the data is not valid) or 54 (it is over a limit). Sending
+// the same data again gives the same error. It is "" for any other error.
+func RefusedDataCode(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "54")) {
+		return pgErr.Code
+	}
+	return ""
+}
+
 // CreatePasswordAccount stores a password account; hash is the argon2id
 // hash of its password and must not be empty. A username taken ignoring case
 // is ErrExists.

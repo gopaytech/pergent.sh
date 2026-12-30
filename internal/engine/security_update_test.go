@@ -10,6 +10,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/gopaytech/pergent.sh/internal/security"
 	"github.com/gopaytech/pergent.sh/internal/store"
@@ -35,6 +40,17 @@ func secRawBody(t *testing.T, raw string) []byte {
 	t.Helper()
 	body := secUpdateBody(t, sha('c'), func(e *security.Envelope) { e.SARIF = json.RawMessage(`"@sarif@"`) })
 	return bytes.Replace(body, []byte(`"@sarif@"`), []byte(raw), 1)
+}
+
+// secBigSARIF is a SARIF with 1 finding, a few bytes under the limit. The rest
+// is short values: as jsonb writes them, with a space after each comma, it is
+// over the limit.
+func secBigSARIF(t *testing.T) string {
+	t.Helper()
+	const item = `"a",`
+	head := strings.TrimSuffix(string(secSARIF(t, secHit("fp1", "SQL built from input"))), "}") + `,"short":[`
+	tail := `"a"]}`
+	return head + strings.Repeat(item, (security.MaxSARIFBytes-len(head)-len(tail))/len(item)) + tail
 }
 
 // The pure part: which updates are taken, and why the others are not. why is
@@ -187,6 +203,9 @@ func TestSecurityUpdateRoundTrip(t *testing.T) {
 			t.Errorf("categories %v, state %v, %v; want empty, not absent", env.Categories, env.State, err)
 		}
 	})
+	t.Run("short values up to the limit", func(t *testing.T) {
+		same(t, full, secRawBody(t, secBigSARIF(t)))
+	})
 	t.Run("does not grow", func(t *testing.T) {
 		// 7 MiB of these characters is 42 MiB when each is escaped.
 		html := strings.Repeat("<&>", (7<<20)/3)
@@ -335,5 +354,387 @@ func TestUpdateSecurityScanThatChanges(t *testing.T) {
 				t.Errorf("an update was stored")
 			}
 		})
+	}
+}
+
+// secEnd is an end of a scan that pergent.sh decides itself, with no result.
+type secEnd struct {
+	name      string
+	substrate bool
+	end       func(t *testing.T, env *testEnv, sc store.SecurityScan)
+	// How the scan ends without an update, and the reason with one.
+	state, reason, updated string
+}
+
+var secEnds = []secEnd{
+	{"the Job failed", false, func(t *testing.T, env *testEnv, sc store.SecurityScan) { secFailJob(t, env, sc) },
+		store.SecurityFailed, "the scan Job ended without a result",
+		"the scan Job ended without a result; the findings are from the last update"},
+	{"out of memory", false, func(t *testing.T, env *testEnv, sc store.SecurityScan) {
+		at := env.Now()
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: sc.JobName + "-abcde", Namespace: testNamespace,
+				Labels: map[string]string{"job-name": sc.JobName}, CreationTimestamp: metav1.NewTime(at.Add(-time.Minute))},
+			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+				terminatedStatus("pergent", 137, "OOMKilled", at.Add(-time.Minute), at)}},
+		}
+		if _, err := env.Kube.CoreV1().Pods(testNamespace).Create(env.ctx, pod, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		secFailJob(t, env, sc)
+	}, store.SecurityFailed, "the scan ran out of memory",
+		"the scan ran out of memory; the findings are from the last update"},
+	{"past the deadline", false, func(_ *testing.T, env *testEnv, sc store.SecurityScan) { secPassDeadline(env, sc) },
+		store.SecurityFailed, "the scan took longer than its timeout",
+		"the scan took longer than its timeout; the findings are from the last update"},
+	{"cancelled, nothing sent", false, secCancelUnanswered, store.SecurityPartial, "cancelled", "cancelled"},
+	{"cancelled on Substrate", true, func(t *testing.T, env *testEnv, sc store.SecurityScan) {
+		secCancel(t, env, sc)
+		env.Engine.stopCancelledScans(env.ctx)
+	}, store.SecurityPartial, "cancelled", "cancelled"},
+}
+
+// secFailJob makes the Job of sc fail now. The scan waits for a post until the
+// grace time has passed.
+func secFailJob(t *testing.T, env *testEnv, sc store.SecurityScan) {
+	t.Helper()
+	j := secJob(t, env, sc.ID)
+	j.Status.Conditions = []batchv1.JobCondition{jobCond(batchv1.JobFailed, "BackoffLimitExceeded", env.Now())}
+	if _, err := env.Kube.BatchV1().Jobs(testNamespace).UpdateStatus(env.ctx, j, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	secSweep(env)
+	if got := secScan(t, env, sc.ID); got.State != store.SecurityRunning {
+		t.Fatalf("scan = %s %q in the grace time; want it running", got.State, got.Reason)
+	}
+	env.SetNow(env.Now().Add(securityCancelGrace))
+	secSweep(env)
+}
+
+func secPassDeadline(env *testEnv, sc store.SecurityScan) {
+	env.SetNow(sc.Deadline.Add(time.Second))
+	secSweep(env)
+}
+
+func secCancel(t *testing.T, env *testEnv, sc store.SecurityScan) {
+	t.Helper()
+	if _, err := env.Engine.CancelSecurityScan(env.ctx, testInstance, testProjectPath, sc.ID); err != nil {
+		t.Fatalf("CancelSecurityScan: %v", err)
+	}
+}
+
+// secCancelUnanswered cancels sc, whose Job then posts nothing in the grace time.
+func secCancelUnanswered(t *testing.T, env *testEnv, sc store.SecurityScan) {
+	t.Helper()
+	secCancel(t, env, sc)
+	env.SetNow(env.Now().Add(securityCancelGrace + time.Second))
+	secSweep(env)
+}
+
+// start gives a new environment with a scan that has run for a minute, and
+// the token of the scan.
+func (c secEnd) start(t *testing.T) (*testEnv, store.SecurityScan, string) {
+	t.Helper()
+	if !c.substrate {
+		env := newSecurityEnv(t)
+		serveLog(env, "scanning\n")
+		sc, token := secRunning(t, env)
+		env.SetNow(env.Now().Add(time.Minute))
+		return env, sc, token
+	}
+	env, f := secSubstrate(t)
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	secLaunch(env)
+	got := secScan(t, env, sc.ID)
+	if got.State != store.SecurityRunning || got.Runner != store.RunnerSubstrate {
+		t.Fatalf("scan = %s %q on %q; want it running on Substrate\n%s", got.State, got.Reason, got.Runner, env.Logs())
+	}
+	env.SetNow(env.Now().Add(time.Minute))
+	return env, got, f.tokens[got.JobName]
+}
+
+// secSendUpdate sends an update that must be taken.
+func secSendUpdate(t *testing.T, env *testEnv, sc store.SecurityScan, token string, body []byte) {
+	t.Helper()
+	if out, err := env.Engine.UpdateSecurityScan(env.ctx, sc.ID, token, body); err != nil || out != security.Stored {
+		t.Fatalf("UpdateSecurityScan = %v, %v; want Stored\n%s", out, err, env.Logs())
+	}
+}
+
+// secEnded checks how the scan id ended and that no update is left, and
+// returns the scan.
+func secEnded(t *testing.T, env *testEnv, id, state, reason string) store.SecurityScan {
+	t.Helper()
+	got := secScan(t, env, id)
+	if got.State != state || got.Reason != reason {
+		t.Fatalf("scan = %s %q; want %s %q\n%s", got.State, got.Reason, state, reason, env.Logs())
+	}
+	if !querySQL(t, env, `SELECT NOT EXISTS (SELECT 1 FROM security_scan_updates)`) {
+		t.Errorf("an update is left after the scan ended")
+	}
+	return got
+}
+
+// secNothingKept checks that the scan ended with no finding, no usage and
+// nothing to continue from.
+func secNothingKept(t *testing.T, env *testEnv, sc store.SecurityScan) {
+	t.Helper()
+	if sc.NewCount != 0 || sc.HasSARIF || sc.CoverageDone != nil || sc.UsageSource != "" || !secUsageRows(t, env, sc, 0) {
+		t.Errorf("scan = %+v; want nothing kept", sc)
+	}
+	if f := secFindings(t, env); len(f) != 0 {
+		t.Errorf("findings = %+v; want none", f)
+	}
+	if base, err := env.Store.ContinueBase(env.ctx, testInstance, testProjectPath); err != nil || base != nil {
+		t.Errorf("ContinueBase = %+v, %v; want none", base, err)
+	}
+}
+
+// secEntryUsage reports whether the only usage row of sc has the tokens in and
+// out, on the entry of the scan.
+func secEntryUsage(t *testing.T, env *testEnv, sc store.SecurityScan, in, out int) bool {
+	t.Helper()
+	return querySQL(t, env, fmt.Sprintf(`SELECT count(*) = 1 AND COALESCE(bool_and(skill = '%s'
+			AND provider = 'anthropic' AND model = 'claude-sonnet-4' AND tokens_in = %d AND tokens_out = %d), false)
+		FROM run_usage WHERE run_id = '%s'::uuid`, security.UsageSkill, in, out, sc.RunID))
+}
+
+// A scan that pergent.sh ends itself keeps the last update: it is partial,
+// with the findings, the coverage, the state and the tokens of the update.
+func TestSecurityEndKeepsUpdate(t *testing.T) {
+	t.Parallel()
+	for _, c := range secEnds {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			env, sc, token := c.start(t)
+			secSendUpdate(t, env, sc, token, secUpdateBody(t, sha('c'), func(e *security.Envelope) {
+				e.Coverage = &security.Coverage{Done: 2, Planned: 5}
+				e.State = map[string]string{"findings.json": `["early"]`}
+				// Tokens with no model count on the scan's own entry.
+				e.Usage.Models, e.Usage.Tokens = nil, security.Tokens{Input: 321, Output: 45}
+			}))
+			c.end(t, env, sc)
+
+			got := secEnded(t, env, sc.ID, store.SecurityPartial, c.updated)
+			if got.NewCount != 1 || got.FixedCount != 0 || !got.HasSARIF || got.UsageSource != "stats" ||
+				got.SkillName != "security-audit" {
+				t.Errorf("scan = %+v; want what the update has", got)
+			}
+			if got.CoverageDone == nil || *got.CoverageDone != 2 || got.CoveragePlanned == nil || *got.CoveragePlanned != 5 {
+				t.Errorf("coverage = %v of %v; want 2 of 5", got.CoverageDone, got.CoveragePlanned)
+			}
+			if f := secFindings(t, env); len(f) != 1 || f[0].Fingerprint != "fp1" || f[0].State != "open" ||
+				f[0].FirstScanID != sc.ID {
+				t.Errorf("findings = %+v; want fp1, open, new in this scan", f)
+			}
+			if !secEntryUsage(t, env, sc, 321, 45) {
+				t.Errorf("usage: want 1 row with the tokens of the update")
+			}
+			base, err := env.Store.ContinueBase(env.ctx, testInstance, testProjectPath)
+			if err != nil || base == nil || base.ID != sc.ID {
+				t.Errorf("ContinueBase = %+v, %v; want this scan", base, err)
+			}
+			state, ok, err := env.Store.SecurityScanState(env.ctx, sc.ID)
+			if want := map[string]string{"findings.json": `["early"]`}; err != nil || !ok || !reflect.DeepEqual(state, want) {
+				t.Errorf("state = %v, %v, %v; want %v", state, ok, err, want)
+			}
+			if logs := env.Logs(); !strings.Contains(logs, "state=partial") || !strings.Contains(logs, "update=true") ||
+				strings.Contains(logs, "SQL built from input") {
+				t.Errorf("logs = %s; want the stored state and that an update was used, with no title", logs)
+			}
+		})
+	}
+}
+
+// With no update, a scan that pergent.sh ends itself keeps nothing.
+func TestSecurityEndWithNoUpdate(t *testing.T) {
+	t.Parallel()
+	for _, c := range secEnds {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			env, sc, _ := c.start(t)
+			c.end(t, env, sc)
+			secNothingKept(t, env, secEnded(t, env, sc.ID, c.state, c.reason))
+			if logs := env.Logs(); !strings.Contains(logs, "state="+c.state) || !strings.Contains(logs, "update=false") {
+				t.Errorf("logs = %s; want the state, and that no update was used", logs)
+			}
+		})
+	}
+}
+
+// An update never fixes a finding, also when the scan ends with it.
+func TestSecurityEndFixesNothing(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t)
+	first, token := secRunning(t, env)
+	if out, err := env.Engine.CompleteSecurityScan(env.ctx, first.ID, token, secBody(t, sha('c'), func(e *security.Envelope) {
+		e.SARIF = secSARIF(t, secHit("old", "an old finding"))
+	})); err != nil || out != security.Stored {
+		t.Fatalf("CompleteSecurityScan = %v, %v; want Stored", out, err)
+	}
+
+	sc, token := secRunning(t, env)
+	secSendUpdate(t, env, sc, token, secUpdateBody(t, sha('c'), nil))
+	secPassDeadline(env, sc)
+	got := secEnded(t, env, sc.ID, store.SecurityPartial, "the scan took longer than its timeout; the findings are from the last update")
+	if got.NewCount != 1 || got.FixedCount != 0 {
+		t.Errorf("new %d, fixed %d; want 1, 0", got.NewCount, got.FixedCount)
+	}
+	states := map[string]string{}
+	for _, f := range secFindings(t, env) {
+		states[f.Fingerprint] = f.State
+	}
+	if want := map[string]string{"old": "open", "fp1": "open"}; !reflect.DeepEqual(states, want) {
+		t.Errorf("findings = %v; want %v", states, want)
+	}
+}
+
+// A result that arrives ends the scan, whatever the update has. One that can't
+// be used fails the scan, and the update does not replace it.
+func TestSecurityResultBeatsUpdate(t *testing.T) {
+	t.Parallel()
+	post := func(edit func(e *security.Envelope)) func(t *testing.T, env *testEnv, sc store.SecurityScan, token string) {
+		return func(t *testing.T, env *testEnv, sc store.SecurityScan, token string) {
+			t.Helper()
+			if out, err := env.Engine.CompleteSecurityScan(env.ctx, sc.ID, token, secBody(t, sha('c'), edit)); err != nil ||
+				out != security.Stored {
+				t.Fatalf("CompleteSecurityScan = %v, %v; want Stored", out, err)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name          string
+		post          func(t *testing.T, env *testEnv, sc store.SecurityScan, token string)
+		state, reason string
+		findings      []string
+	}{
+		{"a good result", post(nil), store.SecurityComplete, "", []string{"fp1"}},
+		{"one that can't be used", post(func(e *security.Envelope) { e.SARIF = json.RawMessage(`{"version":"2.0.0","runs":[]}`) }),
+			store.SecurityFailed, `pergent sent a result pergent.sh couldn't use: the SARIF version must be 2.1.0, got "2.0.0"`, nil},
+		{"one over 12 MiB", func(t *testing.T, env *testEnv, sc store.SecurityScan, token string) {
+			t.Helper()
+			if err := env.Engine.SecurityTooLarge(env.ctx, sc.ID, token); err != nil {
+				t.Fatal(err)
+			}
+		}, store.SecurityFailed, "the scan Job sent a result over 12 MiB", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			env := newSecurityEnv(t)
+			sc, token := secRunning(t, env)
+			secSendUpdate(t, env, sc, token, secUpdateBody(t, sha('c'), func(e *security.Envelope) {
+				e.SARIF = secSARIF(t, secHit("early", "only in the update"))
+			}))
+			c.post(t, env, sc, token)
+			secEnded(t, env, sc.ID, c.state, c.reason)
+			var got []string
+			for _, f := range secFindings(t, env) {
+				got = append(got, f.Fingerprint)
+			}
+			if !reflect.DeepEqual(got, c.findings) {
+				t.Errorf("findings = %v; want %v", got, c.findings)
+			}
+		})
+	}
+}
+
+// An update as big as it can be is still good at the end.
+func TestSecurityEndBigUpdate(t *testing.T) {
+	t.Parallel()
+	env := newSecurityEnv(t)
+	sc, token := secRunning(t, env)
+	secSendUpdate(t, env, sc, token, secRawBody(t, secBigSARIF(t)))
+	secPassDeadline(env, sc)
+	got := secEnded(t, env, sc.ID, store.SecurityPartial, "the scan took longer than its timeout; the findings are from the last update")
+	if got.NewCount != 1 || !got.HasSARIF {
+		t.Errorf("new %d, SARIF %v; want 1, and the SARIF", got.NewCount, got.HasSARIF)
+	}
+}
+
+// An update that can't be read again, or that Postgres refuses as a result,
+// does not keep the scan running: it ends as with no update.
+func TestSecurityEndUnusableUpdate(t *testing.T) {
+	t.Parallel()
+	// Half of a character: json takes it, and jsonb refuses it.
+	surrogate := `{"version":"2.1.0","runs":[{"results":[{"message":{"text":"half \ud800"}}]}]}`
+	const refused = "the last update can't be stored as a result"
+	timedOut := func(_ *testing.T, env *testEnv, sc store.SecurityScan) { secPassDeadline(env, sc) }
+	for _, c := range []struct {
+		name          string
+		sarif         string
+		replace       string // stored in place of the update that was sent
+		end           func(t *testing.T, env *testEnv, sc store.SecurityScan)
+		state, reason string
+		log           string
+	}{
+		{"half of a character", surrogate, "", timedOut, store.SecurityFailed, "the scan took longer than its timeout", refused},
+		{"half of a character, cancelled", surrogate, "", secCancelUnanswered, store.SecurityPartial, "cancelled", refused},
+		{"not an envelope", `{"version":"2.1.0","runs":[]}`, `{"kind":"half"}`, timedOut, store.SecurityFailed,
+			"the scan took longer than its timeout", "the last update can't be used"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			env := newSecurityEnv(t)
+			sc, token := secRunning(t, env)
+			secSendUpdate(t, env, sc, token, secRawBody(t, c.sarif))
+			if c.replace != "" {
+				execSQL(t, env, `UPDATE security_scan_updates SET envelope = '`+c.replace+`'`)
+			}
+			c.end(t, env, sc)
+			secNothingKept(t, env, secEnded(t, env, sc.ID, c.state, c.reason))
+			if logs := env.Logs(); !strings.Contains(logs, c.log) || !strings.Contains(logs, "update=false") ||
+				strings.Contains(logs, "half") {
+				t.Errorf("logs = %s; want %q, and no text of the update", logs, c.log)
+			}
+		})
+	}
+}
+
+// When the update can't be read, or the end can't be stored for a reason that
+// is not the update, the scan runs on with its update, and the next sweep ends
+// it.
+func TestSecurityEndTriesAgain(t *testing.T) {
+	t.Parallel()
+	for _, table := range []string{"security_scan_updates", "security_findings"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			env := newSecurityEnv(t)
+			sc, token := secRunning(t, env)
+			secSendUpdate(t, env, sc, token, secUpdateBody(t, sha('c'), nil))
+			secCancel(t, env, sc)
+			env.SetNow(env.Now().Add(securityCancelGrace + time.Second))
+
+			execSQL(t, env, "ALTER TABLE "+table+" RENAME TO gone")
+			secSweep(env)
+			execSQL(t, env, "ALTER TABLE gone RENAME TO "+table)
+			if got := secScan(t, env, sc.ID); got.State != store.SecurityRunning {
+				t.Fatalf("scan = %s %q; want it running\n%s", got.State, got.Reason, env.Logs())
+			}
+			secSweep(env)
+			if got := secEnded(t, env, sc.ID, store.SecurityPartial, "cancelled"); got.NewCount != 1 {
+				t.Errorf("new = %d; want the finding of the update", got.NewCount)
+			}
+		})
+	}
+}
+
+// A launch that fails can leave a Job that ran and sent an update. Its tokens
+// count on the entry the Job got.
+func TestSecurityEndOfAFailedLaunch(t *testing.T) {
+	t.Parallel()
+	env, f := secSubstrate(t)
+	f.launchErr = fmt.Errorf("create actor: %w", status.Error(codes.PermissionDenied, "refused"))
+	sc := secQueue(t, env, testProjectPath, testProjectID, 0)
+	body := secUpdateBody(t, sha('c'), func(e *security.Envelope) {
+		e.Usage.Models, e.Usage.Tokens = nil, security.Tokens{Input: 321, Output: 45}
+	})
+	f.during = func(string) {
+		execSQL(t, env, fmt.Sprintf(`INSERT INTO security_scan_updates (scan_id, received_at, envelope)
+			VALUES ('%s', '%s', '%s')`, sc.ID, env.Now().Format(time.RFC3339), body))
+	}
+	secLaunch(env)
+	secEnded(t, env, sc.ID, store.SecurityPartial, msgSecurityStart+"; the findings are from the last update")
+	if !secEntryUsage(t, env, sc, 321, 45) {
+		t.Errorf("usage: want 1 row on the scan's entry")
 	}
 }

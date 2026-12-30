@@ -13,7 +13,12 @@ import (
 
 // While a scan runs, its Job posts the findings it has so far
 // (UpdateSecurityScan): the envelope of a result, with the status partial.
-// The newest good one is kept beside the scan until the scan ends.
+// The newest good one is kept beside the scan until the scan ends. When the
+// scan sends no result, it ends with that one (endSecurityScan).
+
+// reasonSecurityUpdate is added to why a scan ended, when it ends with its last
+// update.
+const reasonSecurityUpdate = "the findings are from the last update"
 
 // Why an update is not taken, for the log only. The errors of the readers can
 // quote the body, so they are not used here.
@@ -110,4 +115,24 @@ func securityUpdateOf(sc store.SecurityScan, body []byte, secrets []string) (sto
 		return nil, withheld, msgUpdateCategories
 	}
 	return stored, withheld, ""
+}
+
+// lastSecurityUpdate is the last update of the running scan sc, read as its
+// result, with the usage. ok is false when there is none, or when it can't be
+// used, which is logged. Its secrets were withheld when it was taken.
+func (e *Engine) lastSecurityUpdate(ctx context.Context, sc store.SecurityScan) (res store.SecurityResult, ok bool, err error) {
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
+	u, ok, err := e.Store.SecurityUpdate(sctx, sc.ID)
+	if err != nil || !ok {
+		return store.SecurityResult{}, false, err
+	}
+	res, usage, in := securityResultOf(sc, u.Envelope, nil)
+	if in.unusable != "" || res.Status != store.SecurityPartial {
+		// Why is not logged: it can quote the update.
+		e.log().Warn("security scan: the last update can't be used", "scan", sc.ID)
+		return store.SecurityResult{}, false, nil
+	}
+	res.Usage = usage
+	return res, true, nil
 }
