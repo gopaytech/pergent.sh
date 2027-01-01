@@ -1,5 +1,9 @@
 # ⬆️ Upgrading
 
+## Unreleased
+
+- **The Overview has 4 number cards for security scans:** scans, open findings, fixed findings and failed scans. They show up after the first scan, and older scans count too. `GET /api/overview` has the new field `scanStats`. There is nothing to set.
+
 ## Upgrading to 0.40.0
 
 - **You can run several replicas.** The default stays one. An install that keeps it has nothing to set, but read the next point. To run more, do 2 upgrades:

@@ -864,6 +864,7 @@ var openAPISchemas = map[string]schemaType{
 	"signInOptionsView":       outputSchema(signInOptionsView{}),
 	"OverviewView":            outputSchema(OverviewView{}),
 	"SetupView":               outputSchema(SetupView{}),
+	"ScanStatsView":           outputSchema(ScanStatsView{}),
 	"StatsView":               outputSchema(StatsView{}),
 	"ReviewSummary":           outputSchema(ReviewSummary{}),
 	"ReviewListView":          outputSchema(ReviewListView{}),

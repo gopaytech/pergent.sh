@@ -1234,8 +1234,9 @@ paths:
       description: |
         Numbers over the runs started in the last `days`, the 10 most
         recently updated reviews of the last 90 days, and the 5 newest
-        security scans the session can see, of any age. The numbers count
-        reviews only. A repository's setup problems are in its own
+        security scans the session can see, of any age. `stats` counts
+        reviews only, and `scanStats` security scans and their findings over
+        the same days. A repository's setup problems are in its own
         `attention`. `setup` is the setup checklist for admins only, and null
         once all four items are done (and for everyone else).
       x-pergent-access: session
@@ -10830,9 +10831,10 @@ components:
     OverviewView:
       description: Body of GET /api/overview.
       type: object
-      required: [stats, recent, recentScans, setup]
+      required: [stats, scanStats, recent, recentScans, setup]
       properties:
         stats: {$ref: '#/components/schemas/StatsView'}
+        scanStats: {$ref: '#/components/schemas/ScanStatsView'}
         recent:
           type: array
           items: {$ref: '#/components/schemas/ReviewSummary'}
@@ -12232,6 +12234,27 @@ components:
       properties:
         path: {type: string}
         rule: {type: string}
+    ScanStatsView:
+      description: The security scans queued in the period and their findings, across the repositories the
+        session can see. The open numbers are the findings open now, whatever the period.
+      type: object
+      required: [scans, complete, partial, failed, open, openCritical, openHigh, new, fixed]
+      properties:
+        scans:
+          type: integer
+          description: Every scan queued in the period, also one that still waits or runs.
+        complete: {type: integer}
+        partial: {type: integer}
+        failed: {type: integer}
+        open: {type: integer}
+        openCritical: {type: integer}
+        openHigh: {type: integer}
+        new:
+          type: integer
+          description: The findings first found in the period.
+        fixed:
+          type: integer
+          description: The findings fixed in the period that are still fixed.
     StatsView:
       description: The runs started in the period that were not superseded, by outcome; approved counts the
         runs the approve bot approved.

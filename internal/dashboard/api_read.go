@@ -267,8 +267,8 @@ func (d *Dashboard) overview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "days must be a number from 1 to 90")
 		return
 	}
-	vis := visibility(se)
-	counts, err := d.Store.RunStats(ctx, vis, d.now().Add(-time.Duration(days)*day))
+	vis, since := visibility(se), d.now().Add(-time.Duration(days)*day)
+	counts, err := d.Store.RunStats(ctx, vis, since)
 	if err != nil {
 		d.failed(w, r, "counting reviews", err)
 		return
@@ -286,7 +286,12 @@ func (d *Dashboard) overview(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, "listing recent reviews", err)
 		return
 	}
-	view := OverviewView{Stats: stats, Recent: []ReviewSummary{}}
+	scanStats, err := d.Store.SecurityStats(ctx, vis, since)
+	if err != nil {
+		d.failed(w, r, "counting security scans", err)
+		return
+	}
+	view := OverviewView{Stats: stats, ScanStats: ScanStatsView(scanStats), Recent: []ReviewSummary{}}
 	for _, run := range recent {
 		view.Recent = append(view.Recent, d.summary(run, judge(run)))
 	}

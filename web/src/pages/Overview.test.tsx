@@ -131,6 +131,44 @@ describe("Overview: the numbers open their reviews", () => {
   });
 });
 
+describe("Overview: the security scan numbers", () => {
+  const scanStats = { scans: 12, complete: 8, partial: 2, failed: 2, open: 34, openCritical: 3, openHigh: 11, new: 21, fixed: 9 };
+  const show = (body: Partial<typeof overview>) => {
+    fakeApi({
+      "GET /api/me": { body: viewer },
+      "GET /api/overview?days=7": { body: { ...overview, recentScans: [securityScanListScoped], ...body } },
+    });
+    renderApp("/");
+    return screen.findByRole("region", { name: "Security scan numbers" });
+  };
+
+  it("shows 4 numbers under the review numbers; the scans and the failed ones open their list", async () => {
+    const numbers = await show({ scanStats });
+    expect(screen.getByRole("region", { name: "Numbers" }).nextElementSibling).toBe(numbers);
+    expect(within(numbers).getByText("Security scans").parentElement).toHaveTextContent("Security scans128 complete, 2 partial");
+    expect(within(numbers).getByText("Open findings").parentElement).toHaveTextContent("Open findings343 critical, 11 high, right now");
+    expect(within(numbers).getByText("Fixed findings").parentElement).toHaveTextContent("Fixed findings921 new in the same period");
+    expect(within(numbers).getByText("Failed scans").parentElement).toHaveTextContent("Failed scans2open them to see why");
+    expect(within(numbers).getAllByRole("link")).toHaveLength(2);
+    expect(within(numbers).getByRole("link", { name: "Security scans: 12. Open these scans" })).toHaveAttribute("href", "/security-scans?days=7");
+    expect(within(numbers).getByRole("link", { name: "Failed scans: 2. Open these scans" })).toHaveAttribute("href", "/security-scans?state=failed&days=7");
+  });
+
+  it("says none when nothing is open or failed", async () => {
+    const numbers = await show({});
+    expect(within(numbers).getByText("none open right now")).toBeInTheDocument();
+    expect(within(numbers).getByText("none failed")).toBeInTheDocument();
+    expect(within(numbers).queryByRole("link", { name: /^Failed scans/ })).not.toBeInTheDocument();
+  });
+
+  it("is not there before the first scan", async () => {
+    fakeApi({ "GET /api/me": { body: viewer }, "GET /api/overview?days=7": { body: overview } });
+    renderApp("/");
+    await screen.findByText("184");
+    expect(screen.queryByRole("region", { name: "Security scan numbers" })).not.toBeInTheDocument();
+  });
+});
+
 describe("Overview: the period is in the address", () => {
   it("reads ?days=30, and keeps a new choice in the address", async () => {
     fakeApi({

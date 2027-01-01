@@ -75,6 +75,20 @@ export type SignInOptions = { password: boolean; sso?: { label: string } | null;
 
 export type StatsView = { reviews: number; approved: number; blocking: number; failed: number };
 
+// ScanStatsView counts the security scans of the period. new and fixed are
+// the findings of the period; the open numbers are those of now.
+export type ScanStatsView = {
+  scans: number;
+  complete: number;
+  partial: number;
+  failed: number;
+  open: number;
+  openCritical: number;
+  openHigh: number;
+  new: number;
+  fixed: number;
+};
+
 export type ReviewSummary = {
   instance: string;
   project: string;
@@ -105,6 +119,7 @@ export type SetupView = { llm: boolean; instance: boolean; skill: boolean; repos
 
 export type OverviewView = {
   stats: StatsView;
+  scanStats: ScanStatsView;
   recent: ReviewSummary[];
   // The 5 newest security scans of any age, across the repositories the person sees.
   recentScans: SecurityScanListItem[];

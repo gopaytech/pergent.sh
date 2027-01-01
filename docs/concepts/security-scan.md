@@ -235,7 +235,16 @@ Continue is the default only when that scan is partial and is also the newest en
 - **Filters.** Team, Repository, State and Time (7 days, 30 days, 90 days or a year; 90 days is the default). They stay in the address. There is no category filter.
 - **The link.** A row opens `?tab=security&scan=<id>` on the repository's page, which is [the scan's page](#the-security-tab).
 
-The **Overview** has a **Recent security scans** card right under **Recent reviews**. It lists the last 5 scans of any age, in the same columns, with **See all**, which opens this page. The number cards of the Overview still count reviews only.
+The **Overview** has a **Recent security scans** card right under **Recent reviews**. It lists the last 5 scans of any age, in the same columns, with **See all**, which opens this page.
+
+The Overview also has 4 number cards for scans, in a row under the review numbers. They show up after the first scan, and count the repositories the person can see:
+
+| Card | What it counts |
+| --- | --- |
+| **Security scans** | The scans started in the period, also one that still waits or runs. The card opens this page. |
+| **Open findings** | The findings open **right now**, with how many are critical and high. The period does not change it. |
+| **Fixed findings** | The findings a scan fixed in the period that are still fixed, with how many were first found in the period. Only a complete scan fixes findings, so the number can stay low with partial scans. |
+| **Failed scans** | The scans started in the period that failed. The card opens them on this page. |
 
 ## Retention
 
