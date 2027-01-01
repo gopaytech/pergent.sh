@@ -17,9 +17,9 @@ import { useUrlParam } from "../urlState";
 
 const periods = [7, 30, 90];
 
-// Overview is the landing page: the numbers of the last days, the recent
-// reviews and the recent security scans. A repository's setup problems are
-// under its Setup tab.
+// Overview is the landing page: the numbers of the last days, for reviews and
+// for security scans, the recent reviews and the recent security scans. A
+// repository's setup problems are under its Setup tab.
 export default function Overview() {
   const me = useMe();
   const [days, setDays] = useUrlParam<number>("days", 7, periods);
@@ -57,10 +57,11 @@ export default function Overview() {
 }
 
 function Body({ view, days }: { view: OverviewView; days: number }) {
-  const { stats } = view;
+  const { stats, scanStats: scans } = view;
   const pct = stats.reviews > 0 ? Math.round((stats.approved / stats.reviews) * 100) : 0;
   // Each number opens the reviews behind it, over the same days.
   const reviews = (outcome?: string) => `/reviews?${outcome ? `outcome=${outcome}&` : ""}days=${days}`;
+  const scansHref = (state?: string) => `${paths.securityScans}?${state ? `state=${state}&` : ""}days=${days}`;
   return (
     <div className="flex flex-col gap-6">
       {view.setup && <Checklist setup={view.setup} />}
@@ -76,6 +77,27 @@ function Body({ view, days }: { view: OverviewView; days: number }) {
           to={stats.failed > 0 ? reviews("failed") : undefined}
         />
       </section>
+      {/* Only once a scan exists, of any age. The findings have no page across
+          repositories, so their 2 numbers open nothing. */}
+      {view.recentScans.length > 0 && (
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Security scan numbers">
+          <Stat k="Security scans" v={scans.scans} d={`${scans.complete} complete, ${scans.partial} partial`} to={scansHref()} opens="scans" />
+          <Stat
+            k="Open findings"
+            v={scans.open}
+            d={scans.open > 0 ? `${scans.openCritical} critical, ${scans.openHigh} high, right now` : "none open right now"}
+          />
+          <Stat k="Fixed findings" v={scans.fixed} d={`${scans.new} new in the same period`} />
+          <Stat
+            k="Failed scans"
+            v={scans.failed}
+            d={scans.failed > 0 ? "open them to see why" : "none failed"}
+            bad={scans.failed > 0}
+            to={scans.failed > 0 ? scansHref("failed") : undefined}
+            opens="scans"
+          />
+        </section>
+      )}
       <Card role="region" aria-label="Recent reviews" className="gap-0 overflow-hidden py-0">
         <CardHeader className="py-3">
           <CardTitle>Recent reviews</CardTitle>
@@ -87,7 +109,7 @@ function Body({ view, days }: { view: OverviewView; days: number }) {
         </CardHeader>
         <ReviewRows items={view.recent} empty="No reviews yet." />
       </Card>
-      {/* The 5 newest scans of any age: the period above is for the reviews. */}
+      {/* The 5 newest scans of any age: the period is for the numbers. */}
       <Card role="region" aria-label="Recent security scans" className="gap-0 overflow-hidden py-0">
         <CardHeader className="py-3">
           <CardTitle>Recent security scans</CardTitle>
@@ -143,9 +165,9 @@ function Checklist({ setup }: { setup: SetupView }) {
   );
 }
 
-// Stat is one number as a card; with to, the whole card opens the reviews
-// behind it.
-function Stat({ k, v, d, bad, to }: { k: string; v: number; d: string; bad?: boolean; to?: string }) {
+// Stat is one number as a card; with to, the whole card opens the reviews, or
+// what opens names, behind it.
+function Stat({ k, v, d, bad, to, opens = "reviews" }: { k: string; v: number; d: string; bad?: boolean; to?: string; opens?: string }) {
   const body = (
     <Card className={cn("h-full gap-1 px-4 py-4", to && "group-hover:border-primary transition-colors")}>
       <div className="text-muted-foreground text-sm">{k}</div>
@@ -157,7 +179,7 @@ function Stat({ k, v, d, bad, to }: { k: string; v: number; d: string; bad?: boo
     <Link
       className="group focus-visible:ring-ring/50 block rounded-xl outline-none focus-visible:ring-[3px]"
       to={to}
-      aria-label={`${k}: ${v}. Open these reviews`}
+      aria-label={`${k}: ${v}. Open these ${opens}`}
     >
       {body}
     </Link>

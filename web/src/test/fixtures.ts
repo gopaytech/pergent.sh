@@ -138,6 +138,7 @@ export const reviewBlocking: ReviewSummary = {
 
 export const overview: OverviewView = {
   stats: { reviews: 184, approved: 121, blocking: 37, failed: 4 },
+  scanStats: { scans: 0, complete: 0, partial: 0, failed: 0, open: 0, openCritical: 0, openHigh: 0, new: 0, fixed: 0 },
   recent: [reviewApproved, reviewBlocking],
   recentScans: [],
   setup: null,

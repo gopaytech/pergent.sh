@@ -67,14 +67,31 @@ const (
 
 // OverviewView is GET /api/overview?days=7 (days 1 to 90, default 7):
 // numbers over the runs started in the last days, the 10 most recently
-// updated reviews of the last 90 days, and the 5 newest security scans of
-// any age. Setup is the setup checklist, for admins only, and null once all
+// updated reviews of the last 90 days, the numbers of the security scans
+// over the same days, and the 5 newest security scans of any age. Setup is the setup checklist, for admins only, and null once all
 // four items are done (and for everyone else).
 type OverviewView struct {
 	Stats       StatsView              `json:"stats"`
+	ScanStats   ScanStatsView          `json:"scanStats"`
 	Recent      []ReviewSummary        `json:"recent"`
 	RecentScans []SecurityScanListItem `json:"recentScans"`
 	Setup       *SetupView             `json:"setup"`
+}
+
+// ScanStatsView counts the security scans queued in the period, by how they
+// ended (one that still waits or runs is in scans only), the findings first
+// found in it (new) and the ones fixed in it that are still fixed. The open
+// numbers are the findings open now, whatever the period.
+type ScanStatsView struct {
+	Scans        int `json:"scans"`
+	Complete     int `json:"complete"`
+	Partial      int `json:"partial"`
+	Failed       int `json:"failed"`
+	Open         int `json:"open"`
+	OpenCritical int `json:"openCritical"`
+	OpenHigh     int `json:"openHigh"`
+	New          int `json:"new"`
+	Fixed        int `json:"fixed"`
 }
 
 // SetupView is what an admin still has to set up, one item each: an LLM

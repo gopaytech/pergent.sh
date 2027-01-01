@@ -233,8 +233,39 @@ func TestOverviewRecentScans(t *testing.T) {
 		"acme/widgets #5 complete", "acme/widgets #4 complete", "acme/widgets #3 complete"}; !slices.Equal(got, want) {
 		t.Errorf("admin's recent scans = %v; want %v", got, want)
 	}
-	// The number cards stay review-only.
+	// The review numbers stay review-only.
 	if ov := getJSON[OverviewView](e, admin, "/api/overview"); ov.Stats != (StatsView{}) {
 		t.Errorf("stats = %+v; want none: a scan is no review", ov.Stats)
+	}
+}
+
+// The Overview counts the scans and findings of the repositories the session
+// sees, over the page's days; the open findings are those of now.
+func TestOverviewScanStats(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.storeProjects("acme/widgets", "acme/payments")
+	alice := e.userOnMain(false, "acme/widgets")
+	admin := e.sessionFor(e.ssoAdmin("boss@example.com"))
+
+	old := e.securityScanDone("acme/widgets", securityResult("w1", "w2"))
+	e.exec(`UPDATE security_scans SET queued_at = queued_at - interval '10 days',
+		finished_at = finished_at - interval '10 days' WHERE id = $1::uuid`, old.ID)
+	e.securityScanDone("acme/widgets", securityResult("w2", "w3")) // fixes w1
+	e.securityScanDone("acme/payments", partialResult())
+
+	for _, c := range []struct {
+		name   string
+		cookie *http.Cookie
+		query  string
+		want   ScanStatsView
+	}{
+		{"alice", alice, "", ScanStatsView{Scans: 1, Complete: 1, Open: 2, OpenHigh: 2, New: 1, Fixed: 1}},
+		{"alice, 30 days", alice, "?days=30", ScanStatsView{Scans: 2, Complete: 2, Open: 2, OpenHigh: 2, New: 3, Fixed: 1}},
+		{"admin", admin, "", ScanStatsView{Scans: 2, Complete: 1, Partial: 1, Open: 2, OpenHigh: 2, New: 1, Fixed: 1}},
+	} {
+		if got := getJSON[OverviewView](e, c.cookie, "/api/overview"+c.query).ScanStats; got != c.want {
+			t.Errorf("%s: scanStats = %+v; want %+v", c.name, got, c.want)
+		}
 	}
 }
