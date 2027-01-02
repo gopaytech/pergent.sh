@@ -1,8 +1,11 @@
 # ⬆️ Upgrading
 
-## Unreleased
+## Upgrading to 0.41.0
 
 - **The Overview has 4 number cards for security scans:** scans, open findings, fixed findings and failed scans. They show up after the first scan, and older scans count too. `GET /api/overview` has the new field `scanStats`. There is nothing to set.
+- **There is no migration, no new config key and no new Helm value.** The default Job images are the same as in 0.40.0. Rolling back to 0.40.0 is safe.
+- **With several replicas, the Overview can be blank during the upgrade,** when the new page gets its data from an old pod. Reload the page after the rollout. A page that was open during a rollback needs a reload too.
+- **From 0.39.0 or earlier,** read the section of 0.40.0 too. Its first 2 points tell you how to upgrade.
 
 ## Upgrading to 0.40.0
 
